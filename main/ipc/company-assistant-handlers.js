@@ -8,8 +8,14 @@ function meetingDomain(service) {
   try { return domain.companyDomainOf(service.settings?.()?.email || '') || ''; } catch { return ''; }
 }
 
-// 用户授权类的入口（确认动作、确认后交给会话）只认主窗口主页面（C32 复审 P2-1，同 quit-guard 的口径）。
-const MAIN_FRAME_ONLY = new Set(['confirm-action', 'handoff-chat', 'meeting-companion:set', 'meeting-companion:open']);
+// 用户授权类的入口（确认动作、确认后交给会话、会议全天伴侣开关、WeLink 待审发送与选文件）只认主窗口主页面（C32 复审 P2-1，同 quit-guard 的口径）。
+const MAIN_FRAME_ONLY = new Set([
+  'confirm-action', 'handoff-chat',
+  'meeting-companion:set', 'meeting-companion:open',
+  'welink-draft-send', 'welink-draft-pick-attachment', 'welink-draft-remove-attachment',
+  'welink-draft-toggle-kind', 'welink-draft-update-text', 'welink-draft-cancel', 'welink-draft-recall',
+  'welink-draft-open-attachment', 'phone-confirm-assistant',
+]);
 function registerCompanyAssistantIpc(ipcMain, service, { fromMainWindowFrame = null } = {}) {
   // 后台 welink-cli 用助理目录下的凭据副本，和用户终端里的 welink-cli 互不顶号（welink-home.js）。
   try { if (service?.dir) require('../../core/company-assistant/welink-home').configure({ dir: service.dir }); } catch (error) { console.warn('[welink-home] 未启用：', error && error.message); }
@@ -143,7 +149,8 @@ function registerCompanyAssistantIpc(ipcMain, service, { fromMainWindowFrame = n
     'bot-forget': async () => { service.bot.forget(); await service.setPhone({ enabled: false, transport: 'group' }); return { ok: true }; },
     'phone-settings': request => service.setPhone(request || {}),
     'phone-test': async () => ({ ok: await service.phone.send('测试消息：Hub 能往这个群发消息。在这里直接跟我说话就行。', 'test') }),
-    'phone-check-group': request => service.phone.checkGroup(String(request?.groupId || '')),
+    'phone-confirm-assistant': async request => ({ ok: true, check: await service.phone.confirmAssistant({ groupId: request?.groupId, account: request?.account }) }), // 核对结果自带 ok，包一层，免得「待确认」被页面当成调用失败
+    'phone-check-group': async request => ({ ok: true, check: await service.phone.checkGroup(String(request?.groupId || '')) }),
     'ppt-status': async () => ({ ok: true, ppt: await service.ppt.refresh({ force: true }) }),
     'ppt-query': request => service.ppt.execute(request?.op || 'status', request || {}),
     'ppt-open': request => service.ppt.open(String(request?.id || '')),
@@ -197,6 +204,39 @@ function registerCompanyAssistantIpc(ipcMain, service, { fromMainWindowFrame = n
     },
     // 「重开助理会话」（v3.1.1，助理页「会话工具：未接上」旁的按钮）：按原会话重新启动，重新挂上会话工具。
     'reopen-session': () => service.reopenSession(),
+    // WeLink 待审发送卡（2026-12-22）：仅允许主窗口主页面操作，发送前由主进程复核账号、群风险勾选与文件 sha256。
+    'welink-draft-send': request => service.welinkDrafts.sendDraft({
+      draftId: String(request?.draftId || ''),
+      text: request?.text,
+      ackGroupRisk: request?.ackGroupRisk === true,
+    }),
+    'welink-draft-update-text': request => service.welinkDrafts.updateText(String(request?.draftId || ''), String(request?.text ?? '')),
+    'welink-draft-pick-attachment': async request => {
+      const draftId = String(request?.draftId || '');
+      let paths = [];
+      if (process.env.CLAUDE_HUB_E2E_FAKE_HOME === '1' && process.env.CLAUDE_HUB_E2E_PICK_FILES) {
+        paths = String(process.env.CLAUDE_HUB_E2E_PICK_FILES).split('|').map(x => x.trim()).filter(Boolean);
+      } else {
+        const { dialog, BrowserWindow } = require('electron');
+        const r = await dialog.showOpenDialog(BrowserWindow.getFocusedWindow() || undefined, {
+          title: '添加要发送的图片或文件（支持图片 jpg/png/gif/bmp 及 ≤200 MB 文件）',
+          properties: ['openFile', 'multiSelections'],
+        });
+        if (r.canceled || !r.filePaths?.length) return { ok: true, canceled: true };
+        paths = r.filePaths;
+      }
+      return service.welinkDrafts.addPickedAttachments(draftId, paths);
+    },
+    'welink-draft-remove-attachment': request => service.welinkDrafts.removeAttachment(String(request?.draftId || ''), String(request?.attachmentId || '')),
+    'welink-draft-toggle-kind': request => service.welinkDrafts.toggleAttachmentKind(String(request?.draftId || ''), String(request?.attachmentId || ''), String(request?.kind || '')),
+    'welink-draft-cancel': request => service.welinkDrafts.cancelDraft(String(request?.draftId || '')),
+    'welink-draft-recall': request => service.welinkDrafts.recallDraft(String(request?.draftId || '')),
+    'welink-draft-open-attachment': request => {
+      const filePath = service.welinkDrafts.attachmentFilePath(String(request?.draftId || ''), String(request?.attachmentId || ''));
+      if (process.env.CLAUDE_HUB_E2E_FAKE_HOME === '1') return { ok: true, revealed: true };
+      require('electron').shell.showItemInFolder(filePath);
+      return { ok: true, revealed: true };
+    },
   };
   Object.assign(handlers, require('../../core/company-assistant/ppt-ipc').createPptHandlers(service));
   Object.assign(handlers, require('../../core/company-assistant/meeting-ipc').createMeetingHandlers(service));

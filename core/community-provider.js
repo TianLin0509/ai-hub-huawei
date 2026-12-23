@@ -11,7 +11,7 @@ function requireCommand(provider, env = process.env) {
   if (!command) {
     const name = PROVIDERS.find(p => p.id === provider)?.name || provider;
     const next = require('./distribution').target === 'company' && ['claude', 'codex'].includes(provider)
-      ? '可以沿用本机 CLI 配置，也可在设置 → 自有 API 填写接口。' : '再到账号中心登录。';
+      ? '可以沿用本机 CLI 配置，也可在同一页点这个工具的「设置」填写自己的接口。' : '再到账号中心登录。';
     throw new Error(`未找到 ${name} CLI。请到 Token 页「部门 API」安装 ${provider}，装好后点「重新检测」，${next}`);
   }
   return command;

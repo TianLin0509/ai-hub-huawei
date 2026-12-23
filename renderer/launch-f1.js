@@ -486,7 +486,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     } else if (snap.kind === 'powershell') {
       tone = 'ok'; text = '系统终端：无需模型与权限配置，直接打开 PowerShell 窗口。';
     } else if (claim?.phase === 'run') {
-      tone = 'run'; text = `正在配置免费模型（${claim.text || '处理中'}，已用 ${claim.seconds || 0} 秒，通常 15–40 秒）${state.queued ? ' · 已加入队列，就绪后自动启动' : '，期间可填写初始指令'}`;
+      tone = 'run'; text = `正在配置免费模型（${claim.text || '处理中'}，已用 ${claim.seconds || 0} 秒）${state.queued ? ' · 已加入队列，就绪后自动启动' : '，期间可填写初始指令'}`;
     } else if (snap.modelCards && snap.modelState === 'suggest') {
       tone = ''; text = '暂无可用模型。可一键获取免费模型（W3 身份认证），或在连接管理中添加部门 Key / 自建服务。';
       actions = '<button type="button" class="lc-f1-btn primary" data-f1-act="claim">一键获取免费模型</button><button type="button" class="lc-f1-btn" data-f1-act="conn">连接管理</button>';

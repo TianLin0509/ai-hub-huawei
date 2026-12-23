@@ -199,7 +199,7 @@ function normalizeCodexTools(tools){
   }
   return out;
 }
-export function createCodexAdapter({defaultModel,resolve=null,maxTokensCap=32768,maxReasoningItems=4096,maxReasoningBytes=64*1024*1024,onRequest=()=>{},keepImages=false,companyImages=false,requireUpstreamModel=true,failureWho=''}){
+export function createCodexAdapter({defaultModel,resolve=null,maxTokensCap=32768,maxReasoningItems=4096,maxReasoningBytes=64*1024*1024,onRequest=()=>{},keepImages=false,companyImages=false,requireUpstreamModel=true,failureWho='',onModelAlias=null}){
   const store=new Map();let bytes=0;
   const toolArgs=new Map(); // call id -> original custom-tool argument text, newest maxReasoningItems kept
   const rememberToolArguments=(id,value)=>{toolArgs.delete(id);toolArgs.set(id,value);while(toolArgs.size>maxReasoningItems)toolArgs.delete(toolArgs.keys().next().value);};
@@ -245,7 +245,7 @@ export function createCodexAdapter({defaultModel,resolve=null,maxTokensCap=32768
       onRequest({kind:'codex',model:converted.model,thinking:true});
       return tag(converted,'codex');
     },
-    convertResponse(response,options){return convertChatToResponses(response,{...options,rememberReasoning:remember,rememberToolArguments,requireUpstreamModel,failureWho});},
+    convertResponse(response,options){return convertChatToResponses(response,{...options,rememberReasoning:remember,rememberToolArguments,requireUpstreamModel,failureWho,onModelAlias});},
     stats:()=>({reasoningItems:store.size,reasoningBytes:bytes}),
   };
 }

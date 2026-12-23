@@ -3,8 +3,7 @@
 const assert=require('node:assert/strict');
 const {chromium}=require(process.env.PLAYWRIGHT_CORE || 'playwright-core');
 const {gateScript,runGate,dispatchGateMouse}=require('../core/web-roundtable/site-gate');
-// 公开版不带 net-unblock，这里用同样接口的小替身；额度本身由 unit-roundtable-gate 覆盖。
-class ClickBudget { constructor(){this.clicks=[];} check(){return {ok:true};} take(){this.clicks.push(Date.now());} exclusive(run){return run();} }
+const {ClickBudget}=require('../core/click-budget');
 
 // A narrow viewport, adjacent actions and a handler installed by a script after load.
 const warningHtml='<!doctype html><meta charset="utf-8"><title>HIS Proxy Notification</title>'

@@ -377,6 +377,8 @@ function prepareShadowHome({ env = process.env, dataDir = '', configDir = '', is
 }
 function applyShadowHome(childEnv, dir) {
   if (!dir) return childEnv;
+  // #3049：镜像用户目录里特意不放 .ai-hub-community，命令工具（hub-team / hub 认领结构化会话身份）要按真实用户目录找
+  if (!childEnv.AI_HUB_REAL_HOME) childEnv.AI_HUB_REAL_HOME = childEnv.USERPROFILE || childEnv.HOME || require('os').homedir();
   childEnv.USERPROFILE = dir;
   childEnv.HOME = dir;
   return childEnv;

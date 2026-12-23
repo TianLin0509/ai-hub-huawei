@@ -54,10 +54,10 @@ function apply(current, reply) {
     if (whole.size >= 2 && body.length >= String(current || '').length * 0.5) return { summary: render(whole), changed: whole.size, note };
     // 模型没按条目格式写、而纪要还是空的：先把它写的整段留下，总比空着强；有纪要时保留原纪要。
     if (!current && body.length >= 8 && !/^本轮无更新/.test(body)) return { summary: body, changed: 0, note };
-    return { summary: current || '', changed: 0, note };
+    return { summary: current || '', changed: 0, note, needsFullMinutes: !current?.trim() };
   }
   for (const [key, x] of changes) { if (DELETE.test(x.text)) items.delete(key); else items.set(key, x); }
-  return { summary: render(items), changed: changes.size, note };
+  return { summary: render(items), changed: changes.size, note, needsFullMinutes: !current?.trim() && !items.size };
 }
 
 // 界面和导出不显示条目编号；编号只给模型对齐用。

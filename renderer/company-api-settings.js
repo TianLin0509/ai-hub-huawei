@@ -245,7 +245,7 @@
     if (kind === 'deepseek-acp') {
       target.innerHTML = heading('安装 DSH 运行环境', 'DSH 运行环境尚未就绪，当前可先配置接口。')
         + `<div data-cli-install="${kind}"></div>`
-        + '<div class="company-api-install"><ol><li>安装组织提供的 DSH 终端运行环境（Node 和 DSH 终端界面）。</li><li>在「自有 API」的 DSH 页选择「公司模型」并保存。</li><li>回到启动中心新建 DSH 会话；在此之前可先使用 Claude Code 或 Codex。</li></ol></div>'
+        + '<div class="company-api-install"><ol><li>安装组织提供的 DSH 终端运行环境（Node 和 DSH 终端界面）。</li><li>在 Token 页「部门 API」点 DSH 的「设置」，选择「公司模型」并保存。</li><li>回到启动中心新建 DSH 会话；在此之前可先使用 Claude Code 或 Codex。</li></ol></div>'
         + '<p class="company-api-message" role="status"></p><footer><button type="button" data-api-action="configure">配置接口</button></footer>';
       bindClose(target);
       target.querySelector('[data-api-action="configure"]').onclick = () => void open(kind);
@@ -255,7 +255,7 @@
     }
     target.innerHTML = heading(`安装 ${LABELS[kind]}`, '安装完成后可沿用本机配置，或填写自己的 API 接口。')
       + `<div data-cli-install="${kind}"></div>`
-      + `<div class="company-api-install"><span class="company-api-tag">未安装</span><ol><li>按官方说明安装 ${esc(LABELS[kind])} CLI${kind === 'claude' ? '，Windows 建议同时安装 Git for Windows（没有时 Claude 改用 PowerShell 执行命令）' : ''}。</li><li>完成安装后点击「重新检测」。</li><li>需要自有接口时，到「自有 API」填写配置。</li></ol></div>`
+      + `<div class="company-api-install"><span class="company-api-tag">未安装</span><ol><li>按官方说明安装 ${esc(LABELS[kind])} CLI${kind === 'claude' ? '，Windows 建议同时安装 Git for Windows（没有时 Claude 改用 PowerShell 执行命令）' : ''}。</li><li>完成安装后点击「重新检测」。</li><li>需要自有接口时，到 Token 页「部门 API」点这个工具的「设置」填写。</li></ol></div>`
       + '<p class="company-api-message" role="status"></p><footer><button type="button" data-api-action="docs">查看安装说明</button><button type="button" class="primary" data-api-action="refresh">重新检测</button></footer>';
     bindClose(target);
     target.querySelector('[data-api-action="docs"]').onclick = () => { if (provider?.docs) void shell.openExternal(provider.docs); };
@@ -536,7 +536,7 @@
         adopt(r);
         if (gwExtra.health?.rows) gwExtra.health = { ...gwExtra.health, rows: gwExtra.health.rows.map(x => (x.id === id ? { ...x, noThinking: !enabled } : x)) };
         paintAside();
-        status().textContent = enabled ? `已恢复 ${id} 的思考。` : `已对 ${id} 关闭思考：之后的新请求直接回答，不再先想。点「一键体检」可以看关掉后的首字时间。`;
+        status().textContent = enabled ? `已恢复 ${id} 的思考。` : `已对 ${id} 关闭思考：之后的新请求直接回答，不再先想。点「测速已勾选模型」可以看关掉后的首字时间。`;
       },
       // Claude Code 走不走网关原生接口（2026-12-16）：默认自动直通、网关不支持时自动转 chat；这里是按模型的「改回转 chat / 恢复直通」。
       setClaudeNative: async (id, enabled) => {
@@ -549,7 +549,7 @@
         status().textContent = enabled ? `${id}：Claude Code 下一条请求起优先走网关原生接口（网关不支持时自动转 chat）。` : `${id}：Claude Code 改回转 chat 接口（旧做法），下一条请求起生效。`;
       },
       pickModel: (id, from) => {
-        if (!id) { status().textContent = '体检里还没有能用的模型，先点「一键体检」看看各模型的情况。'; return; }
+        if (!id) { status().textContent = '体检里还没有能用的模型，先点「测速已勾选模型」看看各模型的情况。'; return; }
         form.elements.model.value = id;
         status().textContent = `已把默认模型换成 ${id}${from ? `（${from} 暂不可用）` : ''}，点「保存配置」生效。`;
       },

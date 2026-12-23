@@ -345,7 +345,6 @@ function showErrorToast(doc, message, { area = 'toast', ms = 8000, sessionId = '
   el = doc.createElement('div');
   el.id = 'hub-err-toast';
   el.className = 'hub-err-toast';
-  el.title = text; // 一行显示放不下的全文悬停看
   el.setAttribute('role', 'alert');
   // 报错所属会话：一键动作（重启会话、换模型）经 closest('[data-session-id]') 只作用在它上面。
   if (sessionId) el.dataset.sessionId = String(sessionId);
@@ -353,7 +352,8 @@ function showErrorToast(doc, message, { area = 'toast', ms = 8000, sessionId = '
   // 命中已知问题且能一键做的（例如找不到 Claude Code → 一键安装）：按钮直接放在提示旁边，不用先点「详情」。
   let issue = null;
   try { issue = matchKnownIssue({ area, details: text }); } catch { issue = null; }
-  const fix = issue?.action || known?.action;
+  // 说到连接管理的，按钮直接放旁边，不用照着路径找（2026-12-22）。
+  const fix = issue?.action || known?.action || (/部门 API」|连接管理/.test(text) ? { label: '打开连接管理', act: 'known:open-company-api' } : null);
   const tail = (Array.isArray(terminalTail) ? terminalTail : []).map(line => String(line || '').slice(0, 160)).filter(Boolean).slice(-5);
   const resend = !!(resendText && fix && fix.act === 'known:session-restart');
   if (resend) el._hubResendText = String(resendText);
@@ -613,7 +613,7 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
     // 「手动登录」见 runW3Manual（不走这里的统一禁用）。
     // CodeAgent 账号没有可用模型（core/known-issues.js codeagent-no-model）：打开「自有 API」，接部门网关或自己的接口。
     if (act === 'known:open-company-api') {
-      if (typeof win?.__companyApiOpen !== 'function') return done('请到「设置 → 自有 API」接部门 API 网关或自己的接口', 6000);
+      if (typeof win?.__companyApiOpen !== 'function') return done('请到 Token 页「部门 API」接部门 API 网关或自己的接口', 6000);
       closeOverlays(); await win.__companyApiOpen('claude'); return done(label, 0);
     }
     if (act === 'known:open-accounts') { closeOverlays(); void (doc.defaultView && doc.defaultView.__hubTokenOpen ? doc.defaultView.__hubTokenOpen('codeagent') : doc.getElementById('btn-rail-accounts')?.click()); return done(label, 0); }

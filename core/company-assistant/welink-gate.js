@@ -1,6 +1,6 @@
 'use strict';
 const { AsyncLocalStorage } = require('node:async_hooks');
-const { authFailed } = require('./welink');
+const { authFailed, parseJson, READ_ONLY } = require('./welink');
 const Cooldown = require('./welink-cooldown');
 
 const WELINK_INTERVAL_MS = 3000;
@@ -12,6 +12,14 @@ const PRIORITY = Object.freeze({ phone: 0, user: 1, background: 2 });
 const context = new AsyncLocalStorage();
 // 要按加长冷却等的只有后台取数；登录状态不占这条限流额度，照短的等，免得长冷却期间误显示登录异常。
 const longWait = job => job.priority === PRIORITY.background && Cooldown.countsForRecovery(job.args);
+const SIGN_MISSING = /missing\s+required\s+fields\s*\(\s*sign/i;
+// 只看失败的 im 命令：成功返回的正文是聊天内容，里面可能有人贴了同样的字。
+const loginLostResult = (args, result) => args[0] === 'im' && Number(result?.code || 0) !== 0 && !rateLimited(result)
+  && (SIGN_MISSING.test(`${result.stdout || ''}\n${result.stderr || ''}`) || authFailed(`${result.stdout || ''}\n${result.stderr || ''}`));
+// 登录失效期间停哪些：im 全停，别的命令只停后台的；本人点「发送」的那一条和续期自带的那条照常放行。
+const pausedByLost = job => !job.options.authBusyId && (job.args[0] === 'im' ? !(job.options.sendUser && job.priority === PRIORITY.user) : longWait(job));
+// 沿用限流的错误码：各处取数遇到它都会停在这一轮、保留已有内容、下轮接着取。loginLost 用来区分提示文字。
+const lostError = () => Object.assign(new Error(Cooldown.LOST_TEXT), { code: WELINK_RATE_LIMITED, loginLost: true });
 const REQUEUE = Symbol('requeue'); // 后台请求遇冷却：放回队列让出执行位，手机和本人操作先走
 const withWelinkPriority = (priority, run) => context.run({ ...context.getStore(), priority }, run);
 const withWelinkCaller = (caller, run) => context.run({ ...context.getStore(), caller }, run);
@@ -31,6 +39,22 @@ function rateLimited(result) {
   for (const line of String(result?.stdout || '').split(/\r?\n/)) { try { if (business(JSON.parse(line))) return true; } catch {} }
   try { if (business(JSON.parse(String(result?.stdout || '')))) return true; } catch {}
   return result?.code != null && Number(result.code) !== 0 && /\b(?:status|HTTP(?:\/\d(?:\.\d)?)?)\s*[:=]?\s+429\b/i.test(String(result.stdout || '') + '\n' + String(result.stderr || ''));
+}
+// 要签名的真实查询：只算 im 的只读命令。
+const isSignedQuery = args => args?.[0] === 'im' && READ_ONLY.im.includes(args[1]);
+// 真的查成功了：退出码 0、是 JSON，顶层和 data / result / error 各层都没报业务错误或限流。不看消息正文。
+function signedQueryOk(result) {
+  if (!result || Number(result.code) !== 0 || rateLimited(result)) return false;
+  const raw = parseJson(result.stdout);
+  if (!raw) return false;
+  const bad = (v, depth) => {
+    if (!v || typeof v !== 'object' || Array.isArray(v) || depth > 3) return false;
+    if (v.ok === false || v.success === false) return true;
+    for (const code of [v.code, v.resultCode, v.error_code]) if (code !== undefined && code !== null && code !== '' && !['0', '200', 'IM.0000'].includes(String(code))) return true;
+    for (const status of [v.status, v.statusCode]) if (Number(status) >= 400) return true;
+    return bad(v.data, depth + 1) || bad(v.result, depth + 1) || bad(v.error, depth + 1);
+  };
+  return !bad(raw, 0);
 }
 const exempt = args => args[0] === '--version' || args.includes('--help') || args[0] === 'auth' && args[1] === 'login';
 // Exchange commands have not hit rate limits in the observed account. Bypass
@@ -93,6 +117,14 @@ class WelinkGate {
       job.reject(Object.assign(new Error('WeLink 限流，后台取数留到下一轮'), { code: WELINK_RATE_LIMITED })); return false;
     });
   }
+  lostState() { const shared = this.blackboard?.read(); return (shared ? shared.loginLost : this.lost) || null; }
+  loginLost() { const s = this.lostState(); return Cooldown.isLost(s) ? s : null; } // 连续失败、还没有一次查询成功
+  lostPaused() { return (this.loginLost()?.until || 0) > this.now(); }
+  resetLoginLost(options = {}) { this.lost = options.clear || !this.lost ? null : { ...this.lost, until: 0 }; this.blackboard?.resetLoginLost?.(options); }
+  dropLost() {
+    if (!this.queue.some(pausedByLost) || !this.lostPaused()) return;
+    this.queue = this.queue.filter(job => { if (!pausedByLost(job)) return true; job.reject(lostError()); return false; });
+  }
   readyAt(job) { return Math.max(this.lastStart + WELINK_INTERVAL_MS, this.untilFor(job)); }
   // 等到排在最前的请求可以走。后台冷却可能长达几分钟：分小段等，中途来了手机或本人请求能马上接上。
   async wait(job, deadline = Infinity) {
@@ -130,6 +162,7 @@ class WelinkGate {
         const authBlocked = Boolean(state?.authBusy && (!job.options.authBusyId || state.authBusy.id !== job.options.authBusyId));
         const coolUntil = bypassCooldown ? 0 : Cooldown.pausedUntil(state?.cooldown, background);
         if (coolUntil > this.now() || authBlocked) return { deferred: true, requeue: queued && background && coolUntil > this.now(), until: Math.max(coolUntil, authBlocked ? this.now() + 75 : 0) };
+        if (pausedByLost(job) && this.lostPaused()) throw lostError();
         this.check(job);
         if (job.options.signal?.aborted) throw Object.assign(new Error('操作已取消'), { code: 'ABORT_ERR' });
         await job.options.beforeRun?.();
@@ -146,7 +179,9 @@ class WelinkGate {
         try {
           const result = await job.execute();
           const status = rateLimited(result) ? 'rate_limited' : authFailed(String(result?.stdout || '') + '\n' + String(result?.stderr || '')) ? 'auth_error' : Number(result?.code || 0) ? 'error' : 'ok';
-          if (!skipStats) this.blackboard?.record({ caller: job.caller, args: job.args, durationMs: this.now() - started, status, ...(status === 'error' ? { reason: failureReason(result) } : {}) });
+          const lost = loginLostResult(job.args, result), loginOk = status === 'ok' && isSignedQuery(job.args) && signedQueryOk(result);
+          if (lost) this.lost = Cooldown.onLost(this.lost, this.now()); else if (loginOk) this.lost = null;
+          if (!skipStats) this.blackboard?.record({ caller: job.caller, args: job.args, durationMs: this.now() - started, status, loginLost: lost, loginOk, ...(status === 'error' ? { reason: failureReason(result) } : {}) });
           if (auth && job.args[1] === 'logout' && status === 'ok') this.blackboard?.setAuth({ state: 'signed_out' });
           return { result };
         } catch (error) {
@@ -191,6 +226,7 @@ class WelinkGate {
         this.expireQueued();
         if (!this.queue.length) break;
         this.syncPausedUntil(this.blackboard?.read());
+        this.dropLost(); // 先于限流：两样同时发生时，提示重新登录才有用
         this.dropPausedBackground();
         if (!this.queue.length) break;
         // Select after waiting so phone/user requests can overtake queued background work.
@@ -212,4 +248,4 @@ class WelinkGate {
 
 let shared;
 function sharedWelinkGate(options) { return shared || (shared = new WelinkGate({ blackboard: require('./welink-blackboard').sharedBlackboard(), ...options })); }
-module.exports = { WelinkGate, sharedWelinkGate, withWelinkPriority, withWelinkCaller, rateLimited, WELINK_INTERVAL_MS, WELINK_COOLDOWN_MS, WELINK_RATE_RETRIES, WELINK_RATE_LIMITED, MESSAGE_ROUND_EXPIRED };
+module.exports = { WelinkGate, sharedWelinkGate, withWelinkPriority, withWelinkCaller, rateLimited, isSignedQuery, signedQueryOk, WELINK_INTERVAL_MS, WELINK_COOLDOWN_MS, WELINK_RATE_RETRIES, WELINK_RATE_LIMITED, MESSAGE_ROUND_EXPIRED };

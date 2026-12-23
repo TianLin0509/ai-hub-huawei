@@ -240,7 +240,7 @@ async function runFeature(item, { document, window, showMessage } = {}) {
     const where = item.where.split(' → ')[0];
     showMessage?.(`「${where === '左侧导航' || item.kind === 'optional' ? item.name : where}」是可选功能，还没开启：在这里打开后再用`);
     const result = await runSteps(document, item.kind === 'optional' ? item.steps : item.fallback);
-    if (!result.ok) showMessage?.(`没找到「${item.name}」的开关（设置 → 性能与组件 → 功能与组件 → 可选功能），界面可能刚改过，请一键反馈告诉我们`);
+    if (!result.ok) showMessage?.(`没找到「${item.name}」的开关，请一键反馈告诉我们`);
     return result;
   }
   // 可选功能页内子入口（如「助理 → 页头右上」的「年度徽章」）：功能还没开启但左侧入口还在时，
@@ -278,7 +278,7 @@ async function runFeature(item, { document, window, showMessage } = {}) {
         return fb;
       }
     }
-    showMessage?.(`没找到「${item.name}」的开关（设置 → 性能与组件 → 功能与组件 → 可选功能），界面可能刚改过，请一键反馈告诉我们`);
+    showMessage?.(`没找到「${item.name}」的开关，请一键反馈告诉我们`);
     return { ok: false, missing: gateSel };
   }
   // 已经在这一页时（如在主页点「主页」），跳转后界面看不出变化：说一句，免得以为没反应（2026-12-11 审查 P2）。

@@ -1,9 +1,13 @@
 'use strict';
+// CodeAgent 用绿区电脑上原本登录着的账号目录（--codeagent-config <用户目录>\.cac 加 --on-test-machine 显式给出，不复制；tests/helpers/codeagent-login-dir.js）。
+require('./helpers/no-real-credentials').skipNeedsCompanyAssistant(module, "会中转写走助理的会议接口（company-assistant:meeting-start / meeting-capture）");
+const codeAgentLogin = require('./helpers/codeagent-login-dir').codeAgentLoginDir(module);
 // 真机压测 F08 会中能力（2026-11-29）：隔离 Hub（隐藏窗口、全新数据目录）+ 公司内源一键装的本地转写组件 + 真实公司 CodeAgent。
 // 不进真实会议、不录屏录音：会议用 meeting-start 建好后，把本机 Windows 语音合成的两段中文评审口播（wav）和两张合成的 PPT 页（jpeg）
 // 按会议时间轴经 meeting-capture 送进去——和录制器送来的数据同一个入口，替换的只是「录屏录音」这一环。
 // 核对：要点随会议长出（两段音频各出一版要点）、关键页截图进会议记录、会中提问卡出答案（2 题）。
-//   <Hub 程序> 以 ELECTRON_RUN_AS_NODE=1 运行：node tests/e2e-company-meeting-audio-real.js --exe <AI Hub Community.exe> [--released] [--out <证据目录>]
+//   <Hub 程序> 以 ELECTRON_RUN_AS_NODE=1 运行：node tests/e2e-company-meeting-audio-real.js --exe <AI Hub Community.exe> --codeagent-config <用户目录>\.cac --on-test-machine [--released] [--out <证据目录>]
+//   只在公司绿区跑，用那台电脑上已登录的 CodeAgent 账号原目录（不复制、不改设置文件，收尾只删本次新建的会话记录）。
 const fs = require('fs'), path = require('path'), os = require('os'), net = require('net');
 const { execFileSync } = require('child_process');
 const { launchIsolatedHub, gracefulQuit } = require('./helpers/hub-launcher');
@@ -58,19 +62,12 @@ async function main() {
   fs.writeFileSync(path.join(dataDir, 'optional-features.json'), j({ assistant: true, forum: false }));
   const welinkStub = path.join(root, 'welink-disabled.js');
   fs.writeFileSync(welinkStub, 'process.stdout.write(JSON.stringify({ authenticated: false, loggedIn: false }));');
-  // CodeAgent 配置副本（同 e2e-company-ppt-flows-real.js：目录里的小文件 + 同级 .cac.json），真实 ~/.cac 不动
-  const cac = path.join(root, 'cac-home', '.cac'); fs.mkdirSync(cac, { recursive: true });
-  try { fs.copyFileSync(path.join(os.homedir(), '.cac.json'), path.join(path.dirname(cac), '.cac.json')); } catch {}
-  const real = path.join(os.homedir(), '.cac');
-  if (fs.existsSync(real)) for (const name of fs.readdirSync(real)) {
-    const src = path.join(real, name);
-    if (!fs.statSync(src).isFile() || /^history\.jsonl$|\.log$|\.bak|hub-backup|\.(cjs|html)$|^build-asar/i.test(name) || fs.statSync(src).size > 2 * 1024 * 1024) continue;
-    fs.copyFileSync(src, path.join(cac, name));
-  }
+  // CodeAgent 直接用已登录的原目录（不复制；同级 .cac.json 本来就在旁边）
+  const cac = codeAgentLogin.dir;
   hub = await launchIsolatedHub({ dataDir, port: await freePort(), windowMode: 'hidden', label: 'meeting audio real', executablePath: exe,
     entryPath: path.resolve(__dirname, '..'), cwd: path.dirname(exe), extraEnv: {
       CLAUDE_HUB_COMPANY_ASSISTANT: '1', CLAUDE_HUB_WELINK_CLI: welinkStub, CLAUDE_HUB_HOME_DIR: path.join(root, 'home'),
-      AI_HUB_CODEAGENT_CONFIG_DIR: cac,
+      ...codeAgentLogin.hubEnv(dataDir),
       AI_HUB_QUIET_UPDATE: '0', AI_HUB_UPDATE_STARTUP_DELAY_MS: String(24 * 3600 * 1000), DEEPSEEK_API_KEY: '' } });
   await require('./helpers/isolation-guard').guardIsolatedHub(hub, root);
   for (let i = 0; !c; i++) { try { c = await connectFirstPage(hub, target => /index\.html/.test(target.url), { waitMainMs: 15000 }); } catch (error) { if (i >= 8) throw error; await sleep(3000); } }
@@ -169,10 +166,13 @@ async function main() {
   await sleep(3000);
 }
 
+// 任一次没确认退出（抛错或进程还在）都记下：收尾时原登录目录只核对不删（quitOk:false），并判失败（12-22 复审）。
+let quitFailed = false;
 async function closeHub(why) {
   if (!hub) return true;
-  try { await gracefulQuit(hub); hub = null; return true; }
+  try { await gracefulQuit(hub); if (hub.isAlive && hub.isAlive()) throw Error('退出后进程还在'); hub = null; return true; }
   catch (e) {
+    quitFailed = true;
     (report.quitErrors ||= []).push({ why, error: String(e && e.message || e).slice(0, 300) });
     try { if (hub.child && hub.child.pid === hub.pid && hub.child.exitCode == null) hub.child.kill(); } catch (k) { report.quitErrors.push({ why: why + ' kill', error: String(k) }); }
     await sleep(3000);
@@ -185,8 +185,14 @@ async function closeHub(why) {
 main().catch(e => { report.error = String(e && e.stack || e); log('出错', report.error); })
   .finally(async () => {
     const closed = await closeHub('收尾');
+    // Hub 退出后：只删本次会话在原登录目录里的记录，核对设置文件没被改
+    try {
+      const done = codeAgentLogin.finish({ dataDir, quitOk: closed && !quitFailed });
+      report.codeAgentRecordsRemoved = done.removed.length; report.codeAgentSettingsUnchanged = done.settingsUnchanged;
+      if (!done.settingsUnchanged) check('原登录目录的设置文件未被改动', false, done.changed);
+    } catch (e) { check('原登录目录收尾', false, String(e && e.message || e).slice(0, 200)); }
     report.finishedAt = new Date().toISOString();
-    report.passed = require('./helpers/e2e-verdict').e2ePassed(report, closed);
+    report.passed = require('./helpers/e2e-verdict').e2ePassed(report, closed && !quitFailed);
     save();
     console.log('REPORT ' + path.join(out, 'report.json'));
     process.exit(report.passed ? 0 : 1);

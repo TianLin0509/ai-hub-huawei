@@ -380,7 +380,7 @@ export function codeagentMissingText(codeagentDir) {
   const seen = cliPath.describeSkipped(cliPath.resolveCodeAgentCli(codeagentDir).skipped).slice(0, 4);
   return cliPath.VERSIONED_MISSING_TEXT + `：${codeagentDir} 里没有能直接运行的 codeagentcli.exe。` +
     (seen.length ? `看过的：${seen.join('；')}。` : '') +
-    '请先在命令行运行一次 codeagentcli（或 codeagent），让它把新版本装完整；仍不行就重装 CodeAgent，然后到「设置 → 自有 API」点「重新启动模型通道」。';
+    '请先在命令行运行一次 codeagentcli（或 codeagent），让它把新版本装完整；仍不行就重装 CodeAgent，然后到 Token 页「部门 API」点任一工具的「设置」，选「公司模型」后点「重新启动模型通道」。';
 }
 /** 返回含 codeagentcli.exe 的安装目录（旧布局在 bin 下，新布局在 versions\\<版本>\\bin 下）；都没有返回 ''。 */
 // main 经 AI_HUB_CODEAGENT_VERSION 传来的版本，只在它说的是同一份安装（AI_HUB_CODEAGENT_INSTALL_DIR）时才算数。
@@ -476,8 +476,8 @@ export function signerInitFailureMessage(code, { version, timeoutMs, detail, rep
     return '公司模型暂时用不了：首次签名初始化没完成（CodeAgent 认为没有可用的模型，提示用 --model 指定后就退出了，签名日志没有生成）。\n' +
       triedText +
       '最常见的原因是这个 CodeAgent 账号还没开通内置模型权限（在 CodeAgent 里输 /model，列表也是空的）。\n' +
-      '处理办法：在命令行打开 CodeAgent 输 /model：能看到模型，就选一个正常对话一次，再到「设置 → 自有 API」点「重新启动模型通道」；' +
-      '列表是空的，就是账号没有模型权限：可以先改用免费模型，或在「设置 → 自有 API」接部门 API 网关、自己的接口，让 Claude Code、Codex、DSH 先用起来。';
+      '处理办法：在命令行打开 CodeAgent 输 /model：能看到模型，就选一个正常对话一次，再到 Token 页「部门 API」点任一工具的「设置」，选「公司模型」后点「重新启动模型通道」；' +
+      '列表是空的，就是账号没有模型权限：可以先改用免费模型，或到 Token 页「部门 API」接部门 API 网关、自己的接口，让 Claude Code、Codex、DSH 先用起来。';
   }
   if (detail === 'CLI_INPUT_MISSING') {
     const next = report?.retrySuppressed === 'cleanup-unconfirmed'
@@ -517,7 +517,7 @@ export function signerInitFailureMessage(code, { version, timeoutMs, detail, rep
       ? '处理办法：先点「一键升级」重装最新版 CodeAgent，再点「重新启动模型通道」；仍然崩溃就在命令行里运行一次 codeagent 看能否正常打开，打不开请卸载后重装，还不行点「一键反馈」附带诊断。'
       : accountSuspect
       ? '处理办法：先点「个人账号重新登录」用自己的 W3 账号登录，登录成功后点「重新启动模型通道」，再新建会话；还不行点「问问 Agent」看日志。'
-      : '处理办法：确认 CodeAgent 已安装、已登录，在命令行里能正常对话；然后到「设置 → 自有 API」点「重新启动模型通道」再试一次。');
+      : '处理办法：确认 CodeAgent 已安装、已登录，在命令行里能正常对话；然后到 Token 页「部门 API」点任一工具的「设置」，选「公司模型」后点「重新启动模型通道」再试一次。');
 }
 
 // Windows 进程崩溃码（NTSTATUS，有符号 32 位或无符号写法都认）→「退出码 X = 0x… 名称」；不是崩溃码返回空串。
@@ -670,7 +670,7 @@ export async function resolveUpstreamProfile({ dataDir, env = process.env, versi
   else if (zoneOnlyChat) {
     if (missing.length === 1) {
       const error = new ProfileError('ZONE_UNKNOWN', '公司模型暂时用不了：还没识别出你所在的区域（蓝区 / 绿区 / 黄区）。Hub 在 CodeAgent 的配置里没找到区域；' +
-        '模型接口地址按区域不同，不能替你猜。请在「设置 → 自有 API → 公司模型」的「所在区域」里选择，选好后会自动重新启动模型通道。', ['zone']);
+        '模型接口地址按区域不同，不能替你猜。请到 Token 页「部门 API」点任一工具的「设置」，在「公司模型」的「所在区域」里选择，选好后会自动重新启动模型通道。', ['zone']);
       error.zone = profile.zoneInfo;
       error.diagnostics = diagnostics();
       // In-process only (never serialized): lets the proxy ask the identity service for the region letter.
@@ -682,8 +682,8 @@ export async function resolveUpstreamProfile({ dataDir, env = process.env, versi
   if (missing.length) {
     const versionHint = !missing.includes('codeagentVersion') ? ''
       : cliPath.versionedCliMissing(profile.codeagentDir) ? '\n' + codeagentMissingText(profile.codeagentDir)
-      : profile.codeagentMissing ? '\n这台电脑上没找到 CodeAgent 程序（codeagentcli.exe）：查过默认目录、PATH、常见安装目录和系统安装记录。请先安装 CodeAgent，并在命令行里登录、对话一次，然后到「设置 → 自有 API」点「重新启动模型通道」。'
-        : '\n找到了 CodeAgent，但它没有报出版本号。请在命令行运行 codeagent --version 确认能正常启动，然后到「设置 → 自有 API」点「重新启动模型通道」。';
+      : profile.codeagentMissing ? '\n这台电脑上没找到 CodeAgent 程序（codeagentcli.exe）：查过默认目录、PATH、常见安装目录和系统安装记录。请先安装 CodeAgent，并在命令行里登录、对话一次，然后到 Token 页「部门 API」点任一工具的「设置」，选「公司模型」后点「重新启动模型通道」。'
+        : '\n找到了 CodeAgent，但它没有报出版本号。请在命令行运行 codeagent --version 确认能正常启动，然后到 Token 页「部门 API」点任一工具的「设置」，选「公司模型」后点「重新启动模型通道」。';
     const onlyCodeAgent = missing.length === 1 && missing[0] === 'codeagentVersion';
     const head = !onlyCodeAgent ? '公司上游信息不全：' + missing.map(k => labels[k]).join('、')
       : cliPath.versionedCliMissing(profile.codeagentDir) ? '公司模型暂时用不了：' + cliPath.VERSIONED_MISSING_TEXT

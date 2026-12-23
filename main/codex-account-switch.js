@@ -263,9 +263,9 @@ function createCodexAccountSwitch({ sessionManager, profiles, readUsage, switchA
     if (requests.has(event.sessionId)) { replay(event.sessionId); return true; }
     return false;
   }
-  async function onFailure(event) {
+  async function onFailure(event, { skipAutoSwitch = false } = {}) {
     const id = event.sessionId;
-    if (end(event)) return;
+    if (end(event) || skipAutoSwitch) return;
     if (!eligible(get(id)) || pending.has(id) || !matching(event) || !quotaFailure(event)) return;
     const leases = admissions.get(id);
     if (leases?.size) {

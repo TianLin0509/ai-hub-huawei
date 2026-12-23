@@ -9,6 +9,9 @@ const path = require('node:path');
 const serveFallback = require('./codeagent-serve-fallback');
 const { normalizeLiteParity } = require('./codeagent-lite-parity');
 const liteCommands = require('./codeagent-lite-commands');
+// 补轮次时读会话记录尾部多少字节（够覆盖断流、休眠期间的几轮；长会话不整份读）。
+const BACKFILL_TAIL_BYTES = 4 * 1024 * 1024;
+const BACKFILL_IDLE_DELAY_MS = 800;
 const TERMINAL_READY_QUIET_MS = 1500;
 const TERMINAL_READY_MAX_MS = 20_000;
 const TERMINAL_ENTER_DELAY_MS = 150;
@@ -128,6 +131,48 @@ async function readTranscriptEvidence(tail, turn) {
   } catch { return evidence; }
 }
 
+// CodeAgent 会话记录（jsonl）→ ACP 回放日志（user_message_chunk / agent_message_chunk），交给 importReplayTurns 补卡片缺的尾部轮次。
+// 只认真提问（不是工具结果、不是系统注入）和 assistant 的文字；最后一轮还没有结束标记（stop_reason）的不要（还在答，交给接管）。
+function transcriptReplayLog(lines) {
+  const { isSyntheticUserEntry, textFromContent, splitHubEnvelopes } = require('./synthetic-user-filter');
+  const turns = [];
+  for (const line of lines) {
+    let row;
+    try { row = JSON.parse(line); } catch { continue; }
+    const message = row?.message;
+    if (!message || (row.type !== 'user' && row.type !== 'assistant')) continue;
+    // 子任务（子 Agent）的记录不进主卡片（R21 P1-1）。
+    if (row.isSidechain === true) continue;
+    if (row.type === 'user') {
+      const content = message.content;
+      // 工具结果：这一轮还在继续（之后还有回答），不算结束。
+      if (Array.isArray(content) && content.some(part => part?.type === 'tool_result')) { if (turns.length) turns.at(-1).ended = false; continue; }
+      // Hub 给提问加的包装（规则、附件块）拆掉再比，和卡片里记的原文一致（R21 P1-2）。
+      const text = splitHubEnvelopes(textFromContent(content)).text.trim();
+      // Stop hook 拦下了结束、要它接着答：上一条回答的结束标记作废，等新的终态（R22 P1-1）。
+      if (/^Stop hook feedback/i.test(text)) { if (turns.length) turns.at(-1).ended = false; continue; }
+      if (!text || isSyntheticUserEntry(row, text)) continue;
+      turns.push({ id: row.uuid || '', user: text, answers: [], ended: false });
+      continue;
+    }
+    const turn = turns.at(-1);
+    if (!turn) continue;
+    const parts = Array.isArray(message.content) ? message.content : [{ type: 'text', text: textFromContent(message.content) }];
+    const text = parts.filter(part => part?.type === 'text' && part.text).map(part => part.text).join('');
+    if (text) turn.answers.push({ id: message.id || row.uuid || '', text });
+    // 只有真正答完（不是停下来调工具）才算这一轮结束（R21 P1-1）。
+    if (message.stop_reason) turn.ended = message.stop_reason !== 'tool_use';
+  }
+  const log = [];
+  // 记录里最后一轮还没结束（后台还在跑）：补完已结束的，也不能拿来当「后台已空闲」的证据（R22 P1-5）。
+  log.tailOpen = !!turns.length && !turns.at(-1).ended;
+  for (const turn of turns) {
+    if (!turn.ended) continue;
+    log.push({ sessionUpdate: 'user_message_chunk', messageId: turn.id || undefined, content: { type: 'text', text: turn.user } });
+    for (const answer of turn.answers) log.push({ sessionUpdate: 'agent_message_chunk', messageId: answer.id || undefined, content: { type: 'text', text: answer.text } });
+  }
+  return log;
+}
 async function readStoredCodeAgentOutcome({ configDir, cwd, sessionId, turn }) {
   if (!turn.requireTranscriptIdentity) return null;
   const tail = await readResumeTranscript(locateCodeAgentTranscript(configDir, canonicalDir(cwd), sessionId));
@@ -210,6 +255,13 @@ class CodeAgentServeSession extends AcpSession {
     this.liteActivity = { eventAt: 0, visibleAt: 0, step: '' };
     // 思考强度（Lite 体验补齐 effort）：启动中心选的档位按 thinking_config 预算随每条消息传给 serve；没选过就不传，沿用 serve 默认。
     this.effort = this.liteParity?.effort && liteCommands.EFFORTS.includes(options.effort) ? options.effort : null;
+    // 接回时后台报了别的编号、但证明不了是同一段对话（core/codeagent-serve-client.js _load 拒绑）：接上后在卡片原处亮「卡片没跟上后台」。
+    this.on('bound', () => {
+      // 接回会话（休眠唤醒、Hub 重启、重连）后：卡片缺的、后台已答完的尾部轮次按记录补上（断流复现 d）。
+      if (this.options.resumeId || this.saved?.sessionId) setImmediate(() => this.backfillTranscriptTurns('load'));
+      const miss = this.client?.identityMismatch;
+      if (miss && this.client.sessionId === miss.requested) this.setCardBehind(miss);
+    });
     this.options.clientFactory = () => {
       // 原后台可能已经空闲退出。首次发送、直接使用会话功能和重连都走同一个工厂。
       if (!this.host && options.acquireSharedHost) {
@@ -226,6 +278,7 @@ class CodeAgentServeSession extends AcpSession {
         guardChildren: typeof options.permissionGate === 'function' ? (options.guardChildrenScope === 'tracked' ? 'tracked' : true) : false,
         childQuestions: !!options.noChoiceReason && typeof options.permissionGate !== 'function',
         dropImagesOnReject: !!options.meetingLane });
+      if (typeof options.identityTaken === 'function') client.identityTaken = options.identityTaken;
       if (this.runtime.background || this.runtime.scheduledWakeup || this.runtime.sessionCrons) {
         this.publishLite({ background: null, scheduledWakeup: null, sessionCrons: null });
       }
@@ -344,6 +397,29 @@ class CodeAgentServeSession extends AcpSession {
         this.emit('group-recovery');
       });
       client.on('trace', (event, detail) => { if (this.client === client) this.serveTrace(event, detail); });
+      // 卡片没跟上后台（#3050/#2912）：客户端核实后台把这段对话续成了新编号 → 改绑并落盘（Hub 存的对话号随 'bound' 更新）；
+      // 核实不了 → 卡片原处提示「卡片没跟上后台」，用户点「重新接上」（rejoinBackstage）只重连这一个会话。
+      client.on('identity-rebind', ({ to }) => {
+        if (this.client !== client || this.closed || !to) return;
+        this.threadId = to;
+        if (this.options.resumeId) this.options.resumeId = to;
+        // 运行状态里的会话号一起换（R19 P1-1）：之后新号的审批、完成事件才进得了状态机；当前轮次、提交记录、待答请求原样保留。
+        this.runtime = { ...this.runtime, threadId: to, revision: (this.runtime.revision || 0) + 1 };
+        this.emit('state', this.runtime);
+        this.setCardBehind(null);
+        // 开着或保温中的后台终端还连着旧号：没在忙就关掉，下次点「后台」按新号开（复审 P1-4）。
+        if (this.terminal && !this.terminalKeepBusy()) { try { this.closeTerminal(); } catch { /* 关不掉下次按配置比对重开 */ } }
+        this.persist({ metadataOnly: true });
+        this.emit('bound', { threadId: to, model: this.currentModel, configOptions: this.liteParity?.effort ? liteCommands.effortConfigOptions(this.effort) : [] });
+      });
+      client.on('identity-behind', info => { if (this.client === client && !this.closed) this.setCardBehind(info); });
+      // 后台这一轮在卡片空闲时结束（没被卡片接管，比如开头落在断流空档里，断流复现 c2）：稍等记录落盘，再按记录补。
+      client.on('unowned-idle', () => {
+        if (this.client !== client || this.closed) return;
+        clearTimeout(this.backfillTimer);
+        this.backfillTimer = setTimeout(() => { if (this.client === client) this.backfillTranscriptTurns('unowned-idle'); }, BACKFILL_IDLE_DELAY_MS);
+        this.backfillTimer.unref?.();
+      });
       client.on('transcript-binding', binding => {
         if (this.client !== client || !this.active || this.closed) return;
         const turn = this.history.get(this.active.turnId);
@@ -1454,7 +1530,10 @@ class CodeAgentServeSession extends AcpSession {
         const startedAt = Date.now();
         const before = await this.client.readContext(this.threadId).catch(() => null);
         // 真机：summarize 同步返回 { result:'ok', summaryText }（约 30 秒）；刚压完读 context 是 0，要到下一轮才有新用量，所以不报「→ 0」。
-        const compacted = await this.client.compact(this.threadId, route.args);
+        // 压缩在途（约 30 秒，不走发送队列）：登记出来，「改用终端模式继续」据此拦住（R22 P1-6）。
+        this.compacting = true;
+        let compacted;
+        try { compacted = await this.client.compact(this.threadId, route.args); } finally { this.compacting = false; }
         const after = await this.refreshContextUsage().catch(() => null) || await this.client.readContext(this.threadId).catch(() => null);
         const secs = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
         const fmt = n => n.toLocaleString('en-US');
@@ -1918,7 +1997,8 @@ class CodeAgentServeSession extends AcpSession {
           await new Promise(resolve => setImmediate(resolve));
           if (this.closed || this.client !== client) return;
           if (!client.sse || this.recoveryAgain) { this.recoveryAgain = true; continue; }
-          this.serveTrace('stream-restored', { active: !!this.active });
+          this.serveTrace('stream-restored', { active: !!this.active, reason: 'resubscribe' });
+          if (!this.active) this.backfillTranscriptTurns('stream-restored');
           if (this.active) {
             // 已自动接上：只在状态行写一句（12-07 起不再当报错弹出，原文留后台记录）；答完时随状态行一起收起。
             this.backstage?.note?.(this.label, RECONNECTED_NOTICE);
@@ -1976,6 +2056,55 @@ class CodeAgentServeSession extends AcpSession {
     return super.reconcile();
   }
 
+  // 卡片空闲时，后台（同一对话的终端、外部提问）在事件流断开期间答完的轮次（断流复现 c1/c2/d）：按会话记录补进卡片，只补不重发。
+  // 事件流重订成功后、接回会话（休眠唤醒、Hub 重启）后各核一次；卡片自己有一轮在答时不动（那一轮自己按记录收尾）。
+  backfillTranscriptTurns(reason) {
+    const client = this.client;
+    if (!client || this.closed || this.active || this.host?.remote) return 0;
+    let added = 0;
+    try {
+      const file = client.locateTranscript?.();
+      if (!file) return 0;
+      const fs = require('node:fs');
+      const size = fs.statSync(file).size;
+      const start = Math.max(0, size - BACKFILL_TAIL_BYTES);
+      const fd = fs.openSync(file, 'r');
+      let text;
+      try { const buffer = Buffer.alloc(size - start); fs.readSync(fd, buffer, 0, buffer.length, start); text = buffer.toString('utf8'); }
+      finally { fs.closeSync(fd); }
+      const lines = text.split(/\r?\n/);
+      if (start > 0) lines.shift();
+      const prior = this.replayImport;
+      // 卡片最后一轮必须在记录里对上才补（宁缺勿错：对位不全时不把整段尾部当新轮次，R21 P1-2）。
+      const replay = transcriptReplayLog(lines);
+      added = this.importReplayTurns(replay, { requireLast: true });
+      const result = this.replayImport;
+      if (prior !== undefined) this.replayImport = prior;
+      this.serveTrace('backfill', { reason, added, state: result?.state || '' });
+      if (added) {
+        this.contentRevision = (this.contentRevision || 0) + 1; this.emit('items');
+        // 补进来的轮次已答完：后台那一轮的空闲事件多半落在断流空档里，忙标记跟着撤掉（R21 P1-6）。
+        if (client.busyWithoutPrompt && !client.pending && !replay.tailOpen) client.busyWithoutPrompt = false;
+      }
+    } catch (error) { this.serveTrace('backfill', { reason, error: String(error?.message || error).slice(0, 80) }); }
+    return added;
+  }
+  // 卡片没跟上后台（#3050/#2912）：输入框状态行显示「卡片没跟上后台」+「重新接上」（core/session-status-summary.js）。
+  setCardBehind(info) {
+    this.publishLite({ cardBehind: info ? { why: String(info.why || ''), at: Number(info.at) || Date.now() } : null });
+  }
+  // 「重新接上」：只动这一个会话，记录不丢、不重发。后台有过硬门槛的候选编号就改绑它（用户确认）；没有就按原号重连一次。
+  async rejoinBackstage() {
+    const client = this.client;
+    if (!client || this.closed) return { ok: false, message: '卡片还没连上后台' };
+    this.serveTrace('rejoin-click', { reason: this.runtime.cardBehind?.why || '' });
+    // 只按服务端证明改绑（R19 P0：不按「同目录有正文」去接别的卡片）；证明不了且不在答时，按原号重连这一个会话。
+    if (await client.probeRebind(null, 'user').catch(() => false)) return { ok: true, rebound: true };
+    if (this.active) return { ok: false, message: '后台还没确认这是同一段对话，这一轮也还在进行；等它结束后再点「重新接上」' };
+    this.serveTrace('rejoin-reconnect', { reason: 'user' });
+    await this.reconnect();
+    return { ok: true, rebound: false };
+  }
   // serve 认的工作目录：本机会话换成真实长路径；远程会话是服务器上的路径，原样给。
   serveDir() { return this.host?.remote ? String(this.options.cwd || '') : canonicalDir(this.options.cwd); }
   // 远程连接断了且自动重连也没接上：不回落本机终端（本机没有那个目录），会话进「连接已断开」终态，
@@ -2060,6 +2189,8 @@ class CodeAgentServeSession extends AcpSession {
       model: String(this.options.model || ''),
       provider: String(this.options.provider || ''),
       permissionMode: String(this.options.permissionMode || ''),
+      // 对话号也算启动配置：卡片改绑新号后，保温中的旧号终端算过期，下次点「后台」按新号重开（R21 P1-5）。
+      threadId: String(this.threadId || ''),
     };
   }
   terminalConfigStale() {
@@ -2068,7 +2199,8 @@ class CodeAgentServeSession extends AcpSession {
     const current = this.terminalLaunchSnapshot();
     return launched.model !== current.model
       || launched.provider !== current.provider
-      || launched.permissionMode !== current.permissionMode;
+      || launched.permissionMode !== current.permissionMode
+      || (launched.threadId !== undefined && !!current.threadId && launched.threadId !== current.threadId);
   }
   terminalBusyForReplace({ ignoreCommandLock = false, now = Date.now() } = {}) {
     if (this.closed) return false;
@@ -2122,6 +2254,11 @@ class CodeAgentServeSession extends AcpSession {
       break;
     }
     if (this.terminal) {
+      // 卡片已改绑新对话号、旧号终端这会儿关不掉（正在答）：不把旧号终端当本会话的后台交出去（R22 P1-4）。
+      const launchedId = this.terminalLaunchConfig?.threadId;
+      if (launchedId && this.threadId && launchedId !== this.threadId && busyForReplace()) {
+        return { ok: false, message: '卡片刚接到新的对话号，这一轮答完后再打开「后台」' };
+      }
       if (this.terminalConfigStale() && !busyForReplace()) {
         this.closeTerminal();
       } else {
@@ -2199,6 +2336,7 @@ class CodeAgentServeSession extends AcpSession {
   }
   closeTerminal() {
     this.stopTerminalWatch();
+    this.staleTerminalWarned = false;
     clearTimeout(this.terminalTimer);
     this.terminalTimer = null;
     const term = this.terminal;
@@ -2230,7 +2368,15 @@ class CodeAgentServeSession extends AcpSession {
     if (this.terminal) this.terminal.resize(cols, rows);
   }
   write(data) {
-    if (this.terminal) { this.terminal.write(data); return; }
+    if (this.terminal) {
+      // 保温中的终端还连着改绑前的旧对话号：键盘输入不送过去（会发进旧对话，R23 P1-4）；提示一次，等它按新号重开。
+      const launchedId = this.terminalLaunchConfig?.threadId;
+      if (launchedId && this.threadId && launchedId !== this.threadId) {
+        if (!this.staleTerminalWarned) { this.staleTerminalWarned = true; this.emit('action-error', '后台终端还连着之前的对话号，这次输入没有发出；这一轮答完后再打开「后台」'); }
+        return;
+      }
+      this.terminal.write(data); return;
+    }
     if (data === '\x03') this.interrupt().catch(error => this.emit('action-error', error.message));
   }
   // 卡片发出的这一轮还在共享 serve 里跑（含「结果不明」：serve 可能仍在跑）。serve 已退出、连接已断（client 已 fail）的不算：
@@ -2301,5 +2447,5 @@ function liteSubtasksView(list = []) {
   return { running: running.length, items: [...running, ...done].slice(0, 8).map(({ id, title, step, done: finished, error, startedAt }) => ({ id, title, step, done: !!finished, ...(startedAt ? { startedAt } : {}), ...(error ? { error } : {}) })) };
 }
 
-module.exports = { CodeAgentServeSession, BACKGROUND_BUSY_MAX_QUIET_MS, TERMINAL_KEEP_MS, SERVE_HANDOVER, RECONNECTED_NOTICE, RESUME_INTERRUPTED,
+module.exports = { transcriptReplayLog, CodeAgentServeSession, BACKGROUND_BUSY_MAX_QUIET_MS, TERMINAL_KEEP_MS, SERVE_HANDOVER, RECONNECTED_NOTICE, RESUME_INTERRUPTED,
   SERVE_EXIT_INTERRUPTED, liteSubtasksView, readStoredCodeAgentOutcome };

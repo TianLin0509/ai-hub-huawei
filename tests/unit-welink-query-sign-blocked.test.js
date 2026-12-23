@@ -43,10 +43,10 @@ test('令牌有效但真实查询取不到桌面端签名：不再显示「已�
   assert.ok(st.queryBlocked);
   const card = connectionState({ cliFound: true, auth: st });
   assert.equal(card.kind, 'login');
-  assert.match(card.title, /另一台电脑/);
-  assert.match(card.detail, /WeLink 桌面端/);
-  assert.equal(card.action, 'refresh');
-  assert.equal(card.alt, 'login');
+  assert.equal(card.title, 'WeLink 在别的电脑登录了，要用就在这里重新登录');
+  assert.match(card.detail, /另一台电脑[\s\S]*WeLink 桌面端/);
+  assert.equal(card.action, 'login'); assert.equal(card.label, '重新登录');
+  assert.equal(card.alt, 'refresh');
   k.close();
 });
 
@@ -126,14 +126,14 @@ test('审查#2：真实登录状态（退出、需要扫码、令牌过期）的
   assert.equal(connectionState({ cliFound: true, auth: { ...base, state: 'unknown', login: { ok: false, reason: 'expired' } } }).action, 'login');
   k.close();
 });
-test('审查#3：阻断期间令牌临近过期，仍按基线提前续期，但状态不被写回已连接', async () => {
+test('审查#3：阻断期间令牌临近过期：账号多半在别的电脑登着，不自动登录去抢（12-22 负责人定），状态也不写回已连接', async () => {
   let status = 'valid (expires in 20h)';
   const s = blockedSetup({ 'auth status': async () => ({ code: 0, stdout: `UID: ${UID}\nUser Token: ${status}`, stderr: '' }) });
   await s.k.check({ force: true });
   await s.query(['im', 'query-recent-conversation', '--count', '100']);
   status = 'valid (expires in 4m0s)';
   const st = await s.k.check({ force: true });
-  assert.equal(s.calls.login, 1, '提前续期照常发起（基线行为）');
+  assert.equal(s.calls.login || 0, 0, '不自动抢登录');
   assert.notEqual(st.state, 'online');
   assert.ok(st.queryBlocked);
   s.k.close();
@@ -224,7 +224,7 @@ test('黄区真机：失败输出只有一行 sign/nonce/timestamp（不带 auth
   const st = k.status();
   assert.notEqual(st.state, 'online', '旧代码在这里失败：bare 报错认不出，界面仍显示已连接');
   assert.ok(st.queryBlocked);
-  assert.match(connectionState({ cliFound: true, auth: st }).title, /另一台电脑/);
+  assert.match(connectionState({ cliFound: true, auth: st }).detail, /另一台电脑/);
   // 成功的查询正文里出现这段文字：不判
   const s2 = setup();
   const raw2 = s2.a.rawWelink;

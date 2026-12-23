@@ -1,4 +1,6 @@
 'use strict';
+// CodeAgent 用绿区电脑上原本登录着的账号目录（--codeagent-config <用户目录>\.cac 加 --on-test-machine 显式给出，不复制；tests/helpers/codeagent-login-dir.js）。
+const codeAgentLogin = require('./helpers/codeagent-login-dir').codeAgentLoginDir(module);
 // 卡片共享 serve 预热（任务 F）真机探针（2026-12-12 m17）：用「这次要发的安装包」解出的程序，隔离数据目录，真 CodeAgent。
 //   A. 打开启动中心、选中 CodeAgent（不点开始）：量预热起没起来、耗时、serve 进程树内存；关掉启动中心等 75 秒，看空闲回收。
 //   B. 再打开启动中心、选中 CodeAgent，预热好后点「创建会话」：核对卡片用的是不是预热那台 serve（同一组 pid、没多起一台）、建会话耗时。
@@ -22,8 +24,8 @@ process.env.HUB_E2E_ROOT = e2eRoot;
 fs.mkdirSync(e2eRoot, { recursive: true });
 const root = fs.mkdtempSync(path.join(e2eRoot, 'm17-prewarm-'));
 const out = path.resolve(arg('--out', path.join(root, 'out')));
-const dataDir = path.join(root, 'data'), cac = path.join(root, 'cac-home', '.cac'), work = path.join(root, 'work');
-for (const d of [out, dataDir, cac, work]) fs.mkdirSync(d, { recursive: true });
+const dataDir = path.join(root, 'data'), cac = codeAgentLogin.dir, work = path.join(root, 'work');
+for (const d of [out, dataDir, work]) fs.mkdirSync(d, { recursive: true });
 const j = JSON.stringify, sleep = ms => new Promise(r => setTimeout(r, ms));
 const t0 = Date.now();
 const R = { tool: 'm17-serve-prewarm', startedAt: new Date().toISOString(), root, A: {}, B: {}, sessions: [], warnings: {}, errors: [], timeline: [] };
@@ -82,17 +84,7 @@ function serves() {
 const hubLog = () => (hub ? hub.log() : []).join('\n');
 const prewarmLines = () => hubLog().split(/\r?\n/).filter(l => /预热(共享后台|没成|跳过)/.test(l)).map(l => hide(l).slice(0, 200));
 
-function prepare() {
-  const real = path.join(realHome, '.cac');
-  for (const name of fs.readdirSync(real)) {
-    const src = path.join(real, name);
-    if (!fs.statSync(src).isFile()) continue;
-    if (/^history\.jsonl$|\.log$|\.bak|hub-backup|\.(cjs|html)$|^build-asar/i.test(name)) continue;
-    if (fs.statSync(src).size > 2 * 1024 * 1024) continue;
-    fs.copyFileSync(src, path.join(cac, name));
-  }
-  try { fs.copyFileSync(path.join(realHome, '.cac.json'), path.join(path.dirname(cac), '.cac.json')); } catch {}
-}
+function prepare() { /* 不再复制账号目录：直接用调用方给出的已登录目录 */ }
 
 const until = async (expr, label, ms = 60000) => { const end = Date.now() + ms; while (Date.now() < end) { const v = await c.eval(expr).catch(() => false); if (v) return v; await sleep(400); } throw Error('超时：' + label); };
 const ipc = (channel, a) => c.eval(`require('electron').ipcRenderer.invoke(${j(channel)}, ${j(a)})`);
@@ -109,7 +101,7 @@ async function bootHub(exe) {
   hub = await launchIsolatedHub({ dataDir, port, windowMode: 'background', label: 'm17-prewarm', executablePath: exe,
     entryPath: '--m17-prewarm', cwd: path.dirname(exe), extraEnv: {
       HUB_E2E_ROOT: e2eRoot,
-      AI_HUB_CODEAGENT_CONFIG_DIR: cac, CLAUDE_HUB_HOME_DIR: path.join(root, 'home'), AI_HUB_WORKSPACE_ROOT: work,
+      ...codeAgentLogin.hubEnv(dataDir), CLAUDE_HUB_COMPANY_ASSISTANT: '0', CLAUDE_HUB_HOME_DIR: path.join(root, 'home'), AI_HUB_WORKSPACE_ROOT: work,
       AI_HUB_UPDATE_SOURCES: j([{ id: 'none', name: '测试不更新', manifest: 'http://127.0.0.1:9/latest.json', files: 'http://127.0.0.1:9/v{version}/' }]),
       DEEPSEEK_API_KEY: '', CLAUDE_HUB_WELINK_CLI: welinkStub } });
   R.hubPid = hub.pid;
@@ -256,13 +248,18 @@ function collectWarnings() {
   R.prewarmLog = prewarmLines();
   try { collectWarnings(); } catch (e) { R.errors.push('收告警：' + String(e.message || e)); }
   // D. 退出与残留
-  try { if (hub) await gracefulQuit(hub); } catch (e) { R.errors.push('退出：' + String(e.message || e)); }
+  // 隔离 Hub 没确认退出（抛错或进程还在）：判失败，原登录目录只核对不删（quitOk:false；之后按 PID 收残留也不改判）。
+  let quitOk = true;
+  try { if (hub) { await gracefulQuit(hub); if (hub.isAlive && hub.isAlive()) throw Error('退出后进程还在'); } } catch (e) { quitOk = false; R.errors.push('退出：' + String(e.message || e)); }
   await sleep(8000);
   const after = processTable(); const rootLower = root.toLowerCase();
   const left = after.filter(p => !basePids.has(p.pid) && (p.pid === R.hubPid || p.cmd.toLowerCase().includes(rootLower)));
   R.leftovers = left.map(p => ({ pid: p.pid, name: p.name }));
   for (const p of left) { try { execFileSync('taskkill', ['/F', '/T', '/PID', String(p.pid)], { windowsHide: true, stdio: 'ignore', timeout: 15000 }); } catch {} }
-  R.ok = !R.errors.length && R.A.ready === true && R.A.reclaimedAfterSec !== null && R.B.reused === true
+  let done = { removed: [], settingsUnchanged: false };
+  try { done = codeAgentLogin.finish({ dataDir, quitOk }); } catch (e) { R.errors.push('原登录目录收尾：' + String(e.message || e).slice(0, 200)); }
+  R.codeAgentRecordsRemoved = done.removed.length; R.codeAgentSettingsUnchanged = done.settingsUnchanged;
+  R.ok = done.settingsUnchanged && !R.errors.length && R.A.ready === true && R.A.reclaimedAfterSec !== null && R.B.reused === true
     && R.sessions.length === 3 && R.sessions.every(s => s.answered) && !R.leftovers.length;
   save();
   digest();

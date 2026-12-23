@@ -1,4 +1,11 @@
 'use strict';
+// 部门 API 网关钥匙不再读、不再存进隔离 Hub（12-22 复审：隔离测试不带任何真实钥匙）：给了 --gw-key-home 或 E2E_GATEWAY_KEY_FILE 直接退出 2，什么都不建。
+if (require.main === module && (process.argv.includes('--gw-key-home') || process.env.E2E_GATEWAY_KEY_FILE)) {
+  console.error('[未运行] e2e-gc-kimi-qwen-real-cdp.js：--gw-key-home / E2E_GATEWAY_KEY_FILE 会把真实部门网关钥匙存进隔离 Hub，已停用；去掉这个选项，公司线路走已登录的 CodeAgent 账号。');
+  process.exit(2);
+}
+// CodeAgent 用绿区电脑上原本登录着的账号目录（--codeagent-config <用户目录>\.cac 加 --on-test-machine 显式给出，不复制；tests/helpers/codeagent-login-dir.js）。
+const codeAgentLogin = require('./helpers/codeagent-login-dir').codeAgentLoginDir(module);
 
 // Kimi、千问进群聊 + 依赖缺失一键补装 的真机冒烟（2026-12-11）。
 // 隔离 Hub（源码树、后台无头窗口、隔离数据目录）里按用户真实路径走：
@@ -6,7 +13,8 @@
 //   阶段 2「联网」：重开 Hub 点「重试」→ 装好，状态检测变成已装；
 //   阶段 3「群聊」：建 Kimi + 千问 讨论群，连问 3 轮（每轮答案不同），每位成员每轮都要落到 completed、回答含本轮答案、不含上一轮答案。
 // 一键补装走的是报错卡片同一个处理函数（renderer/hub-error-card.js runKnownAction），装的是公司内源的组件包。
-// 用法：node tests/e2e-gc-kimi-qwen-real-cdp.js [--kinds kimi,qwen] [--skip-install] [--timeout-s 300]
+// 用法：node tests/e2e-gc-kimi-qwen-real-cdp.js --codeagent-config <用户目录>\.cac --on-test-machine [--kinds kimi,qwen] [--skip-install] [--timeout-s 300]
+//   只在公司绿区跑，用那台电脑上已登录的 CodeAgent 账号原目录（不复制、不改设置文件，收尾只删本次新建的会话记录）。
 // 输出：output/playwright/gc-kimi-qwen/20261211-群聊KQ-<label>.json（+ 截图）
 
 const fs = require('node:fs');
@@ -36,9 +44,10 @@ const WORK_DIR = path.join(TEMP_ROOT, 'workspace');
 const OUT_DIR = process.env.HUB_E2E_ARTIFACT_DIR || path.join(ROOT, 'output', 'playwright', 'gc-kimi-qwen');
 // 群的工作目录放在工作区根下的具体任务目录：根本身是组织根，产品不让直接当工作目录。
 const GROUP_DIR = path.join(WORK_DIR, '20261211-gc-kq-smoke');
-// 公司模型线路：和 e2e-groupchat-native-real.js 同口径——本机 CodeAgent 账号目录 ~/.cac 拷一份到测试目录（只在本机，跑完随测试目录删掉），
+// 公司模型线路：和 e2e-groupchat-native-real.js 同口径——直接用 --codeagent-config 给出的已登录原目录（不复制），
 // 隔离 Hub 的 DSH / Kimi / 千问走公司反代（acp.companyApi.backend=proxy）。组件装进测试目录自己的工具目录，造出「没装」。
-const CAC = path.join(TEMP_ROOT, 'cac-home', '.cac');
+// 被别的测试当模块 require 时 codeAgentLogin 为 null，只占个位（不会运行 main）。
+const CAC = codeAgentLogin ? codeAgentLogin.dir : path.join(TEMP_ROOT, 'cac-home', '.cac');
 // 工具目录：测补装时用测试目录里的空目录（造出「没装」）；--skip-install 时用本机真实装好的那份（审查 P1-3）——
 //   外层指定了 AI_HUB_CLI_TOOLS_DIR 就用它，否则在 Hub 找已装组件的几处目录里挑有 installed.json 的（先挑装了千问的）。
 //   隔离 Hub 的数据目录在测试目录里，不显式传就会落到空目录，Hub 一键装的千问 / Node 永远被判没装、冒烟被跳过。
@@ -53,15 +62,7 @@ function toolsDirFor(skipInstall, env, tempDir) {
 }
 const TOOLS_DIR = toolsDirFor(SKIP_INSTALL, process.env, path.join(TEMP_ROOT, 'tools'));
 function prepare() {
-  const real = path.join(os.homedir(), '.cac');
-  fs.mkdirSync(CAC, { recursive: true }); fs.mkdirSync(TOOLS_DIR, { recursive: true });
-  for (const name of (() => { try { return fs.readdirSync(real); } catch { return []; } })()) {
-    const src = path.join(real, name);
-    try { if (!fs.statSync(src).isFile() || fs.statSync(src).size > 2 * 1024 * 1024) continue; } catch { continue; }
-    if (/^history\.jsonl$|\.log$|\.bak|hub-backup|\.(cjs|html)$|^build-asar/i.test(name)) continue;
-    fs.copyFileSync(src, path.join(CAC, name));
-  }
-  try { fs.copyFileSync(path.join(os.homedir(), '.cac.json'), path.join(path.dirname(CAC), '.cac.json')); } catch { /* 没有就算了 */ }
+  fs.mkdirSync(TOOLS_DIR, { recursive: true });
   fs.writeFileSync(path.join(DATA_DIR, 'config.json'), JSON.stringify({ acp: { companyApi: { backend: 'proxy' } } }, null, 2));
   const stub = path.join(TEMP_ROOT, 'welink-cli-stub.js');
   fs.writeFileSync(stub, "console.log(JSON.stringify({ authenticated: false, loggedIn: false }));\n");
@@ -86,9 +87,10 @@ async function waitFor(label, fn, timeoutMs = 30000) {
   throw new Error(`Timed out waiting for ${label}${last ? ': ' + last.message : ''}`);
 }
 // realSources：联网阶段用产品自带的内源（组件目录和更新同源），断网阶段才指向不通的测试地址。
+let openHubQuitFailed = false;
 async function openHub(extraArgs = [], { realSources = false } = {}) {
   const hub = await launchIsolatedHub({ dataDir: DATA_DIR, port: await reservePort(), label: 'gc-kq', windowMode: 'background', extraArgs, ...(EXE ? { executablePath: EXE } : {}),
-    extraEnv: { HUB_SESSION_SEARCH_PREWARM: '0', AI_HUB_CODEAGENT_CONFIG_DIR: CAC, CLAUDE_HUB_HOME_DIR: path.join(TEMP_ROOT, 'home'),
+    extraEnv: { HUB_SESSION_SEARCH_PREWARM: '0', ...(codeAgentLogin ? codeAgentLogin.hubEnv(DATA_DIR) : { AI_HUB_CODEAGENT_CONFIG_DIR: CAC }), CLAUDE_HUB_COMPANY_ASSISTANT: '0', CLAUDE_HUB_HOME_DIR: path.join(TEMP_ROOT, 'home'),
       AI_HUB_WORKSPACE_ROOT: WORK_DIR, AI_HUB_CLI_TOOLS_DIR: TOOLS_DIR, DEEPSEEK_API_KEY: '', CLAUDE_HUB_WELINK_CLI: WELINK_STUB,
       ...(realSources ? {} : { AI_HUB_UPDATE_SOURCES: JSON.stringify([{ id: 'none', name: '测试不更新', manifest: 'http://127.0.0.1:9/latest.json', files: 'http://127.0.0.1:9/v{version}/' }]) }) } });
   // connectFirstPage 带筛选函数时只看一眼目标列表、不等待：慢机器（绿区）上主窗口还没出来就报「No matching CDP target」。
@@ -107,10 +109,12 @@ async function openHub(extraArgs = [], { realSources = false } = {}) {
     await waitFor('界面加载', () => c.eval(`typeof sessions !== 'undefined' && (window.__hubMeetingRoomReady?.() || (window.__hubEnsureMeetingRoom?.().catch(() => {}), false) || !!window.MeetingRoom)`), 120000);
     return { hub, c };
   } catch (error) {
-    try { await gracefulQuit(hub); } catch {}
+    if (!await quitHub(hub)) openHubQuitFailed = true;   // 起不来时收掉的 Hub 没确认退出：收尾只核对不删
     throw error;
   }
 }
+// 关隔离 Hub：gracefulQuit 抛错或进程还在都算没确认退出（返回 false）。
+const quitHub = h => gracefulQuit(h).then(() => !(h.isAlive && h.isAlive()), () => false);
 const statusOf = (c, kind) => c.eval(`require('electron').ipcRenderer.invoke('${kind}:status').then(s => ({ state: s && s.diagnosis ? s.diagnosis.state : (s && s.state) || null, version: s && s.diagnosis && s.diagnosis.version || null })).catch(e => ({ error: e.message }))`, { timeoutMs: 60000 });
 // 报错卡片上的「一键补装」按钮：同一个处理函数（runKnownAction），按钮文字就是用户看到的进度与结论。
 async function clickInstall(c, kind, timeoutMs) {
@@ -132,31 +136,7 @@ async function clickInstall(c, kind, timeoutMs) {
   return { final: text, seen, seconds: Math.round((Date.now() - t0) / 1000) };
 }
 
-// --gw-key-home（同 e2e-groupchat-native-real，12-08 绿区）：用本机用户目录下 .ai-hub-secrets/ascend-auth-header.txt 的部门 API 网关钥匙，
-//   只读进内存，经 api-gateway:save 存进隔离 Hub（密文绑这个实例），让 DSH 上游走网关；Kimi、千问的公司线路跟着 DSH 走网关，
-//   没装 CodeAgent 账号也有路（core/pi-cli-profile.js availableRoutes）。钥匙不进日志、报告和截图，用完置空。
-const GW_KEY_FILE = process.env.E2E_GATEWAY_KEY_FILE || (process.argv.includes('--gw-key-home') ? path.join(os.homedir(), '.ai-hub-secrets', 'ascend-auth-header.txt') : '');
-async function setupGateway(c, R, ok) {
-  if (!GW_KEY_FILE) return;
-  let key;
-  try { key = fs.readFileSync(GW_KEY_FILE, 'utf8').replace(/^\s*Authorization:\s*Bearer\s*/i, '').trim(); }
-  catch (e) { ok(false, '读不到网关钥匙文件', String(e.code || e.message).slice(0, 60)); return; }
-  const scrub = v => String(v == null ? '' : v).split(key).join('<KEY>');
-  const useFor = ['deepseek-acp', 'kimi', 'qwen'];
-  let r = null, model = null;
-  for (const m of [arg('gw-model', 'deepseek-v4.1-flash'), arg('gw-model-alt', 'glm-5.3-flash')]) {
-    r = await c.eval(`require('electron').ipcRenderer.invoke('api-gateway:save', ${JSON.stringify({ apiKey: key, model: m, useFor })})
-      .then(x => ({ ok: !!x.ok, error: x.error || null, switched: x.switched || [] }))`).catch(e => ({ ok: false, error: String(e.message || e) }));
-    if (r && r.ok) { model = m; break; }
-  }
-  const raw = (() => { try { return fs.readFileSync(path.join(DATA_DIR, 'config.json'), 'utf8') + fs.readFileSync(path.join(DATA_DIR, 'api-gateway', 'gateway.json'), 'utf8'); } catch { return ''; } })();
-  const cfg = (() => { try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'config.json'), 'utf8')); } catch { return {}; } })();
-  const dsh = cfg.acp?.companyApi?.upstream || cfg.acp?.companyApi?.backend || '无';
-  R.gateway = { ok: !!(r && r.ok), model, dshUpstream: dsh, plaintextKeyOnDisk: raw.includes(key), error: r && r.error ? scrub(r.error).slice(0, 160) : null };
-  key = null;
-  ok(R.gateway.ok && dsh === 'gateway' && !R.gateway.plaintextKeyOnDisk, `API 网关已接上（模型 ${model}，DSH 上游 ${dsh}，磁盘无明文钥匙）`, R.gateway);
-}
-
+// 部门 API 网关钥匙（原 --gw-key-home 与 setupGateway）已移除：隔离 Hub 不存任何真实钥匙（12-22 复审）。
 // 普通单会话收发一轮：和 tests/acceptance-codeagent-real.js 同口径（session:send-prompt → 运行态 completed → 卡片里出现答案）。
 const SINGLE_Q = { q: '请计算 13 乘以 17 等于多少。第一行只写数字，第二行用一句话说明算法。不要调用任何工具，不要读写文件。', a: /221/ };
 async function runSingle(c, kind, R, ok) {
@@ -216,6 +196,8 @@ async function main() {
   const R = { label: LABEL, kinds: KINDS, startedAt: new Date().toISOString(), checks: [] };
   const ok = (cond, name, detail) => { R.checks.push({ ok: !!cond, name, detail }); console.log(`${cond ? '  ✓' : '  ✗'} ${name}${cond ? '' : ' ' + JSON.stringify(detail || '').slice(0, 300)}`); };
   let hub = null, c = null;
+  // 隔离 Hub 任一次没确认退出就记 false：收尾只核对、不删原登录目录里的记录（进程可能还在写），并判失败。
+  let quitOk = true;
   try {
     if (!SKIP_INSTALL) {
       // 阶段 1：断网（Hub 进程的网络请求都走一个不通的代理）
@@ -230,7 +212,8 @@ async function main() {
         R.offline[kind] = await clickInstall(c, kind, 240000);
         ok(/重试/.test(R.offline[kind].final) && R.offline[kind].seen.some(t => /没装成：/.test(t)), `${kind} 断网补装：失败说人话并给「重试」`, R.offline[kind]);
       }
-      await gracefulQuit(hub).catch(() => {}); c.close(); hub = null; c = null;
+      if (!await quitHub(hub)) { quitOk = false; ok(false, '阶段 1 隔离 Hub 正常退出', '没确认退出'); }
+      c.close(); hub = null; c = null;
       // 阶段 2：联网重试
       ({ hub, c } = await openHub([], { realSources: true }));
       R.online = {};
@@ -241,7 +224,6 @@ async function main() {
         ok(/已装好/.test(R.online[kind].final) && R.online[kind].after.state === 'ready', `${kind} 联网点「重试」：装好、检测为已装`, R.online[kind]);
       }
     } else ({ hub, c } = await openHub([], { realSources: true }));
-    await setupGateway(c, R, ok);
     R.hubVersion = await c.eval(`require('../package.json').version`).catch(() => null);
     R.exe = EXE || null;
     for (const kind of SINGLES) await runSingle(c, kind, R, ok);
@@ -346,9 +328,16 @@ async function main() {
     ok(false, '运行出错', String(error && error.stack || error).slice(0, 500));
   } finally {
     try { R.logAlerts = collectLogAlerts(hub); } catch (e) { R.logAlerts = { error: String(e.message || e) }; }
-    fs.writeFileSync(path.join(OUT_DIR, `20261211-群聊KQ-${LABEL}.json`), JSON.stringify(R, null, 1), 'utf8');
     if (c) { try { c.close(); } catch {} }
-    if (hub) await gracefulQuit(hub).catch(() => {});
+    if (hub && !await quitHub(hub)) { quitOk = false; ok(false, '隔离 Hub 正常退出', '退出出错或进程还在'); }
+    // Hub 退出后（删测试目录前）：只删本次会话在原登录目录里的记录，核对设置文件没被改
+    try {
+      const done = codeAgentLogin.finish({ dataDir: DATA_DIR, quitOk: quitOk && !openHubQuitFailed });
+      R.codeAgentRecordsRemoved = done.removed.length; R.codeAgentSettingsUnchanged = done.settingsUnchanged;
+      if (!done.settingsUnchanged) ok(false, '原登录目录未被改动（收尾核对）', done.fatal);
+    } catch (e) { ok(false, '原登录目录收尾', String(e.message || e).slice(0, 200)); }
+    if (openHubQuitFailed) ok(false, '起不来时收掉的隔离 Hub 正常退出', '没确认退出');
+    fs.writeFileSync(path.join(OUT_DIR, `20261211-群聊KQ-${LABEL}.json`), JSON.stringify(R, null, 1), 'utf8');
     if (!process.argv.includes('--keep')) { try { fs.rmSync(TEMP_ROOT, { recursive: true, force: true }); } catch {} } else console.log('kept', TEMP_ROOT);
     const failed = R.checks.filter(x => !x.ok).length;
     console.log(failed ? `FAIL ${failed}/${R.checks.length}` : `PASS ${R.checks.length} checks`);

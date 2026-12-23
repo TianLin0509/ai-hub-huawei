@@ -18,7 +18,7 @@ async function changeDefaultRoot(ipcRenderer) {
   let config;
   try { config = await ipcRenderer.invoke('get-hub-config-raw'); } catch (error) { config = { readError: (error && error.message) || String(error) }; }
   if (!config || typeof config !== 'object' || config.readError) {
-    return { ok: false, message: `读不到当前设置（${(config && config.readError) || '没有返回结果'}），这次没改默认工作目录。稍后再点一次，或到设置 → 新建会话默认工作目录里改。` };
+    return { ok: false, message: `读不到当前设置（${(config && config.readError) || '没有返回结果'}），这次没改默认工作目录。稍后再点一次，或到「设置 → 会话与文件 → 文件位置 → 新建会话默认工作目录」里改。` };
   }
   if (config.workspaceRootEnv) {
     return { ok: false, message: `默认工作目录由环境变量 AI_HUB_WORKSPACE_ROOT 指定（${config.workspaceRootEnv}），这里改不了；去掉该环境变量后再改。` };

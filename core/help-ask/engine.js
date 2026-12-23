@@ -216,7 +216,10 @@ function createHelpAskEngine({ dataDir, edition = 'public', company = false, env
     if (!readOnlyCapable(help)) throw new Error('CodeAgent 没探测到只读参数（--tools），为安全起见这次不用它答');
     const model = defaultModel('codeagent'), args = codeAgentArgs(model, help, { lean: true, mcpConfigFile: require('../codeagent-print-args').emptyMcpConfigFile(cwd) });
     if (!model) args.splice(args.indexOf('--model'), 2); // 未确定模型时沿用 CLI，不强塞旧候选。
-    const r = await runOnce({ command, args, input: prompt, cwd, env: e, timeoutMs: left(ctx), signal: ctx.signal, onActivity: ctx.onActivity, lifecycle: 'help-ask' });
+    // 模型经 --settings 文件指定，不带 --model：--model 会改写用户账号的默认模型（12-23 绿区实测，core/company-proxy/codeagent-model-pin.cjs）。
+    const r = await require('../company-proxy/codeagent-model-pin.cjs').withPinnedModel(args,
+      pinned => runOnce({ command, args: pinned, input: prompt, cwd, env: e, timeoutMs: left(ctx), signal: ctx.signal, onActivity: ctx.onActivity, lifecycle: 'help-ask' }),
+      { help, dir: cwd, env: e, configDir: config.configDir, configDirEnv: config.configDirEnv });
     if (stopped(r, ctx)) throw Object.assign(new Error('stopped'), { stopped: true });
     let text = '', lastError = '';
     try { text = r.code === 0 ? cleanAnswer(replyText(r.stdout)) : ''; } catch (error) { lastError = error.message; }

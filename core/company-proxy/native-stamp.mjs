@@ -20,6 +20,7 @@ import { baseVersion } from './version-format.mjs';
 import { createRequire } from 'node:module';
 // 命令行所在的安装目录：旧布局 bin 的上一层，新布局 versions\<版本>\bin 的上三层（Issue #850）。
 const cliPath = createRequire(import.meta.url)('./codeagent-cli-path.cjs');
+const modelPin = createRequire(import.meta.url)('./codeagent-model-pin.cjs');
 const { installRootOf } = cliPath;
 import { spawn as nodeSpawn } from 'node:child_process';
 import { mkdir, writeFile, rename, rm, lstat, open } from 'node:fs/promises';
@@ -173,11 +174,14 @@ export function quoteArg(arg) {
   return out + '\\'.repeat(slashes * 2) + '"';
 }
 
-export function cliArguments({ mcp, settings, model, prompt, skipSafeCheck = false }) {
+// 模型写在 --settings 文件里（settingsContent），不带 --model：--model 会把它写进用户账号的默认模型（12-23 绿区实测）。
+// modelFlag 只用于「文件里的模型没被认」后的重试（旧版 CLI），那时由 probeNativeStampOnce 跑完比对后写回。
+export function cliArguments({ mcp, settings, model, prompt, skipSafeCheck = false, modelFlag = false }) {
   return ['--print', '--output-format', 'text', '--no-session-persistence', '--permission-mode', 'default', '--tools', '',
     '--strict-mcp-config', '--mcp-config', mcp, '--settings', settings, '--setting-sources', '', '--disable-slash-commands',
-    ...(model ? ['--model', model] : []), ...(skipSafeCheck ? ['--skip-safe-check'] : []), ...(prompt ? [prompt] : [])];
+    ...(model && modelFlag ? ['--model', model] : []), ...(skipSafeCheck ? ['--skip-safe-check'] : []), ...(prompt ? [prompt] : [])];
 }
+export const settingsContent = model => JSON.stringify(model ? { model } : {});
 
 // Private desktop: the hidden console covers the CLI and every child that shares its console, but not a helper the
 // CLI starts without any console (detached, or a GUI-type program) which then starts a console program: Windows
@@ -418,7 +422,7 @@ const waitForExit = (closed, ms) => new Promise(resolve => {
 
 async function probeNativeStampOnce({ cliExe, configDir, expectedVersion, workRoot, timeoutMs = 45_000, model = '',
   env = process.env, spawnImpl = nodeSpawn, powershell = POWERSHELL, pollMs = 250, privateDesktop = true, nativeRuntimeDir,
-  now = Date.now, waitFor = waitForExit } = {}, privateStartProcess = false) {
+  now = Date.now, waitFor = waitForExit, modelFlag = false } = {}, privateStartProcess = false) {
   const started = now();
   const report = { model: model || '', ran: true, cliStarted: false, cliExitCode: null, stoppedBy: null, logExists: false, logBytes: 0, logLines: 0,
     markerMatched: false, stampParsed: false, logVersionStatus: 'unknown', envDropped: 0, consoleMode: 'unknown',
@@ -429,7 +433,7 @@ async function probeNativeStampOnce({ cliExe, configDir, expectedVersion, workRo
   await mkdir(temp, { recursive: true }); await mkdir(cwd, { recursive: true });
   const mcp = join(dir, 'empty-mcp.json'), settings = join(dir, 'settings.json');
   await writeFile(mcp, JSON.stringify({ mcpServers: {} }), { flag: 'wx' });
-  await writeFile(settings, JSON.stringify({}), { flag: 'wx' });
+  await writeFile(settings, settingsContent(model), { flag: 'wx' });
   const promptFile = join(dir, 'prompt.txt');
   const prompt = `Reply with exactly STAMP_${randomBytes(6).toString('hex')} and nothing else. Do not use tools.`;
   // A CLI startup safety check may consume file-backed stdin before --print
@@ -444,7 +448,9 @@ async function probeNativeStampOnce({ cliExe, configDir, expectedVersion, workRo
   report.envDropped = dropped;
   const logFile = join(temp, STAMP_LOG);
   const shared = expectedVersion ? await sharedLogCursors(cliExe) : [];
-  const launcherEnv = { ...childEnv, HUB_STAMP_EXE: cliExe, HUB_STAMP_ARGS: cliArguments({ mcp, settings, model,
+  // 带 --model 的重试（旧版不认文件里的模型）跑完只在默认模型正好变成这个值时写回原值（core/company-proxy/codeagent-model-pin.cjs）。
+  const modelGuard = model && modelFlag ? modelPin.guardAccountModel({ model, configDir }) : null;
+  const launcherEnv = { ...childEnv, HUB_STAMP_EXE: cliExe, HUB_STAMP_ARGS: cliArguments({ mcp, settings, model, modelFlag,
     ...(privateStartProcess ? { prompt, skipSafeCheck: true } : {}) }).map(quoteArg).join(' '),
     HUB_STAMP_CWD: cwd, HUB_STAMP_IN: promptFile, HUB_STAMP_OUT: join(dir, 'cli-stdout.txt'), HUB_STAMP_ERR: join(dir, 'cli-stderr.txt'), ...(privateDesktop ? { HUB_STAMP_CS: PRIVATE_DESKTOP_CS } : {}) };
   if (privateStartProcess) Object.assign(launcherEnv, {
@@ -568,6 +574,7 @@ async function probeNativeStampOnce({ cliExe, configDir, expectedVersion, workRo
   }
   await checkProtocol();
   report.cleanupConfirmed = treeStopped || launcherClosed && (!report.cliStarted || Number.isInteger(report.cliExitCode));
+  if (modelGuard) report.accountModel = modelGuard.finish();
   report.elapsedMs = now() - started;
   if (!ok) {
     const stderr = await readLog(launcherEnv.HUB_STAMP_ERR);
@@ -591,6 +598,8 @@ async function probeNativeStampOnce({ cliExe, configDir, expectedVersion, workRo
   // Our own scratch directory: removed after success (it holds the CLI answer and the log); kept after a failure
   // for local troubleshooting (never sent anywhere).
   if (ok) await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+  // 失败时保留现场排查，但写了模型的设置文件不留（12-23 审查）。
+  else if (model) await rm(settings, { force: true }).catch(() => {});
   return ok ? { ok, report, stamp } : { ok, report };
 }
 
@@ -604,9 +613,11 @@ export async function probeNativeStamp(options = {}) {
   first.report.cliRuns = first.report.cliStarted ? 1 : 0;
   if (first.ok || options.privateDesktop === false || first.report.consoleMode !== 'private-desktop' || !first.report.cliStarted || first.report.logExists !== false) return first;
   if (!first.report.cleanupConfirmed) { first.report.retrySuppressed = 'cleanup-unconfirmed'; return first; }
-  // The first model was rejected: the retry names the next candidate (older CLIs accept --model as well).
-  const model = first.report.error === 'CLI_MODEL_REJECTED' && options.fallbackModel ? options.fallbackModel : options.model;
-  const second = await probeNativeStampOnce({ ...options, model, privateDesktop: true }, true);
+  // The first model was rejected: the retry names the next candidate. An older CLI may ignore the model in the
+  // settings file, so the retry also passes --model; the account default is then restored if the CLI rewrote it.
+  const rejected = first.report.error === 'CLI_MODEL_REJECTED';
+  const model = rejected && options.fallbackModel ? options.fallbackModel : options.model;
+  const second = await probeNativeStampOnce({ ...options, model, privateDesktop: true, modelFlag: rejected }, true);
   const attempts = [{ ...first.report }, { ...second.report }];
   second.report = { ...second.report, retried: true, attempts,
     cliRuns: attempts.reduce((count, report) => count + (report.cliStarted ? 1 : 0), 0), elapsedMs: now() - started };

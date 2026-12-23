@@ -57,7 +57,7 @@ test('明确重置时间才排一次，未到点点立即续也不能提前发�
   assert.equal(h.s.list()[0].autoAt, h.time + MIN);
   h.time = c.autoAt;
   assert.equal(h.s.prepare(c.key, { auto: true, draftPending: true }).code, 'draft');
-  assert.equal(h.fail('quota-b', 'HTTP 429').autoAt, undefined);
+  assert.equal(h.fail('quota-b', 'HTTP 429 quota exceeded').autoAt, undefined);
 });
 
 test('CodeAgent 配额字段、网关 Retry-After、Claude 时区、过期和无效值', () => {
@@ -76,7 +76,7 @@ test('CodeAgent 配额字段、网关 Retry-After、Claude 时区、过期和无
   assert.equal(parseResetAt('resetAt: 2026-10-01 06:00:00', now), null);
   assert.equal(parseResetAt('resetAt: 2026-11-31 06:00:00', now), null);
   assert.equal(parseResetAt('resets 44pm (Asia/Shanghai)', now), null);
-  assert.equal(judgeStructured({ now, lastFailure: { at: now - 5 * MIN, message: 'HTTP 429 Retry-After: 120' } }).action, 'quota');
+  assert.equal(judgeStructured({ now, lastFailure: { at: now - 5 * MIN, message: 'HTTP 429 Retry-After: 120' } }).cause, 'rate');
 });
 
 test('CodeAgent 会话读取实际配额字段，重置后续一次，原生 Claude 仍归专属额度处理', t => {
@@ -114,7 +114,7 @@ test('CodeAgent 会话读取实际配额字段，重置后续一次，原生 Cla
 test('额度重置不会缩短已生效的退避', t => {
   const h = rig(t);
   h.s.autoCounts.combo = { n: 2, at: now };
-  const c = h.fail('combo', 'HTTP 429 Retry-After: 360');
+  const c = h.fail('combo', 'HTTP 429 quota exceeded Retry-After: 360');
   h.time += MIN;
   h.s.tick();
   assert.equal(h.s.list()[0].autoAt, undefined);

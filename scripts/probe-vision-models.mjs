@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { createRequire as __nrc } from 'node:module';
+__nrc(import.meta.url)('../tests/helpers/no-real-credentials.js').refuseRealCredentialRun(null, '会把 ~/.ai-hub-community 里号池账号（codeagent-pool/accounts）的凭据与反代目录复制到临时目录，已停用；改成指向原目录或替身前不要跑。');
 // 读图能力探针（维护者在公司网络的机器上手动跑）：哪些公司侧模型真能看图。
 // 做法：把本机 Hub 数据目录里反代需要的子目录复制到临时目录，用本仓库的反代（core/company-proxy/server.mjs）在临时端口起一份，
 // 以读图转述的会话标识（feature-vision-probe）给每个候选模型发同一张测试图（tests/fixtures/vision-probe.png，画着 7342 和一个红色圆），

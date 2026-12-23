@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { createRequire as __nrc } from 'node:module';
+__nrc(import.meta.url)('../tests/helpers/no-real-credentials.js').refuseRealCredentialRun(null, '复用 probe-vision-models.mjs 的复制号池凭据做法，且调用真实 Claude Code，已停用。');
 // 读图转述端到端实测（维护者在公司网络的机器上手动跑；真实公司账号、真实模型、真实 Claude Code 命令行）。
 // 1. 用本仓库的反代（临时数据目录、临时端口）连公司上游；
 // 2. 对照组：把「问题 + 图片路径」原样交给 Claude Code（公司文本模型），看它能不能说出图里的数字；

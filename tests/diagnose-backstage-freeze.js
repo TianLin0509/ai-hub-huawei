@@ -1,4 +1,5 @@
 'use strict';
+require('./helpers/no-real-credentials').refuseRealCredentialRun(module, '会把本机真实 ~/.cac 经 AI_HUB_CODEAGENT_CONFIG_DIR 交给隔离 Hub（启动即往原目录装钩子、同步技能），--copy-real-data 还会整份复制数据目录；改用共用入口 tests/helpers/codeagent-login-dir.js 前停用。');
 // 「开 2-3 个 CodeAgent 会话后点『后台』就卡死、约半分钟后黑屏」的真机取证（2026-10-10）。
 // 启动已安装的 Hub（独立数据目录、窗口可见、正常优先级），让几个 CodeAgent 会话同时干活，
 // 然后点「后台」。在这个过程中记录：界面进程的 CPU 剖析（哪段代码在烧 CPU）、各进程 CPU 与内存、
@@ -141,6 +142,8 @@ function summarizeProfile(p) {
   return [...self.entries()].sort((a, b) => b[1] - a[1]).slice(0, 25).map(([k, us]) => `${(us / 1000).toFixed(0).padStart(7)} ms ${(us / total * 100).toFixed(1).padStart(5)}%  ${k}`);
 }
 function copyRealData(dest) {
+  // 隔离测试不借号（12-21）：整份复制 ~/.ai-hub-community 会带上号池账号凭据、W3 登录态与网关钥匙，停用这条路径。
+  require('./helpers/no-real-credentials').refuseRealCredentialRun(null, '--copy-real-data 会整份复制 ~/.ai-hub-community（含号池凭据与登录态），已停用；请用隔离的空数据目录复现。');
   const src = path.join(home, '.ai-hub-community');
   if (!fs.existsSync(src)) throw new Error('没有找到 %USERPROFILE%\\.ai-hub-community');
   fs.cpSync(src, dest, { recursive: true, filter: s => !/[\\/](electron-userdata|cache|Cache|GPUCache|Code Cache|logs)([\\/]|$)/.test(s) });

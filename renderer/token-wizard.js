@@ -92,7 +92,7 @@ function createTokenWizard({ ipcRenderer, hasCodeAgent = () => false, onChange =
   }
   const ascend = () => findChannel(snap, 'ascend');
 
-  // 第 1、2 步：已有 free 令牌就沿用；否则跑一趟领取（后台无头 Edge，通常 15–40 秒），按阶段点亮两步。
+  // 第 1、2 步：已有 free 令牌就沿用；否则跑一趟领取（后台无头 Edge），按阶段点亮两步。
   async function stepW3AndKey() {
     const a = ascend();
     if (a && a.state === 'unavailable') { for (const id of ['w3', 'key']) { begin(id); await settle(id, 'skip', a.message || REASONS.not_company, { code: a.code }); } return; }

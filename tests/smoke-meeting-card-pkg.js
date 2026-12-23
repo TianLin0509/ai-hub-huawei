@@ -1,10 +1,15 @@
 'use strict';
-// 会议第 1 期 · 安装包真机证据（328，2026-12-13）。用这次要发的包，在隔离数据目录里起一个隐藏窗口的 Hub，接真 CodeAgent，走用户真实路径：
+// 会议第 1 期 · 安装包证据（328，2026-12-13；12-22 改为不碰任何真实账号）。用这次要发的包，在隔离数据目录里起一个隐藏窗口的 Hub，走用户真实路径：
+// 账号与登录（12-22 定，隔离测试不借号）：用户目录（USERPROFILE / HOME / APPDATA / LOCALAPPDATA）指到本次临时空目录——里面没有 .welink-cli、
+//   没有 .cac，助理照开也没有真实登录可复制；WeLink 用本次生成的替身脚本；CodeAgent 用仓库里的假 CLI 回放（tests/fixtures/codeagent-serve-fake，
+//   配置目录是本次临时目录里的空目录，不指真实 ~/.cac）。真模型才能验的（纪要内容、提问答对）打印「[未覆盖] …」，不算通过；
+//   真模型那一段由发版车测的「三次真会话」覆盖。结尾自查本次目录与 ~/.hub-e2e-tmp 下没有 welink-home\.welink-cli\credentials.json，有就判失败。
 //   ① 会议页点「开始」，真录屏（不录音，省掉本地转写组件）满 5 分钟，期间每分钟记一条重点；
 //   ② 会中提问 1 次，等答案；点「现在整理」，等第一版纪要；
 //   ③ 每 15 秒采样一次：Hub 整棵进程树的 CPU（核）与物理内存（MB），以及体检接口返回的等级和圆点；
 //   ④ 开会前、录到一半、结束时，各数一次 Hub 进程树里的 CodeAgent 进程，按命令行是否带 serve/acp 分成「卡片后台」和「终端」两类；判据是终端不能变多。
 // 用法：node tests/smoke-meeting-card-pkg.js --exe "<AI Hub Community.exe>" [--out <证据目录>] [--minutes 5]
+//   本机自测脚本本身可用 --from-source（不给 --exe，用本仓源码 + 开发用 Electron）。
 // 输出：证据目录下 report.json、若干截图；最后一行是 ≤3 KB 的 JSON 摘要（只有数字、是否和状态，不带路径和正文）。
 const fs = require('fs'), path = require('path'), os = require('os'), net = require('net');
 const { execFileSync } = require('child_process');
@@ -26,7 +31,6 @@ const realHome0 = (() => { try { return os.userInfo().homedir; } catch { return 
 fs.mkdirSync(path.join(realHome0, '.hub-e2e-tmp'), { recursive: true });
 const root = fs.mkdtempSync(path.join(realHome0, '.hub-e2e-tmp', 'meeting-card-pkg-'));
 const out = arg('--out') || path.join(root, 'out'), dataDir = path.join(root, 'data');
-const realHome = (() => { try { return os.userInfo().homedir; } catch { return os.homedir(); } })();
 const j = JSON.stringify, sleep = ms => new Promise(r => setTimeout(r, ms));
 const freePort = () => new Promise((resolve, reject) => { const s = net.createServer(); s.on('error', reject); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
 const report = { startedAt: new Date().toISOString(), exeGiven: !!exe, checks: [], samples: [], procs: {}, timeline: [] };
@@ -35,6 +39,16 @@ const save = () => { try { fs.mkdirSync(out, { recursive: true }); fs.writeFileS
 const log = (msg, extra) => { const line = { s: Math.round((Date.now() - t0) / 1000), msg, ...(extra !== undefined ? { extra } : {}) }; report.timeline.push(line); console.log(j(line).slice(0, 400)); save(); };
 const check = (name, ok, detail) => { report.checks.push({ name, ok: !!ok, ...(detail !== undefined ? { detail } : {}) }); log((ok ? '通过 ' : '失败 ') + name, detail); return !!ok; };
 let hub, c;
+// WeLink 登录副本（welink-home\\.welink-cli\\credentials.json）：只看在不在，不打开。以前留下的旧副本不动、不算本次失败，只报数。
+function welinkCopies() { const out = []; const scan = (dir, depth) => { if (depth > 8) return; let es = []; try { es = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const e of es) { const p = path.join(dir, e.name); if (e.isDirectory()) { if (!['node_modules', '.git'].includes(e.name)) scan(p, depth + 1); }
+    else if (e.name === 'credentials.json' && /[\\/]welink-home[\\/]\.welink-cli$/i.test(dir)) out.push(p); } };
+  scan(path.join(realHome0, '.hub-e2e-tmp'), 0); return out; }
+const welinkBefore = new Set(welinkCopies());
+report.uncovered = [];
+// 只有真模型才能验的项：单独列出，不进 checks、不算通过（12-22 定）。
+const uncovered = (name, why, detail) => { report.uncovered.push({ name, why, ...(detail !== undefined ? { detail } : {}) }); console.log('[未覆盖] ' + name + '：' + why); save(); };
+const prompts = () => { try { return fs.readFileSync(report.promptLog, 'utf8').split(/\r?\n/).filter(Boolean); } catch { return []; } };
 const until = async (expr, label, ms = 60000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await c.eval(expr).catch(() => false)) return true; await sleep(500); } throw Error('超时：' + label); };
 const shot = async name => { try { const s = await c.send('Page.captureScreenshot', { format: 'jpeg', quality: 70 }); fs.writeFileSync(path.join(out, name + '.jpg'), Buffer.from(s.data, 'base64')); } catch {} };
 const click = async selector => {
@@ -72,23 +86,49 @@ async function sess() {
 }
 
 async function main() {
-  if (!exe) throw Error('没给 --exe / --pkg-dir');
+  if (!exe && !argv.includes('--from-source')) throw Error('没给 --exe / --pkg-dir');
   fs.mkdirSync(out, { recursive: true }); fs.mkdirSync(dataDir, { recursive: true });
   fs.writeFileSync(path.join(dataDir, 'optional-features.json'), j({ assistant: true, forum: false }));
   const welinkStub = path.join(root, 'welink-disabled.js');
   fs.writeFileSync(welinkStub, 'process.stdout.write(JSON.stringify({ authenticated: false, loggedIn: false }));');
-  // CodeAgent 配置副本（同 e2e-company-meeting-audio-real.js：目录里的小文件 + 同级 .cac.json），真实 ~/.cac 不动
-  const cac = path.join(root, 'cac-home', '.cac'); fs.mkdirSync(cac, { recursive: true });
-  try { fs.copyFileSync(path.join(realHome, '.cac.json'), path.join(path.dirname(cac), '.cac.json')); } catch {}
-  const real = path.join(realHome, '.cac');
-  if (fs.existsSync(real)) for (const name of fs.readdirSync(real)) {
-    const src = path.join(real, name);
-    try { if (!fs.statSync(src).isFile() || /^history\.jsonl$|\.log$|\.bak|hub-backup|\.(cjs|html)$|^build-asar/i.test(name) || fs.statSync(src).size > 2 * 1024 * 1024) continue; fs.copyFileSync(src, path.join(cac, name)); } catch {}
-  }
-  hub = await launchIsolatedHub({ dataDir, port: await freePort(), windowMode: 'hidden', label: 'meeting card pkg 328', executablePath: exe,
-    entryPath: path.dirname(exe), cwd: path.dirname(exe), extraEnv: {
-      CLAUDE_HUB_COMPANY_ASSISTANT: '1', CLAUDE_HUB_WELINK_CLI: welinkStub, CLAUDE_HUB_HOME_DIR: path.join(root, 'home'),
-      AI_HUB_CODEAGENT_CONFIG_DIR: cac, AI_HUB_QUIET_UPDATE: '0', AI_HUB_UPDATE_STARTUP_DELAY_MS: String(24 * 3600 * 1000), DEEPSEEK_API_KEY: '' } });
+  // 本次临时空用户目录：没有 .welink-cli、.cac、.claude、.codex，助理开着也没有真实登录可读可复制。
+  const home = path.join(root, 'home');
+  for (const d of [home, path.join(home, 'AppData', 'Roaming'), path.join(home, 'AppData', 'Local'), path.join(root, 'codeagent'), path.join(root, 'empty')]) fs.mkdirSync(d, { recursive: true });
+  // 假 CodeAgent：serve 走仓库的假 serve（卡片会话），其余命令走假 CLI；配置目录是本次的空目录。
+  const promptLog = path.join(root, 'prompts.jsonl');
+  const standin = path.join(root, 'codeagent-standin.js'), standinLog = path.join(root, 'codeagent-standin.log'), providers = path.join(root, 'providers.json');
+  report.standinLog = standinLog;
+  // 假 serve 的模型清单（空清单时 Hub 判 serve 不可用、改走终端）
+  fs.writeFileSync(providers, j({ providers: [{ id: 'w3', status: 'available', models: { 'GLM-5.2-WX-Auto': { id: 'GLM-5.2-WX-Auto', display_name: 'GLM-5.2-WX-Auto', max_context_tokens: 202752 } } }] }));
+  fs.writeFileSync(standin, `'use strict';
+try { require('fs').appendFileSync(${j(standinLog)}, JSON.stringify(process.argv.slice(2)) + String.fromCharCode(10)); } catch {}
+if (process.argv[2] === 'serve') {
+  // 假 serve 只认 --host/--port/--token/--config-dir；卡片成员会多带 --settings 等，替身里去掉（假 serve 不用它们）
+  const keep = ['--host', '--port', '--token', '--config-dir'], rest = process.argv.slice(3), args = [];
+  for (let i = 0; i < rest.length; i++) { if (keep.includes(rest[i])) { args.push(rest[i], rest[i + 1]); i++; } else if (String(rest[i + 1] || '').slice(0, 2) !== '--' && rest[i].startsWith('--')) i++; }
+  process.argv = [process.argv[0], process.argv[1], 'serve', ...args];
+  process.env.SERVE_FAKE_PROVIDERS = ${j(providers)};
+  process.env.SERVE_FAKE_SESSION = '1';
+  process.env.SERVE_FAKE_PROMPT_LOG = ${j(promptLog)};
+  require(${j(path.join(__dirname, 'fixtures', 'codeagent-serve-fake', 'codeagent-serve-fake.js'))});
+} else {
+  require(${j(path.join(__dirname, 'fixtures', 'codeagent-pool-fake', 'codeagent-fake.js'))});
+}
+`);
+  const standinCmd = path.join(root, 'codeagent.cmd');
+  fs.writeFileSync(standinCmd, `@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n"${process.execPath}" "${standin}" %*\r\n`);
+  report.promptLog = promptLog;
+  const appArgs = exe ? { executablePath: exe, entryPath: path.dirname(exe), cwd: path.dirname(exe) } : {};
+  const extraEnv = {
+    USERPROFILE: home, HOME: home, APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
+    CLAUDE_HUB_HOME_DIR: home, CLAUDE_HUB_E2E_FAKE_HOME: '1',
+    CLAUDE_HUB_COMPANY_ASSISTANT: '1', CLAUDE_HUB_ASSISTANT_TIMER: '0', CLAUDE_HUB_FORUM_TIMER: '0', CLAUDE_HUB_WELINK_CLI: welinkStub,
+    AI_HUB_CODEAGENT_COMMAND: standinCmd, AI_HUB_CODEAGENT_CONFIG_DIR: path.join(root, 'codeagent'), CODEAGENT3_CONFIG_DIR: '',
+    CODEX_HOME: path.join(root, 'codex'), CLAUDE_CONFIG_DIR: path.join(root, 'claude'), AI_HUB_WORKSPACE_ROOT: path.join(root, 'workspaces'),
+    AI_HUB_QUIET_UPDATE: '0', AI_HUB_UPDATE_STARTUP_DELAY_MS: String(24 * 3600 * 1000),
+    DEEPSEEK_API_KEY: '', ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '', OPENAI_API_KEY: '', AI_HUB_API_GATEWAY_KEY: '' };
+  for (const name of ['CODEX', 'CLAUDE', 'KIMI', 'GEMINI']) extraEnv[`HUB_SESSION_SEARCH_${name}_ROOTS`] = path.join(root, 'empty');
+  hub = await launchIsolatedHub({ dataDir, port: await freePort(), windowMode: 'hidden', label: 'meeting card pkg 328', ...appArgs, extraEnv });
   try { await require('./helpers/isolation-guard').guardIsolatedHub(hub, root); } catch (e) { log('隔离核对', String(e.message || e).slice(0, 200)); }
   for (let i = 0; !c; i++) { try { c = await connectFirstPage(hub, target => /index\.html/.test(target.url), { waitMainMs: 15000 }); } catch (error) { if (i >= 8) throw error; await sleep(3000); } }
   await c.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -152,20 +192,22 @@ async function main() {
     save();
   }
   await shot('live-end');
-  // ② 现在整理 → 等第一版纪要；等提问答案
+  // ② 现在整理 → 请求要送到卡片会话里的 CodeAgent（假 CLI 记下收到的提示）；纪要内容与提问答对要真模型，记「未覆盖」
   const before = (await status(id)).meeting?.revision || 0;
+  const promptsBefore = prompts().length;
   await ipc('meeting-control', { id, op: 'understand' }).catch(e => log('整理出错', String(e)));
   let m = {}, tU = Date.now();
-  for (const stop = Date.now() + 10 * 60000; Date.now() < stop;) {
+  for (const stop = Date.now() + 3 * 60000; Date.now() < stop;) {
     m = (await status(id)).meeting || m;
-    const a = (m.answers || []).find(x => x.q === q);
-    if ((m.revision || 0) > before && a && ['done', 'error'].includes(a.state)) break;
-    if (m.error) break; await sleep(5000);
+    if (prompts().length > promptsBefore) { await sleep(5000); m = (await status(id)).meeting || m; break; }
+    if (m.error) break; await sleep(3000);
   }
+  const got = prompts();
   const ans = (m.answers || []).find(x => x.q === q) || {};
-  report.minutes = { revision: m.revision || 0, sec: Math.round((Date.now() - tU) / 1000), hasSummary: !!m.summary, error: m.error || '' };
-  check('出了纪要（版本号增加）', (m.revision || 0) > before && !!m.summary, report.minutes);
-  check('会中提问有答案且答对（18%）', ans.state === 'done' && /18|十八/.test(String(ans.answer || '')), { state: ans.state || '', ok: /18|十八/.test(String(ans.answer || '')), answer: String(ans.answer || '').slice(0, 200), error: String(ans.error || '').slice(0, 120) });
+  report.minutes = { revision: m.revision || 0, sec: Math.round((Date.now() - tU) / 1000), hasSummary: !!m.summary, error: m.error || '', promptsToCodeAgent: got.length, jobSession: !!(m.job?.sessionId || m.sessionId) };
+  check('点「现在整理」后卡片会话里的 CodeAgent 收到新提示（只认整理之后新增的）', got.length > promptsBefore, { prompts: got.length, before: promptsBefore, askState: ans.state || '' });
+  uncovered('出了纪要（版本号增加、有纪要正文）', '纪要要真模型按协议回执；假 CLI 不写回执', report.minutes);
+  uncovered('会中提问有答案且答对（18%）', '要真模型作答', { state: ans.state || '' });
   await shot('after-minutes');
   report.procs.end = tree(); log('结束前进程树', report.procs.end);
   report.sess.end = await sess();
@@ -201,12 +243,20 @@ async function closeHub() {
 main().catch(e => { report.error = String(e && e.stack || e).slice(0, 800); log('出错', report.error); })
   .finally(async () => {
     const closed = await closeHub();
+    // 自查：本次目录与 ~/.hub-e2e-tmp 下不能有 WeLink 登录副本（welink-home\.welink-cli\credentials.json），有就判失败；只看在不在，不打开。
+    const leaked = welinkCopies().filter(p => !welinkBefore.has(p));
+    report.welinkOldCopies = welinkBefore.size;
+    report.welinkCopies = leaked.length;
+    check(`本次没有新增 WeLink 登录副本（本次目录与 ~/.hub-e2e-tmp；跑前已有的旧副本 ${welinkBefore.size} 份不动、不计）`, leaked.length === 0, leaked.length ? { count: leaked.length, files: leaked.map(p => path.relative(realHome0, p)) } : undefined);
+    // 录像、数据目录用完即删（含真录屏的画面）；证据目录另给时保留
+    if (closed) { for (const d of [dataDir, path.join(root, 'home')]) { try { fs.rmSync(d, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 }); } catch {} } }
+    if (closed && !(path.resolve(out).toLowerCase() + path.sep).startsWith(path.resolve(root).toLowerCase() + path.sep) && /meeting-card-pkg-/.test(path.basename(root))) { try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 }); } catch {} }
     report.finishedAt = new Date().toISOString();
     const cores = report.samples.map(s => s.cores).filter(x => typeof x === 'number');
     const ws = report.samples.map(s => s.wsMb).filter(x => typeof x === 'number');
-    report.passed = !report.error && report.checks.length >= 6 && report.checks.every(x => x.ok) && closed;
+    report.passed = !report.error && report.checks.length >= 6 && report.checks.every(x => x.ok) && closed; // 「未覆盖」项不计入
     save();
-    const summary = { passed: report.passed, hub: report.hubVersion, error: report.error ? report.error.slice(0, 200) : '', checks: report.checks.map(x => [x.name.slice(0, 24), x.ok]),
+    const summary = { passed: report.passed, uncovered: report.uncovered.map(x => x.name.slice(0, 24)), welinkCopies: report.welinkCopies, hub: report.hubVersion, error: report.error ? report.error.slice(0, 200) : '', checks: report.checks.map(x => [x.name.slice(0, 24), x.ok]),
       cpuCores: cores.length ? { avg: +(cores.reduce((a, b) => a + b, 0) / cores.length).toFixed(2), max: Math.max(...cores) } : null,
       memMb: ws.length ? { first: ws[0], max: Math.max(...ws), last: ws[ws.length - 1] } : null,
       levels: [...new Set(report.samples.map(s => s.level))], startFail: report.startFail || null, recordOnly: !!report.recordOnly, procs: { before: report.procs.before && { ca: report.procs.before.codeagent, term: report.procs.before.terminal }, mid: report.procs.mid && { ca: report.procs.mid.codeagent, term: report.procs.mid.terminal }, end: report.procs.end && { ca: report.procs.end.codeagent, term: report.procs.end.terminal } },

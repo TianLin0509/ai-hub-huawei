@@ -42,10 +42,11 @@ async function run(selected, prompt, { dataDir, cwd: launchCwd = '', signal, tim
   fs.mkdirSync(cwd, { recursive: true });
   // DSH 走 ACP（不是命令行一问一答）：core/dsh-oneshot.js 起一个只读的 DSH，问一句收一段回答。
   if (kind === 'deepseek-acp') return require('./dsh-oneshot').run(selected, prompt, { dataDir, cwd, signal, timeoutMs, env: launchEnv, onActivity });
-  let command = findCommand(kind, env), providerFile = '', settingsFile = '', overlay = null;
+  let command = findCommand(kind, env), providerFile = '', settingsFile = '', overlay = null, account = {};
   if (!command) throw new Error('所选后端当前不可用，请恢复默认');
   if (kind === 'codeagent') {
     const config = require('./codeagent-config').resolveCodeAgentConfig(env);
+    account = { configDir: config.configDir, configDirEnv: config.configDirEnv };
     command = config.command || command;
     require('./codeagent-launch-env').applyAccountEnv(launchEnv, { configDirEnv: config.configDirEnv, configDir: config.configDir });
   }
@@ -101,7 +102,11 @@ async function run(selected, prompt, { dataDir, cwd: launchCwd = '', signal, tim
         args.push('--settings', providerFile);
       }
     }
-    const r = await runOnce({ command, args, input: prompt, cwd: launchCwd || cwd, env: launchEnv, signal, timeoutMs, onActivity, ...(kind === 'codeagent' ? { lifecycle: 'feature-agent' } : {}) });
+    const once = a => runOnce({ command, args: a, input: prompt, cwd: launchCwd || cwd, env: launchEnv, signal, timeoutMs, onActivity, ...(kind === 'codeagent' ? { lifecycle: 'feature-agent' } : {}) });
+    // CodeAgent 的模型经 --settings 文件指定（有供应商文件就合并进去），不带 --model：--model 会改写用户账号的默认模型（12-23 绿区实测）。
+    const r = kind === 'codeagent'
+      ? await require('./company-proxy/codeagent-model-pin.cjs').withPinnedModel(args, once, { help, dir: cwd, env: launchEnv, ...account })
+      : await once(args);
     if (r.aborted || signal?.aborted) throw new Error('已取消');
     if (r.timedOut) throw Object.assign(new Error('所选模型回答超时'), { timedOut: true });
     const raw = kind === 'codex' && fs.existsSync(out) ? fs.readFileSync(out, 'utf8') : r.stdout;

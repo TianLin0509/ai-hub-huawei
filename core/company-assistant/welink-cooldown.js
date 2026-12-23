@@ -21,4 +21,15 @@ function onOk(prev) {
 // 旧版写的状态没有 urgentUntil：按原来的口径，所有请求都等到 until。
 const pausedUntil = (cool, background) => Number(background ? cool?.until : cool?.urgentUntil ?? cool?.until) || 0;
 
-module.exports = { LADDER_MS, URGENT_MS, RECOVER_OKS, FORGET_MS, countsForRecovery, onLimited, onOk, pausedUntil };
+// 登录失效（2026-12-22）：auth status 说有效、真实查询却一直报缺签名或要登录。以前按普通出错处理，助理一轮逐个会话查完、
+// 每条再带出一次核对，黄区掉登录后每 3 秒一次、近 50 分钟没停。现在连续两次就停下，隔 1、2、5 分钟放一条查询试，成功一次即恢复。
+const LOST_AFTER = 2, LOST_LADDER_MS = Object.freeze([60000, 120000, 300000]);
+const LOST_TEXT = 'WeLink 登录失效，请重新登录';
+function onLost(prev, now) {
+  const last = prev && (prev.count >= LOST_AFTER || now - prev.at < FORGET_MS) ? prev : null; // 很久前偶发的一次不累计
+  const count = (last?.count || 0) + 1, step = last?.step || 0, open = count >= LOST_AFTER;
+  return { count, at: now, since: last?.since || now, step: open ? step + 1 : 0, until: open ? now + LOST_LADDER_MS[Math.min(step, LOST_LADDER_MS.length - 1)] : 0 };
+}
+const isLost = state => (state?.count || 0) >= LOST_AFTER;
+
+module.exports = { LOST_AFTER, LOST_LADDER_MS, LOST_TEXT, onLost, isLost, LADDER_MS, URGENT_MS, RECOVER_OKS, FORGET_MS, countsForRecovery, onLimited, onOk, pausedUntil };

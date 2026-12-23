@@ -48,8 +48,10 @@ test('只用公司实测过的参数；Windows 下经 cmd 调用，问题不进�
   assert.equal(call.opts.windowsVerbatimArguments, true);
   assert.equal(call.opts.cwd, dir);
   const line = call.args.join(' ');
-  for (const flag of ['--print', `--resume ${CC}`, '--fork-session', '--no-session-persistence', '--output-format text', '--permission-mode default', '--model GLM-5.2-WX-Auto'])
+  for (const flag of ['--print', `--resume ${CC}`, '--fork-session', '--no-session-persistence', '--output-format text', '--permission-mode default', '--settings '])
     assert.ok(line.includes(flag), flag);
+  // 12-23：CodeAgent 的模型经 --settings 文件指定，不带 --model（--model 会改写用户账号的默认模型）。
+  assert.ok(!line.includes('--model'), '不带 --model');
   assert.ok(!line.includes('PATH%') && !line.includes('现在卡在哪'), '问题不能出现在命令行');
   assert.equal(call.input, PREAMBLE + question);
   assert.ok(Buffer.isBuffer(call.raw) && call.raw.equals(Buffer.from(PREAMBLE + question, 'utf8')), '问题以 UTF-8 字节写入标准输入');
@@ -463,7 +465,12 @@ test('Windows 真实 cmd 链路·兜底模式：问题作为最后一个参数�
   const question = '为什么改成 20ms？\n第二行 "引号" & %PATH% | <尖括号> ^ 100% (括号)';
   const { answer } = await runAsk({ config: { command: cmd, configDirEnv: 'CODEAGENT3_CONFIG_DIR', configDir: dir }, cwd: dir, ccSessionId: CC, question, mode: { input: 'arg' }, model: 'GLM-5.2-WX-Auto' });
   const got = JSON.parse(answer);
-  assert.deepEqual(got.args, [...buildArgs(CC, { model: 'GLM-5.2-WX-Auto' }), argQuestion(PREAMBLE + question)]);
+  // 12-23：模型经 --settings 文件指定，--model GLM-5.2-WX-Auto 就地换成 --settings <临时文件>（问完已删）。
+  const expected = buildArgs(CC, { model: 'GLM-5.2-WX-Auto' });
+  const at = expected.indexOf('--model'), si = got.args.indexOf('--settings');
+  assert.ok(si === at && !got.args.includes('--model'), '就地换成 --settings');
+  expected.splice(at, 2, '--settings', got.args[si + 1]);
+  assert.deepEqual(got.args, [...expected, argQuestion(PREAMBLE + question)]);
   assert.match(got.args.at(-1), /为什么改成 20ms？ 第二行 引号 PATH 尖括号 100 \(括号\)$/);
   assert.equal(got.input, '');
 });

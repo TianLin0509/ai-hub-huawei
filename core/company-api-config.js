@@ -180,7 +180,7 @@ function withSettings(raw, request = {}) {
     const current = connection(raw, kind);
     const own = current.backend === 'proxy' ? ownStash(raw, kind) : current;
     if (kind === 'deepseek-acp') {
-      if (!own?.baseURL) throw new Error('DSH 还没有保存过自有接口：请到「设置 → 自有 API → DSH → 自有接口」填写地址和模型');
+      if (!own?.baseURL) throw new Error('DSH 还没有保存过自有接口：请到 Token 页「部门 API」点 DSH 的「设置」，选「自有接口」填写地址和模型');
       const next = { ...raw, acp: { ...raw.acp, companyApi: { baseURL: own.baseURL, apiKey: own.apiKey || '', model: own.model || '', ...(withList(own.modelList || [], own.model) ? { modelList: own.modelList } : {}) } } };
       return request.ownModel ? withOwnModel(next, kind, request.ownModel) : next;
     }
@@ -266,7 +266,7 @@ function assertLaunchConfigured(kind, config, opts = {}) {
   // 与全局 Claude「自有 API」设置无关，不拿那边的残缺配置误杀；只要部门 key 还在。
   if (opts && opts.apiGatewayRoute === true && require('./assistant-gateway-route').allowedSession(kind, opts)) {
     const route = require('./assistant-gateway-route').routeOf(opts.featureAgentChoice);
-    if (route?.source === 'gateway' && !gatewayStore().configured(dataDir())) throw Object.assign(new Error('部门 API key 已不在了：请先在「设置 → API 网关」保存部门 key，再重开这个功能。'), { code: 'API_GATEWAY_KEY_MISSING', notSent: true });
+    if (route?.source === 'gateway' && !gatewayStore().configured(dataDir())) throw Object.assign(new Error('部门 API key 已不在了：请先到 Token 页「部门 API」点「添加 API Key」保存部门 key，再重开这个功能。'), { code: 'API_GATEWAY_KEY_MISSING', notSent: true });
     if (route?.source === 'gateway') assertGatewayProtocol(kind);
     // 自有接口 / 自有 API 账号：地址、Key 缺了在这里就说清（和启动中心同一句），不等会话起来再报连不上。
     if (route && ['own', 'api'].includes(route.source)) {
@@ -282,7 +282,7 @@ function assertLaunchConfigured(kind, config, opts = {}) {
   if (apiSource) {
     let ready = false;
     try { ready = gatewayStore().configured(gatewayStore().scope(dataDir(), apiSource.gatewayId)); } catch { ready = false; }
-    if (!ready) throw Object.assign(new Error('这个会话用的 API 源已被删除或还没保存 Key：请到「设置 → 自有 API → API 网关」重新添加或补填 Key，或换一个源新建会话。'), { code: 'API_SOURCE_KEY_MISSING', notSent: true });
+    if (!ready) throw Object.assign(new Error('这个会话用的 API 源已被删除或还没保存 Key，重新添加也接不回这个会话：请新建会话，换一个模型来源；没有别的来源，先到 Token 页「部门 API」点「添加 API Key」。'), { code: 'API_SOURCE_KEY_MISSING', notSent: true });
     assertGatewayProtocol(kind, apiSource.gatewayId);
     return;
   }
@@ -290,7 +290,7 @@ function assertLaunchConfigured(kind, config, opts = {}) {
   // 全局切到网关后删了 key、或切到没配完的自有接口，都不该把这个公司模型会话的重启 / 恢复拦死。公司上游是否就绪由启动前检查（ensureSessionLaunchAuth）负责。
   if (require('./api-source-route').companyPinned(kind, opts || {}, true)) return;
   const gatewayReady = () => {
-    if (!gatewayStore().configured(dataDir())) throw new Error('API 网关还没配置好：请到「设置 → 自有 API → API 网关」粘贴 key 并保存。');
+    if (!gatewayStore().configured(dataDir())) throw new Error('API 网关还没配置好：请到 Token 页「部门 API」点「添加 API Key」，粘贴 key 并保存。');
     assertGatewayProtocol(kind);
   };
   if (kind === 'deepseek-acp') {
@@ -298,10 +298,10 @@ function assertLaunchConfigured(kind, config, opts = {}) {
     if (config.dshBackend === 'api') {
       if (config.dshApiKeyNeedsInput) throw new Error(secrets.KEY_NEEDED);
       baseUrl(config.dshApiBaseUrl);
-      if (!config.dshApiModel) throw new Error('DSH 自有接口还没填模型名：请到「设置 → 自有 API → DSH → 自有接口」点「测试连接」选一个模型后保存。');
+      if (!config.dshApiModel) throw new Error('DSH 自有接口还没填模型名：请到 Token 页「部门 API」点 DSH 的「设置」，在「自有接口」里点「测试连接」选一个模型后保存。');
       return;
     }
-    throw new Error('DSH 还没选模型来源：请到「设置 → 自有 API → DSH」选「API 网关」（部门发的 key）、「公司模型」（CodeAgent 账号）或「自有接口」（自己的 OpenAI 兼容地址）。');
+    throw new Error('DSH 还没选模型来源：请到 Token 页「部门 API」点 DSH 的「设置」，选「API 网关」（部门发的 key）、「公司模型」（CodeAgent 账号）或「自有接口」（自己的 OpenAI 兼容地址）。');
   }
   if (config[kind + 'Backend'] === 'proxy') {
     if (config[kind + 'Upstream'] === 'gateway') { gatewayReady(); return; }

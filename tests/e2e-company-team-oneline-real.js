@@ -1,9 +1,11 @@
 'use strict';
+// CodeAgent 用绿区电脑上原本登录着的账号目录（--codeagent-config <用户目录>\.cac 加 --on-test-machine 显式给出，不复制；tests/helpers/codeagent-login-dir.js）。
+const codeAgentLogin = require('./helpers/codeagent-login-dir').codeAgentLoginDir(module);
 // 真机验收：一句话起团队（2026-11-23）。在装有公司 CodeAgent 的电脑上，用真实 CLI 和个人账号：
 // 首页点「新建普通会话」→ 默认 CodeAgent → 在输入框打一句「组个队做 X」→ 负责人自己用内置组队技能招人 →
 // Hub 自动批准 → 成员出现在侧栏负责人下面、开在 Hub 建好的 worktree 里 → 等成员交付。
-// 隔离数据目录、隐藏窗口；个人账号配置复制进临时目录使用，真实 ~/.cac 只读（结束时核对哈希）。
-//   <Hub 程序> 以 ELECTRON_RUN_AS_NODE=1 运行：node tests/e2e-company-team-oneline-real.js --exe <AI Hub Community.exe> [--root-file <把测试根目录写到这个文件>]
+// 隔离数据目录、隐藏窗口；只在公司绿区跑，CodeAgent 直接用那台电脑上已登录的原目录（不复制、不改设置文件，收尾只删本次新建的会话记录）。
+//   <Hub 程序> 以 ELECTRON_RUN_AS_NODE=1 运行：node tests/e2e-company-team-oneline-real.js --exe <AI Hub Community.exe> --codeagent-config <用户目录>\.cac --on-test-machine [--root-file <把测试根目录写到这个文件>]
 const fs = require('fs'), path = require('path'), os = require('os'), net = require('net'), crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const { launchIsolatedHub, gracefulQuit } = require('./helpers/hub-launcher');
@@ -13,6 +15,8 @@ const { connectFirstPage } = require('./helpers/cdp-client');
 delete process.env.ELECTRON_RUN_AS_NODE;
 const argv = process.argv.slice(2);
 const arg = name => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : null; };
+// --lead-model 会给负责人（CodeAgent）指定模型，用原登录目录时会改写账号 settings.json：停用（12-22 复审），在建任何目录之前退出 2。
+if (codeAgentLogin && arg('--lead-model')) { console.error('[已停用] --lead-model：用原登录目录时不给 CodeAgent 指定模型（会改写账号 settings.json）；去掉这个选项，用账号默认模型。'); process.exit(2); }
 const exe = arg('--exe') && path.resolve(arg('--exe')); // 启动时 cwd 换成 exe 所在目录，相对路径必须先转绝对。
 // 隔离启动器要求数据目录在系统临时目录下的专用子目录里。
 // 镜像用户目录要求 Hub 数据目录和用户目录同盘、且不在 AppData 这类关键项里（core/member-card-serve.js），
@@ -27,7 +31,7 @@ const freePort = () => new Promise((resolve, reject) => { const s = net.createSe
 const hash = p => { try { return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'); } catch { return null; } };
 const READY = String.raw`Anything I can assist you with|bypass permissions on \(`;
 
-const out = path.join(root, 'out'), cac = path.join(root, 'cac-home', '.cac'), dataDir = path.join(root, 'data');
+const out = path.join(root, 'out'), cac = codeAgentLogin.dir, dataDir = path.join(root, 'data');
 const work = path.join(root, 'work'), repo = path.join(root, 'demo-repo');
 const report = { startedAt: new Date().toISOString(), root, exe, checks: [], screenshots: [], timeline: [], passed: false };
 const t0 = Date.now();
@@ -51,20 +55,8 @@ const screenText = async sid => String(await ipc('debug:get-session-buffer', sid
   .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '').replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, '');
 
 function prepare() {
-  for (const d of [out, cac, dataDir, work, repo]) fs.mkdirSync(d, { recursive: true });
-  // 个人账号配置：只复制顶层小文件，跳过历史、日志和备份；真实目录不写。
-  const real = path.join(os.homedir(), '.cac');
-  report.realCacSettingsHash = hash(path.join(real, 'settings.json'));
-  report.realCacCredHash = hash(path.join(real, '.credentials.json'));
-  for (const name of fs.readdirSync(real)) {
-    const src = path.join(real, name);
-    if (!fs.statSync(src).isFile()) continue;
-    if (/^history\.jsonl$|\.log$|\.bak|hub-backup|\.(cjs|html)$|^build-asar/i.test(name)) continue;
-    if (fs.statSync(src).size > 2 * 1024 * 1024) continue;
-    fs.copyFileSync(src, path.join(cac, name));
-  }
-  // 根下 ~/.cac.json 放到副本目录旁（新版模型清单只在那里，Hub 对 *.cac 目录读同级 .cac.json）。
-  try { fs.copyFileSync(path.join(os.homedir(), '.cac.json'), path.join(path.dirname(cac), '.cac.json')); } catch { /* 没有就算了 */ }
+  for (const d of [out, dataDir, work, repo]) fs.mkdirSync(d, { recursive: true });
+  // CodeAgent 直接用已登录的原目录（不复制）；设置文件按字段记短哈希，收尾比对哪些字段变了。
   report.realCacFieldsBefore = cacFields();
   report.gitVersion = execFileSync('git', ['--version'], { windowsHide: true }).toString().trim();
   if (plain) { fs.writeFileSync(path.join(repo, 'README.md'), '# demo（普通文件夹，不是 git 仓库）\n'); report.plain = true; return; }
@@ -76,10 +68,10 @@ function prepare() {
   git(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'init']);
   report.repoBase = git(['rev-parse', 'HEAD']);
 }
-// 真实 ~/.cac/settings.json 按字段记短哈希（不记内容），收尾比对哪些字段变了。
+// 原登录目录 settings.json 按字段记短哈希（不记内容），收尾比对哪些字段变了。
 function cacFields() {
   try {
-    const v = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.cac', 'settings.json'), 'utf8').replace(/^\uFEFF/, ''));
+    const v = JSON.parse(fs.readFileSync(path.join(cac, 'settings.json'), 'utf8').replace(/^\uFEFF/, ''));
     return Object.fromEntries(Object.keys(v).map(k => [k, crypto.createHash('sha256').update(j(v[k])).digest('hex').slice(0, 10)]));
   } catch { return null; }
 }
@@ -120,7 +112,7 @@ async function main() {
   log('开跑时内存', { freeGb: Math.round(os.freemem() / 1e8) / 10, totalGb: Math.round(os.totalmem() / 1e8) / 10, commitPct, valid: commitPct != null && commitPct < 85 });
   hub = await launchIsolatedHub({ dataDir, port: Number(arg('--port')) || await freePort(), windowMode: 'background', label: 'team oneline', executablePath: exe,
     entryPath: arg('--entry') || path.resolve(__dirname, '..'), cwd: path.dirname(exe), extraEnv: {
-      AI_HUB_CODEAGENT_CONFIG_DIR: cac, CLAUDE_HUB_HOME_DIR: path.join(root, 'home'), AI_HUB_WORKSPACE_ROOT: work,
+      ...codeAgentLogin.hubEnv(dataDir), CLAUDE_HUB_COMPANY_ASSISTANT: '0', CLAUDE_HUB_HOME_DIR: path.join(root, 'home'), AI_HUB_WORKSPACE_ROOT: work,
       AI_HUB_UPDATE_SOURCES: j([{ id: 'none', name: '测试不更新', manifest: 'http://127.0.0.1:9/latest.json', files: 'http://127.0.0.1:9/v{version}/' }]), DEEPSEEK_API_KEY: '', CLAUDE_HUB_WELINK_CLI: welinkStub } });
   report.pid = hub.pid;
   await guardIsolatedHub(hub.pid);
@@ -176,12 +168,14 @@ async function main() {
     if (!lead && Date.now() - lastNote > 30000) { lastNote = Date.now(); log('等建会话', await c.eval(`(() => { const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
       const buttons = [...document.querySelectorAll('button')].filter(vis).map(b => b.innerText.trim()).filter(Boolean);
       return { submit: document.querySelector('#new-session-submit')?.innerText || '(表单已关)', buttons: buttons.slice(-25) }; })()`).catch(e => String(e))); }
-    // 账号默认模型在公司侧不可用时 Hub 会弹「换成它并创建」：和真实用户一样点它，并记下弹窗原文。
+    // 账号默认模型在公司侧不可用时 Hub 会弹「换成它并创建」：用原登录目录时不代点（点了会改写账号 settings.json），记下弹窗原文并判失败（12-22 复审）。
     if (!lead && !report.modelSwitch) {
       const confirm = await c.eval(`(() => { const b = [...document.querySelectorAll('button')].find(x => x.innerText.trim() === '换成它并创建' && x.getBoundingClientRect().width > 0);
         if (!b) return null; const box = b.closest('[role=dialog], .modal, .dialog, .confirm, section, div'); b.setAttribute('data-e2e-switch', '1');
         return (box?.parentElement?.innerText || box?.innerText || '').replace(/\s+/g, ' ').slice(0, 600); })()`).catch(() => null);
-      if (confirm) { report.modelSwitch = confirm; log('模型确认弹窗', confirm); await shot('01b-model-confirm'); await click('[data-e2e-switch="1"]'); }
+      if (confirm) { report.modelSwitch = confirm; log('模型确认弹窗', confirm); await shot('01b-model-confirm');
+        check('负责人新建：默认模型可用（没弹「换成它并创建」）', false, String(confirm).slice(0, 300));
+        throw Error('新建负责人时弹了「换成它并创建」：默认模型不可用，用原登录目录时不代点换模型'); }
     }
     if (!lead) await sleep(1000);
   }
@@ -361,14 +355,21 @@ async function main() {
 main().catch(error => { report.error = String(error.stack || error); console.error(error); })
   .finally(async () => {
     try { if (c && !report.screenshots.some(f => /final/.test(f))) await shot('99-final'); } catch {}
-    report.realCacUnchanged = hash(path.join(os.homedir(), '.cac', 'settings.json')) === report.realCacSettingsHash
-      && hash(path.join(os.homedir(), '.cac', '.credentials.json')) === report.realCacCredHash;
+    try { if (hub) fs.writeFileSync(path.join(out, 'hub-main.log'), hub.log().join(String.fromCharCode(10))); } catch {}
+    // 隔离 Hub 没确认退出（抛错或进程还在）：判失败，原登录目录只核对不删（quitOk:false）。
+    let quitOk = true;
+    try { if (hub) { await gracefulQuit(hub); if (hub.isAlive && hub.isAlive()) throw Error('退出后进程还在'); } }
+    catch (e) { quitOk = false; report.passed = false; check('隔离 Hub 正常退出', false, String(e && e.message || e).slice(0, 200)); }
     report.realCacFieldsAfter = cacFields();
     report.realCacChangedKeys = Object.keys({ ...(report.realCacFieldsBefore || {}), ...(report.realCacFieldsAfter || {}) })
       .filter(k => (report.realCacFieldsBefore || {})[k] !== (report.realCacFieldsAfter || {})[k]);
-    try { if (hub) fs.writeFileSync(path.join(out, 'hub-main.log'), hub.log().join(String.fromCharCode(10))); } catch {}
+    // Hub 退出后：只删本次会话在原登录目录里的记录，核对设置文件没被改
+    try {
+      const done = codeAgentLogin.finish({ dataDir, quitOk });
+      report.codeAgentRecordsRemoved = done.removed.length; report.codeAgentSettingsUnchanged = done.settingsUnchanged;
+      if (!done.settingsUnchanged) { report.passed = false; check('原登录目录未被改动（收尾核对）', false, done.fatal); }
+    } catch (e) { report.passed = false; report.codeAgentFinishError = String(e && e.message || e).slice(0, 200); }
     report.finishedAt = new Date().toISOString(); save();
-    try { if (hub) await gracefulQuit(hub); } catch {}
     console.log('REPORT ' + path.join(out, 'report.json'));
     process.exit(report.passed ? 0 : 1);
   });

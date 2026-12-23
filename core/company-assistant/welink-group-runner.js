@@ -228,8 +228,8 @@ function createWelinkGroupRunner({
     for (const kind of engines) {
       let command = null;
       const e = childEnv(env);
+      let cfg = {};
       if (kind === 'codeagent') {
-        let cfg = {};
         try { cfg = resolveCodeAgent(env) || {}; } catch { cfg = {}; }
         let found = null;
         try { found = findCommand('codeagent', env); } catch { found = null; }
@@ -260,12 +260,16 @@ function createWelinkGroupRunner({
       }
 
       let args = buildZeroToolArgs(kind, help, { model, mcpConfigFile, settingsFile, bare: true });
-      let r = await runOnce({ command, args, input: prompt, cwd, env: e, timeoutMs, signal, lifecycle: 'welink-group' });
+      // CodeAgent 的模型经 --settings 文件指定，不带 --model：--model 会改写用户账号的默认模型（12-23 绿区实测）。
+      const once = a => kind === 'codeagent'
+        ? require('../company-proxy/codeagent-model-pin.cjs').withPinnedModel(a, pinned => runOnce({ command, args: pinned, input: prompt, cwd, env: e, timeoutMs, signal, lifecycle: 'welink-group' }), { help, dir: cwd, env: e, configDir: cfg.configDir, configDirEnv: cfg.configDirEnv })
+        : runOnce({ command, args: a, input: prompt, cwd, env: e, timeoutMs, signal, lifecycle: 'welink-group' });
+      let r = await once(args);
       if (r.aborted) throw Object.assign(new Error('已取消'), { aborted: true });
       // 旧版不认 --bare 时去掉 --bare 重试一次，但绝对保留 --tools "" 与 --permission-mode default。
       if (r.code !== 0 && kind === 'codeagent' && args.includes('--bare') && require('../codeagent-print-args').isUnknownBareError(String(r.stderr || '') + '\n' + String(r.stdout || ''))) {
         args = buildZeroToolArgs(kind, help, { model, mcpConfigFile, settingsFile, bare: false });
-        r = await runOnce({ command, args, input: prompt, cwd, env: e, timeoutMs, signal, lifecycle: 'welink-group' });
+        r = await once(args);
         if (r.aborted) throw Object.assign(new Error('已取消'), { aborted: true });
       }
       if (r.timedOut) throw new Error('群聊助手作答超时（超过 60 秒）');

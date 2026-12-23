@@ -127,7 +127,7 @@ function savedRouteProblem(model, routes) {
   const { provider, id } = splitModel(model);
   const routeId = Object.keys(ROUTE_PROVIDERS).find(k => ROUTE_PROVIDERS[k] === provider);
   if (!routeId || routes.some(r => r.provider === provider)) return null;
-  const need = { company: '公司模型接入（设置 → 公司模型）', own: 'DSH 自有接口（设置 → 自有 API → DSH）', deepseek: 'DeepSeek API Key', tokenplan: '阿里云 Token Plan 套餐 Key' }[routeId];
+  const need = { company: '公司模型接入（Token 页「部门 API」里点 DSH 的「设置」）', own: 'DSH 自有接口（Token 页「部门 API」里点 DSH 的「设置」）', deepseek: 'DeepSeek API Key', tokenplan: '阿里云 Token Plan 套餐 Key' }[routeId];
   return { route: routeId, model: String(model), message: `这个 opencode 会话用的是「${ROUTE_LABELS[routeId]}」线路的 ${id}，但 Hub 里没有${need}。补上后再打开这个会话即可；Hub 没有改用别的线路或模型。` };
 }
 

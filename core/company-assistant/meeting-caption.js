@@ -56,7 +56,7 @@ function routeFor(picked, { dataDir, proxy = require('../company-model-proxy'), 
   const src = routeSource(picked);
   if (!src.ok) return src;
   const viaGateway = src.gateway;
-  if (viaGateway && !gateway.configured(dataDir)) return { ok: false, reason: '部门 API 网关还没配置 key，请到「设置 → 自有 API → API 网关」保存后再开字幕' };
+  if (viaGateway && !gateway.configured(dataDir)) return { ok: false, reason: '部门 API 网关还没配置 key，请到 Token 页「部门 API」点「添加 API Key」保存后再开字幕' };
   let route;
   try { route = proxy.dshRoute({ dataDir, sessionId: 'meeting-caption', model: picked.model || '', account: picked.choice?.account || '', gateway: viaGateway }); }
   catch (e) { return { ok: false, reason: e.message || '本机公司模型代理还没准备好，请稍等几秒再开' }; }
@@ -110,7 +110,7 @@ async function readText(response) {
 // 模型偶尔带「中文：」前缀、引号或多行，只留第一行正文。
 // 字幕条上「字幕暂停」后面那半句原因：人话，不带原文。
 function pauseReason(code, { gateway = false, tried = [] } = {}) {
-  if (AUTH_CODES.has(code)) return gateway ? '字幕暂停：部门 API 网关密钥失效（' + code.slice(5) + '），请到「设置 → 自有 API → API 网关」检查后关掉再开字幕'
+  if (AUTH_CODES.has(code)) return gateway ? '字幕暂停：部门 API 网关密钥失效（' + code.slice(5) + '），请到启动中心左下「连接管理」检查后关掉再开字幕'
     : '字幕暂停：CodeAgent 登录失效（' + code.slice(5) + '），请重新登录 CodeAgent 后关掉再开字幕';
   const models = tried.length > 1 ? `（已换过 ${tried.join('、')}）` : '';
   if (code === 'TIMEOUT') return `字幕暂停：翻译连续超时${models}，只显示英文，下一句自动再试`;

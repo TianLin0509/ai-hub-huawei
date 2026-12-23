@@ -1,5 +1,9 @@
 'use strict';
-// 隔离实例，手动实测入口。仅在已有 CodeAgent 本人登录的测试机执行。只记录各阶段结论。
+// CodeAgent 用绿区电脑上原本登录着的账号目录（--codeagent-config <用户目录>\.cac 加 --on-test-machine 显式给出，不复制；tests/helpers/codeagent-login-dir.js）。
+const codeAgentLogin = require('./helpers/codeagent-login-dir').codeAgentLoginDir(module);
+// 隔离实例，手动实测入口：模型来源选择器选「CodeAgent · 本人」账号下的非默认模型（Claude / DeepSeek / Codex 会话走公司代理）。只记录各阶段结论。
+// 用法：node tests/live-model-source-picker.js --live --codeagent-config <用户目录>\.cac --on-test-machine
+// 选的是这三家会话的模型，不改 CodeAgent 自己的模型；原登录目录收尾核对设置文件没被改动、只删本次会话记录。
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -97,7 +101,7 @@ async function main() {
     const tools = roots.find(d => fs.existsSync(path.join(d, 'installed.json')));
     hub = await launchIsolatedHub({ dataDir, port: await freePort(), windowMode: 'hidden', label: 'model-source',
       extraEnv: { AI_HUB_WORKSPACE_ROOT: work, HUB_SESSION_SEARCH_PREWARM: '0',
-        AI_HUB_CODEAGENT_CONFIG_DIR: path.join(os.homedir(), '.cac'),
+        ...codeAgentLogin.hubEnv(dataDir), CLAUDE_HUB_COMPANY_ASSISTANT: '0',
         CLAUDE_CONFIG_DIR: path.join(root, 'claude'), CODEX_HOME: path.join(root, 'codex'),
         ...(tools ? { AI_HUB_CLI_TOOLS_DIR: tools } : {}) } });
     const cdp = await wait(() => connectFirstPage(hub, t => /index\.html/.test(t.url)).catch(() => null), 90000);
@@ -110,6 +114,13 @@ async function main() {
       if (!result.reply) process.exitCode = 1;
       await cdp.eval("document.querySelector('[data-ms=close]')?.click();true");
     }
-  } finally { if (hub) await gracefulQuit(hub); }
+  } finally {
+    // 隔离 Hub 没确认退出：原登录目录只核对不删（quitOk:false）并判失败。
+    let quitOk = true;
+    try { if (hub) { await gracefulQuit(hub); if (hub.isAlive && hub.isAlive()) throw Error('still alive'); } } catch { quitOk = false; }
+    const done = codeAgentLogin.finish({ dataDir, quitOk });
+    console.log(JSON.stringify({ quitOk, codeAgentRecordsRemoved: done.removed.length, codeAgentSettingsUnchanged: done.settingsUnchanged }));
+    if (!quitOk || !done.settingsUnchanged) process.exitCode = 1;
+  }
 }
 if (require.main === module) main().catch(() => { console.error('Isolated app test failed'); process.exitCode = 1; });

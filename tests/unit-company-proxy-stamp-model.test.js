@@ -31,7 +31,18 @@ function newCli({ accepts = null } = {}) {
       return child;
     }
     const argv = options.env.HUB_STAMP_ARGS;
-    const model = (/--model (\S+)/.exec(argv) || [])[1] || '';
+    const flagModel = (/--model (\S+)/.exec(argv) || [])[1] || '';
+    const settingsPath = (/--settings (?:"([^"]+)"|(\S+))/.exec(argv) || []).slice(1).find(Boolean) || '';
+    let fileModel = '';
+    try { fileModel = JSON.parse(fs.readFileSync(settingsPath, 'utf8')).model || ''; } catch { /* 没有文件 */ }
+    const model = flagModel || fileModel;
+    // 真 CLI（12-23 绿区实测）：带 --model 跑一次就把它写进账号 settings.json 的默认模型。
+    const accountDir = options.env.CODEAGENT3_CONFIG_DIR;
+    if (flagModel && accountDir) {
+      const file = path.join(accountDir, 'settings.json');
+      let current = {}; try { current = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* 没有 */ }
+      fs.writeFileSync(file, JSON.stringify({ ...current, model: flagModel }));
+    }
     const retry = options.env.HUB_STAMP_PRIVATE_RETRY === '1';
     const item = { child, cliPid: 700 + launches.length, hostPid: 900 + launches.length, model, retry }; launches.push(item);
     const ok = !!model && (!accepts || accepts.includes(model));
@@ -124,4 +135,26 @@ test('first-time initialization passes the CodeAgent settings model read from th
   assert.equal(seen[0].fallbackModel, 'GLM-5.2-WX-Auto');
   assert.equal(error.firstInit.probe.modelSource, 'codeagent:settings');
   assert.match(error.message, /deepseek-v4\.1-flash-1017/);
+});
+
+// 12-23：签名首次初始化不能改用户账号的默认模型。模型写进它自己的 --settings 文件、不带 --model；
+// 旧代码带 --model，假 CLI 照真 CLI 把它写进账号 settings.json，这条在旧代码上失败。
+test('first-time stamp probe names its model in the settings file and leaves the account default untouched', async t => {
+  const { probeNativeStamp } = await stampModule();
+  const cli = newCli();
+  const account = temp(t); fs.writeFileSync(path.join(account, 'settings.json'), JSON.stringify({ model: 'User-Own-Model', provider: 'w3' }));
+  const result = await probeNativeStamp(probeOptions(t, cli, { model: 'deepseek-v4.1-flash-1017', configDir: account }));
+  assert.equal(result.ok, true);
+  assert.equal(cli.launches[0].model, 'deepseek-v4.1-flash-1017', 'the CLI still runs with the probe model');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(account, 'settings.json'), 'utf8')), { model: 'User-Own-Model', provider: 'w3' });
+});
+
+test('the --model retry after a rejected model restores the account default the CLI rewrote, and only then', async t => {
+  const { probeNativeStamp } = await stampModule();
+  const cli = newCli({ accepts: ['GLM-5.2-WX-Auto'] });
+  const account = temp(t); fs.writeFileSync(path.join(account, 'settings.json'), JSON.stringify({ model: 'User-Own-Model', provider: 'w3' }));
+  const result = await probeNativeStamp(probeOptions(t, cli, { model: 'retired-model-1', fallbackModel: 'GLM-5.2-WX-Auto', configDir: account }));
+  assert.equal(result.ok, true);
+  assert.equal(result.report.accountModel, 'restored');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(account, 'settings.json'), 'utf8')), { model: 'User-Own-Model', provider: 'w3' });
 });

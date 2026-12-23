@@ -147,8 +147,8 @@ test('P1: the avatar page strings added in R53 have English entries', () => {
   i18n.setLanguage('en');
   try {
     for (const zh of ['选的 GLM-5.3 没选上，现在用的是 GLM-5.2-WX-Auto。', 'CodeAgent 当前的模型', '去改那一项',
-      '当前生效的是「设置 → 功能使用的 Agent → 分身」选的 GLM-5.3 · Built-in（所有分身共用），这里的模型选择暂不生效。',
-      '当前生效的是「设置 → 功能使用的 Agent → 分身」：Claude Code · 自有接口（所有分身共用），这里的账号和模型选择暂不生效。',
+      '当前生效的是「设置 → 模型与账号 → 日常功能 → 分身」选的 GLM-5.3 · Built-in（所有分身共用），这里的模型选择暂不生效。',
+      '当前生效的是「设置 → 模型与账号 → 日常功能 → 分身」：Claude Code · 自有接口（所有分身共用），这里的账号和模型选择暂不生效。',
       '没检测到可用 CodeAgent，自动用 Claude Code · 自有接口（所有分身共用），这里的账号和模型选择暂不生效。']) {
       const en = i18n.translate(zh);
       assert.equal(/[一-鿿]/.test(en), false, `${zh} -> ${en}`);
@@ -176,7 +176,7 @@ test('P2: avatar page — count, clickable chip, override note under the heading
   assert.match(page, /<h3>模型<\/h3>\$\{overrideNote\}<button/);
   assert.match(page, /picked\.kind === 'claude' && picked\.source/);
   assert.match(page, /没检测到可用 CodeAgent，自动用 \$\{line\}/);
-  assert.match(page, /当前生效的是「设置 → 功能使用的 Agent → 分身」：\$\{line\}/);
+  assert.match(page, /当前生效的是「设置 → 模型与账号 → 日常功能 → 分身」：\$\{line\}/);
 });
 
 test('merge P2-2: feature-agent-choice passes options (env, findCommand) to every catalog() it builds', () => {

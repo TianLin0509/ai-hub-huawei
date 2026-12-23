@@ -114,7 +114,7 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     if (cl.phase === 'run') {
       const step = phaseOf(cl.progress?.text), sec = cl.progress?.seconds || 0;
       tone = 'run';
-      sub = `${esc(cl.progress?.text || '正在启动后台浏览器…')}（已用 <span data-cn-sec>${sec}</span> 秒，${esc(claimUi.EXPECT_TEXT || '通常 15–40 秒')}）`;
+      sub = `${esc(cl.progress?.text || '正在启动后台浏览器…')}（已用 <span data-cn-sec>${sec}</span> 秒）`;
       extra = `<ol class="lc-f1-conn-steps" data-cn-steps>${PHASES.map((p, i) => `<li class="${i < step ? 'is-done' : i === step ? 'is-on' : ''}">${esc(p)}</li>`).join('')}</ol>`;
       acts = btn('claim', '正在获取…', { pri: true, disabled: true });
     } else if (cl.phase === 'bad') {
@@ -136,7 +136,7 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     } else if (!available) {
       sub = '仅公司版可用：需本机 Edge 已登录 W3，并连接公司内网。';
     } else {
-      sub = '未配置。使用 W3 身份认证自动获取模型网关的免费 Key，无需填写任何内容，通常 15–40 秒。';
+      sub = '未配置。使用 W3 身份认证自动获取模型网关的免费 Key，无需填写任何内容。';
       acts = btn('claim', '一键获取', { pri: true, disabled: busyAny() });
     }
     if (cl.note && cl.phase === 'ok') extra += `<div class="lc-f1-conn-note">${esc(cl.note)}</div>`;
@@ -432,7 +432,7 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     const step = phaseOf(p.text);
     const lis = steps.querySelectorAll('li');
     lis.forEach((li, i) => { li.className = i < step ? 'is-done' : i === step ? 'is-on' : ''; });
-    line.innerHTML = `${esc(p.text || '正在启动后台浏览器…')}（已用 <span data-cn-sec>${p.seconds || 0}</span> 秒，${esc(claimUi.EXPECT_TEXT || '通常 15–40 秒')}）`;
+    line.innerHTML = `${esc(p.text || '正在启动后台浏览器…')}（已用 <span data-cn-sec>${p.seconds || 0}</span> 秒）`;
   }
 
   // ---------- 读取 ----------

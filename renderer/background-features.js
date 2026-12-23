@@ -216,10 +216,10 @@ function mountBackgroundFeatures({ document, window, ipcRenderer, openConfigModa
   // 打开设置并停在本页；focusId 给出时把那一行闪一下（从底栏、可选功能入口进来）。
   async function open(focusId = '') {
     try { await openConfigModal(); }
-    catch (error) { showMessage(`设置没打开：${error && error.message || error}。请从左下角「设置 → ⚙️ 设置 → 资源与后台」进入`); return; }
+    catch (error) { console.warn('[background-features] 设置没打开：', error); showMessage('设置没打开，请点左下角「设置」，搜「运行负载」'); return; }
     mount();
     if (!section || document.getElementById('config-modal')?.classList.contains('hidden')) {
-      showMessage('设置没打开，请从左下角「设置 → ⚙️ 设置 → 资源与后台」进入');
+      showMessage('设置没打开，请点左下角「设置」，搜「运行负载」');
       return;
     }
     flashId = String(focusId || '');
@@ -274,7 +274,7 @@ function mountBackgroundFeatures({ document, window, ipcRenderer, openConfigModa
         btn.textContent = '重试'; for (const b of bar.querySelectorAll('button')) b.disabled = false;
         return;
       }
-      if (restore) { bar.querySelector('span').textContent = '已恢复原样，可随时在「设置 → 资源与后台」重新开启'; bar.querySelectorAll('button').forEach(b => b.remove()); window.setTimeout(() => bar.remove(), 4000); }
+      if (restore) { bar.querySelector('span').textContent = '已恢复原样，可随时在「设置 → 性能与组件 → 运行负载」重新开启'; bar.querySelectorAll('button').forEach(b => b.remove()); window.setTimeout(() => bar.remove(), 4000); }
       else bar.remove();
     });
   }

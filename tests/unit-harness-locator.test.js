@@ -14,6 +14,8 @@ function sandbox(t, { pathDirs = [] } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hl-同事 环境-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const home = path.join(root, 'Users', '张 三');
+  // DSH 运行环境记录（~/.dsh/hub-cli-runtime.json）按 os.homedir() 读：固定到假 home，本机装过 DSH 也不影响结果
+  t.mock.method(os, 'homedir', () => home);
   const env = {
     USERPROFILE: home, USERNAME: '张 三', APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
     ProgramFiles: path.join(root, 'Program Files'), PATHEXT: '.COM;.EXE;.BAT;.CMD;.VBS;.JS', PATH: pathDirs.join(';'),

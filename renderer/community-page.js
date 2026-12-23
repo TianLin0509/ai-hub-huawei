@@ -123,7 +123,7 @@ function trendSvg(daily) {
     <text class="cmy-last" x="${x(n - 1) - 4}" y="${y(d1[n - 1]) - 8}">${num(d1[n - 1])}</text></svg>`;
 }
 
-const OFFLINE_LINE = '已开启纯离线模式，社区页不可用。可在 设置 › 高级 中关闭';
+const OFFLINE_LINE = '已开启纯离线模式，社区页不可用。可在「设置 → 会话与文件 → 组队与隐私 → 隐私」中关闭';
 
 function headHtml(vm) {
   const title = '<h1>AI HUB 社区<span class="cmy-beta">Beta</span></h1>';
@@ -191,7 +191,7 @@ function meHtml(vm) {
   return `<div class="cmy-card cmy-mecard"><h3>我的位置</h3>${top}
       ${vm.hiddenSelf ? '<p class="cmy-empty">已设为不上榜：下次同步（约 1 小时内）起各榜单不再显示你。</p>' : `<div class="cmy-ranks">${vm.ranks.map(r => `<div data-cmy-board="${r.id}"><span>${esc(r.name)}</span><b>${r.rank ? `第 ${num(r.rank)} 名` : '未上榜'}</b></div>`).join('')}</div>`}
       ${vm.beat != null && !vm.hiddenSelf ? `<div class="cmy-beat"><span>等级超过了</span> <b>${num(vm.beat)}</b> <span>位同事（共 ${num(vm.total)} 人）</span></div>` : ''}
-      <div class="cmy-priv"><span>上榜只用昵称和桌宠，不显示真名、工号、部门。</span><br><span>部门只用于全站汇总，不显示在你的名字旁。</span><br><span>每小时匿名同步一次，不含任何对话和文件。</span><br><span>不想上榜或完全不参与：设置 › 高级 › 隐私 › 不上榜 / 纯离线模式。</span></div></div>`;
+      <div class="cmy-priv"><span>上榜只用昵称和桌宠，不显示真名、工号、部门。</span><br><span>部门只用于全站汇总，不显示在你的名字旁。</span><br><span>每小时匿名同步一次，不含任何对话和文件。</span><br><span>不想上榜或完全不参与：设置 → 会话与文件 → 组队与隐私 → 隐私 → 不上榜 / 纯离线模式。</span></div></div>`;
 }
 
 // 各子页共用的「没有数据」几种情形；有数据返回空串。

@@ -1,4 +1,5 @@
 'use strict';
+require('./helpers/no-real-credentials').refuseRealCredentialRun(module, '复制的是本机 Claude 账号凭据（.credentials.json）；Claude 账号一律不用（12-22 定），改成替身回放（如 tests/fixtures/claude-stream.js、fake-claude.ps1、claude-print-replay）前停用。');
 // 真实验收（R58b）：公司版组队里招一名非 CodeAgent 成员，走完「建成员 → 开工任务送达 → 成员自己跑 hub-team send 交回 → 负责人收到」。
 // 隔离 Hub、隐藏窗口、独立数据目录；负责人是本地 CodeAgent 协议夹具（不是模型），成员是真实 CLI：
 //   --kind claude        Claude Code（公司版「本机 CLI 自带配置」线路），登录信息从 --claude-auth 复制进临时目录，默认用 haiku 省额度；

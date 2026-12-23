@@ -114,7 +114,7 @@ export function autoNoThinking(body, track = true) {
 const TEMPLATE_KWARGS_REJECTED = /chat_template_kwargs|enable_thinking|extra_forbidden|unknown field|unrecognized/i;
 // 只出了思考、到输出上限也没正文：在结束帧前补一句人话正文，告诉用户怎么办（否则界面上就是「没反应」）。
 export function thinkOnlyHint(model) {
-  return `（网关：「${model}」想了太久，到输出上限还没开始回答。可以重发，或到「设置 → 自有 API → API 网关」的能力表里对这个模型点「关闭思考」，它就会直接回答。）`;
+  return `（网关：「${model}」想了太久，到输出上限还没开始回答。可以重发或换个模型。想让它直接回答：到 Token 页「部门 API」点任一工具的「设置」，选「API 网关」，点「测速已勾选模型」，再在「模型能力表」里对它点「关闭思考」；表里没有它，就换个模型。）`;
 }
 
 // 一条 SSE data 的 JSON：reasoning → reasoning_content，model → 请求名，空 tool_calls 删掉。其他字段不动。
@@ -282,7 +282,7 @@ export function createGatewayProvider({ baseURL, apiKey, headerAuth, protocol, b
         }
         if (!result.response) {
           return result.failed === 'timeout'
-            ? ownError(504, `网关排队太久：「${requestedModel}」每次等 ${Math.round(waitMs / 1000)} 秒还没开始回答，已自动重试 ${retries} 次仍未成功。网关可能正忙，请稍后重发，或新建会话换个首字更快的模型（设置 → 自有 API → API 网关 → 一键体检 可以看各模型首字时间）。`)
+            ? ownError(504, `网关排队太久：「${requestedModel}」每次等 ${Math.round(waitMs / 1000)} 秒还没开始回答，已自动重试 ${retries} 次仍未成功。网关可能正忙，请稍后重发，或新建会话换个首字更快的模型（到 Token 页「部门 API」点任一工具的「设置」，选「API 网关」后给勾选的模型测速，可以看各模型首字时间）。`)
             : ownError(502, '连不上网关：电脑可能不在公司内网（例如在家没连 VPN），或网关地址不对。连上内网后重发即可。');
         }
         const { response } = result;

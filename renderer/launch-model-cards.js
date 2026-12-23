@@ -38,7 +38,7 @@ function proxyBadge(status, model = '') {
     return { state: 'idle', text: '选中后自动启动', tip: '公司模型反代现在没在运行；用公司模型新建会话时，Hub 会在后台启动它（几秒）。' };
   }
   if (s.state === 'starting') return { state: 'busy', text: '公司模型准备中', tip: s.message || '公司模型反代正在启动…' };
-  if (s.state === 'failed') return { state: 'error', text: '反代没能启动', tip: s.message || '公司模型反代没能启动，详情见设置 › 自有 API。' };
+  if (s.state === 'failed') return { state: 'error', text: '反代没能启动', tip: s.message || '公司模型反代没能启动，详情见 Token 页「部门 API」：点任一工具的「设置」，看「公司模型」。' };
   if (s.state === 'not-ready') return { ...shortReason(s), tip: s.message || '' };
   const accounts = Array.isArray(s.accounts) ? s.accounts : [];
   // 限流按「号 + 模型」记（core/company-proxy/account-router.mjs rateLimitedModels，2026-11-12）：
@@ -246,7 +246,7 @@ function cardsFor(kind, provider, status, pick, { codeagentInstalled = null, kee
     const list = api ? ownModelList({ ...provider, own }) : [''];
     // 一个接口配了多个模型：每个模型一张卡（R45），选哪张会话就用哪个模型。
     for (const model of list) cards.push({ id: cardId('own', list, model), model, name: api ? (model || '自有接口默认模型') : '沿用本机 CLI 配置', detail: '', source: 'own',
-      sourceText: api ? '自有接口' : 'CLI 默认', state: api && provider.apiKeyNeedsInput ? 'needs' : 'ready', statusText: api && provider.apiKeyNeedsInput ? 'Key 无法解密，点此补填' : api ? '用你在「自有 API」里填的接口' : '用这台电脑上 CLI 自己的配置',
+      sourceText: api ? '自有接口' : 'CLI 默认', state: api && provider.apiKeyNeedsInput ? 'needs' : 'ready', statusText: api && provider.apiKeyNeedsInput ? 'Key 无法解密，点此补填' : api ? '用你在「连接管理」里填的接口' : '用这台电脑上 CLI 自己的配置',
       tip: api ? '经你自己的接口地址和 Key，不走公司模型。' : '不经 Hub 改接口，CLI 用它本机的登录和模型设置。',
       checked: pick?.source === 'own' && (!api || list.length < 2 || (pick.model || list[0]) === model) });
     for (const profile of provider.apiProfiles || []) {
@@ -260,7 +260,7 @@ function cardsFor(kind, provider, status, pick, { codeagentInstalled = null, kee
     // DSH 只有填过自有接口才有自有卡（公司版 DSH 没有可沿用的本机配置）。
     const list = ownModelList(provider);
     for (const model of list) cards.push({ id: cardId('own', list, model), model, name: model || '自有接口', detail: '', source: 'own', sourceText: '自有接口', state: provider.apiKeyNeedsInput ? 'needs' : 'ready',
-      statusText: provider.apiKeyNeedsInput ? 'Key 无法解密，点此补填' : '用你在「自有 API」里填的接口', tip: '直连你自己的 OpenAI 兼容接口和 Key，不走公司模型和 API 网关。',
+      statusText: provider.apiKeyNeedsInput ? 'Key 无法解密，点此补填' : '用你在「连接管理」里填的接口', tip: '直连你自己的 OpenAI 兼容接口和 Key，不走公司模型和 API 网关。',
       checked: pick?.source === 'own' && (list.length < 2 || (pick.model || list[0]) === model) });
   }
   // 正走 API 网关的工具，网关模型卡排在最前；否则排在公司模型后面。

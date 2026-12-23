@@ -125,7 +125,7 @@ function isPrivateSessionRow(row, dataDir = '', privateMailbox = '', realOf = nu
     if (privateMailbox && (insideRoot(privateMailbox, realCwd) || insideRoot(realCwd, privateMailbox))) return true;
     if (dataDir) {
       const realData = safeRealpathSync(dataDir);
-      if (insideRoot(realData, realCwd)) return true;
+      if (insideRoot(realData, realCwd) && !require('../data-dir').isUserWorkspaceRelative(path.relative(realData, realCwd))) return true;
     }
   }
   return false;

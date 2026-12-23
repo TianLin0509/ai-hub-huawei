@@ -434,6 +434,7 @@ class ClaudeTap extends EventEmitter {
       message,
       reason: message,
       errorInfo: error.errorDetails || error.details || null,
+      ...(error.lastAssistantMessage ? { lastAssistantMessage: error.lastAssistantMessage } : {}),
       completedAt: Number(error.completedAt) || Date.now(),
       turnId: error.turnId || null,
       signalSource: error.signalSource || 'stop_failure',

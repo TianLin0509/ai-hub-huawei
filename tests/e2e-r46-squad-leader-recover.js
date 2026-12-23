@@ -1,4 +1,5 @@
 'use strict';
+require('./helpers/no-real-credentials').refuseRealCredentialRun(module, '复制的是本机 Claude 账号凭据（.credentials.json）；Claude 账号一律不用（12-22 定），改成替身回放（如 tests/fixtures/claude-stream.js、fake-claude.ps1、claude-print-replay）前停用。');
 // R46 真实验收：小队负责人 CLI 掉线 → 一键「重启负责人并继续」；Hub 重启后没跑完的子任务显示「已中断」。
 // R46 acceptance: squad leader CLI exits → one-click restart & resume; after a Hub restart unfinished subagents show as interrupted.
 // 隔离 Hub、全新数据目录、隐藏窗口（不抢焦点）；两位 CodeAgent 成员用替身（tests/fixtures/codeagent-standin，内部跑真 Claude Code，

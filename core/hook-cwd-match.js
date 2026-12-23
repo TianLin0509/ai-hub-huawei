@@ -13,7 +13,9 @@ function realDir(p) {
 }
 
 function dirForms(p) {
-  const resolved = path.resolve(String(p || ''));
+  // 长路径前缀 \\?\（含 \\?\UNC\）去掉再比：CLI 报上来的目录有时带它，Hub 记的没有（395 终端侧「规范化后再比」）。
+  const raw = String(p || '').replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\/, '');
+  const resolved = path.resolve(raw);
   const real = realDir(resolved);
   return real && real.toLowerCase() !== resolved.toLowerCase() ? [resolved, real] : [resolved];
 }

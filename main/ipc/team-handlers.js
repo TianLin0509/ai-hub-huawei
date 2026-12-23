@@ -9,6 +9,9 @@ function registerTeamIpc(ipcMain, getService) {
     catch (error) { return { ok: false, error: error.message }; }
   };
   ipcMain.handle('team:list', call(s => s.listTeams()));
+  // 事项黑板（core/team-board.js）：用户在负责人进展条上拍板后记成共识、「收尾本轮」。只接界面传来的结构化选择。
+  ipcMain.handle('team:board-record', call((s, a) => s.boardRecord({ leadSid: String(a.leadSid || ''), items: Array.isArray(a.items) ? a.items.slice(0, 16) : [], by: a.by === 'manual' ? 'manual' : 'user' })));
+  ipcMain.handle('team:board-close', call((s, a) => s.boardClose({ leadSid: String(a.leadSid || '') })));
   ipcMain.handle('team:accounts', call(s => s.accounts()));
   ipcMain.handle('team:decide', call((s, a) => s.decide({
     leadSid: String(a.leadSid || ''), planId: String(a.planId || ''), approve: a.approve === true,

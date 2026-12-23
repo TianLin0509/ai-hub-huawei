@@ -196,7 +196,7 @@ function createPrep({ isCompany, deps, emit = () => {} }) {
       if (status.state !== 'running' && deps.proxyReload) status = await limited(deps.proxyReload().catch(error => ({ state: 'failed', message: error.message })), 40000, status);
       if (status.state !== 'running') {
         set('proxy', ST.bad, String(status.message || '没能启动').slice(0, 300), [{ label: '重新启动通道', act: 'proxy-restart' }, RECHECK]);
-        if (status.code === 'ZONE_UNKNOWN') set('zone', ST.bad, '没识别出区域：到「设置 → 自有 API → 公司模型」里选择', [RECHECK]);
+        if (status.code === 'ZONE_UNKNOWN') set('zone', ST.bad, '没识别出区域：到 Token 页「部门 API」点任一工具的「设置」，在「公司模型」里选择「所在区域」', [RECHECK]);
         hold(chain.slice(1).filter(id => !(id === 'zone' && status.code === 'ZONE_UNKNOWN')), '等公司模型通道好');
         return;
       }

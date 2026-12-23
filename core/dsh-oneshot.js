@@ -3,7 +3,7 @@
 // 和启动中心同一条建会话路径（core/dsh-cli-profile.js → core/acp-profiles.js），线路、Key、模型口径一致。
 const fs = require('fs'), os = require('os'), path = require('path'), crypto = require('crypto');
 
-const OWN_MISSING = 'DSH 还没填自有接口：请到「设置 → 自有 API → DSH → 自有接口」填写地址、Key 和模型';
+const OWN_MISSING = 'DSH 还没填自有接口：请到 Token 页「部门 API」点 DSH 的「设置」，选「自有接口」填写地址、Key 和模型';
 const SOURCES = ['gateway', 'company', 'own'];
 
 function defaultOwnConnection(kind) {

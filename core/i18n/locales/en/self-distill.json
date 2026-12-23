@@ -106,7 +106,7 @@
   "蒸馏中…": "Distilling…",
   "本人消息只有 {0} 条（不到 {1} 条），先只出统计；等档案建好或消息多了再重新蒸馏": "Only {0} of your messages (fewer than {1}), so stats only for now; distill again once the archive is built or you have more messages",
   "按「只统计」档，没有调用模型": "Stats-only mode; no model was called",
-  "没找到可用的模型后端（CodeAgent 或「设置 › 功能模型 › 蒸馏自己」里选的后端），先只出统计": "No usable model backend found (CodeAgent or the one chosen in Settings › Feature Models › Distill Me), so stats only for now",
+  "没找到可用的模型后端（CodeAgent 或「设置 → 模型与账号 → 日常功能 → 蒸馏自己」里选的后端），先只出统计": "No usable model backend found (CodeAgent or the one chosen in Settings → Models & accounts → Everyday tools → Distill Me), so stats only for now",
   "模型回答的格式不对，这次先只出统计，可点「重试」重新蒸馏": "The model reply was in the wrong format, so stats only this time; click Retry to distill again",
   "模型超时没有回答，这次先只出统计，可点「重试」重新蒸馏": "The model timed out, so stats only this time; click Retry to distill again",
   "模型调用没成功，这次先只出统计，可点「重试」重新蒸馏": "The model call failed, so stats only this time; click Retry to distill again",

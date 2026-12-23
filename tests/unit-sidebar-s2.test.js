@@ -287,7 +287,7 @@ function depthOf(root, id, d = 0) {
   for (const c of root.children || []) { const r = depthOf(c, id, d + (String(c.className || '').includes('sidebar-group-children') ? 1 : 0)); if (r >= 0) return r; }
   return -1;
 }
-function setupTree(t, { s2On = true, collapsed = [] } = {}) {
+function setupTree(t, { s2On = true, collapsed = [], prepare } = {}) {
   const prev = global.window; const window = {}; const listeners = {};
   const storage = new Map([['hubSidebarCollapsedTeams', JSON.stringify(collapsed)]]);
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/team-ui.js'), 'utf8'), {
@@ -301,14 +301,50 @@ function setupTree(t, { s2On = true, collapsed = [] } = {}) {
   const sessions = new Map([mk('top'), mk('mid'), mk('leaf', { status: 'error', runtimeTruth: { state: 'failed', confidence: 'authoritative', source: 'hook', observedAt: now } }), mk('mid2'), mk('leaf2', { unreadCount: 3, attentionState: 'reply-ready' })]);
   const team = (lead, members) => listeners['team:changed'](null, { leadSid: lead, team: { leadSid: lead, members: members.map((sid, i) => ({ sid, memberId: 'm' + (i + 1), status: 'active' })), plans: [] } });
   team('top', ['mid', 'mid2']); team('mid', ['leaf']); team('mid2', ['leaf2']);
-  const listEl = el();
-  const r = createSessionListRenderer({ sidebarS2: s2On, document: { createElement: () => el(), getElementById: () => null, head: el(), documentElement: el() },
+  const listEl = el(), radarBarEl = el();
+  prepare?.(sessions, window.__teamUi);
+  const r = createSessionListRenderer({ radarBarEl, sidebarS2: s2On, document: { createElement: () => el(), getElementById: () => null, head: el(), documentElement: el() },
     localStorage: { getItem: () => '[]', setItem() {} }, sessionListEl: listEl, getSessions: () => sessions, getMeetings: () => ({}),
     getActiveSessionId: () => null, getActiveMeetingId: () => null, isAiKind: k => k === 'codeagent', modelShort: () => '', modelClass: () => '',
     escapeHtml: s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
     formatTime: () => '00:00', pctClass: () => 'ok', selectSession() {}, selectMeeting() {}, openContextMenu() {} });
   r.renderSessionList();
-  return { listEl, window, sessions, renderer: r };
+  return { listEl, radarBarEl, window, sessions, renderer: r };
+}
+for (const id of ['solo', 'leaf']) {
+  function rateRow(t, auto) {
+    const { listEl, radarBarEl, sessions } = setupTree(t, { prepare(map, ui) {
+      map.delete('leaf2');
+      map.delete('leaf');
+      const at = Date.now() - 25 * 60000;
+      const message = 'API Error 429 Too Many Requests';
+      map.set(id, { id, kind: 'codeagent', title: id, status: 'error', lastError: message, lastMessageTime: at,
+        lastCompletedAt: at, unreadCount: 1, attentionState: 'reply-ready', resumeCandidate: { source: 'rate', auto },
+        runtimeTruth: { state: 'failed', confidence: 'authoritative', source: 'hook', observedAt: at, completedAt: at, evidence: message } });
+      // 模拟后台树刷新前残留的「卡住」。
+      ui.treeNode = sid => sid === 'leaf' ? { sid, state5: 'stuck' } : null;
+    } });
+    const footer = require('../renderer/footer-session-counts').footerSessionCounts({ sessions });
+    return { row: findRow(listEl, id), radar: radarBarEl.innerHTML, footer };
+  }
+  test(id + ' 限流倒计时只显示沙漏，不红、不算等你或未读', t => {
+    const { row, radar, footer } = rateRow(t, true);
+    assert.match(row.innerHTML, /data-slot="quota"[^>]*>.*<span>等限流<\/span>/);
+    assert.equal(row.dataset.s2State, 'quota');
+    assert.notEqual(row.dataset.state5, 'stuck');
+    assert.doesNotMatch(row.className, /runtime-error|need-wait|need-unread/);
+    assert.doesNotMatch(radar, /data-radar-filter="(?:error|wait|unread)"/);
+    assert.equal(footer.waiting, 0);
+    assert.equal(footer.unread, 0);
+  });
+  test(id + ' 限流停手后恢复原故障提示', t => {
+    const { row, radar } = rateRow(t, false);
+    assert.match(row.className, /runtime-error/);
+    assert.equal(row.dataset.s2State, 'stuck');
+    assert.match(row.innerHTML, /data-slot="err"/);
+    assert.doesNotMatch(row.innerHTML, /等限流/);
+    assert.match(radar, /data-radar-filter="error"/);
+  });
 }
 test('S2（Opus B）：三级负责人树全部可见，状态在行尾时间槽', t => {
   const { listEl } = setupTree(t);

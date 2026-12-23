@@ -11,6 +11,13 @@
   const { ipcRenderer, shell } = require('electron');
   const cards = new Map();                 // sessionId → 主进程推来的条目
   let root = null, opened = false, strip = null, stripOpen = new Set(), shownFor = null, lastKey = '', ghostwriteEnabled = false;
+  // 团队事项黑板（2026-12-22）：负责人 / 成员会话的进展条多一段团队汇总（renderer/team-board-view.js）。没有团队时 model() 直接返回 null。
+  let TB = null;
+  try { TB = require('./team-board-view.js'); } catch (error) { console.warn('[progress-view] 团队事项未加载：', error && error.message); }
+  let lastBoard = null;          // 进展条当前画的团队汇总（输入框按键时直接用，不重算）
+  const teamMini = new Set();   // 团队汇总手动收起的会话（有新的待处理时自动展开）
+  let deferredStrip = false;    // 正在进展条里输入时推迟的重画，失焦后补上
+  const boardOf = id => { try { return TB && id ? TB.model(id, cards, c => pending(c)) : null; } catch (error) { console.warn('[progress-view] 团队事项汇总失败：', error && error.message); return null; } };
 
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   function ago(ms) {
@@ -72,6 +79,8 @@
     strip = document.getElementById('session-progress-strip');
     if (!strip) return null;
     strip.addEventListener('click', onStripClick);
+    strip.addEventListener('focusout', () => { if (deferredStrip) setTimeout(() => { if (!strip.contains(document.activeElement)) renderStrip(true); }, 0); });
+    strip.addEventListener('input', e => { if (TB && e.target && e.target.dataset && e.target.dataset.tbNote) TB.onInput(e.target, { model: lastBoard }); });
     if (typeof ResizeObserver === 'function') {
       new ResizeObserver(() => syncStripHeight()).observe(strip);
     }
@@ -96,27 +105,57 @@
         ${d ? '<button type="button" class="pg-tool" data-pg-action="dismiss-decision" title="这条拍板已经处理过了，不再标橙；卡更新后若还有拍板会重新出现">已处理</button>' : ''}
         <button type="button" class="pg-tool" data-pg-action="mini" title="收起进展条；卡更新后自动重新展开" aria-label="收起进展条">收起</button></div>`;
     if (!open) return head;
+    return `${head}<div class="pg-detail">${cardDetailInner(c, { withDecide: true })}</div>`;
+  }
+  // 进展卡详情（现状各行、代写说明、拍板框、已处理说明、打开卡/目录）。团队负责人的拍板已列在「待你处理」里，不再重复拍板框。
+  function cardDetailInner(c, { withDecide }) {
+    const line = lineOf(c), d = pending(c) ? c.plain.decision : null;
     const rows = [['目标', c.goal], ['现状', c.plain && c.plain.line], ['进度', c.plain && c.plain.progress], ['新发现', c.plain && c.plain.finding]]
       .filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('');
     const ghost = line.ghost ? `<div class="pg-ghost">Agent 已 ${minutes(c.mtimeMs)} 分钟没更新进展卡。上面这句是 Hub 用低档模型读进展卡和最近的对话代写的，可能不准；Agent 下次更新卡后自动换回它写的版本。</div>` : '';
     const handled = handledNote(c);
     const decideDone = handled ? `<div class="pg-decide-box pg-handled"><div>拍板：${esc(c.plain.decision.question)}</div><div class="pg-handled-note">✓ ${esc(handled)}</div></div>` : '';
-    const decide = d ? `<div class="pg-decide-box"><div class="pg-q">等你拍板：${esc(d.question)}</div>${d.recommendation ? `<div>推荐：${esc(d.recommendation)}</div>` : ''}
+    const decide = d && withDecide ? `<div class="pg-decide-box"><div class="pg-q">等你拍板：${esc(d.question)}</div>${d.recommendation ? `<div>推荐：${esc(d.recommendation)}</div>` : ''}
         <div class="pg-acts">${d.recommendation ? '<button type="button" class="pg-btn pg-pri" data-pg-action="reply-rec">按推荐回复</button>' : ''}<button type="button" class="pg-btn" data-pg-action="reply-own">我自己回复</button></div></div>` : '';
-    return `${head}<div class="pg-detail">${ghost}<dl>${rows || '<dt>现状</dt><dd>这张进展卡还没有「给用户看」白话块。</dd>'}</dl>${decide}${decideDone}
-      <div class="pg-links"><button type="button" class="pg-link" data-pg-action="open-card">打开进展卡</button><button type="button" class="pg-link" data-pg-action="open-folder">打开所在文件夹</button><span class="pg-path">${esc(c.cardPath)}</span></div></div>`;
+    return `${ghost}<dl>${rows || '<dt>现状</dt><dd>这张进展卡还没有「给用户看」白话块。</dd>'}</dl>${decide}${decideDone}
+      <div class="pg-links"><button type="button" class="pg-link" data-pg-action="open-card">打开进展卡</button><button type="button" class="pg-link" data-pg-action="open-folder">打开所在文件夹</button><span class="pg-path">${esc(c.cardPath)}</span></div>`;
+  }
+  // 团队会话的进展条：团队汇总一行，展开为团队事项（中间滚动、底部提交栏固定），本会话自己的进展卡详情附在后面。
+  function teamStripHtml(c, tb, id) {
+    if (teamMini.has(id)) return { html: TB.miniHtml(tb), split: false, mini: true };
+    const open = stripOpen.has(id);
+    const st = c ? statusOf(c) : null;
+    const cardChip = st && st.cls !== 'decide' ? `<span class="pg-chip"><i class="pg-dot pg-${st.cls}"></i>${esc(st.label)}</span>` : '';
+    // 成员自己的进展卡上有拍板时，保留原进展条的「已处理」（负责人的拍板在「待你处理」里有同名按钮）。
+    const cardTools = c && tb.role === 'member' && pending(c) ? '<button type="button" class="pg-tool" data-pg-action="dismiss-decision" title="这条拍板已经处理过了，不再标橙；卡更新后若还有拍板会重新出现">已处理</button>' : '';
+    const head = TB.headHtml(tb, { open, cardChip, cardLine: c ? lineOf(c).text : '', cardTools });
+    if (!open) return { html: head, split: false };
+    const cardDetail = c ? `<div class="tb-sec"><h4>本会话进展卡</h4>${cardDetailInner(c, { withDecide: tb.role !== 'lead' })}</div>` : '';
+    const { body, foot } = TB.detailHtml(tb, { cardDetail });
+    return { html: `${head}<div class="pg-detail tb-body">${body}</div>${foot}`, split: !!foot };
   }
   function renderStrip(force = false) {
     const el = ensureStrip();
     if (!el) { notifyViewOpen(); return; }
     const id = activeId(), c = id && cards.get(id);
-    const html = c ? stripHtml(c) : '';
+    const tb = boardOf(id);
+    // 有新的待处理时，手动收起的团队汇总自动展开。
+    if (tb && teamMini.has(id) && tb.role === 'lead' && tb.pending.length && !teamMini.has(id + '\0' + tb.pending.map(p => p.id).join('|'))) teamMini.delete(id);
+    // 正在团队汇总里输入（补充一句）时不重画，失焦后补画，免得打断输入。
+    if (tb && shownFor === id && el.contains(document.activeElement) && document.activeElement.matches('input, textarea')) { deferredStrip = true; notifyViewOpen(); return; }
+    deferredStrip = false;
+    lastBoard = tb;
+    const team = tb ? teamStripHtml(c, tb, id) : null;
+    const html = team ? team.html : c ? stripHtml(c) : '';
     if (!force && shownFor === id && el._html === html) { notifyViewOpen(); return; }
     shownFor = id; el._html = html;
-    el.classList.toggle('pg-asking', Boolean(c && pending(c) && !dismissOf(c).strip));
-    el.classList.toggle('pg-minimized', Boolean(c && dismissOf(c).strip));
+    el.classList.toggle('pg-asking', tb ? Boolean(tb.role === 'lead' && tb.pending.length) : Boolean(c && pending(c) && !dismissOf(c).strip));
+    el.classList.toggle('pg-minimized', team ? Boolean(team.mini) : Boolean(c && dismissOf(c).strip));
+    el.classList.toggle('tb-split', Boolean(team && team.split));
+    el.classList.toggle('tb-team-strip', Boolean(team));
+    el.classList.toggle('tb-team-open', Boolean(team && !team.mini && stripOpen.has(id)));
     el.innerHTML = html;
-    el.hidden = !c;
+    el.hidden = !c && !tb;
     syncStripHeight();
     notifyViewOpen();
   }
@@ -131,8 +170,21 @@
     return true;
   }
   function onStripClick(e) {
-    const btn = e.target.closest('[data-pg-action]');
     const id = shownFor, c = id && cards.get(id);
+    const tbBtn = TB && e.target.closest('[data-tb-action]');
+    if (tbBtn) {
+      const tb = boardOf(id);
+      TB.onClick(tbBtn, { model: tb, rerender: () => renderStrip(true), fillComposer,
+        selectSession: sid => { try { if (typeof selectSession === 'function' && sid !== id) selectSession(sid); } catch {} },
+        // 收起展开区，露出负责人会话的对话，方便核对刚发的那条。
+        collapse: () => { stripOpen.delete(id); renderStrip(true); },
+        dismissCardDecision: sid => { const cc = cards.get(sid); if (cc) setDismiss(cc, { decision: true }); },
+        // 收起时记下当前这批待处理；以后出现新的待处理再自动展开。
+        setMini: on => { if (on) { teamMini.add(id); if (tb && tb.role === 'lead') teamMini.add(id + '\0' + tb.pending.map(p => p.id).join('|')); } else teamMini.delete(id); renderStrip(true); } });
+      return;
+    }
+    const btn = e.target.closest('[data-pg-action]');
+    if (btn && btn.dataset.pgAction === 'toggle' && id && !c && boardOf(id)) { stripOpen.has(id) ? stripOpen.delete(id) : stripOpen.add(id); renderStrip(true); return; }
     if (!btn || !c) return;
     const a = btn.dataset.pgAction, d = c.plain && c.plain.decision;
     if (a === 'toggle') { stripOpen.has(id) ? stripOpen.delete(id) : stripOpen.add(id); renderStrip(true); }
@@ -293,6 +345,13 @@
     accept(p && p.cards);
   });
   // 其他页面靠这几个名字互相关闭；「开发」页撤掉后，旧名字指向「进展」页，调用方不用逐个改。
+  // 组队数据变了（renderer/team-ui.js）：重画进展条；正在进展条里输入或选字时不打断。
+  window.__progressRefreshStrip = () => {
+    // 正在进展条里选字时不打断；正在输入由 renderStrip 自己推迟到失焦后（按钮保留焦点不算）。
+    const sel = window.getSelection && window.getSelection(), anchor = sel && sel.anchorNode;
+    if (strip && anchor && strip.contains(anchor) && !sel.isCollapsed) return;
+    renderStrip(true);
+  };
   window.__progressHide = () => { if (opened) setPanelVisible(false); };
   window.__progressShow = () => setPanelVisible(true);
   window.__ranHide = window.__progressHide; window.__devBoardHide = window.__progressHide;

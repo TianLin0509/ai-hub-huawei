@@ -9,6 +9,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { MeetingCompanion } = require('../core/company-assistant/meeting');
+const { classify } = require('../core/feature-runtime/failure');
+const { meetingAsrState } = require('../renderer/company-meeting-asr-state');
+const { understandingAlert } = require('../renderer/company-meeting-understanding');
 
 function harness(t, { iface, manual = true } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'meet-und-iface-'));
@@ -29,6 +32,66 @@ function harness(t, { iface, manual = true } = {}) {
   const say = (text, extra = {}) => { const s = m.load(meeting.id); s.autoUnderstand = false; s.requested = true; m.event(s, 'transcript', { at: 1000, end: 2000, track: 'mic', text, ...extra }); m.save(s); };
   return { m, meeting, sessions, prompts, calls, finals, say, advance: ms => { now += ms; } };
 }
+
+for (const [code, reason, action] of [
+  [401, /CodeAgent 登录已失效/, 'install-codeagent'],
+  [429, /限流/, 'understand'],
+  [500, /模型服务返回错误/, 'understand'],
+  ['格式', /模型没按纪要格式回答/, 'understand'],
+]) test(`接口失败 ${code} 会中和会后都显示原因与对应操作`, async t => {
+  const iface = code === '格式' ? { ok: true, text: '随便聊聊，没有条目' } : { ok: false, failure: classify(code, { source: 'company' }) };
+  const h = harness(t, { iface });
+  await h.m.tick(); h.say('先固定信道参数'); await h.m.tick();
+  const status = h.m.status(h.meeting.id);
+  const live = understandingAlert(status, { live: true });
+  assert.match(live.text, reason);
+  assert.equal(live.ops[0].op, action);
+  h.m.control(h.meeting.id, 'stop');
+  const after = h.m.status(h.meeting.id);
+  const review = meetingAsrState(after.asr, after.meeting, after);
+  assert.match(review.reviewText, reason);
+  assert.doesNotMatch(review.reviewText, /没能启动|你在设置里指定/);
+  assert.equal(review.reviewAction, action);
+  assert.equal(after.meeting.job.engine, 'interface');
+});
+
+for (const [message, reason] of [
+  ['会议目录没有写入权限', /会议目录没有写入权限/],
+  ['EACCES: permission denied', /权限/],
+]) test(`建会话前失败保留具体原因，能重新整理：${message}`, async t => {
+  const h = harness(t, { manual: false });
+  h.m.featureRuntime = null;
+  h.m.deps.createSession = async () => { throw new Error(message); };
+  await h.m.tick();
+  const status = h.m.status(h.meeting.id);
+  const live = understandingAlert(status, { live: true });
+  assert.match(live.text, reason);
+  assert.equal(live.ops[0].op, 'understand');
+  h.m.control(h.meeting.id, 'stop');
+  const after = h.m.status(h.meeting.id);
+  const review = meetingAsrState(after.asr, after.meeting, after);
+  assert.match(review.reviewText, reason);
+  assert.equal(review.reviewLabel, '重新整理');
+});
+
+test('接口失败旧记录保留网关密钥提示，不引导安装 CodeAgent', () => {
+  const meeting = { state: 'ended', job: { kind: 'start', state: 'error' },
+    error: '会议理解停了：' + classify(401, { source: 'gateway' }).message };
+  const review = meetingAsrState({}, meeting, { route: { mode: 'interface', source: 'gateway' } });
+  assert.match(review.reviewText, /网关密钥无效或已过期/);
+  assert.equal(review.reviewAction, 'understand');
+});
+
+test('接口首轮过短重问原话，重问仍无更新就停止，不叠加故障重试', async t => {
+  const h = harness(t, { iface: (_, n) => ({ ok: true, text: n === 1 ? '暂无' : '本轮无更新' }) });
+  await h.m.tick(); h.say('步长定为 0.4');
+  for (let i = 0; i < 5; i++) { h.advance(300000); await h.m.tick(); }
+  assert.equal(h.calls.length, 2);
+  assert.match(h.calls[1].messages[0].content, /步长定为 0.4[\s\S]*纪要目前为空，请按格式给出完整纪要/);
+  const s = h.m.load(h.meeting.id);
+  assert.equal(s.cursor, 0); assert.equal(s.revision, 0); assert.equal(s.job.noAutoRetry, true);
+  assert.match(s.error, /模型没给出内容/);
+});
 
 test('没手动指定：有 CodeAgent 时理解走会议会话，不调接口', async t => {
   const h = harness(t, { iface: { ok: true, text: '本轮无更新' }, manual: false });

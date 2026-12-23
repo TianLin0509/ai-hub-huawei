@@ -42,7 +42,7 @@ async function runTool(tool, args, { signal, timeoutMs }) {
     return await Promise.race([
       Promise.resolve().then(() => tool.run(args, { signal: ctrl.signal })).then(out => ({ ok: true, out })),
       aborted,
-      new Promise(resolve => { timer = setTimeout(() => { ctrl.abort(); resolve({ ok: false, timedOut: true, out: { error: `工具 ${tool.name} 超过 ${Math.round(timeoutMs / 1000)} 秒没有返回，已放弃` } }); }, timeoutMs); }),
+      new Promise(resolve => { timer = setTimeout(() => { ctrl.abort(); const msg = typeof tool.timeoutMessage === 'function' ? tool.timeoutMessage(timeoutMs) : `工具 ${tool.name} 超过 ${Math.round(timeoutMs / 1000)} 秒没有返回，已放弃`; resolve({ ok: false, timedOut: true, out: { error: msg } }); }, timeoutMs); }),
     ]);
   } catch (e) {
     return { ok: false, out: { error: String(e?.message || e).slice(0, 500) } };
@@ -156,7 +156,11 @@ async function runToolLoop(o = {}) {
             steps.push({ step: n, gate: name, approved: true });
           }
         }
-        const timeoutMs = Math.max(1, Math.min(tool.timeoutMs || o.toolTimeoutMs || DEFAULT_TOOL_TIMEOUT, Math.max(1, deadline - Date.now())));
+        const toolLimit = tool.timeoutMs || o.toolTimeoutMs || DEFAULT_TOOL_TIMEOUT;
+        if (tool.extendDeadline && toolLimit > Math.max(0, deadline - Date.now())) {
+          deadline = Date.now() + toolLimit + 15000;
+        }
+        const timeoutMs = Math.max(1, Math.min(toolLimit, Math.max(1, deadline - Date.now())));
         if (tool.readsExternal) tainted = true;
         const res = await runTool(tool, args, { signal: outer.signal, timeoutMs });
         // 动作在执行中途被取消：可能已经生效，记进已做清单后再停。

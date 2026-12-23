@@ -26,6 +26,7 @@ const { promisify } = require('util');
 
 const execFileAsync = promisify(execFileCallback);
 
+const userHome = require('./isolated-user-home');
 const HUB_ROOT = path.resolve(__dirname, '..', '..');
 const ELECTRON_REL = path.join('node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron');
 
@@ -170,7 +171,9 @@ function buildIsolatedHubEnv(dataDir, extraEnv = {}, baseEnv = process.env, {
     }
     if (requestedKey) throw new Error('isolated Hub forbids a non-empty DEEPSEEK_API_KEY');
   }
-  const cleanBaseEnv = scrubParentControlEnv(baseEnv);
+  userHome.assertNoLoginInside(resolvedDataDir);
+  if (allExternal && requestedDataDir && path.resolve(requestedDataDir) !== resolvedDataDir) userHome.assertNoLoginInside(requestedDataDir); // 实际生效的是它
+  const cleanBaseEnv = userHome.dropAccountEnv(scrubParentControlEnv(baseEnv));
   const safeExtraEnv = { ...extraEnv };
   delete safeExtraEnv.CLAUDE_HUB_DATA_DIR;
   delete safeExtraEnv.CLAUDE_HUB_HOME_DIR;
@@ -213,7 +216,8 @@ function buildIsolatedHubEnv(dataDir, extraEnv = {}, baseEnv = process.env, {
       && (safeExtraEnv.CLAUDE_HUB_CODEX_APP_SERVER_FIXTURE || safeExtraEnv.CLAUDE_HUB_CLAUDE_STREAM_FIXTURE)) {
     env.CLAUDE_HUB_AGENT_RUNTIME = 'native';
   }
-  return env;
+  // 用户目录默认圈进测试根；allowExternalState 也不例外，唯一例外见 isolated-user-home.js 的 grantCodeAgentLogin。
+  return userHome.applyUserHome(env, { dataDir: resolvedDataDir, extraEnv });
 }
 
 function _waitMs(ms) {
@@ -389,6 +393,13 @@ async function launchIsolatedHub({
     windowMode,
   });
   fs.mkdirSync(env.CLAUDE_HUB_DATA_DIR, { recursive: true });
+  for (const dir of new Set([env.USERPROFILE, env.HOME])) fs.mkdirSync(dir, { recursive: true });
+  if (env.CODEX_HOME && !allowExternalState) fs.mkdirSync(env.CODEX_HOME, { recursive: true });
+  const accountScope = { testRoot: userHome.accountRoot(env.CLAUDE_HUB_DATA_DIR), hubRoot: HUB_ROOT, app: { entryPath: path.resolve(entryPath), executablePath: path.resolve(executablePath) },
+    legacy: path.resolve(entryPath) !== HUB_ROOT || path.resolve(executablePath) !== path.resolve(ELECTRON_EXE) };
+  userHome.guardAntigravity(env, accountScope);
+  if (accountScope.legacy && !env.AI_HUB_ANTIGRAVITY_COMMAND) env.AI_HUB_ANTIGRAVITY_COMMAND = path.join(accountScope.testRoot, 'no-real-antigravity', 'agy.exe');
+  userHome.assertAccountHomesInside(env, accountScope);
   const isolatedHomeDir = env.CLAUDE_HUB_HOME_DIR;
   fs.mkdirSync(isolatedHomeDir, { recursive: true });
   // main-bootstrap.js 会把 Electron userData 切到这个子目录；Chromium 在目录不存在时

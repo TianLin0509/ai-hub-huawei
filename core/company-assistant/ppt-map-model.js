@@ -82,7 +82,7 @@ function createCodeAgentChannel({ dataDir, choiceDataDir = dataDir, cwdRoot = da
     catch { /* 读不到号池时按 CLI 默认账号 */ }
     // 不让这个临时进程的 hook 冒充 Hub 会话（同 codeagent-serve）
     for (const key of Object.keys(childEnv)) if (/^CLAUDE_HUB_(?:SESSION_ID|PORT|TOKEN)$|^CODEAGENT_HUB_/.test(key)) delete childEnv[key];
-    return { ok: true, command: config.command || found, env: childEnv };
+    return { ok: true, command: config.command || found, env: childEnv, configDir: config.configDir, configDirEnv: config.configDirEnv };
   }
   function args(model) {
     const a = ['-p', '--model', model];
@@ -152,7 +152,10 @@ function createCodeAgentChannel({ dataDir, choiceDataDir = dataDir, cwdRoot = da
     for (const model of order) {
       if (signal?.aborted) throw Object.assign(new Error('已取消'), { aborted: true });
       onAttempt?.();  // 每真起一次模型进程记一次（候选重试也算），额度提示不少报
-      const r = await runOnce({ command: l.command, args: args(model), input: prompt, cwd, env: l.env, timeoutMs, signal, spawnImpl, lifecycle: 'ppt-map' });
+      // 模型经 --settings 文件指定，不带 --model：--model 会改写用户账号的默认模型（12-23 绿区实测）。
+      const r = await require('../company-proxy/codeagent-model-pin.cjs').withPinnedModel(args(model),
+        a => runOnce({ command: l.command, args: a, input: prompt, cwd, env: l.env, timeoutMs, signal, spawnImpl, lifecycle: 'ppt-map' }),
+        { help, dir: cwd, env: l.env, configDir: l.configDir, configDirEnv: l.configDirEnv });
       if (r.aborted) throw Object.assign(new Error('已取消'), { aborted: true });
       let text = '';
       lastError = '';

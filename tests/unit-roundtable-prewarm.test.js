@@ -1,6 +1,6 @@
 'use strict';
 const { test, beforeEach } = require('node:test');
-const {sharedBudget} = require('./fixtures/click-budget');
+const {sharedBudget} = require('../core/click-budget');
 beforeEach(()=>{ sharedBudget.clicks.length=0; });
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
@@ -12,6 +12,7 @@ const delay = ms => new Promise(r => setTimeout(r,ms));
 function fixture(t, load, options={}, onRoundtableChanged) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(),'roundtable-prewarm-'));
   if (!options.defaults) fs.writeFileSync(path.join(dataDir,'web-sessions.json'),JSON.stringify({settings:{autoPassGate:true}}));
+  if (options.saved) fs.writeFileSync(path.join(dataDir,'web-sessions.json'),JSON.stringify(options.saved));
   const views=[], loads=[], logs=[];
   class View {
     constructor() {
@@ -83,23 +84,26 @@ test('failed warmup does not strand the first question',async t=>{
 test('roundtable gate excludes ordinary pages until they join the table',async t=>{
   const portal='http://114.114.114.114:9421/proxycontrolwarn/warning.html';
   let clicks=0;
+  const prepared=[],debuggers=[];
   const {rt,web,views,loads}=fixture(t,(wc,url)=>{
     wc.url=portal;
     let attached=false;
-    const mouse=[];
+    const mouse=[],emulated=[];
+    debuggers.push(()=>attached);
     wc.debugger={
       attach(){attached=true;},detach(){attached=false;},isAttached:()=>attached,
       async sendCommand(method,params) {
         if (method==='Runtime.evaluate') {
           return {result:{value:params.expression.includes(',"arm",') ? {x:304,y:220} : params.expression.includes(',"hover",') ? 'hover' : 'ready'}};
         }
-        assert.equal(method,'Input.dispatchMouseEvent');
         assert.equal(attached,true);
+        if (method.startsWith('Emulation.')) { assert.equal(mouse.length,0,'prepared before the mouse'); emulated.push(method.slice(10)); return; }
+        assert.equal(method,'Input.dispatchMouseEvent');
         assert.deepEqual([params.x,params.y],[304,220]);
         mouse.push(params.type);
         if (params.type!=='mouseReleased') return;
         assert.deepEqual(mouse,['mouseMoved','mousePressed','mouseReleased']);
-        clicks++;
+        clicks++; prepared.push(emulated.join());
         wc.url=url;wc.emit('did-navigate',{},url);wc.emit('did-stop-loading');
       },
     };
@@ -108,6 +112,9 @@ test('roundtable gate excludes ordinary pages until they join the table',async t
   const {tables:[a]}=rt.create({sites:['deepseek','gemini']});
   await delay(420);
   assert.equal(clicks,2);
+  // 没显示过的网页视口是 0×0：点之前给尺寸和焦点，点完断开，两项一起失效。
+  assert.deepEqual(prepared,Array(2).fill('setDeviceMetricsOverride,setFocusEmulationEnabled'));
+  assert.deepEqual(debuggers.map(on=>on()),[false,false]);
   const page=await web.pageFor(a.members[0],{fresh:true},{cancelled:()=>false,onWait(){}});
   assert.equal(page.restoredUrl,'https://chat.deepseek.com/');
   assert.equal(loads.length,2);
@@ -119,6 +126,7 @@ test('roundtable gate excludes ordinary pages until they join the table',async t
   rt.update({tableId:a.id,members:[...a.members,direct.id]});
   await delay(350);
   assert.equal(clicks,3,'an existing page can join the table');
+  assert.equal(prepared[2],'','a page the user is looking at is never resized');
   rt.update({tableId:a.id,members:a.members});
   visit(views[2].webContents,portal);
   await tick();
@@ -184,6 +192,131 @@ test('without the click budget module nothing is clicked, no setting is offered,
   await delay(300);
   assert.equal(rt.state().tables[0].memberInfo[0].warm,'ready');
 });
+test('upgrading a profile that never chose still asks first and never clicks on its own',async t=>{
+  // 老用户升级：旧版写下的设置里没有这一项（或写着 null），都算没问过，不能因为升级变成默认开。
+  for(const settings of [{dockEnabled:false},{dockEnabled:false,autoPassGate:null},{autoPassGate:'true'}]){
+    let clicks=0;
+    const gate='http://114.114.114.114:9421/proxycontrolwarn/warning.html';
+    const {rt,close}=fixture(t,wc=>{wc.url=gate;wc.debugger={isAttached:()=>true,sendCommand:async()=>{clicks++;return {result:{value:'ready'}};}};},{defaults:true,saved:{version:1,settings,items:[]}});
+    rt.create({sites:['deepseek','gemini']});
+    await delay(500);
+    const state=rt.state();
+    assert.equal(state.autoPassGate,null);
+    assert.deepEqual(state.tables[0].memberInfo.map(m=>[m.warm,m.gateTries]),[['blocked',0],['blocked',0]]);
+    assert.equal(clicks,0);
+    close();
+  }
+});
+test('half-hour quota used up: the manual way out shows at once instead of waiting',async t=>{
+  for(let i=0;i<15;i++)sharedBudget.take();
+  t.after(()=>{sharedBudget.clicks=[];});
+  let auto=0;
+  const {rt}=fixture(t,wc=>{
+    wc.url=gateUrl;wc.executeJavaScript=async ()=>{auto++;return 'reject';};
+    wc.emit('did-navigate',{},wc.url);
+  });
+  rt.create({sites:['chatgpt','gemini']});
+  await delay(100);
+  assert.deepEqual(rt.list().tables[0].memberInfo.map(m=>m.warm),['blocked','blocked']);
+  assert.equal(auto,0);
+});
+test('a gate that names no target is left to the user once the page was heading elsewhere',async t=>{
+  let auto=0;
+  const {rt,web,views}=fixture(t,wc=>{wc.executeJavaScript=async ()=>{auto++;return 'reject';};});
+  const {tables:[a]}=rt.create({sites:['chatgpt','gemini']});
+  await delay(100);
+  const go=(wc,url)=>{wc.emit('did-start-navigation',{},url,false,true);visit(wc,gateUrl);};
+  go(views[0].webContents,'https://example.test/');
+  go(views[1].webContents,'https://gemini.google.com/app');
+  await delay(50);
+  assert.equal(web.warmInfo(a.members[0]).warm,'blocked');
+  assert.equal(auto,1,'only the page still heading to its own site is tried');
+  assert.throws(()=>web.retryGate(a.members[0]),/无法确认/);
+});
+test('a gate that appears after sending offers the manual way out, then reads on without resending',async t=>{
+  let sends=0;
+  const {rt,views}=fixture(t,wc=>{
+    wc.executeJavaScriptInIsolatedWorld=async (_,[{code}])=>{
+      if(code.startsWith('typeof'))return true;
+      if(code.includes('YZ_SEND'))sends++;
+      return {ok:true,baseline:{},url:wc.url,fresh:true,ready:true,unused:true};
+    };
+  });
+  rt.setGatePreference({autoPassGate:false});
+  const {tables:[a]}=rt.create({sites:['deepseek','gemini']});
+  await delay(100);
+  rt.ask({tableId:a.id,text:'问题',fresh:true});
+  const job=()=>rt.list().tables[0].rounds[0].jobs[0];
+  for(let i=0;i<40&&sends<2;i++)await delay(100);
+  assert.equal(sends,2);
+  const wc=views[0].webContents, back=wc.url;
+  visit(wc,gateUrl);
+  for(let i=0;i<40&&!job().gateBlocked;i++)await delay(100);
+  assert.deepEqual([job().gateBlocked,job().gateReading,job().gateConsent],[true,true,false]);
+  visit(wc,back);
+  for(let i=0;i<40&&job().gateBlocked;i++)await delay(100);
+  assert.equal(job().gateBlocked,false);
+  assert.equal(sends,2);
+});
+test('consent asked after sending is accepted, passes the gate and reads on without resending',async t=>{
+  let sends=0, auto=0;
+  const {rt,views}=fixture(t,wc=>{
+    wc.executeJavaScript=async ()=>{auto++;return 'reject';};
+    wc.executeJavaScriptInIsolatedWorld=async (_,[{code}])=>{
+      if(code.startsWith('typeof'))return true;
+      if(code.includes('YZ_SEND'))sends++;
+      return {ok:true,baseline:{},url:wc.url,fresh:true,ready:true,unused:true};
+    };
+  },{defaults:true});
+  const {tables:[a]}=rt.create({sites:['deepseek','gemini']});
+  await delay(100);
+  rt.ask({tableId:a.id,text:'问题',fresh:true});
+  const job=()=>rt.list().tables[0].rounds[0].jobs[0];
+  for(let i=0;i<40&&sends<2;i++)await delay(100);
+  visit(views[0].webContents,gateUrl);
+  for(let i=0;i<40&&!job().gateBlocked;i++)await delay(100);
+  assert.deepEqual([job().gateConsent,job().gateReading,auto],[true,true,0]);
+  rt.setGatePreference({tableId:a.id,jobId:job().id,autoPassGate:true});
+  await delay(50);
+  assert.equal(rt.list().autoPassGate,true);
+  assert.equal(auto,1);
+  assert.equal(sends,2);
+});
+test('a docked page that hits an unnamed gate while being read is left to the user',async t=>{
+  let auto=0;
+  const {rt,web}=fixture(t,null,{env:{HUB_WEB_DOCK_SITES:'chatgpt,gemini'},createDock:()=>({
+    open:async()=>({browserKey:'test',browserName:'Offline'}),close(){},dispose(){},placeOffscreen(){},hide(){},
+    cdpPageFor:async(_id,{siteUrl})=>({getURL:()=>siteUrl,isDestroyed:()=>false,isLoading:()=>false,release(){},
+      executeJavaScriptInIsolatedWorld:async()=>({ready:true,unused:true})}),
+  })});
+  const {tables:[a]}=rt.create({sites:['chatgpt','gemini']});
+  await delay(400);
+  const read=url=>web.observeReadPage(a.members[0],{getURL:()=>url,isDestroyed:()=>false,isLoading:()=>false,evaluateGate:async()=>{auto++;return 'reject';}});
+  read(gateUrl);await delay(20);
+  assert.equal(auto,0);
+  assert.equal(web.warmInfo(a.members[0]).warm,'blocked');
+  read(gptHome);
+  read(gateUrl+'?ori_url='+encodeURIComponent(Buffer.from(gptHome).toString('base64')));await delay(20);
+  assert.equal(auto,1,'a gate that names its own site is still passed');
+});
+test('a page whose debugger is already in use keeps it and gets its own size and focus back',async t=>{
+  const sent=[];let failed=false,detached=0;
+  const {rt}=fixture(t,(wc,url)=>{
+    wc.url=gateUrl;
+    wc.debugger={attach(){},detach(){detached++;},isAttached:()=>true,async sendCommand(method,params){
+      if(method==='Runtime.evaluate')return {result:{value:params.expression.includes(',"arm",')?{x:1,y:2}:params.expression.includes(',"hover",')?'hover':'ready'}};
+      if(url.includes('chatgpt')&&!/UserAgent|Page\./.test(method))sent.push(method.split('.')[1]+(params?.enabled===false?':off':''));
+      if(method==='Emulation.clearDeviceMetricsOverride'&&!failed){failed=true;throw Error('busy');}
+      if(params?.type==='mouseReleased'){wc.url=url;wc.emit('did-navigate',{},url);wc.emit('did-stop-loading');}
+    }};
+    wc.emit('did-navigate',{},gateUrl);
+  });
+  rt.create({sites:['chatgpt','gemini']});
+  await delay(600);
+  assert.deepEqual(sent,['setDeviceMetricsOverride','setFocusEmulationEnabled','dispatchMouseEvent','dispatchMouseEvent','dispatchMouseEvent',
+    'clearDeviceMetricsOverride','clearDeviceMetricsOverride','setFocusEmulationEnabled:off']);
+  assert.equal(detached,0);
+});
 test('closing a table while the gate listener loads prevents a delayed click',async t=>{
   let ready, clicks=0;
   const pending=new Promise(resolve=>{ready=resolve;});
@@ -233,6 +366,22 @@ test('a page that never answers the probe holds the first question for about fou
   })});
   rt.create({sites:['chatgpt','gemini']});
   await delay(5200);
+  assert.deepEqual(rt.state().tables[0].memberInfo.map(m=>m.warm),['error','error']);
+});
+test('a page that freezes right before the deadline does not add its own timeout to the first question',async t=>{
+  const {rt}=fixture(t,null,{env:{HUB_WEB_DOCK_SITES:'chatgpt,gemini'},createDock:()=>({
+    open:async()=>({browserName:'Offline',browserKey:'test'}),close(){},dispose(){},placeOffscreen(){},
+    cdpPageFor:async(_id,{siteUrl})=>{
+      const from=Date.now();
+      return {getURL:()=>siteUrl,isDestroyed:()=>false,isLoading:()=>false,release(){},
+        executeJavaScriptInIsolatedWorld:async(_,[{code}])=>!code.includes('probeComposer') ? true :
+          Date.now()-from<8300 ? {ready:false} : new Promise(()=>{})};
+    },
+  })});
+  rt.create({sites:['chatgpt','gemini']});
+  await delay(8000);
+  assert.deepEqual(rt.state().tables[0].memberInfo.map(m=>m.warm),['loading','loading']);
+  await delay(1700);
   assert.deepEqual(rt.state().tables[0].memberInfo.map(m=>m.warm),['error','error']);
 });
 test('a page that redirects late and misses one probe still becomes ready',async t=>{
@@ -323,7 +472,7 @@ test('a dock with no endpoint reports manual intervention without a browser rest
   await delay(360);
   const {memberInfo,rounds}=rt.list().tables[0];
   assert.ok(memberInfo.every(m=>m.warm==='blocked'));
-  assert.ok(rounds[0].jobs.every(j=>j.gateBlocked && j.gateManualOnly));
+  assert.ok(rounds[0].jobs.every(j=>j.gateBlocked && j.gateManualOnly && !j.gateConsent));
   assert.equal(leases,0);
   assert.equal(opened,2);
 });
@@ -661,7 +810,7 @@ test('manual gate retry explains a full shared budget',async t=>{
 
 test('a dock waiting for shared quota survives the normal warm expiry until disabled',async t=>{
   const f=timedDock(t,false);
-  for(let i=0;i<15;i++)sharedBudget.take();
+  for(let i=0;i<10;i++)sharedBudget.take(); // 只占满一分钟额度：等一下就有，继续算自动放行中
   await delay(400);
   assert.equal(f.web.warmInfo(f.id).warm,'gate');
   f.expiry.shift()();

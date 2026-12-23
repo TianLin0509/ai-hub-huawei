@@ -42,7 +42,7 @@ function freshTarget({ session = {}, entry, selection = '', model = '', cwd = ''
     configDir = path.join(hubDataDir, 'meeting-question-claude'); fs.mkdirSync(configDir, { recursive: true }); env = { ...baseEnv };
     if (!pickedModel && isSafeModelId(fixed.model)) pickedModel = fixed.model;
     try { fixedSettings = require('../../core/harness-route').applyClaudeOnce(env, { ...fixed, model: pickedModel }, { dataDir: hubDataDir, tag: 'meeting-question-' + require('node:crypto').randomUUID() }); }
-    catch (error) { throw Object.assign(Error('会议问答的模型来源用不了：' + error.message), { errorKind: 'engine-not-ready', errorHint: '到「设置 → 功能使用的 Agent」或「设置 → 自有 API」检查后重试，或换引擎重答。' }); }
+    catch (error) { throw Object.assign(Error('会议问答的模型来源用不了：' + error.message), { errorKind: 'engine-not-ready', errorHint: '到「设置 → 模型与账号 → 会议功能」换个会议 AI，或到 Token 页「部门 API」检查模型来源后重试，或换引擎重答。' }); }
   }
   if (!gateway && !fixedSettings && !inheritModel && !selectedModel && !model) {
     for (const name of ['ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_SMALL_FAST_MODEL', 'CLAUDE_CODE_SUBAGENT_MODEL']) delete env[name];

@@ -116,6 +116,8 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
   const w3ui = { st: null, w3: null, busy: null, draft: '', domainErr: '' };
   let w3Ticker = null;
   const openCoverage = new Set();
+  const draftEdits = new Map(), draftGroupAck = new Map();
+  let draftImgPreview = null;
   const esc = escHtml;
   const clock = shanghaiClock, dayOf = shanghaiDay;
   const when = at => {
@@ -218,6 +220,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     // 绑在 document 上：焦点不在页面里（如刚从桌宠右键打开、点了空白处）时 Esc 也能关。
     document.addEventListener('keydown', event => {
       if (event.key !== 'Escape' || !page || page.hidden) return;
+      if (draftImgPreview) { draftImgPreview = null; render(); return; }
       const panel = page.querySelector('[data-slot="panel"]');
       if (['settings', 'source', 'daily', 'outlook'].includes(panel.dataset.kind) && !panel.hidden) closePanel();
     });
@@ -247,6 +250,18 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       e.preventDefault();
       const btn = todaySlot.querySelector('[data-ca="todo-add"]');
       if (btn && !btn.disabled) btn.click();
+    });
+    const chatSlot = page.querySelector('[data-slot="chat"]');
+    chatSlot.addEventListener('input', e => {
+      if (e.target.matches('[data-wld-text]')) draftEdits.set(e.target.dataset.wldText, e.target.value);
+    });
+    chatSlot.addEventListener('change', e => {
+      if (e.target.matches('[data-wld-ack]')) {
+        const id = e.target.dataset.wldAck;
+        draftGroupAck.set(id, !!e.target.checked);
+        const btn = chatSlot.querySelector(`[data-ca="wld-send:${CSS.escape(id)}"]`);
+        if (btn && btn.dataset.wldSending !== '1') btn.disabled = !e.target.checked;
+      }
     });
     const form = page.querySelector('[data-slot="form"]'), input = form.querySelector('textarea');
     form.addEventListener('submit', e => { e.preventDefault(); void send(input.value); });
@@ -653,11 +668,79 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     const line = c.ok === null ? '' : c.ok ? `<span><span class="ca-cov-ok">✓</span> 已查 ${esc(c.line)}</span>` : `<span>⚠ ${esc(c.line)}</span>`;
     return `<div class="ca-cov${c.ok === false ? ' warn' : ''}">${line}${link}</div>${open && c.details.length ? `<div class="ca-covd">${c.details.map(x => `<div>${esc(x)}</div>`).join('')}</div>` : ''}`;
   }
+  function welinkDraftCardHtml(d) {
+    const id = esc(d.id), isGroup = d.targetType === 'group';
+    const editable = d.status === 'pending' || d.status === 'partial';
+    const textLocked = !editable || Boolean(d.sendProgress?.textSent) || d.sending;
+    const textVal = draftEdits.has(d.id) && !textLocked ? draftEdits.get(d.id) : (d.text || '');
+    const ackChecked = !!draftGroupAck.get(d.id);
+    const statusMap = { pending: ['待确认发送', ''], partial: ['部分已发，待重试', 'warn'], sent: ['已发送', 'ok'], recalled: ['已撤回', ''], cancelled: ['已取消', ''] };
+    const [stLabel, stTone] = statusMap[d.status] || [d.status, ''];
+    const atts = Array.isArray(d.attachments) ? d.attachments : [];
+    const attRows = atts.map(att => {
+      const thumb = att.previewDataUrl
+        ? `<button type="button" class="ca-wld-thumb" data-ca="wld-zoom:${id}:${esc(att.id)}" title="点击放大预览"><img src="${esc(att.previewDataUrl)}" alt="${esc(att.name)}"></button>`
+        : `<span class="ca-wld-ico" aria-hidden="true">${att.kind === 'image' ? '图' : '文'}</span>`;
+      const modeBtn = editable && !att.sent && !d.sending
+        ? (att.kind === 'image'
+          ? `<button type="button" class="ca-link" data-ca="wld-kind:${id}:${esc(att.id)}:file">改按文件发</button>`
+          : (att.canSwitchToImage ? `<button type="button" class="ca-link" data-ca="wld-kind:${id}:${esc(att.id)}:image">改按图片发</button>` : ''))
+        : '';
+      const warn = att.warning ? `<div class="ca-wld-warn">${esc(att.warning)}${att.overImageSoftLimit && att.kind === 'image' && editable && !att.sent && !d.sending ? ` <button type="button" class="ca-btn small" data-ca="wld-kind:${id}:${esc(att.id)}:file">改按文件发送</button>` : ''}</div>` : '';
+      const err = att.error ? `<div class="ca-wld-err">发送失败：${esc(att.error)}</div>` : '';
+      return `<div class="ca-wld-att${att.sent ? ' sent' : ''}">${thumb}<div class="ca-wld-ameta"><div class="ca-wld-aname" title="${esc(att.name)}"><b>${esc(att.name)}</b><span class="ca-chip">${att.kind === 'image' ? '按图片发' : '按文件发'}</span><span class="ca-chip">${esc(att.originLabel || '本机选择')}</span><span class="ca-note">${esc(att.sizeText || '')}</span>${att.sent ? '<span class="ca-chip ok">已发送 ✓</span>' : ''}</div>${warn}${err}<div class="ca-wld-aacts"><button type="button" class="ca-link" data-ca="wld-open:${id}:${esc(att.id)}">打开所在位置</button>${modeBtn}${editable && !att.sent && !d.sending ? `<button type="button" class="ca-link danger" data-ca="wld-del:${id}:${esc(att.id)}">移除</button>` : ''}</div></div></div>`;
+    }).join('');
+    const rejHtml = (d.rejectedAttachments || []).length
+      ? `<div class="ca-wld-warn">以下文件未自动附带：${d.rejectedAttachments.map(r => `${esc(r.name)}（${esc(r.reason)}）`).join('；')}。如确需发送本机文件，请点下方「添加图片/文件」手动选择。</div>`
+      : '';
+    const oneboxNote = atts.length ? '<p class="ca-note ca-wld-onebox">图片和文件将先上传到你的 WeLink 云盘个人空间并生成查看链接，与文字分条按序发出。</p>' : '';
+    const groupAckHtml = editable && isGroup
+      ? `<label class="ca-wld-ack"><input type="checkbox" data-wld-ack="${id}" ${ackChecked ? 'checked' : ''} ${d.sending ? 'disabled' : ''}><span>我已确认群名「${esc(d.targetName)}」与收件范围，同意发到此群</span></label>`
+      : '';
+    const stepLine = d.sending && d.sendStep?.label ? `<p class="ca-note ca-wld-step">${esc(d.sendStep.label)}</p>` : '';
+    const errLine = !d.sending && d.lastError ? `<p class="ca-wld-err">${esc(d.lastError)}</p>` : '';
+    const sendBtnText = d.sending ? (d.sendStep?.label || '正在发送…') : d.status === 'partial' ? '仅重试未发附件' : '确认发送';
+    const sendDisabled = d.sending || (isGroup && !ackChecked);
+    const foot = editable
+      ? `<div class="ca-wld-foot"><button type="button" class="ca-btn small primary" data-ca="wld-send:${id}" data-wld-sending="${d.sending ? '1' : '0'}" ${sendDisabled ? 'disabled' : ''}>${esc(sendBtnText)}</button><button type="button" class="ca-btn small" data-ca="wld-pick:${id}" ${d.sending || atts.length >= 5 ? 'disabled' : ''}>添加图片/文件${atts.length ? ` (${atts.length}/5)` : ''}</button>${d.status === 'partial' && d.canRecall ? `<button type="button" class="ca-btn small" data-ca="wld-recall:${id}" ${d.sending ? 'disabled' : ''}>撤回已发</button>` : ''}<button type="button" class="ca-btn small" data-ca="wld-cancel:${id}" ${d.sending ? 'disabled' : ''}>取消发送</button></div>`
+      : d.status === 'sent'
+        ? `<div class="ca-wld-foot"><span class="ca-note">已于 ${esc(when(d.sentAt))} 发出${atts.length ? `（含 ${atts.length} 个附件）` : ''}</span>${d.canRecall ? `<button type="button" class="ca-btn small" data-ca="wld-recall:${id}">撤回</button>` : ''}</div>`
+        : '';
+    return `<div class="ca-wld-card ${esc(d.status)}" data-wld-id="${id}">
+      <div class="ca-wld-head"><span class="ca-chip ${isGroup ? 'warn' : ''}">${isGroup ? '群聊' : '私聊'}</span><b>${esc(d.targetName)}</b><span class="ca-note">${esc(d.targetId)}</span><span class="ca-chip ${stTone} ca-wld-st">${esc(stLabel)}</span></div>
+      ${editable || textVal ? `<textarea class="ca-wld-ta" rows="3" data-wld-text="${id}" placeholder="输入或修改要发送的文字（仅有附件时可留空）"${textLocked ? ' readonly' : ''}>${esc(textVal)}</textarea>` : ''}
+      ${rejHtml}${atts.length ? `<div class="ca-wld-atts">${attRows}</div>` : ''}${oneboxNote}${groupAckHtml}${stepLine}${errLine}${foot}
+    </div>`;
+  }
+  function welinkDraftsHtml(chatId, seenIds) {
+    const all = Array.isArray(data?.welinkDrafts) ? data.welinkDrafts : [];
+    const matched = all.filter(d => d && d.chatId === chatId && d.status !== 'cancelled');
+    for (const d of matched) seenIds?.add(d.id);
+    return matched.map(welinkDraftCardHtml).join('');
+  }
+  function orphanWelinkDraftsHtml(seenIds) {
+    const all = Array.isArray(data?.welinkDrafts) ? data.welinkDrafts : [];
+    const orphans = all.filter(d => d && !seenIds.has(d.id) && (d.status === 'pending' || d.status === 'partial'));
+    if (!orphans.length) return '';
+    return `<div class="ca-wld-orphans">${orphans.map(welinkDraftCardHtml).join('')}</div>`;
+  }
+  function draftPreviewDialogHtml() {
+    if (!draftImgPreview) return '';
+    return `<div class="ca-wld-mask" data-ca="wld-zoom-close"><div class="ca-wld-modal" role="dialog" aria-label="图片预览"><div class="ca-wld-mhead"><b>${esc(draftImgPreview.name)}</b><span class="ca-note">${esc(draftImgPreview.sizeText || '')}</span><button type="button" class="ca-btn small" data-ca="wld-zoom-close">关闭</button></div><div class="ca-wld-mbody"><img src="${esc(draftImgPreview.src)}" alt="${esc(draftImgPreview.name)}"></div></div></div>`;
+  }
   function chatList() {
     const list = visibleChat(data.chat);
-    if (!list.length) return onboardingShown() ? '' : '<p class="ca-empty-chat">还没有提问。下面输入框可以直接问，或点一个常用问题；右边「今天」里的事项悬停后也能直接问助理。</p>';
+    const seenDrafts = new Set();
+    const renderDrafts = (cid) => (typeof welinkDraftsHtml === 'function' ? welinkDraftsHtml(cid, seenDrafts) : '');
+    const renderOrphans = () => (typeof orphanWelinkDraftsHtml === 'function' ? orphanWelinkDraftsHtml(seenDrafts) : '');
+    const renderPreview = () => (typeof draftPreviewDialogHtml === 'function' ? draftPreviewDialogHtml() : '');
+    if (!list.length) {
+      const orphans = renderOrphans();
+      if (orphans) return orphans + renderPreview();
+      return onboardingShown() ? '' : '<p class="ca-empty-chat">还没有提问。下面输入框可以直接问，或点一个常用问题；右边「今天」里的事项悬停后也能直接问助理。</p>';
+    }
     let lastDay = '';
-    return list.map(c => {
+    const html = list.map(c => {
       const labelOf = labelFor(c), id = c.id || '';
       const day = c.askedAt ? dayOf(c.askedAt) : '';
       const divider = day && day !== lastDay && lastDay ? `<div class="ca-day-divider"><span>${dayTitle(day).split(' ')[0]}</span></div>` : '';
@@ -670,7 +753,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       if (c.state === 'done') {
         const { body: text, coverage } = answerCoverage(c);
         const pptLinks = (c.pptResults || []).map(p => `<div class="ca-ppt-reference"><span>${esc(p.name)} · 第 ${esc(p.page)} 页</span><button type="button" class="ca-link" data-ca="ppt-open:${esc(p.id)}">打开到第 ${esc(p.page)} 页</button></div>`).join('');
-        answer = `<div class="ca-answer">${tagSources(body(text, false), labelOf)}</div>${pptLinks}${c.mailCards?.length ? outlookUi().mailCardsHtml(c, esc) : ''}${coverageLine(coverage, id)}${reminderCard(c)}${runtimeLine(c)}${data.outlookMail === true ? outlookUi().draftFootHtml(c, esc, true) : ''}`;
+        answer = `<div class="ca-answer">${tagSources(body(text, false), labelOf)}</div>${renderDrafts(id)}${pptLinks}${c.mailCards?.length ? outlookUi().mailCardsHtml(c, esc) : ''}${coverageLine(coverage, id)}${reminderCard(c)}${runtimeLine(c)}${data.outlookMail === true ? outlookUi().draftFootHtml(c, esc, true) : ''}`;
         // 先判了没答上、后来会话里补出回答的（core/company-assistant/service.js collectLateAnswers）：注明是后台稍后答完补回的。
         meta = `${c.lateAnswer ? `<span class="ca-late-answer" title="${esc(c.lateAnswer.failedWith ? '先前提示：' + c.lateAnswer.failedWith : '')}">后台稍后答完，已补回</span>` : ''}${c.answeredAt ? `<time>${when(c.answeredAt)}</time>` : ''}${c.answeredAt && (c.startedAt || c.askedAt) ? `<span>用时 ${secondsText(c.answeredAt - (c.startedAt || c.askedAt))}${c.startedAt && c.answeringAt ? `（准备 ${secondsText(c.answeringAt - c.startedAt)} · 回答 ${secondsText(c.answeredAt - c.answeringAt)}）` : ''}</span>` : ''}`;
       } else if (c.state === 'error') {
@@ -687,13 +770,14 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
         const since = from ? `<span>${phase.verb} <span data-since="${Number(from)}">${secondsText(Date.now() - from)}</span>${phase.hint && !noEngine() ? `<span class="ca-wait-hint">（${phase.hint}）</span>` : ''}</span>` : '';
         const label = guide && phase.label === '正在查…' ? esc(guide) : phase.label;
         // 审计 A3-17：等着的问题可以停下（只结束这一问，其他队列照常）。
-        answer = `${actionCard(c)}<div class="ca-think"><span class="ca-dots"><i></i><i></i><i></i></span>${label}${c.toolStep ? `<span class="ca-wait-hint">（${esc(c.toolStep)}）</span>` : ''}${c.notReadySince != null && !c.answeringAt ? (noEngine() ? needsSetupHtml() : '<button type="button" class="ca-btn small" data-ca="open-session">打开助理会话</button>') : ''}<button type="button" class="ca-btn small ca-stop" data-ca="stop:${esc(id)}">停止这一问</button></div>`;
+        answer = `${actionCard(c)}${renderDrafts(id)}<div class="ca-think"><span class="ca-dots"><i></i><i></i><i></i></span>${label}${c.toolStep ? `<span class="ca-wait-hint">（${esc(c.toolStep)}）</span>` : ''}${c.notReadySince != null && !c.answeringAt ? (noEngine() ? needsSetupHtml() : '<button type="button" class="ca-btn small" data-ca="open-session">打开助理会话</button>') : ''}<button type="button" class="ca-btn small ca-stop" data-ca="stop:${esc(id)}">停止这一问</button></div>`;
         meta = since;
       }
       const assistant = `<div class="ca-turn assistant${c.state === 'done' || c.state === 'error' ? '' : ' is-thinking'}"><span class="ca-turn-avatar"><img src="${ASSISTANT_AVATAR_SRC}" alt=""></span><div class="ca-turn-content">
           <div class="ca-turn-head"><b class="ca-turn-who">助理</b>${meta}</div>${answer}</div></div><div class="ca-turn-sep" aria-hidden="true"></div>`;
       return divider + user + assistant;
     }).join('');
+    return html + renderOrphans() + renderPreview();
   }
   // 工具循环（接口 + 工具）里等确认的动作：读过外部材料后要建会话、发话、设提醒等，用户点「执行」才做。
   function actionCard(c) {
@@ -762,9 +846,10 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     // 今天栏出错不连累整页：就地说原因（左边对话、输入框照常可用）。
     try { fitToday(setHtml); } catch (error) { console.error('[assistant-today]', error && error.stack || error); setHtml('today', `<p class="ca-today-empty">今天栏没能显示：${esc(error.message)}。</p><button type="button" class="ca-btn small" data-ca="refresh">刷新重试</button>`); }
     setHtml('onboarding', onboarding());
-    // 新提问后滚到底（send 里做）；其余重绘保留滚动位置；第一次打开时停在最新一条。
+    // 新提问后滚到底（send 里做）；其余重绘保留滚动位置；正在编辑待审发送卡时不重写聊天气泡免丢光标。
     const scroll = page.querySelector('.ca-scroll'), top = scroll.scrollTop;
-    const changed = setHtml('chat', chatList());
+    const typingDraft = document.activeElement?.matches?.('[data-wld-text]') && page.contains(document.activeElement);
+    const changed = typingDraft ? false : setHtml('chat', chatList());
     if (firstPaint) { scroll.scrollTop = scroll.scrollHeight; if (visibleChat(data.chat).length) firstPaint = false; } else if (changed) scroll.scrollTop = top;
     const customChipStart = data.chips.length - data.settings.chips.length;
     page.querySelector('[data-slot="chips"]').innerHTML = data.chips.map((c, i) => {
@@ -1126,6 +1211,79 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       catch (error) { showMessage?.(error.message); }
       await load(); return;
     }
+    if (verb === 'wld-zoom') {
+      const [draftId, attId] = String(arg).split(':');
+      const d = (data?.welinkDrafts || []).find(x => x.id === draftId);
+      const att = (d?.attachments || []).find(x => x.id === attId);
+      if (att?.previewDataUrl) { draftImgPreview = { src: att.previewDataUrl, name: att.name, sizeText: att.sizeText }; render(); }
+      return;
+    }
+    if (verb === 'wld-zoom-close') {
+      if (button.classList.contains('ca-wld-mask') && !button.isSameNode(document.activeElement) && button.querySelector('.ca-wld-modal')?.contains?.(window.event?.target)) return;
+      draftImgPreview = null; render(); return;
+    }
+    if (verb === 'wld-pick') {
+      button.disabled = true;
+      try {
+        const r = await call('welink-draft-pick-attachment', { draftId: arg });
+        if (!r.canceled && Array.isArray(r.warnings) && r.warnings.length) showMessage?.(r.warnings[0]);
+      } catch (error) { showMessage?.(error?.message || '添加附件失败'); }
+      finally { await load(); }
+      return;
+    }
+    if (verb === 'wld-del') {
+      const [draftId, attachmentId] = String(arg).split(':');
+      try { await call('welink-draft-remove-attachment', { draftId, attachmentId }); }
+      catch (error) { showMessage?.(error?.message || '移除附件失败'); }
+      await load(); return;
+    }
+    if (verb === 'wld-kind') {
+      const [draftId, attachmentId, kind] = String(arg).split(':');
+      try { await call('welink-draft-toggle-kind', { draftId, attachmentId, kind }); }
+      catch (error) { showMessage?.(error?.message || '切换发送方式失败'); }
+      await load(); return;
+    }
+    if (verb === 'wld-open') {
+      const [draftId, attachmentId] = String(arg).split(':');
+      try { await call('welink-draft-open-attachment', { draftId, attachmentId }); }
+      catch (error) { showMessage?.(error?.message || '无法打开所在位置'); }
+      return;
+    }
+    if (verb === 'wld-cancel') {
+      try {
+        await call('welink-draft-cancel', { draftId: arg });
+        draftEdits.delete(arg); draftGroupAck.delete(arg);
+      } catch (error) { showMessage?.(error?.message || '取消失败'); }
+      await load(); return;
+    }
+    if (verb === 'wld-recall') {
+      button.disabled = true; button.textContent = '撤回中…';
+      try {
+        const r = await ipcRenderer.invoke('company-assistant:welink-draft-recall', { draftId: arg });
+        if (r?.ok) showMessage?.('已撤回');
+        else showMessage?.(r?.warning || r?.error || '撤回未全部完成');
+      } catch (error) { showMessage?.(error?.message || '撤回失败'); }
+      finally { await load(); }
+      return;
+    }
+    if (verb === 'wld-send') {
+      const d = (data?.welinkDrafts || []).find(x => x.id === arg);
+      const text = draftEdits.has(arg) ? draftEdits.get(arg) : (d?.text || '');
+      const ackGroupRisk = d?.targetType === 'group' ? !!draftGroupAck.get(arg) : false;
+      button.disabled = true; button.textContent = '正在发送…';
+      try {
+        const r = await ipcRenderer.invoke('company-assistant:welink-draft-send', { draftId: arg, text, ackGroupRisk });
+        if (r?.ok) {
+          draftEdits.delete(arg); draftGroupAck.delete(arg);
+          const attNote = r.attachmentsSent ? `（含 ${r.attachmentsSent} 个附件）` : '';
+          showMessage?.(`已发送到 WeLink${attNote}`);
+        } else {
+          showMessage?.(r?.error || '发送未完成');
+        }
+      } catch (error) { showMessage?.(error?.message || '发送失败'); }
+      finally { await load(); }
+      return;
+    }
     if (verb === 'gateway-settings') { window.__companyApiOpen?.('claude'); return; }
     if (verb === 'gateway-model') { void window.__featureAgents?.open(['assistant'], button); return; }
     if (verb === 'repair-provider') {
@@ -1257,7 +1415,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
   let phoneTimer = null, phoneData = null;
 
   // 「手机」页（2026-10-18）：在手机 WeLink 的专用群里和助理对话。群由用户自己在手机上建，这里只选群、开关和看往来。
-  const KIND_TAG = { queued: '等私聊恢复再发', other: '别人发的', stale: '过期没执行', throttled: '太快没处理', unsupported: '不是文字', failed: '没发出去', ack: '回执', done: '会话答完', stuck: '会话卡住', welcome: '接通', test: '测试', error: '没答上', info: '提示' };
+  const KIND_TAG = { queued: '等私聊恢复再发', other: '别人发的', stale: '过期没执行', throttled: '太快没处理', unsupported: '不是文字', failed: '没发出去', ack: '回执', done: '会话答完', stuck: '会话卡住', welcome: '接通', test: '测试', error: '没答上', info: '提示', artifact: '回传附件' };
   function phoneLive() {
     const p = phoneData.phone, st = p.settings;
     // 群消息轮询间隔见 core/company-assistant/phone.js 的 POLL_MS（6 秒）。
@@ -1300,12 +1458,22 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
   }
   // 接通方式、开关、助手有无、是否私聊过：任一变化就整页重画（勾选框、测试按钮要跟着变）。
   const phoneKey = () => { const p = phoneData.phone, b = p.bot || {}; return [p.transport, p.settings.enabled, !!b.hasCred, !!b.talked].join('|'); };
+  // 群成员核对结果；群里恰好多 1 个非工号账号时，原样列出账号和名称，由本人点一次确认。
+  function phoneCheckHtml(check) {
+    const a = check.assistant, ask = a && !check.ok && a.kind !== 'employee';
+    const chip = `<span class="ca-chip${check.ok ? ' ok' : ' warn'}">${check.ok ? '成员没问题' : ask ? '待确认' : '不能回传'}</span><span class="ca-note">${esc(check.note)}</span>`;
+    if (!ask) return chip;
+    return `${chip}<div class="ca-phone-confirm"><p>账号：<b>${esc(a.account)}</b></p><p>名称：<b>${a.name ? esc(a.name) : '名称没查到'}</b></p>
+      ${a.kind === 'unsure' ? '<p class="ca-note bad">从账号看不出它是机器人，也可能是真人。请先在 WeLink 群里点开它的头像核对，拿不准就不要确认。</p>' : ''}
+      <p class="ca-note">确认后 HUB-H 会把文件发到这个群。换群、换登录账号或群成员有变化，都要重新确认。</p>
+      <button type="button" class="ca-btn small" data-x="phone-confirm" data-group="${esc(check.groupId)}" data-account="${esc(a.account)}">这是我的小微助手</button></div>`;
+  }
   function phoneTab() {
     const st = phoneData.phone.settings, check = phoneData.phone.groupCheck;
     const groups = (phoneData.conversations || []).filter(c => c.group);
     if (st.groupId && !groups.some(g => g.id === st.groupId)) groups.unshift({ id: st.groupId, name: st.groupName || st.groupId, group: true });
     const options = ['<option value="">从最近会话选择…</option>', ...groups.map(g => `<option value="${esc(g.id)}" data-name="${esc(g.name)}">${esc(g.name)} · ${esc(g.id)}</option>`)].join('');
-    const checkLine = check && check.groupId === st.groupId ? `<span class="ca-chip${check.ok ? ' ok' : ' warn'}">${check.ok ? '成员没问题' : '有其他人'}</span><span class="ca-note">${esc(check.note)}</span>` : '';
+    const checkLine = check && check.groupId === st.groupId ? phoneCheckHtml(check) : '';
     const viaBot = phoneData.phone.transport === 'bot', bot = phoneData.phone.bot || {};
     const botOpen = viaBot || bot.hasCred || ['waiting', 'scanned'].includes(bot.register?.status);
     return `<fieldset class="col"><legend>接通状态</legend><div data-slot="phone-live">${phoneLive()}</div></fieldset>
@@ -1347,7 +1515,9 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       const groupId = groupSel.value.trim(), recent = (phoneData.conversations || []).find(g => g.group && g.id === groupId);
       return { groupId, groupName: recent?.name || (groupId === phoneData.phone.settings.groupId ? phoneData.phone.settings.groupName : '') || '' };
     };
-    tabBody.querySelector('[data-f="phone-recent"]').onchange = e => { if (e.target.value) groupSel.value = e.target.value; };
+    const clearCheck = () => { tabBody.querySelector('[data-slot="phone-check"]').innerHTML = ''; }; // 换了群，上一个群的核对结果和确认按钮立即作废
+    groupSel.addEventListener('input', clearCheck);
+    tabBody.querySelector('[data-f="phone-recent"]').onchange = e => { if (e.target.value && e.target.value !== groupSel.value) { groupSel.value = e.target.value; clearCheck(); } };
     tabBody.querySelector('[data-x="phone-connect"]').onclick = async e => {
       const g = chosen(), slot = tabBody.querySelector('[data-slot="phone-connect-result"]');
       if (!g.groupId) { slot.textContent = '请先填入群 ID'; return; }
@@ -1367,8 +1537,15 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       const g = chosen(); if (!g.groupId) { showMessage?.('请先填群 ID'); return; }
       e.target.disabled = true;
       const slot = tabBody.querySelector('[data-slot="phone-check"]');
-      try { const r = await call('phone-check-group', { groupId: g.groupId }); slot.innerHTML = `<span class="ca-chip${r.ok ? ' ok' : ' warn'}">${r.ok ? '成员没问题' : '有其他人'}</span><span class="ca-note">${esc(r.note)}</span>`; }
+      try { const r = await call('phone-check-group', { groupId: g.groupId }); if (chosen().groupId === g.groupId) slot.innerHTML = phoneCheckHtml(r.check); }
       catch (error) { slot.innerHTML = `<span class="ca-note bad">没查到：${esc(error.message)}</span>`; } finally { e.target.disabled = false; }
+    };
+    tabBody.querySelector('[data-slot="phone-check"]').onclick = async e => {
+      const btn = e.target.closest('[data-x="phone-confirm"]'); if (!btn || btn.dataset.group !== chosen().groupId) return;
+      const slot = tabBody.querySelector('[data-slot="phone-check"]');
+      btn.disabled = true; btn.textContent = '正在重新核对成员…';
+      try { const { check } = await call('phone-confirm-assistant', { groupId: btn.dataset.group, account: btn.dataset.account }); if (chosen().groupId === check.groupId) slot.innerHTML = phoneCheckHtml(check); showMessage?.('已确认，之后可以往这个群回传图片和文件'); }
+      catch (error) { slot.innerHTML = `<span class="ca-note bad">没有确认：${esc(error.message)}</span>`; }
     };
     // 接通状态行里的「立即重连」（#537）：点下立刻变「正在重连…」，结果由每几秒的状态刷新换成「已接通」或新的出错原因。
     tabBody.querySelector('[data-slot="phone-live"]').onclick = async e => {
@@ -1419,6 +1596,9 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
         // 换了接通方式（如扫码确认后自动改用专属助手）就整页重画，否则只换状态和助手这两块（二维码图不闪）。
         if (phoneKey() !== tabBody.dataset.transport) { await mountPhoneTab(panel); return; }
         const live = tabBody.querySelector('[data-slot="phone-live"]'); if (live) live.innerHTML = phoneLive();
+        // 换了登录账号、确认失效后，页面上还留着的核对结果要跟着作废（后台回传本来就会拒）。
+        const gc = phoneData.phone.groupCheck, slot = tabBody.querySelector('[data-slot="phone-check"]');
+        if (slot?.querySelector('.ca-chip') && (!gc || slot.querySelector('.ca-chip.ok') && !gc.ok)) slot.innerHTML = gc && gc.groupId === chosen().groupId ? phoneCheckHtml(gc) : '<span class="ca-note">登录账号或群成员有变化，请重新点「查看群成员」。</span>';
         if (JSON.stringify(phoneData.phone.bot || {}) !== before) { const b = tabBody.querySelector('[data-slot="phone-bot"]'); if (b) b.innerHTML = botBlock(); }
       } catch { /* 下次再刷 */ }
     }, 3000);

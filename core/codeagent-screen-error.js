@@ -80,7 +80,7 @@ function describeScreenError({ name, message, trustedRepoRequired, noAccess }, {
   // 公司版：第一句就是结论和出路（状态行只显示这一句，旁边是「改用免费模型」）；CodeAgent 原话和申请权限放后面当补充。
   if (free && noAccess) return `${NO_ACCESS_LINE}。CodeAgent 原话：${message}（要用 CodeAgent 自己的模型，再找本部门负责人申请权限。）`;
   if (free && policy) return `${POLICY_LINE}。CodeAgent 原话：${message}（也可以在 CodeAgent 里换成允许使用的内部模型后再发。）`;
-  if (noAccess) return `CodeAgent 报错（${name}）：${message} 这个账号没有 CodeAgent 模型权限：找本部门负责人开通，或到「设置 → 自有 API」接部门网关或自己的接口先用起来。`;
+  if (noAccess) return `CodeAgent 报错（${name}）：${message} 这个账号没有 CodeAgent 模型权限：找本部门负责人开通，或到 Token 页「部门 API」接部门网关或自己的接口先用起来。`;
   const hint = policy ? '这是公司侧的模型管控，Hub 绕不过去：请联系部门管理员关闭管控，或在 CodeAgent 里换成允许使用的内部模型后再发。'
     : '这一轮没有发到模型，请按提示处理后再发。';
   return `CodeAgent 报错（${name}）：${message} ${hint}`;

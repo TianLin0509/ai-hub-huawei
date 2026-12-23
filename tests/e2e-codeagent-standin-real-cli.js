@@ -1,4 +1,5 @@
 'use strict';
+require('./helpers/no-real-credentials').refuseRealCredentialRun(module, '复制的是本机 Claude 账号凭据（.credentials.json）；Claude 账号一律不用（12-22 定），改成替身回放（如 tests/fixtures/claude-stream.js、fake-claude.ps1、claude-print-replay）前停用。');
 // 真实验收（替身）：公司 Code Agent 会话在隔离 Hub 里的完整链路。
 // 没有 Code Agent 的电脑用 tests/fixtures/codeagent-standin/codeagent.cmd 当替身：它启动真 Claude Code（haiku），
 // 并复现真 CLI 的差异（忽略 --session-id / --settings，认 CODEAGENT3_CONFIG_DIR，接受 --disable-update）。

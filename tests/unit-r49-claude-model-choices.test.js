@@ -79,7 +79,7 @@ function fakeDocument() {
 }
 const walk = (el, out = []) => { out.push(el); for (const c of el.children || []) walk(c, out); return out; };
 
-test('会话内切换菜单：网关会话只显示网关模型；一个也拿不到时就地说原因并给「去 设置 → 自有 API 添加模型」', async () => {
+test('会话内切换菜单：网关会话只显示网关模型；一个也拿不到时就地说原因并给「去「连接管理」添加模型」', async () => {
   const opened = [];
   const document = fakeDocument();
   document.defaultView.__companyApiOpen = (...args) => { opened.push(args); };
@@ -104,8 +104,8 @@ test('会话内切换菜单：网关会话只显示网关模型；一个也拿�
   const all = menus.flatMap(m => walk(m));
   assert.ok(all.some(el => /部门 API key 这边还没有可选的模型/.test(el.textContent || '')), '就地说原因');
   const go = all.find(el => el.dataset.r49Settings === '1');
-  assert.ok(go, '有「去 设置 → 自有 API 添加模型」');
-  assert.equal(go.textContent, '去 设置 → 自有 API 添加模型');
+  assert.ok(go, '有「去「连接管理」添加模型」');
+  assert.equal(go.textContent, '去「连接管理」添加模型');
   go.listeners.click({ stopPropagation() {} });
   assert.deepEqual(opened, [['claude', undefined, { mode: 'gateway' }]]);
 });

@@ -1,4 +1,5 @@
 'use strict';
+require('./helpers/no-real-credentials').refuseRealCredentialRun(module, '复制的是本机 Claude 账号凭据（.credentials.json）；Claude 账号一律不用（12-22 定），改成替身回放（如 tests/fixtures/claude-stream.js、fake-claude.ps1、claude-print-replay）前停用。');
 //   node tests/perf-r59-session-memory.js <outDir>
 // 隔离 Hub 后台启动 → 依次开到 1/3/6 个会话（每个发一句短话、等它答完）→ 每一档采整棵进程树 →
 // 打开低开销模式再采 → 模拟 L1 保活 2 个（休眠最早的 4 个）再采 → 唤醒第 1 个、问回暗号，验证上下文没丢。

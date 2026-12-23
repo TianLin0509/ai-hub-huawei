@@ -1,4 +1,5 @@
 'use strict';
+require('./helpers/no-real-credentials').refuseRealCredentialRun(module, '复制的是本机 Claude 账号凭据（.credentials.json）；Claude 账号一律不用（12-22 定），改成替身回放（如 tests/fixtures/claude-stream.js、fake-claude.ps1、claude-print-replay）前停用。');
 // R59 内存紧张就地提示 · 隔离端到端（真实 Claude Code + Haiku，登录态复制到私有配置目录）：
 //   node tests/e2e-r59-memory-hint-cdp.js <outDir>
 // 隔离 Hub 后台启动，假装整机内存 91%（AI_HUB_E2E_MEMORY_USAGE，只影响这条提示）→ 开 3 个会话各答一句 →

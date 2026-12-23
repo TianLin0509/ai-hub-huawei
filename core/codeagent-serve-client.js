@@ -53,6 +53,29 @@ function canonicalDir(dir) {
   const resolved = path.resolve(dir);
   try { return fs.realpathSync.native(resolved); } catch { return resolved; }
 }
+// 接回会话时后台报的编号与请求的不同（升级或重启后 CodeAgent 把同一段对话续成了新编号，#3050/#2912）：
+// 只有服务端自己把「旧号」的请求答成「新号」、新号不是子 Agent（没有 parentID）、工作目录对得上，才算证明了是接续，改绑新号；
+// 其余一律不绑（返回 refuse，由卡片给「重新接上」），子 Agent 和别的目录的会话绝不误接。
+function judgeLoadedIdentity({ requested, body, cwd, taken }) {
+  const reported = typeof body?.id === 'string' ? body.id : '';
+  if (!reported || reported === requested) return { id: requested };
+  if (!/^[A-Za-z0-9_-]{4,128}$/.test(reported)) return { id: requested, refuse: 'bad-id', reported: '' };
+  if (body.parentID) return { id: requested, refuse: 'subagent', reported };
+  if (typeof body.directory === 'string' && body.directory && cwd && !sameDir(body.directory, cwd)) return { id: requested, refuse: 'foreign-directory', reported };
+  // 新号已被另一张卡片或另一个开着的 Hub 会话占着：不绑（负责人 #4437 第 1 点）。
+  const busy = typeof taken === 'function' ? taken(reported) : '';
+  if (busy) return { id: requested, refuse: busy, reported };
+  return { id: reported, rebound: { from: requested, why: 'server-mapped' } };
+}
+const HEAL_WAIT_MS = 10_000;
+function isTextEvent(event, p) {
+  return (event.type === 'message.part.delta' && p.field === 'text' && !!p.delta)
+    || (event.type === 'message.part.updated' && p.part?.type === 'text' && !!p.part.text);
+}
+function sameDir(a, b) {
+  const norm = d => canonicalDir(d).replace(/[\\/]+$/, '');
+  return process.platform === 'win32' ? norm(a).toLowerCase() === norm(b).toLowerCase() : norm(a) === norm(b);
+}
 // 精简 / 标准卡片后台可能用独立配置目录（core/codeagent-card-home.js）：这处找不到，再到「另一处」找
 // （账号目录 ↔ 它的独立目录），读记录的各处（回执提取、额度看护、恢复核对、会议伴侣）不用各自改。
 // 两处都有（独立目录启用前后各续写过一段）：取最全的那份（会话记录只往后追加，较大的较全；一样大取较新的；复核 P1-1）。
@@ -99,6 +122,9 @@ const UNKNOWN_RESULT = '连接中断，服务端结果未知，请在后台终�
 const TRANSCRIPT_POLL_MS = 5000;
 const TRANSCRIPT_TAIL_BYTES = 4 * 1024 * 1024;
 const TRANSCRIPT_LIVE_QUIET_MS = 3000;
+// 断过流的一轮收尾前按记录补正文：第一次没认出终点（记录还在写、或要等下一次核对确认），隔这么久再看一次。
+const CUT_SETTLE_RETRY_MS = 1200;
+const CUT_SETTLE_TRIES = 4;
 // 卡片自己发的提问：记录里的提问时间不会早于发出前一刻，只留 2 秒时钟余量；终端里自己发、卡片接管的提问会先落盘，放宽到 30 秒。
 const PROMPT_CLOCK_SLACK_MS = 2000;
 const ADOPTED_CLOCK_SLACK_MS = 30_000;
@@ -546,6 +572,11 @@ function matchCatalogModel(models, want, { allowSimilar = false } = {}) {
   return { entries, found, near, hit: found.index >= 0 ? entries[found.index] : null };
 }
 
+function retryAfterHint(value) {
+  return value && /^(?:\d{1,7}|[A-Za-z]{3}, \d\d [A-Za-z]{3} \d{4} \d\d:\d\d:\d\d GMT)$/.test(value)
+    ? '\nRetry-After: ' + value : '';
+}
+
 class CodeAgentServeClient extends EventEmitter {
   constructor({ host, cwd, model = '', provider = '', permissionMode = 'bypassPermissions', title = '', systemPrompt = '', liteParity = null, guardChildren = false, childQuestions = false, prefetchProvider = false, resumeId = null, dropImagesOnReject = false }) {
     super();
@@ -636,7 +667,9 @@ class CodeAgentServeClient extends EventEmitter {
           const text = Buffer.concat(chunks).toString('utf8');
           let json = null;
           try { json = JSON.parse(text); } catch { /* 部分接口只回空文本 */ }
-          resolve({ status: res.statusCode, text, json });
+          // 只透传 429 的标准等待时间，不保存其他响应头。
+          const retryAfter = res.statusCode === 429 && res.headers['retry-after'];
+          resolve({ status: res.statusCode, text, json, ...(retryAfter && { retryAfter }) });
         });
         res.on('error', error => resolve({ status: 0, text: error.message, json: null }));
       });
@@ -662,7 +695,8 @@ class CodeAgentServeClient extends EventEmitter {
         req.setTimeout(0);
         if (res.statusCode !== 200) {
           if (this.sse === req) this.sse = null;
-          res.resume(); reject(new Error(`CodeAgent 事件流连接失败：HTTP ${res.statusCode}`)); return;
+          const hint = res.statusCode === 429 ? retryAfterHint(res.headers['retry-after']) : '';
+          res.resume(); reject(new Error(`CodeAgent 事件流连接失败：HTTP ${res.statusCode}${hint}`)); return;
         }
         let buffer = '';
         res.setEncoding('utf8');
@@ -883,6 +917,8 @@ class CodeAgentServeClient extends EventEmitter {
     else pending.error = outcome.error;
     pending.sawBusy = true;
     pending.staleTail = false;
+    pending.cutFilling = false;
+    pending.cutChecked = true; // 已按记录收尾，不再走一遍断流补读
     this.emit('transcript-settled', { status: outcome.status });
     this.finishTurn();
   }
@@ -999,14 +1035,25 @@ class CodeAgentServeClient extends EventEmitter {
     // 认不出不在这里报错：启动时 configure 会按「显示名认不出线路」明说。
     else if (this.model) { try { await this._resolveProvider(); } catch { /* 交给 configure */ } }
     if (this.closed) throw new Error('CodeAgent serve 连接已关闭');
-    await this.seedKnownMessages(sessionId);
+    // 后台报的编号和请求的不同：能证明是同一段对话的接续就改绑新号（之后的事件、预读、记录都按新号），证明不了照旧用请求的号并记下，
+    // 由卡片原处提示「卡片没跟上后台」（judgeLoadedIdentity）。
+    const judged = judgeLoadedIdentity({ requested: sessionId, body: res.json, cwd: this.cwd, taken: id => this.candidateTaken(id) });
+    if (judged.rebound) this.emit('trace', 'identity-rebind', { from: String(sessionId).slice(0, 12), to: String(judged.id).slice(0, 12), reason: judged.rebound.why, via: 'load' });
+    else if (judged.refuse) {
+      this.identityMismatch = { requested: sessionId, reported: judged.reported, why: judged.refuse, at: Date.now() };
+      this.emit('trace', 'identity-rebind-refused', { from: String(sessionId).slice(0, 12), to: String(judged.reported || '').slice(0, 12), reason: judged.refuse, via: 'load' });
+      // 卡片还没接上（sessionId 未设），先记下；会话层在接上后读 identityMismatch 亮「卡片没跟上后台」。
+    }
+    const loadedId = judged.id;
+    await this.seedKnownMessages(loadedId);
     if (this.closed) throw new Error('CodeAgent serve 连接已关闭');
     // 会话编号在预读完之后才设：预读期间推来的事件（sessionId 为空时一律不处理）不会绕过预载（复核 adc0b1788 P1-1，S1e）。
-    this.sessionId = sessionId;
+    this.sessionId = loadedId;
+    if (loadedId !== sessionId) this.transcriptFile = null;
     // 换了连接接回已有会话（serve 重启、Hub 重启、卡片接力、取消启动后重新启动）：之后的群聊轮按「答完」收尾前，
     // 先按会话记录核对回答（core/codeagent-serve-session.js verifyRecoveredAnswer，负责人 #958 第二层）。
     this.verifyAnswers = true;
-    return { sessionId, configOptions: this.extraConfigOptions || [], models: null, modes: null };
+    return { sessionId: loadedId, ...(judged.rebound ? { rebound: judged.rebound } : {}), configOptions: this.extraConfigOptions || [], models: null, modes: null };
   }
   // 接回已有会话（serve 重启、Hub 重启后的新连接）：把会话里已有的消息记成「见过的」。本轮的 knownMessages 直接使用此集合，
   // 接回后 serve 再推上一轮 assistant 消息的事件时，不会被当成本轮正文（负责人 #946，真机 final6 G3 拿到上一轮回答）。
@@ -1099,6 +1146,9 @@ class CodeAgentServeClient extends EventEmitter {
         // 接管时不丢弃正在接收的终端事件；同一订阅重新绑定到本轮。
         pending.adopted = true;
         pending.adoptedAt = adopting.at || 0;
+        // 触发接管的那条终端用户消息就是本轮自己的提问：assistant 挂在它下面不算「旧消息的回答」（断流复现 e：
+        // 它已记进见过的消息，以前整段回答被判成外来，卡片一直空着转圈）。
+        if (adopting.id && !pending.userMessageId) pending.userMessageId = adopting.id;
         // 起点只在上一轮结束之后新写的那段里找：前几轮的同文提问读都读不到。
         if (Number.isFinite(this.idleSize)) pending.transcriptBase = this.idleSize;
         if (adopting.idle) setImmediate(() => this.finishTurn());
@@ -1136,7 +1186,8 @@ class CodeAgentServeClient extends EventEmitter {
         pending.submitted = true;
         // 思考强度：模型清单标明不支持思考的不发（审查 P1-4）；发了被 serve 以 4xx 拒收就去掉它重发一次，并记住这个模型不支持。
         const thinking = this.thinkingConfig && this.thinkingSupported !== false ? this.thinkingConfig : null;
-        const post = (withThinking, body = parts) => this.call('POST', `/api/v2/session/${encodeURIComponent(sessionId)}/prompt_async${this.query}`, { parts: body,
+        // 发出（含重试）时用当前编号：排队、重试期间改绑过号的，发到新号（负责人 #4437 第 1 点）。
+        const post = (withThinking, body = parts) => this.call('POST', `/api/v2/session/${encodeURIComponent(this.sessionId || sessionId)}/prompt_async${this.query}`, { parts: body,
           permission_mode: this.permissionMode, ...(this.systemPrompt ? { append_system_prompt: this.systemPrompt } : {}),
           ...(withThinking ? { thinking_config: withThinking } : {}),
           ...(this.model && this.provider ? { model: { providerID: this.provider, modelID: this.model } } : {}) }, 30000);
@@ -1184,7 +1235,8 @@ class CodeAgentServeClient extends EventEmitter {
         clearTimeout(pending.timer);
         clearTimeout(pending.recoveryTimer);
         clearInterval(pending.transcriptTimer);
-        const error = new Error(res.status ? `CodeAgent 拒绝了这条消息：${res.status} ${res.text.slice(0, 160)}` : `发送失败：${res.text}`);
+        const retry = retryAfterHint(res.retryAfter);
+        const error = new Error(res.status ? `CodeAgent 拒绝了这条消息：${res.status} ${res.text.slice(0, 160)}${retry}` : `发送失败：${res.text}`);
         if (!res.status) {
           if (res.connectError) error.notSent = true;
           else error.uncertain = true;
@@ -1345,7 +1397,15 @@ class CodeAgentServeClient extends EventEmitter {
     // 缺状态类型的 session.status 不算新状态（不推进序号、不改旧状态）。
     if (p.sessionID === this.sessionId && event.type === 'session.status' && p.status?.type) { this.serveStatus = p.status.type; this.statusSeq = (this.statusSeq || 0) + 1; this.statusFresh = true; }
     if (p.sessionID === this.sessionId && event.type === 'session.idle') { this.serveStatus = 'idle'; this.statusSeq = (this.statusSeq || 0) + 1; this.statusFresh = true; }
+    if (p.sessionID === this.sessionId && isTextEvent(event, p)) {
+      this.mainTextSeq = (this.mainTextSeq || 0) + 1;
+      if (!this.pending && !this.adopting) this.unownedText = true;
+      // 主对话自己又出字了：之前的「没跟上」是误报或已自行恢复，收起提示。
+      if (this.identityMismatch) { this.identityMismatch = null; this.emit('identity-behind', null); }
+    }
     if (p.sessionID !== this.sessionId) {
+      // 后台把这段对话续成了新编号、卡片还守着旧号：持续收到同一个陌生编号的正文，核一次能否改绑（watchStranger）。
+      this.watchStranger(event, p);
       // 子任务（子 Agent）的事件不混进主对话正文，只归到父卡片的进度里（Lite 体验补齐 subtasks）。
       if (this.liteParity.subtasks || this.guardChildren || this.childQuestions) this.onChildEvent(event, p);
       // 卡片成员（core/member-card-serve.js）：这台 serve 只给这一名成员用，上面别的会话都是它派出的子 Agent（含孙一级）。
@@ -1407,7 +1467,7 @@ class CodeAgentServeClient extends EventEmitter {
           else {
             this.busyWithoutPrompt = true;
             this.busySetAt = Date.now();
-            if (this.unclaimedUser) { const text = this.unclaimedUser; this.unclaimedUser = ''; this.adopt(text, this.unclaimedUserAt); }
+            if (this.unclaimedUser) { const text = this.unclaimedUser; this.unclaimedUser = ''; this.adopt(text, this.unclaimedUserAt, this.unclaimedUserId); }
           }
         } else if (p.status?.type === 'idle') this.onIdle();
         break;
@@ -1473,8 +1533,8 @@ class CodeAgentServeClient extends EventEmitter {
     if (!text) return;
     this.emit('external-user-message', info.id);
     // 事件顺序不保证：用户消息先到时记下来，等 busy 到了再接管。
-    if (!this.busyWithoutPrompt) { this.unclaimedUser = text; this.unclaimedUserAt = messageCreatedAt(info); return; }
-    this.adopt(text, messageCreatedAt(info));
+    if (!this.busyWithoutPrompt) { this.unclaimedUser = text; this.unclaimedUserAt = messageCreatedAt(info); this.unclaimedUserId = info.id; return; }
+    this.adopt(text, messageCreatedAt(info), info.id);
   }
   mergeTranscriptIds(pending, ids) {
     const previous = pending.userMessageIds || [];
@@ -1488,18 +1548,22 @@ class CodeAgentServeClient extends EventEmitter {
     this.emit('transcript-binding', { transcriptBase: pending.transcriptBase, userMessageIds: pending.userMessageIds || [] });
   }
   // 用户在后台真实终端里自己发的话：卡片接成新一轮，内容照常显示。斜杠命令是终端本地操作，不进卡片。
-  adopt(text, at = 0) {
+  adopt(text, at = 0, id = '') {
     if (this.adopting || text.startsWith('/')) return;
-    this.adopting = { text, idle: false, at };
+    this.adopting = { text, idle: false, at, id: id || '' };
     this.emit('external-prompt', text);
   }
   cancelAdopt(text) { if (this.adopting?.text === text) this.adopting = null; }
   onIdle() {
     // 上一轮结束时会话记录有多长：之后接管的一轮只在这之后新写的部分里找起点（审查 r2：同一句话连发，旧轮离得很近时会认错）。
     this.idleSize = this.transcriptSize();
+    // 后台忙过一轮、卡片没接管（没有本卡的一轮、也没在接管）：告诉会话层按记录补（断流复现 c2）。
+    const unowned = !this.pending && !this.adopting && (this.busyWithoutPrompt || this.unownedText);
     this.busyWithoutPrompt = false;
+    this.unownedText = false;
     this.unclaimedUser = '';
     if (this.adopting) this.adopting.idle = true;
+    if (unowned) this.emit('unowned-idle');
     this.finishTurn();
     this.emit('serve-idle');
   }
@@ -1767,6 +1831,29 @@ class CodeAgentServeClient extends EventEmitter {
   finishTurn() {
     const pending = this.pending;
     if (!pending || pending.staleTail || (!pending.sawBusy && !(pending.receiptUnconfirmed && pending.cancelled))) return;
+    // 这一轮事件流断过（断流复现 b2）：重订后只来增量、全文快照不再来，断开那段正文就缺了。按「答完」收尾前先按会话记录补一次
+    // （settleFromTranscript 只补卡片缺的、再按记录收尾）；记录还没写完或认不出，隔一下再看一次，仍不行就照原样收尾。
+    // 补读进行中再来的空闲事件（serve 会连发 session.status idle 和 session.idle）不抢先收尾。
+    if (pending.cutFilling) return;
+    if (pending.cutAt && !pending.cutChecked && !pending.cancelled && !pending.error && pending.submitted && this.host?.configDir) {
+      pending.cutChecked = true;
+      pending.cutFilling = true;
+      pending.lastLiveAt = 0;
+      const fallback = () => { pending.cutFilling = false; if (this.pending === pending && !this.closed) this.finishTurn(); };
+      // 记录可能晚落盘、新终点要再核一次才算稳（tentative）：最多核 CUT_SETTLE_TRIES 次，仍认不出才照原样收尾（R21 P1-3）。
+      const attempt = tries => {
+        if (this.pending !== pending || this.closed) return;
+        void this.checkTranscript(pending).then(ok => {
+          if (ok || this.pending !== pending) return;
+          // 次数用完时若刚认出新终点（待确认），再多核一次确认它，不在最后一刻丢掉（R22 P1-3）。
+          if (tries + 1 >= CUT_SETTLE_TRIES && !(pending.tentative && tries + 1 < CUT_SETTLE_TRIES + 2)) { fallback(); return; }
+          setTimeout(() => attempt(tries + 1), CUT_SETTLE_RETRY_MS).unref?.();
+        }, fallback);
+      };
+      attempt(0);
+      this.emit('trace', 'stream-gap-fill', { reason: 'transport-cut' });
+      return;
+    }
     this.releaseTurn();
     this.idleSize = this.transcriptSize();
     // 主轮结束时还没收到结束信号的子任务一并收起，进度不一直挂着。
@@ -1776,6 +1863,8 @@ class CodeAgentServeClient extends EventEmitter {
     clearTimeout(pending.timer);
     clearTimeout(pending.recoveryTimer);
     clearInterval(pending.transcriptTimer);
+    // 这一轮在本号上收了尾：卡片跟得上，收起「没跟上」（复审 P1-3：没有正文就结束的轮次以前一直挂着）。
+    if (this.identityMismatch) { this.identityMismatch = null; this.emit('identity-behind', null); }
     const usage = turnTokenUsage(pending.tokens);
     if (pending.cancelled) pending.resolve({ stopReason: 'cancelled', ...(usage ? { usage } : {}) });
     else if (pending.error) pending.reject(new Error(pending.error));
@@ -1800,7 +1889,98 @@ class CodeAgentServeClient extends EventEmitter {
     if (pending) { const uncertain = new Error(failure.message); uncertain.uncertain = true; pending.reject(uncertain); }
     this.emit('disconnect', failure);
   }
-  close() { this.fail(new Error('CodeAgent serve 连接已关闭')); }
+  close() { clearTimeout(this.stranger?.timer); this.fail(new Error('CodeAgent serve 连接已关闭')); }
+
+  // ---- 卡片没跟上后台的自愈（#3050/#2912）----
+  // 只在本卡有一轮已发出、还没收尾时看（普通卡片共用一台 serve，空闲时别的卡片的正文不能拿来当线索，R19 P0）：
+  // 同一个陌生编号持续有正文、而主对话这段时间一个字没有；子 Agent（已登记的子任务、serve 报过 parentID 的）、
+  // 成员卡片（guardChildren：这台 serve 上别的会话都是它派出的子 Agent）一律不看。等满 HEAL_WAIT_MS 核一次，每个编号只核一次。
+  watchStranger(event, p) {
+    if (this.guardChildren || this.closed) return;
+    const info = p.info;
+    if ((event.type === 'session.created' || event.type === 'session.updated') && info?.id && info.parentID) {
+      (this.parented ||= new Set()).add(info.id);
+      if (this.stranger?.sid === info.id) { clearTimeout(this.stranger.timer); this.stranger = null; }
+      return;
+    }
+    if (!this.pending?.submitted) return;
+    const sid = p.sessionID || p.part?.sessionID;
+    if (!sid || sid === this.sessionId || this.children.has(sid) || this.parented?.has(sid) || this.healTried?.has(sid)) return;
+    if (!isTextEvent(event, p)) return;
+    // 同一台 serve 上别的卡片、或 Hub 里别的会话正在用的号：那是它们自己的正文，不是本卡的线索（复审 P1-3）。
+    if (this.candidateTaken(sid)) { (this.healTried ||= new Set()).add(sid); return; }
+    const now = Date.now();
+    if (this.stranger?.sid !== sid) {
+      clearTimeout(this.stranger?.timer);
+      this.stranger = { sid, firstAt: now, count: 0, mainSeq: this.mainTextSeq || 0, pending: this.pending };
+      const timer = setTimeout(() => this.checkStranger(sid), HEAL_WAIT_MS);
+      timer.unref?.();
+      this.stranger.timer = timer;
+    }
+    this.stranger.count += 1;
+    this.stranger.lastAt = now;
+  }
+  async checkStranger(sid) {
+    const s = this.stranger;
+    if (!s || s.sid !== sid || this.closed) return;
+    this.stranger = null;
+    // 主对话这段时间有正文、那一轮已收尾：卡片跟得上，陌生编号是别的会话，不动。只来过一条也不算「持续」。
+    if ((this.mainTextSeq || 0) !== s.mainSeq || s.count < 2 || this.pending !== s.pending || this.children.has(sid) || this.parented?.has(sid)) return;
+    (this.healTried ||= new Set()).add(sid);
+    try { await this.probeRebind(sid, 'watch'); }
+    catch { this.emit('trace', 'identity-rebind-refused', { from: String(this.sessionId).slice(0, 12), to: String(sid).slice(0, 12), reason: 'probe-failed', via: 'watch' }); }
+  }
+  // 这个编号已被别处占着：同一台 serve 上别的卡片（retirement.inUse）、或 Hub 里另一个开着的会话（identityTaken，由会话层给）。
+  candidateTaken(sid) {
+    if (this.host?.retirement?.inUse?.(sid, this) || this.retirement?.inUse?.(sid, this)) return 'taken-by-card';
+    try { if (typeof this.identityTaken === 'function' && this.identityTaken(sid)) return 'taken-by-session'; } catch { return 'taken-check-failed'; }
+    return '';
+  }
+  // 核一次：只认服务端证明——GET 旧号被答成这个新号（同 _load 的判据），且新号没被别处占着。证明不了就不绑，卡片给「重新接上」。
+  // expect 为空（用户点「重新接上」）时：服务端答成哪个号就按哪个号核。
+  async probeRebind(expect, via) {
+    const from = this.sessionId;
+    const res = await this.call('GET', `/api/v2/session/${encodeURIComponent(from)}${this.query}`, undefined, 10000);
+    if (this.closed || this.sessionId !== from) return false;
+    const judged = res.status >= 200 && res.status < 300
+      ? judgeLoadedIdentity({ requested: from, body: res.json, cwd: this.cwd, taken: id => this.candidateTaken(id) }) : { id: from, refuse: 'probe-' + (res.status || 'failed') };
+    if (judged.rebound && (!expect || judged.id === expect)) { this.adoptSession(judged.id, judged.rebound.why, via); return true; }
+    const why = judged.refuse || (judged.rebound ? 'server-mapped-elsewhere' : 'unproven');
+    this.emit('trace', 'identity-rebind-refused', { from: String(from).slice(0, 12), to: String(expect || judged.reported || '').slice(0, 12), reason: why, via });
+    // 只有「服务端没证明」才亮「卡片没跟上后台」；查明是子 Agent、别的目录、别处占着的号，那正文本来就不是本卡的，不打扰（复审 P1-3）。
+    if (why !== 'unproven' && via !== 'user') return false;
+    this.identityMismatch = { requested: from, reported: expect || judged.reported || '', why, at: Date.now() };
+    this.emit('identity-behind', { ...this.identityMismatch });
+    return false;
+  }
+  adoptSession(sid, why, via) {
+    const from = this.sessionId;
+    this.sessionId = sid;
+    this.transcriptFile = null;
+    this.identityMismatch = null;
+    // 改绑前漏掉的正文和终态按会话记录补（R19 P1-2）：旧文件的偏移不能用在新文件上，按本轮身份从新记录尾部重认；马上核一次，之后照常轮询。
+    this.verifyAnswers = true;
+    const pending = this.pending;
+    if (pending?.submitted) {
+      pending.transcriptBase = null;
+      pending.transcriptStamp = null;
+      pending.tentative = null;
+      pending.lastLiveAt = 0;
+      // 改绑前新号的 busy 已被丢掉：本轮视作已开跑，之后的空闲事件能收尾（复审 P1-2b）；
+      // 按「断过流」处理：收尾前先按记录补齐改绑前漏掉的正文（finishTurn 的补读，复审 P1-2a）。
+      pending.sawBusy = true;
+      pending.cutAt ||= Date.now();
+      pending.cutChecked = false;
+      // 改绑前漏掉了开头：之后的增量没有起点，等全文快照或按记录补（同断流，R21 P1-4：以前末尾增量先进卡片，补读又整段追加成「CABC」）。
+      this.snapshotRequired = true;
+      this.deltaReady?.clear?.();
+      if (pending.requireTranscriptIdentity) this.emitTranscriptBinding(pending);
+      this.watchTranscript(pending);
+      setImmediate(() => { void this.checkTranscript(pending); });
+    }
+    this.emit('trace', 'identity-rebind', { from: String(from).slice(0, 12), to: String(sid).slice(0, 12), reason: why, via });
+    this.emit('identity-rebind', { from, to: sid, why, via });
+  }
 }
 
 // 轻量 5 段 cron 表达式下次触发时刻推算（用于一次性 Cron 到期自动清理与展示）。
@@ -1877,5 +2057,5 @@ function computeNextCronAt(expr, fromMs = Date.now()) {
   return 0;
 }
 
-module.exports = { CodeAgentServeClient, PERMISSION_OPTIONS, canonicalDir, locateCodeAgentTranscript, transcriptTurnOutcome,
+module.exports = { CodeAgentServeClient, PERMISSION_OPTIONS, canonicalDir, judgeLoadedIdentity, HEAL_WAIT_MS, locateCodeAgentTranscript, transcriptTurnOutcome,
   createTranscriptTurnReader, normalizeTool, messageTokens, turnTokenUsage, computeNextCronAt, TOOL_WAIT_DEFAULT_MS, TOOL_WAIT_GRACE_MS, TOOL_WAIT_MAX_MS };

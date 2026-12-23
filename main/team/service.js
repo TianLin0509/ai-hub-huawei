@@ -33,6 +33,8 @@ const RESTART_COOLDOWN_MS = 30 * 60 * 1000;
 const NOWAKE_MAX_AGE_MS = 20 * 60 * 1000;
 const NOWAKE_MAX_COUNT = 8;
 const LEAD_INBOX_CHARS = 6000;
+const CONSENSUS_MAX = 20; // 事项黑板：每个团队最多保留的已定事项条数
+const BOARD_RECENT_MS = 24 * 60 * 60 * 1000; // 事项黑板只看近 24 小时的消息（与 core/team-board.js 一致）
 const FOOTER_FULL_EVERY_MS = 4 * 60 * 60 * 1000;
 const URGENT_RE = /卡住|阻塞|受阻|失败|报错|崩溃|拍板|请示|求助|紧急|blocked|\berror\b|\bfailed\b|\bstuck\b/i;
 const RESOURCE_ALERT_COOLDOWN_MS = 15 * 60 * 1000;
@@ -131,6 +133,7 @@ function createTeamService(deps) {
   const inspectWorktree = deps.inspectWorktree || (worktree => inspectWorktreeGit(worktree, { timeoutMs: deps.worktreeGitTimeoutMs, logger }));
   const autoApproveLeads = () => (getConfig()?.team?.autoApproveLeads ?? deps.autoApproveLeadsDefault) === true;
   const antiStall = () => getConfig()?.team?.antiStall !== false;
+  const stuck = require('./stuck-watch').createStuckWatch(deps, (team, text) => enqueue(team, 'hub', LEAD, text, { wake: true }));
   const teams = new Map();
   const sending = new Set();
   const decisions = new Map(); // 同一负责人审批串行，不阻塞其他团队。
@@ -636,8 +639,38 @@ function createTeamService(deps) {
       plans: (team.plans || []).map(p => ({ id: p.id, status: p.status, goal: p.goal, members: p.members, submittedAt: p.submittedAt, decidedAt: p.decidedAt || 0, note: p.note || '',
         ...(p.race ? { race: true, task: p.task || '', raceState: p.raceState || '', ...(p.raceCard ? { raceCard: p.raceCard } : {}) } : {}) })),
       grants: (team.grants || []).slice(),
-      messages: (team.messages || []).map(m => deliveryView(team, m)),
+      // 事项黑板要的结构化字段只给界面（不进 hub-team status 给模型看），且只带近 24 小时的消息。
+      messages: (team.messages || []).map(m => ({ ...deliveryView(team, m), ...(now() - (Number(m.at) || 0) < BOARD_RECENT_MS ? boardFields(m) : {}) })),
+      ...(Array.isArray(team.consensus) && team.consensus.length ? { consensus: team.consensus.slice(-CONSENSUS_MAX) } : {}),
+      ...(team.boardClosedAt ? { boardClosedAt: team.boardClosedAt } : {}),
     };
+  }
+  // ---- 事项黑板（2026-12-22 轻量版）：用户在负责人进展条上拍板后记成共识；「收尾本轮」收起已交付项 ----
+  // 只认界面传来的结构化选择（标题 + 选项原文），不从自由文本里猜。同一标题以最新一次为准，最多留 CONSENSUS_MAX 条。
+  function boardRecord({ leadSid, items, by = 'user' } = {}) {
+    const team = teamOfLead(String(leadSid || ''));
+    if (!team) throw Error('不是负责人会话，或团队已不存在');
+    const list = (Array.isArray(items) ? items : []).slice(0, 16)
+      .map(x => ({ title: clip(String(x?.title || '').replace(/\s+/g, ' ').trim(), 2000), choice: clip(String(x?.choice || '').replace(/\s+/g, ' ').trim(), 2000) }))
+      .filter(x => x.title && x.choice);
+    if (!list.length) throw Error('没有可记录的决定');
+    const at = now();
+    const kept = (team.consensus || []).filter(c => !list.some(x => x.title === c.title));
+    team.consensus = kept.concat(list.map(x => ({ ...x, at, by: by === 'manual' ? 'manual' : 'user' }))).slice(-CONSENSUS_MAX);
+    save(team);
+    return { recorded: list.length, total: team.consensus.length };
+  }
+  function boardClose({ leadSid } = {}) {
+    const team = teamOfLead(String(leadSid || ''));
+    if (!team) throw Error('不是负责人会话，或团队已不存在');
+    team.boardClosedAt = now();
+    save(team);
+    return { closedAt: team.boardClosedAt };
+  }
+  // 成员开工时附上团队已定事项（新成员不必再问一遍）。
+  function consensusLines(team) {
+    const list = (team.consensus || []).slice(-8);
+    return list.length ? ['团队已定（用户拍板，照此执行）：', ...list.map(c => `- ${c.title}：${c.choice}`), ''] : [];
   }
   function listTeams() { load(); return [...teams.values()].map(publicView); }
 
@@ -979,6 +1012,7 @@ function createTeamService(deps) {
       `团队目标：${plan.goal}`,
       `你的任务：${spec.task}`,
       '',
+      ...consensusLines(team),
       ...MemberWorktree.kickoffLines(member.worktree),
       ...(plan.race ? TeamRace.kickoffLines({ worktreeReady: !!member.worktree?.path }) : []),
       ...guardGuidance(spec.access, spec.kind),
@@ -1680,10 +1714,14 @@ function createTeamService(deps) {
     };
   }
   // ---- 整棵树一览（侧栏 team:tree 与 hub tree show 共用）----
-  function classify(sid) {
+  function classify(sid, rateWaiting = false) {
     const s = sessionManager.getSession(sid);
     let cls = '';
-    if (s) { try { cls = require('../../core/session-sidebar-state').sidebarItemClassification(s, { now: now() })?.state || ''; } catch {} }
+    if (s) { try {
+      const row = rateWaiting ? { ...s, resumeCandidate: { source: 'rate', auto: true } } : s;
+      const view = require('../../core/session-sidebar-state').sidebarItemClassification(row, { now: now() });
+      cls = view.activity?.kind === 'rate' ? 'rate' : view.state;
+    } catch {} }
     // 组队判忙说它在跑、侧栏分类却还是空闲时，以在跑为准（宁可算工作）。
     const st = sessionState(sid);
     if (cls && !(['idle', 'unread', 'dorm'].includes(cls) && st === 'running')) return cls;
@@ -1692,7 +1730,7 @@ function createTeamService(deps) {
   // 卡住只认「回合在跑、不在等用户、却 10 分钟没有输出」；后台任务、定时续跑、等确认都不算。
   function stuckReason(sid, detail = null) {
     try {
-      if (['bg', 'timer', 'wait'].includes(detail)) return '';
+      if (['bg', 'timer', 'wait', 'rate'].includes(detail)) return '';
       if (!sessionManager.isAgentTurnActive?.(sid)) return '';
       const last = lastOutputAt(sid);
       return last && now() - last > STALL_MS ? `运行中却 ${Math.floor((now() - last) / 60000)} 分钟没有输出` : '';
@@ -1701,6 +1739,7 @@ function createTeamService(deps) {
   // 只列在树上的会话：有在队下级、或登记过且会话开着的负责人，以及他们的全部在队下级。
   function teamTree(args = {}) {
     load();
+    const rateWaiting = deps.rateWaitingIds?.();
     const ix = tree.index();
     const exists = sid => !!recallableSession(sid);
     let start = [];
@@ -1721,7 +1760,7 @@ function createTeamService(deps) {
       seen.add(sid);
       const t = teams.get(sid), rec = memberRec(sid), kidIds = ix.kids.get(sid) || [];
       const node = { sid, parentSid, depth, isLead: kidIds.length > 0 || !!t?.registered, memberId: ix.leadOf.get(sid)?.memberId || null,
-        title: titleOf(sid), state5: 'work', rollup: null, oneLine: '', lastActivityAt: lastActivityOf(sid), detail: classify(sid) };
+        title: titleOf(sid), state5: 'work', rollup: null, oneLine: '', lastActivityAt: lastActivityOf(sid), detail: classify(sid, rateWaiting?.has(sid)) };
       out.push(node);
       const kids = kidIds.map(k => visit(k, sid, depth + 1, seen)).filter(Boolean);
       const desc = [];
@@ -1892,7 +1931,7 @@ function createTeamService(deps) {
     // 新负责人在等挂接来的子会话自述：普通自述并进接管简报一起送，负责人只叫醒一次；正式交卷（--deliver）不被拖住。
     const briefHold = target.memberId === LEAD ? activeBriefHoldFor(team, caller.memberId) : null;
     const holdSelfReport = !!briefHold && !deliver;
-    const item = enqueue(team, caller.memberId, target.memberId, notice, { id, seq, at, wake, interrupt, bodyPath, ...(leadNote ? { passive: true, leadNote: true } : {}), ...(deliver ? { deliver: true } : {}), ...(holdSelfReport ? { holdBriefId: briefHold.id } : {}) });
+    const item = enqueue(team, caller.memberId, target.memberId, notice, { id, seq, at, wake, interrupt, bodyPath, ...(leadNote ? { passive: true, leadNote: true } : {}), ...(deliver ? { deliver: true } : {}), ...(target.memberId === LEAD && !deliver && args.wake === true ? { ask: true } : {}), ...(holdSelfReport ? { holdBriefId: briefHold.id } : {}) });
     if (briefHold) {
       briefHold.received ||= [];
       if (!briefHold.received.includes(caller.memberId)) briefHold.received.push(caller.memberId);
@@ -2173,6 +2212,7 @@ function createTeamService(deps) {
         const targetSid = target.sid;
         const shouldSubmit = () => !frozen && memberById(team, to)?.sid === targetSid
           && batch.every(item => team.messages.includes(item) && ['sending', 'waiting-model'].includes(item.state));
+        if (to !== LEAD && antiStall()) stuck.track(target, batch.find(x => isAsk(x, to)));
         const result = await submitPrompt(targetSid, text, { clientSubmissionId: submissionId, shouldSubmit });
         if (frozen && batch.every(item => item.notSent === true && item.modelWait)) return;
         // These IPC preflight errors precede any write. Also recognize legacy
@@ -2280,6 +2320,7 @@ function createTeamService(deps) {
     const t = now();
     if (t - lastWatch < WATCH_MS) return;
     lastWatch = t;
+    stuck.prune(!antiStall());
     for (const team of teams.values()) {
       if (team.leadDeletedAt) continue;
       let changed = false;
@@ -2289,6 +2330,7 @@ function createTeamService(deps) {
         if (m.status !== 'active' || !m.sid) continue;
         const state = sessionState(m.sid);
         if ((state === 'running' || state === 'idle') && clearRevive(team, m.memberId)) changed = true;
+        if (antiStall() && stuck.check(team, m, state, t)) continue;
         if (state === 'running') {
           const last = lastOutputAt(m.sid);
           if (!last || t - last < STALL_MS) { if (alerted.get(m.sid)?.kind === 'stall') alerted.delete(m.sid); continue; }
@@ -2532,6 +2574,25 @@ function createTeamService(deps) {
       reason, ...(wait || m.notSent === true ? { notSent: true } : {}), at: m.at, sendingAt: m.sendingAt || null, sentAt: m.sentAt || null, waitedMs,
       retryAt: m.state === 'queued' && m.retryAt > now() ? m.retryAt : null };
   }
+  // 事项黑板（core/team-board.js）要的结构化字段：交卷、请示标记，成员发给负责人的消息附一句摘要和正文路径。
+  function boardFields(m) {
+    const out = {};
+    if (m.deliver) out.deliver = true;
+    if (m.wake) out.wake = true;
+    if (m.ask) out.ask = true; // 成员显式 --wake 的请示（区别于按关键词自动判紧急）
+    if (m.passive) out.passive = true;
+    if (m.copy) out.copy = true;
+    if (m.to === LEAD && m.from !== LEAD && m.from !== 'hub') {
+      // 长消息的通知是「正文已完整保存…以下仅为预览：<原文开头>」；离队来信多一行「（已离队的 mN 来信…）」。摘要取原文第一行。
+      const body = String(m.text || '').replace(/^（已离队的[^\n]*\n/, '').replace(/^正文已完整保存[^\n]*\n以下仅为预览：/, '');
+      const first = body.split(/\r?\n/).map(x => x.trim()).find(Boolean) || '';
+      out.brief = clip(first.replace(/^【[^】]{0,40}】\s*/, ''), 80);
+      const found = String(m.text || '').match(/[A-Za-z]:[\\/][^\s"'`<>|*?，。；、,;）)\]}]+/);
+      const cleanPath = p => String(p).replace(/[.:：]+$/, '');
+      if (m.bodyPath || found) out.path = cleanPath(m.bodyPath || found[0]);
+    }
+    return out;
+  }
   // 中层看 status：本队照常，另附它在上级队里的位置（--to lead 发给谁、编号写「上#N」）。
   function status(callerSid) {
     const r = statusCore(callerSid);
@@ -2718,6 +2779,7 @@ function createTeamService(deps) {
     if (needsTimer()) {
       if (!timer) { timer = setInterval(tick, TICK_MS); timer.unref?.(); }
     } else if (timer) {
+      stuck.prune(true);
       clearInterval(timer); timer = null;
     }
   }
@@ -2739,6 +2801,7 @@ function createTeamService(deps) {
   }
   function stop() {
     started = false;
+    stuck.prune(true);
     raceAbort.abort(); raceAbort = new AbortController();
     clearInterval(timer); timer = null;
     sessionManager.off?.('session-model-wait', onModelWait); sessionManager.off?.('session-submission-handoff', onSubmissionHandoff);
@@ -2766,8 +2829,8 @@ function createTeamService(deps) {
     const target = team && memberById(team, String(memberId || ''));
     return target && target.memberId !== LEAD ? enqueue(team, 'hub', target.memberId, String(text || ''), { wake: true }) : null;
   }
-  return { start, stop, invoke, attachSessions, detachSession, onSessionDeleted, onSessionRestored, onSessionRenamed, createParent, teamTree, setBriefer, treeDepthOf: sid => tree.depthOf(sid), movedOut: sid => TeamTree.LEFT_REASONS.includes(latestDismissed(sid)?.member.dismissReason), everInTree: sid => !!(teamOfMember(sid) || latestDismissed(sid)), leftDepthOf, treeOf: () => tree, decide, accounts, listTeams, attachMember, adoptHubChild, isHubSeat, releaseHubSeat, leadOptions, memberKinds, teamOfLead, teamOfMember, setMemberGuard, notifyLead, notifyMember, flush: lead => { const t = teamOfLead(lead); return t ? flush(t) : null; },
-    tick, freeze: () => { frozen = true; }, unfreeze: () => { frozen = false; }, watch: () => { lastWatch = 0; watch(); } };
+  return { start, stop, invoke, boardRecord, boardClose, attachSessions, detachSession, onSessionDeleted, onSessionRestored, onSessionRenamed, createParent, teamTree, setBriefer, treeDepthOf: sid => tree.depthOf(sid), movedOut: sid => TeamTree.LEFT_REASONS.includes(latestDismissed(sid)?.member.dismissReason), everInTree: sid => !!(teamOfMember(sid) || latestDismissed(sid)), leftDepthOf, treeOf: () => tree, decide, accounts, listTeams, attachMember, adoptHubChild, isHubSeat, releaseHubSeat, leadOptions, memberKinds, teamOfLead, teamOfMember, setMemberGuard, notifyLead, notifyMember, flush: lead => { const t = teamOfLead(lead); return t ? flush(t) : null; },
+    get memberTurnHooks() { return stuck.hooks; }, tick, freeze: () => { frozen = true; }, unfreeze: () => { frozen = false; }, watch: () => { lastWatch = 0; watch(); } };
 }
 
 module.exports = { createTeamService, MAX_MEMBERS, NOTICE_LIMIT, inspectWorktreeGit, deliveryCheck };

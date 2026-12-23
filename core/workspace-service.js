@@ -119,8 +119,18 @@ class WorkspaceService {
     if (override) return this.path.resolve(override);
     const workFiles = require('./work-file-root').current();
     if (workFiles) return this.path.join(workFiles, 'workspaces');
-    if (this.isIsolatedHub()) return this.path.join(this.getHubDataDir(), 'workspaces', 'user');
-    return this.path.join(this.os.homedir(), 'Workspaces');
+    return this._defaultWorkspaceRoot();
+  }
+
+  _defaultWorkspaceRoot() {
+    const current = this.path.join(this.getHubDataDir(), 'workspaces', 'user');
+    if (!this.isIsolatedHub()) {
+      const legacy = this.path.join(this.os.homedir(), 'Workspaces');
+      // 用已有的工作根标记或临时任务目录认回新默认根。其他软件后来建的 Workspaces 不改变归属。
+      if (this._isDirectory(legacy) && !this.fs.existsSync(this.path.join(current, '.vibe-root'))
+          && !this._isDirectory(this.path.join(current, '_scratch'))) return legacy;
+    }
+    return current;
   }
 
   // 环境变量里的旧根须带标记；Hub 自己生成的默认根和历史根也保持原路径归属。
@@ -131,8 +141,7 @@ class WorkspaceService {
       : this.legacyWorkspaceRoots;
     const workFiles = require('./work-file-root');
     const managed = this.legacyWorkspaceRoots === null && (workFiles.current() || workFiles.previousDirectories('workspaces', null).length)
-      ? workFiles.previousDirectories('workspaces', this.isIsolatedHub()
-        ? this.path.join(this.getHubDataDir(), 'workspaces', 'user') : this.path.join(this.os.homedir(), 'Workspaces')) : [];
+      ? workFiles.previousDirectories('workspaces', this._defaultWorkspaceRoot()) : [];
     configured = [...configured, ...managed];
     const currentKey = normalizeKey(current);
     const seen = new Set([currentKey]);
@@ -191,7 +200,7 @@ class WorkspaceService {
   // 工作根是「可以直接在上面干活的根」还是「只能当组织根的根」？看标记文件。
   // 见文件头 WORK_ROOT_MARKER 处的决策说明。
   //
-  // 例外：Hub 自己的默认工作根（~\Workspaces：没设 AI_HUB_WORKSPACE_ROOT、也不是隔离实例）
+  // 例外：Hub 自己的默认工作根（数据目录下的 workspaces/user 或历史 ~\Workspaces）
   // 本来就是 Hub 建给新会话用的目录，不是用户整理过的聚合根，直接平铺。
   // 2026-10-14 公司同事：新建会话选「默认工作目录」、界面显示 ~\Workspaces，会话却开在
   // _scratch\inbox-<时间>-<随机> 里——新装的电脑上这个根从来没有标记，一直走旧的 scratch 退路。

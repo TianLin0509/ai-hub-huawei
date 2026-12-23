@@ -172,7 +172,7 @@ function diagnoseBackstage({ sessionId = '', runtime, entry = {}, env = {}, canR
       'auth-expired': '重新登录一次（CodeAgent 个人账号或 WeLink 扫码），再点「重试」。',
       network: '确认连着公司内网或 VPN；在「网络」里重测一次出口，通了再重试。',
       'no-engine': '装好 CodeAgent 或接上部门 API，再问一次。',
-      outdated: '到「设置 › 检查更新」更新到最新版（从公司内源下载）。',
+      outdated: '到「设置 → 更新与帮助 → 版本更新 → 检查更新」更新到最新版（从公司内源下载）。',
       'session-failed': '先「重启后台会话」；还不行就进后台看最后几行输出，或一键反馈。',
       other: '进后台看看它停在哪一步；看不懂就点「复制诊断信息」发给维护人，或一键反馈。',
     }[cause];

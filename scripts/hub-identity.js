@@ -9,9 +9,12 @@ const os = require('node:os');
 
 const SID_RE = /^[\w-]{4,80}$/;
 
+// 找数据目录：CLAUDE_HUB_DATA_DIR（隔离实例）→ AI_HUB_REAL_HOME（共享 serve 改写了用户目录时记下的真实目录，#3049）→ 当前用户目录。
 function dataDir(env = process.env) {
   const override = env.CLAUDE_HUB_DATA_DIR;
-  return override && override.trim() ? override : path.join(os.homedir(), '.ai-hub-community');
+  if (override && override.trim()) return override;
+  const realHome = env.AI_HUB_REAL_HOME;
+  return path.join(realHome && realHome.trim() ? realHome : os.homedir(), '.ai-hub-community');
 }
 const endpointFile = env => path.join(dataDir(env), 'hub-identity', 'endpoint.json');
 

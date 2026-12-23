@@ -1177,7 +1177,7 @@ function createSquare({
         </div>
       </div>
       ${fs.length ? `<div class="sq-pop-facts">${fs.map(t => `<span>${esc(t)}</span>`).join('')}</div>` : ''}
-      ${s.thumb ? '<div class="sq-pop-tip">在「设置 › 桌宠」下载该形象包后，可解锁它的专属全身序列动画</div>' : ''}
+      ${s.thumb ? '<div class="sq-pop-tip">在「助理 → 设置 → 桌宠」下载该形象包后，可解锁它的专属全身序列动画</div>' : ''}
       ${actionHtml}`;
     pop.hidden = false;
   }

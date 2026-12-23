@@ -197,6 +197,7 @@ function ensureManagedSettings(claudeDir, { fsModule = fs, logger = console, eve
 function ensureClaudeHookIntegration({
   claudeDir,
   sourceScriptsDir,
+  sessionExecutable,
   fsModule = fs,
   logger = console,
   settingsOptions = {},
@@ -214,7 +215,7 @@ function ensureClaudeHookIntegration({
   // 组件一键卸载删掉的配置目录（2026-12-21）：目录不在、登记过「用户卸载删掉的」（含其子目录，如 ~/.claude-profiles/<账号>）、
   // 且这台电脑现在也没有 Claude，就不再凭空建回来（启动时和每 10 秒的看护原本都会重建 ~/.claude）。
   // 目录被 Claude 自己建出来、Hub 重新装了 Claude、或用户自己装回 Claude，都照常部署。
-  if (require('./component-uninstall-marks').shouldSkipDeploy(claudeDir, { exists: p => fsModule.existsSync(p) })) {
+  if (!sessionExecutable && require('./component-uninstall-marks').shouldSkipDeploy(claudeDir, { exists: p => fsModule.existsSync(p) })) {
     result.skipped = 'uninstalled';
     return result;
   }
@@ -258,8 +259,31 @@ function ensureClaudeHookIntegration({
   return result;
 }
 
+// 安装扫描只用于启动和看护。用户主动开会话时，直接复用本次启动解析到的程序。
+function claudeHomeHooks({ home, sourceScriptsDir, logger = console, isolated = false, fakeHome = false, env = process.env }) {
+  const primary = path.join(home, '.claude');
+  const deepseek = path.join(home, '.claude-deepseek');
+  const dirs = isolated && !fakeHome ? [] : [primary, deepseek];
+  const sameDir = (a, b) => path.isAbsolute(a) && path.isAbsolute(b) && path.relative(a, b) === '';
+  const { agentAvailable } = require('./component-uninstall-marks');
+  // 其他看护目标（如 CodeAgent）仍按各自的规则部署。
+  const shouldAudit = dir => !dirs.includes(dir) || fs.existsSync(dir)
+    || (dir === primary && agentAvailable('claude'));
+  function deployForSession(dir, isDeepSeek, sessionExecutable) {
+    if (!dirs.length || !sessionExecutable) return;
+    // 不从会话额外环境变量接收任意写入位置。独立账号和 API 档另有部署路径。
+    const configured = isDeepSeek ? require('./deepseek-claude-profile').configDir(env) : env.CLAUDE_CONFIG_DIR;
+    if (!sameDir(dir, isDeepSeek ? deepseek : primary) && (isolated || !configured || !sameDir(dir, configured))) return;
+    // 自定义启动程序可能不在安装扫描范围，卸载记号也不能再用同一份扫描结果挡住它。
+    const result = ensureClaudeHookIntegration({ claudeDir: dir, sourceScriptsDir, logger, sessionExecutable });
+    if (result.errors.length) logger.warn?.('[claude-hooks] ' + result.errors.join('；'));
+  }
+  return { dirs, shouldAudit, deployForSession };
+}
+
 function startClaudeHookIntegrationWatchdog({
   claudeDirs,
+  shouldAudit = () => true,
   sourceScriptsDir,
   intervalMs = 10 * 1000,
   fsModule = fs,
@@ -280,7 +304,7 @@ function startClaudeHookIntegrationWatchdog({
     if (auditing) return [];
     auditing = true;
     try {
-      const results = dirs.map(claudeDir => ensureClaudeHookIntegration({
+      const results = dirs.filter(shouldAudit).map(claudeDir => ensureClaudeHookIntegration({
         claudeDir,
         settingsOptions: targets.get(claudeDir),
         sourceScriptsDir,
@@ -311,6 +335,7 @@ function startClaudeHookIntegrationWatchdog({
 }
 
 module.exports = {
+  claudeHomeHooks,
   MANAGED_SCRIPT_FILES,
   MANAGED_HOOK_MARKER,
   hasManagedHook,

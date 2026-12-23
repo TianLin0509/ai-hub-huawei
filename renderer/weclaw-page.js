@@ -21,7 +21,7 @@ const WHY = s => (s.route?.codeagentMissing ? '这台电脑没装 CodeAgent' : '
 // 有现成的源但不是 w3 领来的免费 key（部门 / 自有 API）：如实写源名，不叫免费模型。
 const paidOnly = s => !!s.route?.gatewayAvailable && !s.route?.gatewayFree;
 const FREE_HINT = s => (paidOnly(s) ? `用已有的「${s.route.availableLabel || 'API 源'}」，几秒就好（按这个 key 的额度计）`
-  : s.route?.gatewayAvailable ? '用已有的免费模型 key，几秒就好' : '用 w3 一键领免费模型 key，通常 15–40 秒');
+  : s.route?.gatewayAvailable ? '用已有的免费模型 key，几秒就好' : '用 w3 一键领免费模型 key');
 const freeLabel = (s, more = '') => (paidOnly(s) ? `改用「${s.route.availableLabel || 'API 源'}」${more}` : `改用免费模型${more}`);
 const firstLine = text => String(text || '').split(/\r?\n/)[0].trim();
 

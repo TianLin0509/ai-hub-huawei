@@ -16,7 +16,8 @@ const ERROR_LINE = /\b(?:error|exception|fail(?:ed|ure)?|fatal|timeout|timed out
 // 带了 error 字样但不是故障的常见写法：计数为 0、成功、ok:true。
 const NOT_ERROR = /\b(?:errors?|failures?|failed)["']?\s*[:=]\s*(?:0|null|false|\[\]|"")(?!\d)|"ok"\s*:\s*true|\bno errors?\b/i;
 const MAX_ERRORS = 10;
-const BAD_EVENT = /render-process-gone|child-process-gone|window-unresponsive|uncaught|crash|oom/i;
+// identity-rebind / stream-lost / stream-restored / rejoin-：卡片改绑、拒绑、断流重连（#3050/#2912），每次都带进一键反馈（带 reason 原因码）。
+const BAD_EVENT = /render-process-gone|child-process-gone|window-unresponsive|uncaught|crash|oom|identity-rebind|identity-switch-rejected|stream-lost|stream-restored|rejoin-/i;
 const LINE_MAX = 160;
 const WINDOW_MS = 3 * 24 * 3600 * 1000; // 只看最近 3 天的报错
 const READ_LINES = 400;
@@ -52,7 +53,7 @@ function safeUser() { try { return os.userInfo().username || ''; } catch { retur
 // 一行日志 → { at(ms|null), level, failed, text }：JSON 行只取时间和几个说明字段，其余字段丢掉。
 // failed：结构上就是故障（error/err 非空、ok:false 带原因、异常事件），不靠关键词也算报错（审查 #2）。
 const TIME_KEYS = ['ts', 'at', 'time', 'timestamp', 'date'];
-const MSG_KEYS = ['error', 'err', 'reason', 'message', 'msg', 'event', 'phase', 'code', 'exitCode', 'status'];
+const MSG_KEYS = ['error', 'err', 'reason', 'why', 'via', 'message', 'msg', 'event', 'phase', 'code', 'exitCode', 'status'];
 const ERROR_KEYS = new Set(['error', 'err', 'message', 'msg', 'reason']);
 // Error 对象只取 name、message 和堆栈第一处位置。
 function errorText(v) {

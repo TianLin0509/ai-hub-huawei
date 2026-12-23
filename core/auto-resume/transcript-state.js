@@ -25,7 +25,7 @@ const ABNORMAL_STOP = new Set(['max_tokens', 'refusal', 'model_context_window_ex
 // Hub 续跑消息送到时，模型偶尔只回这一句就收尾：等于续跑没接上，按「消息送达没开工」判（回放 214 次「继续」里 7 次）。
 const NO_RESPONSE_RE = /^No response requested\.?$/i;
 const ERR_RE = /^API Error|hit your (?:session |5-hour |weekly )?limit|You've hit your|reached your .{0,20}limit|limit · resets|OAuth token|Please run \/login/i;
-const QUOTA_RE = /limit|resets|usage-credits|额度|配额|quota|消耗过快|已达到[^\n]{0,8}上限|\b429\b|限流/i;
+const { classifyFailure } = require('./decide');
 const AUTH_RE = /\b401\b|\b403\b|\/login|OAuth|Verification|authenticat|token (?:revoked|expired)|account .{0,20}(?:disabled|suspended)/i;
 const DONE_STATUS = /<status>\s*(completed|failed|killed|stopped|error|cancelled|canceled)\s*<\/status>/i;
 const ORPHAN_RE = /previous Claude Code process exited/i;
@@ -62,8 +62,10 @@ function parseLines(text) {
 
 function classifyError(text) {
   const s = String(text || '');
-  if (AUTH_RE.test(s)) return 'auth';
-  if (QUOTA_RE.test(s)) return 'quota';
+  const cls = classifyFailure(s);
+  if (AUTH_RE.test(s) || cls === 'login') return 'auth';
+  if (cls === 'rate' || cls === 'quota') return cls;
+  if (cls !== 'fatal' && /limit|resets|usage-credits|额度/i.test(s)) return 'quota';
   return 'network';
 }
 
@@ -78,14 +80,14 @@ function kindOf(entry) {
     // 以前把它当噪声跳过，答完的回合就停在「回复写到一半」，侧栏误报疑似停住（内源 #163、#52）。
     if (sub === 'turn_duration' || sub === 'stop_hook_summary') return { kind: 'turn-end-marker' };
     if (sub === 'compact_boundary') return { kind: 'compact' };
-    if (sub === 'api_error') return { kind: 'api-error', text: String(entry.content || JSON.stringify(entry.error || '')).slice(0, 300) };
-    if (sub === 'informational' && /limit/i.test(String(entry.content || ''))) return { kind: 'api-error', text: String(entry.content || '').slice(0, 300) };
+    if (sub === 'api_error') return { kind: 'api-error', text: String(entry.content || JSON.stringify(entry.error || '')) };
+    if (sub === 'informational' && /limit/i.test(String(entry.content || ''))) return { kind: 'api-error', text: String(entry.content || '') };
     return null;
   }
   if (entry.type === 'assistant') {
     const content = msg && msg.content;
     const text = textOf(content);
-    if (entry.isApiErrorMessage || ERR_RE.test(text.trim())) return { kind: 'api-error', text: text.slice(0, 300) };
+    if (entry.isApiErrorMessage || ERR_RE.test(text.trim())) return { kind: 'api-error', text };
     const parts = Array.isArray(content) ? content : [];
     if (parts.some(p => p && p.type === 'tool_use')) return { kind: 'tool-pending', text };
     if (!text.trim()) return { kind: 'assistant-thinking' };
@@ -182,7 +184,12 @@ function summarize(entries, { until = Infinity } = {}) {
     kind = 'message-unanswered'; text = realLast.text; state.turnEnded = false;
   }
   state.lastKind = kind; state.lastAt = lastAt; state.lastText = String(text).slice(-400);
-  if (kind === 'api-error') { state.errorText = String(text).slice(0, 300); state.errorClass = classifyError(text); }
+  if (kind === 'api-error') {
+    // 只截短给界面的摘要。末尾可能才写着额度已用完，或真正的恢复时间。
+    state.errorText = String(text).slice(0, 300);
+    state.errorClass = classifyError(text);
+    if (state.errorClass === 'rate') state.rate = require('./patrol-judge').faultFields(text, 'rate', lastAt);
+  }
   if (kind === 'notification-unanswered') state.orphanExit = ORPHAN_RE.test(text);
   return state;
 }

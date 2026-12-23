@@ -671,8 +671,8 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
         if (!entry) {
           stats.failed++; stats.lastError = 'GATEWAY_NOT_CONFIGURED';
           const id = als.getStore()?.gatewayId || DEFAULT_GATEWAY_ID;
-          return errorResponse(503, id === DEFAULT_GATEWAY_ID ? 'API 网关还没配置好：请到「设置 → 自有 API → API 网关」粘贴 key 并保存。'
-            : '这个会话用的 API 源已被删除或 Key 已清空：请到「设置 → 自有 API → API 网关」重新添加，或新建会话换一个源。');
+          return errorResponse(503, id === DEFAULT_GATEWAY_ID ? 'API 网关还没配置好：请到 Token 页「部门 API」点「添加 API Key」，粘贴 key 并保存。'
+            : '这个会话用的 API 源已被删除或 Key 已清空，重新添加也接不回这个会话：请新建会话，换一个模型来源；没有别的来源，先到 Token 页「部门 API」点「添加 API Key」。');
         }
         const { provider: gatewayProvider } = entry;
         // 在途计数：Hub 停反代前（最后一个工具不再用反代）等它们回答完。
@@ -755,7 +755,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
     resolve: name => { if (!als.getStore()?.gateway) return resolveCompanyModel(name); const g = gatewayConfigNow(); return g ? gatewayModel(g, name) : (String(name || '').trim() || 'unknown'); } };
   const imagesFor = model => keepsImages(catalog.models, model, { gateway: !!als.getStore()?.gateway });
   const claude = createClaudeAdapter({ ...common, companyImages: imagesFor }), codex = createCodexAdapter({ ...common, companyImages: true,
-    keepImages: imagesFor }), dsh = createDshAdapter({ ...common, keepTemplateKwargs: () => !!gatewayConfigNow(), companyImages: imagesFor,
+    keepImages: imagesFor, onModelAlias: ({ requested, upstream }) => log(`[codex] upstream-model-alias requested=${requested} upstream=${upstream}`) }), dsh = createDshAdapter({ ...common, keepTemplateKwargs: () => !!gatewayConfigNow(), companyImages: imagesFor,
     keepImages: () => VISION_TAG.test(als.getStore()?.sessionTag || '') });
   // Claude 会话 + 网关目录声明支持 anthropic 的模型：请求体只改模型名和输出上限，原样直通网关 /v1/messages，回包也原样交回。
   const claudeRoute = adapter => ({

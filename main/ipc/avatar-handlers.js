@@ -64,12 +64,21 @@ function gatewayRow(dataDir, deps = {}) {
       } catch { auto = false; }
     }
     const selected = (configured && a.available && (!pref.model || models.includes(pref.model))) || !!auto;
-    return { id: route.KIND, label: route.LABEL, usable: a.available, reason: a.available ? '' : `${a.reason}（设置 → 自有 API → API 网关）`,
+    return { id: route.KIND, label: route.LABEL, usable: a.available, reason: a.available ? '' : `${a.reason}（到 Token 页「部门 API」处理）`,
       models, defaultModel: view.model || '', pool: false, gateway: true, configured, selected, ...(auto ? { auto: true } : {}), model: selected && pref ? pref.model || '' : '' };
   } catch { return null; }
 }
 
-function registerAvatarIpc(ipcMain, getService, { dialog = null, getWindow = () => null } = {}) {
+// 外发消息、附件选取/修改/打开、撤回、自动回复开关与批量操作仅允许主窗口主页面调用（与助理待审卡同口径）。
+const MAIN_FRAME_ONLY = new Set([
+  'send', 'pick-attachment', 'remove-attachment', 'toggle-attachment-kind', 'open-attachment',
+  'recall', 'finish-many', 'auto-send', 'create', 'update', 'remove', 'pause-all',
+  'persona', 'tryout-run', 'tryout-rate', 'tryout-cancel',
+  'drop', 'done', 'remind-only', 'redraft', 'correct-item', 'correction-toggle', 'reassign-target',
+  'work-cwd', 'pick-source',
+]);
+
+function registerAvatarIpc(ipcMain, getService, { dialog = null, getWindow = () => null, fromMainWindowFrame = null } = {}) {
   const id = r => String(r?.avatarId || ''), item = r => String(r?.itemId || '');
   const handlers = {
     status: (s, r) => s.status({ autoCheck: r?.autoCheck === true }),
@@ -92,6 +101,26 @@ function registerAvatarIpc(ipcMain, getService, { dialog = null, getWindow = () 
     'reassign-target': (s, r) => s.reassignTarget(id(r), item(r), r || {}),
     'feedback-context': (s, r) => s.feedbackContext(id(r), item(r)),
     send: (s, r) => s.send(id(r), item(r), String(r?.text || ''), { ackRisk: r?.ackRisk === true }),
+    'pick-attachment': async (s, r) => {
+      let paths = [];
+      if (process.env.CLAUDE_HUB_E2E_FAKE_HOME === '1' && process.env.CLAUDE_HUB_E2E_PICK_FILES) {
+        paths = String(process.env.CLAUDE_HUB_E2E_PICK_FILES).split('|').map(x => x.trim()).filter(Boolean);
+      } else {
+        if (!dialog?.showOpenDialog) throw new Error('当前环境无法打开文件选择框');
+        const got = await dialog.showOpenDialog(getWindow(), { title: '添加要发送的图片或文件（支持图片 jpg/png/gif/bmp 及 ≤200 MB 文件）', properties: ['openFile', 'multiSelections'] });
+        if (got.canceled || !got.filePaths?.length) return { ...s.status(), canceled: true };
+        paths = got.filePaths;
+      }
+      return s.addAttachments(id(r), item(r), paths, { origin: 'user-picked' });
+    },
+    'remove-attachment': (s, r) => s.removeAttachment(id(r), item(r), String(r?.attachmentId || '')),
+    'toggle-attachment-kind': (s, r) => s.toggleAttachmentKind(id(r), item(r), String(r?.attachmentId || ''), String(r?.kind || '')),
+    'open-attachment': (s, r) => {
+      const filePath = s.attachmentFilePath(id(r), item(r), String(r?.attachmentId || ''));
+      if (process.env.CLAUDE_HUB_E2E_FAKE_HOME === '1') return { ok: true, revealed: true };
+      require('electron').shell.showItemInFolder(filePath);
+      return { ok: true, revealed: true };
+    },
     recall: (s, r) => s.recall(id(r), item(r)),
     drop: (s, r) => s.drop(id(r), item(r)),
     done: (s, r) => r?.action === 'confirm-answered' ? s.confirmAnswered(id(r), item(r)) : s.done(id(r), item(r)),
@@ -117,7 +146,10 @@ function registerAvatarIpc(ipcMain, getService, { dialog = null, getWindow = () 
     },
   };
   for (const [name, handler] of Object.entries(handlers)) {
-    ipcMain.handle('avatar:' + name, async (_event, request = {}) => {
+    ipcMain.handle('avatar:' + name, async (event, request = {}) => {
+      if (MAIN_FRAME_ONLY.has(name) && fromMainWindowFrame && !fromMainWindowFrame(event)) {
+        return { ok: false, error: '只有主窗口能执行此操作' };
+      }
       try {
         const service = getService();
         if (!service) return { ok: true, available: false, missing: true, reason: '分身只在公司电脑上可用' };

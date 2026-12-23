@@ -35,6 +35,8 @@ const ROOT = path.join(__dirname, '..');
 //   DeepSeek（例 10）在 Windows 下由 writePtyLaunchCommand 先同步写命令正文（不含末尾 \r\n），再挂一只短生命周期的
 //   onData 回显静默监听（发出 \r 后立即 dispose，不泄漏），按长度延时 150–600ms 补发独立 "\r"：三例累计 onData 注册数各 +1
 //   （2→3、4→5、2→3），writes 由 ["<cmd>\r\n"] 变为 ["<cmd>", "\r"]；命令正文逐字不变，其余 7 例全等。
+//   2026-12-22 隔离测试指定假 home 时，例 2–6 显式传 CLAUDE_CONFIG_DIR=<TMP>\home\.claude，
+//   防止主题与个人规则写入真实账号。对照变更前后采集的 10 例，其余字段全部相同。
 const BASELINE = path.join(__dirname, 'fixtures', 'channel-switch-off-baseline.json');
 const CAPTURE = path.join(__dirname, 'fixtures', 'channel-switch-off-capture.js');
 

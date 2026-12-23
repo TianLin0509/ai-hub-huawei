@@ -114,7 +114,7 @@ test('P1-2 API 网关（部门密钥）鉴权失败：横幅写「API 网关」�
   assert.match(p.noteRoute, /API 网关/);
   assert.doesNotMatch(p.noteRoute, /公司模型接口/);
   assert.equal(p.relogin, false);
-  assert.match(p.noteDetail, /自有 API/);
+  assert.match(p.noteDetail, /连接管理/);
 });
 
 test('P1-2 公司模型接口（非网关）鉴权失败：照旧给「重新登录 CodeAgent」', async () => {

@@ -1,9 +1,12 @@
 'use strict';
+// CodeAgent 用绿区电脑上原本登录着的账号目录（--codeagent-config <用户目录>\.cac 加 --on-test-machine 显式给出，不复制；tests/helpers/codeagent-login-dir.js）。
+const codeAgentLogin = require('./helpers/codeagent-login-dir').codeAgentLoginDir(module);
 // W5 自动续跑 · 无人值守真机驱动（12-12）：用这次要发的安装包装进隔离目录，起隔离 Hub，真实 CLI 跑一个约 2 分钟的长任务，
 // 制造中断后看「续跑卡 → 60 秒倒计时 → 自动发一次『继续』→ 回来是完整结果」。一次只跑一个用例，单次 ≤25 分钟。
 //
-//   node tests/e2e-w5-auto-resume-real-cdp.js --case A|B|E [--zip <AIHubHuawei-x.y.z-win-x64.zip 或所在目录>] [--exe <已装好的 exe>]
+//   node tests/e2e-w5-auto-resume-real-cdp.js --case A|B|E --codeagent-config <用户目录>\.cac --on-test-machine [--zip <AIHubHuawei-x.y.z-win-x64.zip 或所在目录>] [--exe <已装好的 exe>]
 //        [--kinds codeagent,deepseek-acp,codex] [--zone blue|green|yellow] [--steps 5] [--step-sec 20] [--budget-min 24] [--upstream http://host:port] [--keep]
+//   只在公司绿区跑，CodeAgent 用那台电脑上已登录的账号原目录（不复制、不改设置文件，收尾只删本次新建的会话记录）。
 //
 //   A  Hub 被按 PID 强行结束（模拟崩溃 / 更新）后重开：每个后端一个会话，判「出卡带倒计时、只续一次、任务做完」。
 //   B  断网 30 秒：驱动在本进程起一个可开关的本地代理（HTTPS_PROXY + --proxy-server 都指向它），任务跑起来后掐断 30 秒再恢复；
@@ -40,7 +43,7 @@ const TEMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), `w5-${CASE}-`));
 const DATA_DIR = path.join(TEMP_ROOT, 'hub-data');
 const WORK_DIR = path.join(TEMP_ROOT, 'workspace');
 const OUT_DIR = path.join(ROOT, 'output', 'e2e-w5', `${CASE}-${STAMP}`);
-const CAC = path.join(TEMP_ROOT, 'cac-home', '.cac');
+const CAC = codeAgentLogin.dir;
 const TOOLS_DIR = path.join(TEMP_ROOT, 'tools');
 const t0 = Date.now();
 const log = (...a) => console.log(`[w5-${CASE} +${Math.round((Date.now() - t0) / 1000)}s]`, ...a);
@@ -77,17 +80,9 @@ function installFromZip(given) {
   return rec.executable;
 }
 
-// —— 隔离环境（同 e2e-gc-kimi-qwen-real-cdp.js：公司 CodeAgent 账号目录拷一份，模型走公司反代） ——
+// —— 隔离环境（同 e2e-gc-kimi-qwen-real-cdp.js：公司 CodeAgent 用已登录的原目录、不复制，模型走公司反代） ——
 function prepareEnv() {
-  for (const d of [DATA_DIR, WORK_DIR, OUT_DIR, CAC, TOOLS_DIR]) fs.mkdirSync(d, { recursive: true });
-  const real = path.join(os.homedir(), '.cac');
-  for (const name of (() => { try { return fs.readdirSync(real); } catch { return []; } })()) {
-    const src = path.join(real, name);
-    try { if (!fs.statSync(src).isFile() || fs.statSync(src).size > 2 * 1024 * 1024) continue; } catch { continue; }
-    if (/^history\.jsonl$|\.log$|\.bak|hub-backup|\.(cjs|html)$|^build-asar/i.test(name)) continue;
-    fs.copyFileSync(src, path.join(CAC, name));
-  }
-  try { fs.copyFileSync(path.join(os.homedir(), '.cac.json'), path.join(path.dirname(CAC), '.cac.json')); } catch { /* 没有就算了 */ }
+  for (const d of [DATA_DIR, WORK_DIR, OUT_DIR, TOOLS_DIR]) fs.mkdirSync(d, { recursive: true });
   fs.writeFileSync(path.join(DATA_DIR, 'config.json'), JSON.stringify({ acp: { companyApi: { backend: 'proxy' } } }, null, 2));
   const stub = path.join(TEMP_ROOT, 'welink-cli-stub.js');
   fs.writeFileSync(stub, "console.log(JSON.stringify({ authenticated: false, loggedIn: false }));\n");
@@ -125,7 +120,7 @@ async function openHubOnce({ proxyPort = 0 } = {}) {
   const proxyEnv = proxyPort ? { HTTPS_PROXY: `http://127.0.0.1:${proxyPort}`, HTTP_PROXY: `http://127.0.0.1:${proxyPort}`, NO_PROXY: '' } : {};
   const hub = await launchIsolatedHub({ dataDir: DATA_DIR, port: await reservePort(), label: `w5-${CASE}`, windowMode: 'background',
     extraArgs: proxyPort ? [`--proxy-server=http://127.0.0.1:${proxyPort}`] : [], ...(EXE ? { executablePath: EXE } : {}),
-    extraEnv: { HUB_SESSION_SEARCH_PREWARM: '0', AI_HUB_CODEAGENT_CONFIG_DIR: CAC, CLAUDE_HUB_HOME_DIR: path.join(TEMP_ROOT, 'home'),
+    extraEnv: { HUB_SESSION_SEARCH_PREWARM: '0', ...codeAgentLogin.hubEnv(DATA_DIR), CLAUDE_HUB_COMPANY_ASSISTANT: '0', CLAUDE_HUB_HOME_DIR: path.join(TEMP_ROOT, 'home'),
       // 与已在 327 包上跑通的三会话驱动（tests/20261212-hubh-package-codeagent-codex.js）同口径：不改组件工具目录（指到空目录会让
       // CodeAgent 找不到随包组件，12-13 绿区 A 用例 send-threw 的头号嫌疑），关掉新人引导与首次准备。
       AI_HUB_WORKSPACE_ROOT: WORK_DIR, CLAUDE_HUB_WELINK_CLI: WELINK_STUB, AI_HUB_ONBOARDING: '0', AI_HUB_FIRST_RUN_PREP: '0',
@@ -144,6 +139,8 @@ async function hardKill(hub) {
   if (!hub || !hub.pid) return;
   spawnSync('taskkill', ['/PID', String(hub.pid), '/T', '/F'], { windowsHide: true, encoding: 'utf8' });
   await waitFor('Hub 进程退出', () => !hub.isAlive(), 30000).catch(() => {});
+  // 强杀没生效（进程还在）：判失败，收尾时原登录目录只核对不删（12-22 复审）。
+  if (hub.isAlive()) { hubQuitOk = false; R.ok = false; R.notes.push('强行结束后隔离 Hub 进程还在 PID ' + hub.pid); }
 }
 const ipc = (c, channel, payload) => c.eval(`require('electron').ipcRenderer.invoke(${JSON.stringify(channel)}${payload === undefined ? '' : ', ' + JSON.stringify(payload)})`, { timeoutMs: 180000 });
 async function shot(c, name) {
@@ -366,7 +363,8 @@ async function caseE(state) {
 }
 
 async function main() {
-  const timer = setTimeout(() => { log('超过单次预算，收尾'); R.notes.push('超过单次预算'); finish(1); }, BUDGET_MS + 30000);
+  // 超预算直接收尾时隔离 Hub 还没关：原登录目录只核对不删（quitOk:false）。
+  const timer = setTimeout(() => { log('超过单次预算，收尾'); R.notes.push('超过单次预算'); if (state.hub && state.hub.isAlive && state.hub.isAlive()) hubQuitOk = false; finish(1); }, BUDGET_MS + 30000);
   timer.unref();
   const state = { hub: null, c: null, openOpts: {} };
   let code = 1;
@@ -398,14 +396,23 @@ async function main() {
   }
   R.logAlerts = logAlerts(state.hub);
   try { R.cardsAtEnd = state.c ? (await cardsNow(state.c)).map(k => ({ sessionId: k.sessionId, cause: k.cause, autoAt: k.autoAt || null, autoOffCode: k.autoOffCode || null })) : null; } catch {}
-  try { if (state.hub && state.hub.isAlive()) await gracefulQuit(state.hub).catch(() => hardKill(state.hub)); } catch {}
+  // 优雅退出失败（之后强制结束也一样）或进程还在：判失败，原登录目录只核对不删（quitOk:false）。
+  try { if (state.hub && state.hub.isAlive()) await gracefulQuit(state.hub).catch(async e => { hubQuitOk = false; R.notes.push('隔离 Hub 没正常退出：' + String(e && e.message || e).slice(0, 160)); await hardKill(state.hub); }); } catch { hubQuitOk = false; }
+  if (state.hub && state.hub.isAlive && state.hub.isAlive()) hubQuitOk = false;
+  if (!hubQuitOk) { R.ok = false; code = 1; }
   try { state.proxy && state.proxy.close(); } catch {}
   finish(code);
 }
-let finished = false;
+let finished = false, hubQuitOk = true;
 function finish(code) {
   if (finished) return; finished = true;
   R.elapsedS = Math.round((Date.now() - t0) / 1000);
+  // 删临时目录前：只删本次会话在原登录目录里的记录，核对设置文件没被改
+  try {
+    const done = codeAgentLogin.finish({ dataDir: DATA_DIR, quitOk: hubQuitOk });
+    R.codeAgentRecordsRemoved = done.removed.length; R.codeAgentSettingsUnchanged = done.settingsUnchanged;
+    if (!done.settingsUnchanged) { R.ok = false; code = 1; R.notes.push('原登录目录的设置文件被改动：' + done.changed.join('、')); }
+  } catch (e) { R.ok = false; code = 1; R.notes.push('原登录目录收尾出错：' + String(e.message || e).slice(0, 160)); }
   try { fs.writeFileSync(path.join(OUT_DIR, 'w5-result.json'), JSON.stringify(R, null, 2)); } catch {}
   // 刚结束的 Hub 进程可能还占着文件几秒：多重试几次（12-12 空跑 E 起不来那次临时目录没删掉）。
   if (!KEEP) { try { fs.rmSync(TEMP_ROOT, { recursive: true, force: true, maxRetries: 15, retryDelay: 1000 }); } catch (e) { console.log('临时目录没删掉，请手动删：' + TEMP_ROOT + '（' + e.message + '）'); } }

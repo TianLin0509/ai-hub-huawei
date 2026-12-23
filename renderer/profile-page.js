@@ -205,7 +205,7 @@ function cardHtml(vm) {
           <div><dt>开始使用</dt><dd>${esc(vm.firstDay || '今天')}</dd></div>
           ${vm.version ? `<div><dt>当前版本</dt><dd>v${esc(vm.version)}</dd></div>` : ''}
         </dl>
-        <p class="pf-privacy">这些信息只用来在这台电脑上显示你的名字；等级和成就匿名参与社区统计，不想参与可在 设置 › 高级 开启纯离线模式。</p>
+        <p class="pf-privacy">这些信息只用来在这台电脑上显示你的名字；等级和成就匿名参与社区统计，不想参与可在「设置 → 会话与文件 → 组队与隐私 → 隐私」开启纯离线模式。</p>
       </section>
       <div class="pf-card-right">
         <section class="pf-card pf-ladder">

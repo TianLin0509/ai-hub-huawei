@@ -192,7 +192,7 @@ function showForkToast(document, message, level) {
       zIndex: '100000', maxWidth: 'min(360px, 60vw)', padding: '3px 10px',
       borderRadius: '6px', border: '1px solid var(--border-subtle, rgba(24,36,49,.14))',
       background: 'var(--hw-surface, #fff)', color: 'var(--fg-muted, #5e6d7e)',
-      font: '12px/1.5 "Microsoft YaHei", "Segoe UI", sans-serif', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+      font: '12px/1.5 "Microsoft YaHei", "Segoe UI", sans-serif', whiteSpace: 'normal', overflowWrap: 'anywhere',
       boxShadow: '0 1px 4px rgba(0,0,0,.08)', pointerEvents: 'none',
     });
     document.body.appendChild(el);
@@ -202,7 +202,7 @@ function showForkToast(document, message, level) {
   el.style.borderLeft = level === 'error' ? '2px solid var(--hw-red, #cf0a2c)' : '1px solid var(--border-subtle, rgba(24,36,49,.14))';
   el.style.display = 'block';
   if (el._hideTimer) clearTimeout(el._hideTimer);
-  el._hideTimer = setTimeout(() => { el.style.display = 'none'; }, 2600);
+  el._hideTimer = setTimeout(() => { el.style.display = 'none'; }, Math.min(8000, Math.max(2600, String(message).length * 110))); // 字多的多留一会儿，读得完
 }
 
 function createGroupChatForkUi({ document, ipcRenderer, notify, getMeetings, selectMeeting, confirmAction }) {

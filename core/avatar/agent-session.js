@@ -22,7 +22,10 @@ function normalizeFailure(error, { source = 'model', now = Date.now(), providerR
   const action = (kind, label, highlight = '', payload = {}) => ({ kind, label, highlight, payload });
   let actions = [], retryAfterMs = 0, retryMax = 0, retryAttempt = Number(e.retryAttempt) || 0;
   if (source === 'welink') {
-    if (upstreamCode === 'WELINK_RATE_LIMITED' || status === 429 || /限流|too many requests/i.test(text)) {
+    if (e.loginLost) {
+      code = 'welink_expired'; severity = 'warn'; headline = 'WeLink 登录失效，请重新登录'; retryable = false;
+      actions = [action('welink_login', '重新登录')];
+    } else if (upstreamCode === 'WELINK_RATE_LIMITED' || status === 429 || /限流|too many requests/i.test(text)) {
       code = 'welink_rate_limit'; severity = 'warn'; retryable = true;
       headline = 'WeLink 读消息被限流，稍后自动继续'; retryAfterMs = 30000; retryMax = 2;
       actions = [action('retry_tick', '重新检查')];

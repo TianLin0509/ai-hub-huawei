@@ -27,6 +27,7 @@
     teams.clear();
     for (const t of list || []) if (t && t.leadSid) teams.set(t.leadSid, t);
     rerender();
+    if (teams.size) { try { window.__progressRefreshStrip?.(); } catch { /* 同上 */ } }
   }
   async function refresh() {
     try { const r = await ipcRenderer.invoke('team:list'); if (r && r.ok) accept(r.result); }
@@ -67,6 +68,7 @@
     if (p.team) teams.set(p.leadSid, p.team); else teams.delete(p.leadSid);
     scheduleTree();
     rerender();
+    try { window.__progressRefreshStrip?.(); } catch { /* 进展条没加载时只影响团队事项 */ }
     if (modal && modal.dataset.leadSid === p.leadSid && !pendingPlan(p.leadSid)) closeModal();
   });
 
@@ -104,6 +106,8 @@
       return set;
     },
     isLead: leadSid => teams.has(leadSid),
+    // 事项黑板（renderer/team-board-view.js）读全部团队的公开视图；没有团队时是空数组。
+    teamList: () => [...teams.values()],
     // 主进程 team:tree 的节点 {sid, parentSid, depth, isLead, memberId, state5, rollup, oneLine, detail, …}；不在树上为 null。
     // 本地组队名册已经不认它（刚移到顶层、刚解散）时不等重取，立刻不再当树上的会话画。
     treeNode(sid) { const n = treeNodes.get(sid); return n && (teams.has(sid) || this.parentOf(sid)) ? n : null; },

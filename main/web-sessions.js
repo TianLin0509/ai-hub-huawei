@@ -635,6 +635,10 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
       if (!checkDestination(url)) return;
       l.error = ''; l.phase = 'loading'; remember(item, url); emit();
     };
+    // 确认页有时不带被拦的网址：记下这次导航本来要去哪，离开了这家网站就不代点。
+    const heading = (_e, url, inPlace, isMainFrame) => { if (isMainFrame && !inPlace && url && !isProxyWarning(url)) l.heading = url; };
+    wc.on('did-start-navigation', heading);
+    wc.on('did-redirect-navigation', heading);
     wc.on('did-navigate', (_e, url) => navigated(url));
     wc.on('did-navigate-in-page', (_e, url, isMainFrame) => { if (isMainFrame && checkDestination(url)) remember(item, url); });
     if (dockAvailable) {
@@ -812,7 +816,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
         void dockApi().cdpPageFor(id,{siteUrl:siteUrl(item.site,env),existingOnly:true}).then(async wc => {
           try {
             if (live.get(id) !== l) return;
-            observeGate(item,l,wc);
+            observeGate(item,l,wc,{browsing:true});
             while (!disposed && live.get(id) === l && l.gate?.running && !wc.isDestroyed())
               await new Promise(r=>setTimeout(r,500));
             if (live.get(id) === l && !wc.isDestroyed()) observeGate(item,l,wc);
@@ -1138,7 +1142,33 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     return withGateDebugger(wc, dbg =>
       dispatchGateMouse(params=>dbg.sendCommand('Input.dispatchMouseEvent',params),point,stillHere,checkHover));
   }
-  function observeGate(item,l,wc,{one=false,resume=false}={}) {
+  // 从没显示过的后台网页可视区域是 0×0，鼠标事件也要 5 秒才处理，认不出按钮、点不出去（12-23 绿区真启动）。
+  // 点击这一下临时按正常尺寸、有焦点处理；不真的显示，不抢用户焦点。
+  async function prepareHiddenGate(id, wc) {
+    const dbg = wc.debugger, view = live.get(id)?.view;
+    if (!dbg || wc.sendGateMouse || isShownAnywhere(id)) return () => {};
+    const own = !dbg.isAttached();
+    // 圆桌网页平时就挂着调试器（applyBrowserProfile），断开会丢掉浏览器描述：只撤这两项，撤完才算结束，不成再试一次。
+    const restore = async () => {
+      if (own) { try { if (dbg.isAttached()) dbg.detach(); } catch { /* 网页已关 */ } return; }
+      for (const [method, params] of [['Emulation.clearDeviceMetricsOverride'], ['Emulation.setFocusEmulationEnabled', { enabled: false }]]) {
+        for (let left = 2; left && !wc.isDestroyed() && dbg.isAttached(); left--) {
+          let timer;
+          try { await Promise.race([dbg.sendCommand(method, params), new Promise((_, no) => { timer = setTimeout(() => no(new Error('超时')), 2000); })]); break; }
+          catch (e) { if (left === 1) logger.warn('[web-sessions] 放行后没能恢复网页尺寸或焦点：', method, e.message); }
+          finally { clearTimeout(timer); }
+        }
+      }
+    };
+    if (own) dbg.attach('1.3');
+    try {
+      const { width = 0, height = 0 } = view?.getBounds?.() || {};
+      await dbg.sendCommand('Emulation.setDeviceMetricsOverride', { width: Math.max(1024, width), height: Math.max(700, height), deviceScaleFactor: 0, mobile: false });
+      await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+      return restore;
+    } catch (e) { await restore(); throw e; }
+  }
+  function observeGate(item,l,wc,{one=false,resume=false,browsing=false}={}) {
     if (!item || !isRoundtableMember(item.id)) return;
     const url = wc.getURL();
     const id = item.id, home = siteUrl(item.site,env);
@@ -1171,17 +1201,21 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     }
     const allowed = allowedGate(url,item.site,home);
     const original = allowed && portalTarget(new URL(url));
+    // 真浏览器里用户自己点开的网页看不到导航去向，确认页又没写网址，就不代点。
+    const strayed = !original && (browsing || !!l.heading && (!sameOrigin(l.heading,item.site) || isLoginPage(l.heading)));
     // A replacement handle belongs to the same visit. Keep its destination and click count.
     const gate = l.gate = prior?.wc === wc ? prior : {
       url, tries:prior?.tries || 0, expected:prior?.expected || original?.href || l.intended || item.url || home, wc,
+      strayed:prior ? prior.strayed : strayed,
     };
-    if (!gateBudget || !settings.autoPassGate || l.unrelated || !allowed || gate.tries >= 3) return;
+    if (!gateBudget || !settings.autoPassGate || l.unrelated || gate.strayed || !allowed || gate.tries >= 3) return;
     gate.cancelled = false;
     gate.resumeRequested = false;
     gate.running = true;
     const active = () => !disposed && settings.autoPassGate && isRoundtableMember(id) && live.get(id) === l && l.gate === gate &&
       !gate.cancelled && !gate.returned && !wc.isDestroyed();
     void runGate({state:gate, site:item.site, home, one, active, budget:gateBudget, current:()=>wc.getURL(), notify,
+      prepare:()=>prepareHiddenGate(id,wc),
       dispatchMouse:(point,stillHere,checkHover)=>dispatchMouse(wc,point,stillHere,checkHover),
       evaluate:code=>evaluateGate(wc,code)}).catch(()=>{}).finally(()=>{
       gate.running = false;
@@ -1201,7 +1235,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     if (!gateBudget) throw new Error('这个版本没有自动放行，请打开原网页手动放行。');
     if (!settings.autoPassGate) throw new Error('自动放行已关闭，请在原网页手动放行。');
     if (!gate || !item || !isRoundtableMember(id) || gate.returned || gate.wc.isDestroyed() || gate.wc.getURL() !== gate.url ||
-        l.unrelated || !allowedGate(gate.url,item.site,siteUrl(item.site,env)))
+        l.unrelated || gate.strayed || !allowedGate(gate.url,item.site,siteUrl(item.site,env)))
       throw new Error('无法确认当前放行页，请打开原网页查看。');
     if (!gateBudget.check().ok) throw new Error('点得太频繁，先等一分钟，或打开网页手动放行');
     if (gate.running) throw new Error('正在等待放行结果，请稍候。');
@@ -1272,14 +1306,15 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
         if (isProxyWarning(wc.getURL())) { task.status = 'gate'; break; }
         if (isLoginPage(wc.getURL())) { task.status = 'login'; break; }
         if (!sameOrigin(wc.getURL(), item.site)) break;
-        const asked = Date.now();
-        const info = await probeComposer(wc, item.site, missEnd ? Math.max(250, Math.min(3500, missEnd - asked)) : 3500);
+        // 每次探测只等剩下的时间：最后一刻网页卡死，也不会再多拖住第一问 3 秒。
+        const asked = Date.now(), left = Math.min(deadline, missEnd || deadline) - asked;
+        const info = await probeComposer(wc, item.site, Math.max(250, Math.min(3500, left)));
         if (info?.ready) { task.status = 'ready'; readyMs = now() - started; break; }
         if (info?.login) { task.status = 'login'; break; }
         // 网页还在跳转时探测会落空（回来是空的）：再试，不凭一次就判打不开。
         const missed = !!wc.executeJavaScriptInIsolatedWorld && info && !Object.keys(info).length;
         missEnd = missed ? missEnd || asked + 4000 : 0;
-        if (Date.now() >= (missed ? Math.min(missEnd - 250, deadline) : deadline) || (info?.ready !== false && !missed)) {
+        if (Date.now() >= Math.min(deadline, missEnd || deadline) - 250 || (info?.ready !== false && !missed)) {
           failed = info?.ready === false ? '输入框一直没出来' : missed ? '探不到网页内容' : '网页没有说明输入框状态';
           break;
         }
@@ -1471,7 +1506,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
   function observeReadPage(id,wc) {
     const item = find(id), l = live.get(id);
     if (!item || !l) return false;
-    if (isProxyWarning(wc.getURL()) || l.gate) observeGate(item,l,wc);
+    if (isProxyWarning(wc.getURL()) || l.gate) observeGate(item,l,wc,{browsing:!!l.dock});
     return sameOrigin(wc.getURL(),item.site);
   }
   function setAutomation(id, on) {

@@ -11,7 +11,8 @@ const { replyAttention } = require('../core/reply-attention.js');
 // 每个会话自己的状态：等你回复看运行状态与回复三档「等你定」，有新结果看非静音未读（和侧栏同一套判断）。
 function ownState(s, now = Date.now()) {
   const truth = getSessionRuntimeTruth(s, { now });
-  const rawUnread = sessionHasCompletedUnread(s);
+  // 和侧栏同口径：限流倒计时中的输出不算新结果，真实确认仍进队列。
+  const rawUnread = !(s.resumeCandidate?.source === 'rate' && s.resumeCandidate.auto) && sessionHasCompletedUnread(s);
   const level = rawUnread ? replyAttention(s, { now, truth }) : null;
   const realNeedsInput = attentionStateOf(s) === ATTENTION_NEEDS_INPUT || truth.state === RUNTIME_WAITING;
   const decideReply = rawUnread && level === 'decide';

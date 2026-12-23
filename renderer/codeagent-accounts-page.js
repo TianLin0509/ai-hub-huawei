@@ -31,7 +31,17 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
   let page, pool = null, timer, revision = 0, disposed = false, pending = null, scanDue = false;
   let locateId = '', locateUntil = 0, locateTimer, installRun = null, installDone = null;
   const state = { view: 'overview', timeline: false, channels: null, deptSources: null, deptLoaded: false, apiConfig: null, deptMsg: '', confirmRemove: '', ckBusy: false, ckNote: '', balBusy: false, page: 0, pageSize: 4, metric: 'total', tokens: null, tokenFirstSyncAsked: false, local: [], probing: new Set(), queue: [], drawer: false, note: '', menu: '', sub: false, filter: 'all', loading: false, busy: false, message: '' };
+  // 按着按钮时不重画：后台刷新会整块换掉按钮，正好落在按下和松开之间时浏览器不把 click 发给按钮，点了没反应（2026-12-22）。
+  // 只管左键按在按钮、链接上；最多暂缓 1.5 秒，收不到松开也会恢复。click 一到就放行，点击自己引起的重画照常立即生效。
+  let pressing = false, renderPending = false, releaseTimer;
+  const release = () => { pressing = false; if (renderPending) render(); };
+  const releaseIn = ms => { clearTimeout(releaseTimer); releaseTimer = setTimeout(release, ms); };
+  const onPress = event => { if (event.button === 0 && page && !page.hidden && page.contains(event.target) && event.target.closest?.('button, summary, a, [role=tab]')) { pressing = true; releaseIn(1500); } };
+  const onPressEnd = () => { if (pressing) releaseIn(0); };
+  const onAnyClick = () => { pressing = false; };
   function render() {
+    if (pressing) { renderPending = true; return; }
+    renderPending = false;
     if (!page || page.hidden || disposed) return;
     const next = document.createElement('template');
     next.innerHTML = renderAccounts(pool, { ...state, installed: setup.current?.installed,
@@ -541,7 +551,7 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
   function close() {
     if (!page) return;
     if (state.viaSetup) { state.viaSetup = false; if (state.view === 'dept') state.view = 'overview'; }
-    page.hidden = true; state.ckNote = ''; state.drawer = false; state.menu = ''; state.confirmRemove = ''; clearTimeout(timer); ++revision;
+    pressing = false; renderPending = false; page.hidden = true; state.ckNote = ''; state.drawer = false; state.menu = ''; state.confirmRemove = ''; clearTimeout(timer); ++revision;
     if (connEmbed?.isOpen) connEmbed.close();
     subscribeChannels(false);
     clearTimeout(locateTimer); locateId = ''; locateUntil = 0;
@@ -554,6 +564,7 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
   }
   const changed = () => { if (page && !page.hidden) void refresh(); };
   const unsubscribeSetup = setup.subscribe(status => { if (!status.installed) { state.drawer = false; state.menu = ''; } render(); });
+  document.addEventListener('pointerdown', onPress, true); document.addEventListener('pointerup', onPressEnd, true); document.addEventListener('pointercancel', onPressEnd, true); document.addEventListener('click', onAnyClick, true);
   document.addEventListener('click', onNav); ipcRenderer.on('codeagent-pool:changed', changed); ipcRenderer.on('token-usage-changed', tokensChanged);
   document.getElementById('btn-rail-accounts')?.setAttribute('aria-controls', 'codeagent-accounts-page');
   // 程序化入口（启动中心「管理账号…」、环境体检等）直接到 CodeAgent 子页；左栏按钮保留上次看的子页。
@@ -569,6 +580,8 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
   window.addEventListener('hub-setup-dock-ready', () => { if (state.view === 'dept') render(); });
   return { open, close, isOpen: () => !!page && !page.hidden, refresh, destroy() {
     disposed = true; close(); if (w3Watch) { ipcRenderer.removeListener('w3-login:state', w3Watch.fn); clearTimeout(w3Watch.timer); w3Watch = null; } unsubscribeSetup(); subscribeChannels(false); installRun?.stop(); installRun = null; installDone?.(); state.queue = []; ipcRenderer.removeListener('codeagent-pool:changed', changed); ipcRenderer.removeListener('token-usage-changed', tokensChanged);
+    clearTimeout(releaseTimer);
+    document.removeEventListener('pointerdown', onPress, true); document.removeEventListener('pointerup', onPressEnd, true); document.removeEventListener('pointercancel', onPressEnd, true); document.removeEventListener('click', onAnyClick, true);
     document.removeEventListener('click', onNav); page?.remove();
   }, whenIdle: () => pending || Promise.resolve(), tokenWizard: () => wizardRef };
 }

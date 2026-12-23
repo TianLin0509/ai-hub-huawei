@@ -1,4 +1,14 @@
 'use strict';
+// 部门 API 网关真钥匙不再读、不再存进隔离 Hub（12-22 复审：隔离测试不带任何真实钥匙）：显式给了 --gw-key-home 直接退出 2，什么都不建；
+//   从外面继承来的 E2E_GATEWAY_KEY_FILE 一律忽略（本脚本不读它；删掉免得传给子进程），--api-gateway 与 --fake-serve 只走本进程内的模拟网关（假钥匙）。
+if (require.main === module && process.argv.includes('--gw-key-home')) {
+  console.error('[未运行] e2e-groupchat-native-real.js：--gw-key-home 会把真实部门网关钥匙存进隔离 Hub，已停用；--api-gateway 只用模拟网关（假钥匙）。');
+  process.exit(2);
+}
+if (require.main === module && process.env.E2E_GATEWAY_KEY_FILE) { delete process.env.E2E_GATEWAY_KEY_FILE; console.log('[提示] 已忽略继承的 E2E_GATEWAY_KEY_FILE（只用模拟网关）'); }
+// CodeAgent 用绿区电脑上原本登录着的账号目录（--codeagent-config <用户目录>\.cac 加 --on-test-machine 显式给出，不复制；tests/helpers/codeagent-login-dir.js）。
+// --fake-serve（本机假 serve 自测管线）不用账号，不要求给目录。
+const codeAgentLogin = process.argv.includes('--fake-serve') ? null : require('./helpers/codeagent-login-dir').codeAgentLoginDir(module);
 // 群聊原生成员真机压测（2026-12-06，E 线）。在装有公司 CodeAgent 的电脑上跑隔离 Hub，真模型、真成员：
 // 建群（成员默认 CodeAgent 卡片，即 serve/ACP），用唯一探针句发话，逐成员逐轮取三份内容判一致：
 //   ① 群里看到的回答（groupchat:get-state 的消息正文 + 卡片 DOM 文字）
@@ -6,6 +16,7 @@
 //   ③ 原生会话记录里该轮的回答（serve HTTP /api/v2/session/<id>/message，按探针句定位该轮）
 // 并判：串轮（回答里没有自己的探针编号或出现别的探针编号）、丢话、重复、分叉（原生会话 id 变了）、发送失败、卡死。
 //
+// 只在公司绿区跑，CodeAgent 用那台电脑上已登录的账号原目录：必须加 --codeagent-config <用户目录>\.cac --on-test-machine（不复制、不改设置文件，收尾只删本次新建的会话记录）。
 // 由 tests/e2e-isolated-hub.js 调起（它补 --exe --entry --port --root-file）：
 //   node scripts/e2e-isolated-remote.js --ref <sha> --variant member --label gc-native-base \
 //        --driver tests/e2e-groupchat-native-real.js --driver-args "--case S1,S2 --kinds codeagent" --repeat 1 --timeout-min 60
@@ -66,7 +77,7 @@ fs.mkdirSync(E2E_BASE, { recursive: true });
 const root = fs.mkdtempSync(path.join(E2E_BASE, 'hubsess-gcnative-'));
 if (arg('--root-file')) fs.writeFileSync(arg('--root-file'), root);
 if (!TOOLS_DIR && flag('--copy-claude')) TOOLS_DIR = copyClaudeTools(root);
-const out = path.join(root, 'out'), cac = path.join(root, 'cac-home', '.cac'), dataDir = path.join(root, 'data'), work = path.join(root, 'work');
+const out = path.join(root, 'out'), cac = codeAgentLogin ? codeAgentLogin.dir : path.join(root, 'cac-home', '.cac'), dataDir = path.join(root, 'data'), work = path.join(root, 'work');
 const claudeDir = path.join(root, 'claude');
 const j = JSON.stringify, sleep = ms => new Promise(r => setTimeout(r, ms));
 const hash = p => { try { return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'); } catch { return null; } };
@@ -92,19 +103,10 @@ const click = async selector => {
   await c.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...point });
 };
 
-// ---------------------------------------------------------------- 账号副本与隔离守卫（与 e2e-company-sess-stress-real.js 同口径）
+// ---------------------------------------------------------------- 账号目录与隔离守卫（与 e2e-company-sess-stress-real.js 同口径）
 function prepare() {
-  for (const d of [out, cac, dataDir, work]) fs.mkdirSync(d, { recursive: true });
-  const real = path.join(os.homedir(), '.cac');
-  report.realCacSettingsHash = hash(path.join(real, 'settings.json'));
-  report.realCacCredHash = hash(path.join(real, '.credentials.json'));
-  for (const name of (() => { try { return FAKE ? [] : fs.readdirSync(real); } catch { return []; } })()) {
-    const src = path.join(real, name);
-    try { if (!fs.statSync(src).isFile() || fs.statSync(src).size > 2 * 1024 * 1024) continue; } catch { continue; }
-    if (/^history\.jsonl$|\.log$|\.bak|hub-backup|\.(cjs|html)$|^build-asar/i.test(name)) continue;
-    fs.copyFileSync(src, path.join(cac, name));
-  }
-  if (!FAKE) try { fs.copyFileSync(path.join(os.homedir(), '.cac.json'), path.join(path.dirname(cac), '.cac.json')); } catch { /* 没有就算了 */ }
+  // 真机：CodeAgent 直接用已登录的原目录（不复制、不建）；--fake-serve 才在运行根下建一个空目录占位。
+  for (const d of [out, dataDir, work, ...(codeAgentLogin ? [] : [cac])]) fs.mkdirSync(d, { recursive: true });
   const cfg = {};
   if (HAS_CLAUDE) {
     fs.mkdirSync(claudeDir, { recursive: true });
@@ -184,12 +186,9 @@ async function installDsh() {
   if (!report.installDsh.ok) throw Error('DSH 没装上，DSH 场景不跑：' + clip(report.installDsh.error, 160));
 }
 // --api-gateway（负责人 #378，12-08：部门 key 用户与 CodeAgent 用户同体验）：Claude、DSH 群成员经「API 网关」上游。
-//   真实：E2E_GATEWAY_KEY_FILE=<公司本机受保护的 key 文件>，用产品默认网关地址；key 只读进内存，经 api-gateway:save 存进隔离实例
-//   （密文绑这个实例的 userData，不能预先写文件），日志、报告、截图都不带 key。没给 key 文件时起本进程内的模拟网关，只验流程能跑通。
-//   模型 --gw-model（默认 deepseek-v4.1-flash，保存失败再试 --gw-model-alt，默认 glm-5.3-flash）。真实网关 free 分组每分钟 30 次请求。
+//   只起本进程内的模拟网关（假钥匙），只验流程能跑通；真实网关钥匙（原 E2E_GATEWAY_KEY_FILE / --gw-key-home）已停用（12-22 复审，文件开头直接退出 2）。
+//   模型 --gw-model（默认 deepseek-v4.1-flash，保存失败再试 --gw-model-alt，默认 glm-5.3-flash）。
 const GW = flag('--api-gateway');
-// --gw-key-home（绿区：green_run 下发命令不便带环境变量）：用本机用户目录下 .ai-hub-secrets/ascend-auth-header.txt（只读进内存，不写进任何产物）
-const GW_KEY_FILE = process.env.E2E_GATEWAY_KEY_FILE || (flag('--gw-key-home') ? path.join(os.homedir(), '.ai-hub-secrets', 'ascend-auth-header.txt') : '');
 let gwMock = null;
 async function startMockGateway(key) {
   const http = require('http');
@@ -224,18 +223,16 @@ async function startMockGateway(key) {
 }
 async function setupApiGateway() {
   const t = Date.now();
-  const real = !!GW_KEY_FILE;
-  let key;
-  try { key = real ? fs.readFileSync(GW_KEY_FILE, 'utf8').replace(/^\s*Authorization:\s*Bearer\s*/i, '').trim() : 'e2e-fake-gateway-key-gc01'; }
-  catch (e) { throw Error('读不到 E2E_GATEWAY_KEY_FILE：' + clip(e.code || e.message, 60)); }
-  if (!real && !gwMock) gwMock = await startMockGateway(key);
+  const real = false;   // 只用模拟网关与假钥匙
+  let key = 'e2e-fake-gateway-key-gc01';
+  if (!gwMock) gwMock = await startMockGateway(key);
   const useFor = [...new Set(KINDS.filter(k => k === 'claude' || k === 'deepseek-acp'))];
   const models = [arg('--gw-model', 'deepseek-v4.1-flash'), arg('--gw-model-alt', 'glm-5.3-flash')];
   const scrub = s => String(s == null ? '' : s).split(key).join('<KEY>');
   let r = null, model = null;
   for (const m of models) {
     // key 直接写进 eval 的表达式里，不经日志；返回值只取需要的字段
-    r = await c.eval(`require('electron').ipcRenderer.invoke('api-gateway:save', ${j({ ...(real ? {} : { baseURL: gwMock.base }), apiKey: key, model: m, useFor })})
+    r = await c.eval(`require('electron').ipcRenderer.invoke('api-gateway:save', ${j({ baseURL: gwMock.base, apiKey: key, model: m, useFor })})
       .then(x => ({ ok: !!x.ok, code: x.code || null, error: x.error || null, switched: x.switched || [], model: (x.gateway && (x.gateway.model || x.gateway.defaultModel)) || null }))`).catch(e => ({ ok: false, error: String(e.message || e) }));
     if (r && r.ok) { model = m; break; }
   }
@@ -259,7 +256,7 @@ async function bootHub(tag) {
   const launch = launchIsolatedHub({ dataDir, port, windowMode: 'background', label: 'gcnative ' + tag, ...(exe ? { executablePath: exe, cwd: path.dirname(exe) } : {}),
     entryPath: arg('--entry') || path.resolve(__dirname, '..'), extraEnv: {
       ...(FAKE ? { AI_HUB_CODEAGENT_COMMAND: fakeCommand() } : {}),
-      AI_HUB_CODEAGENT_CONFIG_DIR: cac, CLAUDE_HUB_HOME_DIR: path.join(root, 'home'), AI_HUB_WORKSPACE_ROOT: work,
+      ...(codeAgentLogin ? codeAgentLogin.hubEnv(dataDir) : { AI_HUB_CODEAGENT_CONFIG_DIR: cac }), CLAUDE_HUB_COMPANY_ASSISTANT: '0', CLAUDE_HUB_HOME_DIR: path.join(root, 'home'), AI_HUB_WORKSPACE_ROOT: work,
       AI_HUB_UPDATE_SOURCES: j([{ id: 'none', name: '测试不更新', manifest: 'http://127.0.0.1:9/latest.json', files: 'http://127.0.0.1:9/v{version}/' }]),
       ...(componentSources() ? { AI_HUB_CLI_COMPONENTS_SOURCES: componentSources() } : {}),
       ...(HAS_CLAUDE ? { CLAUDE_CONFIG_DIR: claudeDir, ANTHROPIC_API_KEY: '' } : {}),
@@ -287,10 +284,16 @@ async function bootHub(tag) {
   log('Hub 起来了 ' + tag, { pid: hub.pid, version: report.hubVersion, boot: bootN });
   await sleep(3000);
 }
+// 任一次（场景中途重启、收尾）没确认退出就记下：收尾时原登录目录只核对不删（quitOk:false），并判失败。
+let quitFailed = false;
 async function quitHub() {
   if (!hub) return null;
   const h = hub; hub = null; c = null;
-  try { return await gracefulQuit(h); } catch (error) { log('隔离 Hub 退出异常', String(error.message || error)); return { error: String(error.message || error) }; }
+  try {
+    const q = await gracefulQuit(h);
+    if (h.isAlive && h.isAlive()) { quitFailed = true; log('隔离 Hub 退出后进程还在'); return { ...(q || {}), error: '退出后进程还在' }; }
+    return q;
+  } catch (error) { quitFailed = true; log('隔离 Hub 退出异常', String(error.message || error)); return { error: String(error.message || error) }; }
 }
 
 // ---------------------------------------------------------------- 群聊：建群、发话、取状态
@@ -309,7 +312,9 @@ async function createGroup(n = MEMBERS, { title = 'GC压测', slotsExtra = {}, w
   const ws = workspace || path.join(work, 'g' + Date.now().toString(36)); if (!workspace) fs.mkdirSync(ws, { recursive: true });
   await ensureModelPool();
   const modelAt = i => (MODEL ? MODEL : modelPool && modelPool.length ? modelPool[i % modelPool.length] : null);
-  const slots = Array.from({ length: n }, (_, i) => ({ kind: kindAt(i), ...(modelAt(i) && /^codeagent/.test(kindAt(i)) ? { model: modelAt(i) } : {}), ...slotsExtra }));
+  // 用原登录目录时不给 CodeAgent 成员指定模型（会改写账号 settings.json）：--model / 模型池不给，slotsExtra 里带的 model 也去掉。
+  const extraFor = kind => { if (!(codeAgentLogin && /^codeagent/.test(kind))) return slotsExtra; const { model, ...rest } = slotsExtra; return rest; };
+  const slots = Array.from({ length: n }, (_, i) => ({ kind: kindAt(i), ...(modelAt(i) && /^codeagent/.test(kindAt(i)) && !codeAgentLogin ? { model: modelAt(i) } : {}), ...extraFor(kindAt(i)) }));
   const t = Date.now();
   const group = await c.eval(`ipcRenderer.invoke('create-meeting', ${j({ title, scene: 'general', workspace: ws, slots })})`);
   if (!group || !group.id) throw Error('建群失败：' + clip(j(group), 300));
@@ -320,7 +325,7 @@ async function createGroup(n = MEMBERS, { title = 'GC压测', slotsExtra = {}, w
   return { id: group.id, sids: group.subSessions.slice(), ws, members: info };
 }
 const memberInfo = sids => c.eval(`${j(sids)}.map(id => { const s = sessions.get(id) || {}; return { sid: id, kind: s.kind || '?', mode: s.codeagentRunMode || s.cardRunMode || null, backend: s.runtimeBackend || null,
-  acpSid: s.acpSid || s.ccSessionId || null, cwd: s.cwd || null, memberId: null }; })`).catch(() => sids.map(sid => ({ sid })));
+  acpSid: s.acpSid || s.ccSessionId || null, ccSid: s.ccSessionId || s.codeagentSessionId || null, cwd: s.cwd || null, memberId: null }; })`).catch(() => sids.map(sid => ({ sid })));
 async function openRoom(g) {
   const m = (await ipc('get-meetings', undefined)).find(x => x.id === g.id);
   await c.eval(`window.MeetingRoom.openMeeting(${j(g.id)}, ${j(m || { id: g.id })})`);
@@ -564,12 +569,31 @@ function sseCollect(sv, cwd) {
   } catch { /* 拿不到就算了 */ }
   return { got, stop: () => { try { req && req.destroy(); } catch { /* ignore */ } } };
 }
-function jsonlUserIds(probe) {
-  const hits = []; const walk = (d, depth) => { if (depth > 9 || hits.length) return; let es = []; try { es = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
-    for (const e of es) { const p = path.join(d, e.name); if (e.isDirectory() && !e.isSymbolicLink()) walk(p, depth + 1); else if (e.name.endsWith('.jsonl')) {
-      let txt = ''; try { txt = fs.readFileSync(p, 'utf8'); } catch { continue; }
-      for (const line of txt.split('\n')) { if (!line.includes(probe)) continue; try { const r = JSON.parse(line); if (r.type === 'user' || (!r.type && r.message && r.message.role === 'user')) hits.push({ uuid: r.uuid || null, msgId: (r.message && r.message.id) || null, file: e.name.slice(0, 12) }); } catch { /* skip */ } } } } };
-  walk(root, 0); return hits;
+// 成员会话记录只按本次成员的原生会话编号取单个文件（12-22 复审）：CodeAgent 在原登录目录 <cac>/projects/*/<编号>.jsonl，
+//   Claude 在本次的 <claudeDir>/projects/*/<编号>.jsonl；不遍历整棵目录、不按新旧或修改时间猜，别的会话的记录一概不读。
+function recordFileById(id) {
+  if (!id || !/^[\w.-]+$/.test(String(id))) return null;
+  for (const base of [path.join(cac, 'projects'), path.join(claudeDir, 'projects')]) {
+    let ds = []; try { ds = fs.readdirSync(base, { withFileTypes: true }); } catch { continue; }
+    for (const d of ds) { if (!d.isDirectory()) continue; const f = path.join(base, d.name, id + '.jsonl'); if (fs.existsSync(f)) return f; }
+  }
+  return null;
+}
+const memberRecordFile = (live, member) => recordFileById(live && live.ccSid) || recordFileById(live && live.acpSid) || recordFileById(member && member.acpSid);
+const hasJsonlRecord = kind => /^(codeagent|claude)/.test(kind || '');
+// 本群成员 → { acp, file }（Hub 还在时取，S7 要在关 Hub 前取）
+async function memberRecords(g) {
+  const live = await memberInfo(g.sids);
+  return Object.fromEntries(g.sids.map(sid => { const l = live.find(x => x.sid === sid) || {}; const m = g.members.find(x => x.sid === sid) || {};
+    return [sid, { kind: l.kind || m.kind, acp: l.ccSid || l.acpSid || m.acpSid || null, file: memberRecordFile(l, m) }]; }));
+}
+function jsonlUserIds(probe, files) {
+  const hits = [];
+  for (const p of files) {
+    let txt = ''; try { txt = fs.readFileSync(p, 'utf8'); } catch { continue; }
+    for (const line of txt.split('\n')) { if (!line.includes(probe)) continue; try { const r = JSON.parse(line); if (r.type === 'user' || (!r.type && r.message && r.message.role === 'user')) hits.push({ uuid: r.uuid || null, msgId: (r.message && r.message.id) || null, file: path.basename(p).slice(0, 12) }); } catch { /* skip */ } }
+  }
+  return hits;
 }
 async function idProbeAround(g, probe, sendFn) {
   const member = g.members.find(m => /^codeagent/.test(m.kind || '')); const sv = ourServes()[0];
@@ -585,7 +609,7 @@ async function idProbeFinish(ctx, probe) {
   const nat = await nativeMessages(ctx.member); const role = m => (m.info && m.info.role) || m.role;
   const httpIds = (nat.msgs || []).filter(m => role(m) === 'user' && partText(m.parts).includes(probe)).map(m => (m.info && m.info.id) || null);
   const sseIds = ctx.sse.got.map(x => x.id).filter(Boolean);
-  const jl = jsonlUserIds(probe);
+  const jl = jsonlUserIds(probe, [memberRecordFile((await memberInfo([ctx.member.sid]))[0] || {}, ctx.member)].filter(Boolean));
   const http0 = httpIds[0] || null; const sseHit = http0 && sseIds.includes(http0) ? http0 : (sseIds[sseIds.length - 1] || null);
   const jl0 = jl.find(x => http0 && (x.uuid === http0 || x.msgId === http0)) || jl[0] || {}; // 两名成员各一份 jsonl：优先同一成员那条
   report.idProbe = { http: http0, sse: sseHit, sseN: sseIds.length, jsonlUuid: jl0.uuid || null, jsonlMsgId: jl0.msgId || null, jsonlFile: jl0.file || null,
@@ -698,16 +722,17 @@ async function settleInterrupted(g, t, p, sid, { reasonRe, reasonName, mustRecov
 // 成员会话记录（.jsonl）里该探针那一轮是否「真答完」：按记录里的终态字段判（负责人 12-06 21:04，m1 提醒）——
 //   这一轮某条 assistant 行带 stop_reason（或 stopReason）= end_turn / stop，或这一轮有完成标记行（type 为 result / turn_end / *complete*、subtype=success）。
 //   只是正文里出现了探针不算（进程可能在输出探针之后、真正结束之前被杀）。记录里根本没有终态字段时记 null（判不了，按「未答完」走明确中断 + 重发那一支，并在证据里注明）。
-// 返回 { [会话 id]: true | false | null }，按会话 id 归属成员。
-function jsonlAnswered(probe) {
-  const bySession = {}; const walk = (d, depth) => { if (depth > 9) return; let es = []; try { es = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
-    for (const e of es) { const f = path.join(d, e.name); if (e.isDirectory() && !e.isSymbolicLink()) walk(f, depth + 1); else if (e.name.endsWith('.jsonl')) {
+// recs：memberRecords(g) 的结果（只读本群成员各自那一个记录文件）。返回 { [Hub 会话 id]: true | false | null }；
+//   记录文件找不到或里面没有这一轮的探针，就不出现在结果里（调用方记「取证失败」）。
+function jsonlAnswered(probe, recs) {
+  const bySession = {};
+  for (const [hubSid, rec] of Object.entries(recs)) { const f = rec && rec.file; if (!f) continue; {
       let lines = []; try { lines = fs.readFileSync(f, 'utf8').split('\n'); } catch { continue; }
       let inTurn = false, sess = null, sawField = false;
       for (const line of lines) { let r; try { r = JSON.parse(line); } catch { continue; }
         const role = r.type || (r.message && r.message.role); const ct = r.message && r.message.content;
         const text = typeof ct === 'string' ? ct : Array.isArray(ct) ? ct.map(x => (x && x.text) || '').join('') : '';
-        if (role === 'user' && text.includes(probe)) { inTurn = true; sawField = false; sess = r.sessionId || r.session_id || e.name.replace(/\.jsonl$/, ''); bySession[sess] = null; continue; }
+        if (role === 'user' && text.includes(probe)) { inTurn = true; sawField = false; sess = hubSid; bySession[sess] = null; continue; }
         if (role === 'user' && inTurn && text.trim()) { inTurn = false; continue; }
         if (!inTurn) continue;
         const stop = (r.message && (r.message.stop_reason || r.message.stopReason)) || r.stop_reason || r.stopReason || null;
@@ -715,14 +740,14 @@ function jsonlAnswered(probe) {
         const typ = String(r.type || '');
         if (/^(result|turn_end)$|complete/i.test(typ) || r.subtype === 'success') { sawField = true; bySession[sess] = !(r.is_error === true || /error/i.test(String(r.subtype || ''))); }
         if (!sawField && bySession[sess] !== true) bySession[sess] = null;
-      } } } };
-  walk(root, 0); return bySession;
+      } } }
+  return bySession;
 }
 // .jsonl 里该探针那一轮：终态行（stop_reason=end_turn/stop 或完成行）与最后一条 assistant 行出现的时刻，相对开始观察（≈杀进程）的秒数。
 // 时刻优先取行时间戳（timestamp/time/createdAt），没有则取首次观察到的时刻（2 秒粒度）。
-function jsonlTurnRows(probe) {
-  const out = { end: null, last: null, files: 0 }; const walk = (d, depth) => { if (depth > 9) return; let es = []; try { es = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
-    for (const e of es) { const f = path.join(d, e.name); if (e.isDirectory() && !e.isSymbolicLink()) walk(f, depth + 1); else if (e.name.endsWith('.jsonl')) {
+function jsonlTurnRows(probe, files) {
+  const out = { end: null, last: null, files: 0 };
+  for (const f of files) { {
       let lines = []; try { lines = fs.readFileSync(f, 'utf8').split('\n'); } catch { continue; }
       let inTurn = false, done = false;
       for (const line of lines) { if (done) break; let r; try { r = JSON.parse(line); } catch { continue; }
@@ -735,8 +760,8 @@ function jsonlTurnRows(probe) {
         if (role === 'assistant') out.last = { ts, key: line.length + ':' + line.slice(-40) };
         const stop = (r.message && (r.message.stop_reason || r.message.stopReason)) || r.stop_reason || r.stopReason || null;
         if ((stop && /^(end_turn|stop|completed?)$/i.test(String(stop))) || /^(result|turn_end)$|complete/i.test(String(r.type || '')) || r.subtype === 'success') out.end = { ts, key: line.length + ':' + line.slice(-40) };
-      } } } };
-  walk(root, 0); return out;
+      } } }
+  return out;
 }
 // CodeAgent serve 消息列表：该探针那一轮（第一条同探针用户消息之后）的 assistant 消息 time.completed 相对开始观察（≈杀 serve）的秒数；
 // 杀掉之后 serve 重连前查不到，每 5 秒试一次。只记第一名能查到的成员。
@@ -756,15 +781,27 @@ function serveCompletedWatch(g, probe) {
   const loop = (async () => { while (!stopped && res.completedS == null) { await tick().catch(() => {}); await sleep(5000); } })();
   return { stop: async () => { stopped = true; await Promise.race([loop, sleep(6000)]); return res; } };
 }
-function jsonlLagWatch(probe) {
-  const t0 = Date.now(); const first = jsonlTurnRows(probe); const seen = { end: first.end, last: first.last };
+function jsonlLagWatch(probe, files) {
+  const t0 = Date.now(); const first = jsonlTurnRows(probe, files); const seen = { end: first.end, last: first.last };
   const res = { endBefore: !!first.end, endS: null, lastS: null, files: first.files };
-  const tick = () => { const now = jsonlTurnRows(probe); res.files = now.files;
+  const tick = () => { const now = jsonlTurnRows(probe, files); res.files = now.files;
     const at = row => Math.round(((row.ts && row.ts >= t0 - 5000 ? row.ts : Date.now()) - t0) / 1000);
     if (now.end && (!seen.end || now.end.key !== seen.end.key)) { seen.end = now.end; res.endS = at(now.end); }
     if (now.last && (!seen.last || now.last.key !== seen.last.key)) { seen.last = now.last; res.lastS = at(now.last); } };
   const timer = setInterval(() => { try { tick(); } catch { /* 读失败下次再看 */ } }, 2000);
   return { stop: () => { clearInterval(timer); try { tick(); } catch { /* ignore */ } return res; } };
+}
+// S7/S8 取证：有 .jsonl 记录的成员（CodeAgent、Claude）按编号找不到记录文件、或文件里没有这一轮的探针，记「取证失败」判不过，
+//   不再当「未答完」走下去；DSH 等没有 .jsonl 的成员照旧按「记录无终态字段」处理。
+function evidenceLost(rec, answered, sid) {
+  if (!rec || !hasJsonlRecord(rec.kind)) return null;
+  if (!rec.file) return `找不到成员会话记录（编号 ${rec.acp ? String(rec.acp).slice(0, 8) : '无'}）`;
+  if (!(sid in answered)) return '成员会话记录里没有这一轮的探针';
+  return null;
+}
+function markEvidence(r, lost, done) {
+  if (lost) { r.ok = false; r.fails = [...(r.fails || []), '取证失败']; r.ev.unshift('取证失败：' + lost); return; }
+  r.ev.unshift(done === true ? '记录里已答完(终态字段)' : done === false ? '记录里未答完' : '记录无终态字段，按未答完');
 }
 // ---------------------------------------------------------------- 场景 S1–S29
 const MANUAL = {}; // 场景 → 不能全自动的原因（返回 skip）
@@ -813,43 +850,41 @@ const SCEN = {
   // 回答中途重启 Hub：重启后该轮要么拿到正确回答，要么失败带原因并可重发；不能永远悬着
   async S7() { const g = await createGroup(); const p = newProbe('S7');
     await sendGroup(g, LONG_TASK(p)); await waitRunning(g); await sleep(8000);
-    await quitHub(); const answered = jsonlAnswered(p); await sleep(3000); await bootHub('S7'); await openRoom(g); // 关掉那一刻按会话记录判谁真答完了
+    const recs = await memberRecords(g); // 关 Hub 前按成员编号定好各自的记录文件
+    await quitHub(); const answered = jsonlAnswered(p, recs); await sleep(3000); await bootHub('S7'); await openRoom(g); // 关掉那一刻按会话记录判谁真答完了
     // 负责人 12-06 20:43 定的过关标准：
     //   旧轮——成员其实答完了：自动取回正确回答（三方一致）；确实被打断：卡片写明「Hub 重启打断了这一轮」并有一键重发，重发后送达、三方一致。
     //   两种都不能停在「待核对」（judgeMember 判「需人工补救」）。重启后新发的消息必须自动派出并拿到回答。
     const t = await waitTurn(g, p, g.sids, Math.max(TURN_MS, 420000));
     const rs = [];
-    const live = await memberInfo(g.sids);
     for (const sid of g.sids) {
-      const acp = (live.find(x => x.sid === sid) || {}).acpSid || (g.members.find(m => m.sid === sid) || {}).acpSid;
-      const vals = Object.values(answered); const done = acp && acp in answered ? answered[acp] : vals.length === 1 ? vals[0] : null;
+      const lost = evidenceLost(recs[sid], answered, sid); const done = lost ? null : (sid in answered ? answered[sid] : null);
       const r = await settleInterrupted(g, t, p, sid, { reasonRe: /重启/, reasonName: 'Hub 重启', mustRecover: done === true });
-      r.ev.unshift(done === true ? '记录里已答完(终态字段)' : done === false ? '记录里未答完' : '记录无终态字段，按未答完'); rs.push(r);
+      markEvidence(r, lost, done); rs.push(r);
     }
     rs.push(await turnRound(g, 'S7', { expect: { allowProbes: [p] } }));
     return merge(rs); },
   async S8() { const g = await createGroup(); const p = newProbe('S8');
     await sendGroup(g, LONG_TASK(p)); await waitRunning(g); await sleep(8000);
     const killedMap = killOwnBackends(); const killed = Object.values(killedMap).flat();
-    const answered = jsonlAnswered(p);
-    const lag = jsonlLagWatch(p); // 后台每 2 秒看一次，直到本场景结束
+    const recs = await memberRecords(g); const answered = jsonlAnswered(p, recs);
+    const lag = jsonlLagWatch(p, Object.values(recs).map(x => x.file).filter(Boolean)); // 后台每 2 秒看一次，直到本场景结束
     const serveLag = serveCompletedWatch(g, p); // CodeAgent：serve 消息列表里该轮回答的完成时刻 // 杀掉那一刻会话记录里已经写完的成员 → 必须自动取回
     const t = await waitTurn(g, p, g.sids, Math.max(TURN_MS, 420000));
-    const live = await memberInfo(g.sids); const rs = [];
+    const rs = [];
     for (const sid of g.sids) {
-      const acp = (live.find(x => x.sid === sid) || {}).acpSid || (g.members.find(m => m.sid === sid) || {}).acpSid;
-      const vals = Object.values(answered);
-      const done = acp && acp in answered ? answered[acp] : vals.length === 1 ? vals[0] : null;
+      const lost = evidenceLost(recs[sid], answered, sid); const done = lost ? null : (sid in answered ? answered[sid] : null);
       const r = await settleInterrupted(g, t, p, sid, { reasonRe: /后台|进程|中断|断开/, reasonName: '后台进程中断', mustRecover: done === true });
-      r.ev.unshift(done === true ? '记录里已答完(终态字段)' : done === false ? '记录里未答完' : '记录无终态字段，按未答完'); rs.push(r);
-      report.s8Path = [...(report.s8Path || []), `${sid.slice(0, 6)}:${done === true ? '杀前已答完' : done === false ? '杀前未答完' : '无终态字段'}→${r.ev.some(e => /旧轮自动取回/.test(e)) ? '自动取回' : r.ev.some(e => /重发/.test(e)) ? '写明中断后重发' : '其他'}${r.ok ? '✓' : '✗'}`];
+      markEvidence(r, lost, done); rs.push(r);
+      report.s8Path = [...(report.s8Path || []), `${sid.slice(0, 6)}:${lost ? '取证失败' : done === true ? '杀前已答完' : done === false ? '杀前未答完' : '无终态字段'}→${r.ev.some(e => /旧轮自动取回/.test(e)) ? '自动取回' : r.ev.some(e => /重发/.test(e)) ? '写明中断后重发' : '其他'}${r.ok ? '✓' : '✗'}`];
     }
     const lagv = lag.stop(); lagv.serve = await serveLag.stop(); report.s8Lag = [...(report.s8Lag || []), lagv];
     rs.push(await turnRound(g, 'S8', { expect: { allowProbes: [p] } }));
     const m = merge(rs); m.ev.unshift(`jsonl 写入：终态行 ${lagv.endS == null ? '未出现' : '+' + lagv.endS + 's'}，最后 assistant 行 ${lagv.lastS == null ? '无' : '+' + lagv.lastS + 's'}（杀前已终态 ${lagv.endBefore}）`);
     m.ev.unshift('杀后端 ' + Object.entries(killedMap).filter(([, v]) => v.length).map(([k, v]) => k + v.length).join(',')); if (!killed.length) { m.ok = false; m.fails.push('注入未生效'); m.ev.push('没找到本 Hub 的后端进程'); } return m; },
   // 模型不可用：成员配一个不存在的模型，必须失败得明白（人话原因 + 重试），不能挂着
-  async S9() { let g; try { g = await createGroup(1, { slotsExtra: { model: 'e2e-no-such-model' } }); } catch (e) { return { ok: true, fails: [], ev: ['建群即拒绝：' + clip(e.message, 120)] }; }
+  async S9() { if (codeAgentLogin && /^codeagent/.test(kindAt(0))) return { skip: '用原登录目录时不给 CodeAgent 成员配模型（会改写账号 settings.json），本场景不跑' };
+    let g; try { g = await createGroup(1, { slotsExtra: { model: 'e2e-no-such-model' } }); } catch (e) { return { ok: true, fails: [], ev: ['建群即拒绝：' + clip(e.message, 120)] }; }
     const p = newProbe('S9'); await sendGroup(g, askFor(p));
     return judgeTurn(g, await waitTurn(g, p, g.sids, 240000), p, g.sids, { allowFail: true, needRetry: true }); },
   async S10() { const g = await createGroup(Math.max(2, MEMBERS)); const st0 = await getState(g.id); void st0;
@@ -879,7 +914,7 @@ const SCEN = {
   async S13() { const g = await createGroup(); const p = newProbe('S13'); await sendGroup(g, askFor(p));
     return judgeTurn(g, await waitTurn(g, p, g.sids, Math.max(TURN_MS, 420000)), p, g.sids); },
   async S14() { const g = await createGroup(1); const rs = [await turnRound(g, 'S14')];
-    const added = await ipc('add-meeting-sub', { meetingId: g.id, kind: kindAt(1), ...(MODEL ? { model: MODEL } : {}) }).catch(e => ({ error: String(e.message || e) }));
+    const added = await ipc('add-meeting-sub', { meetingId: g.id, kind: kindAt(1), ...(MODEL && !(codeAgentLogin && /^codeagent/.test(kindAt(1))) ? { model: MODEL } : {}) }).catch(e => ({ error: String(e.message || e) }));
     const nsid = added && added.session && (added.session.id || added.session.sessionId);
     if (!nsid) return { ok: false, fails: ['加成员失败'], ev: [clip(j(added), 150)] };
     g.sids.push(nsid); g.members.push(...await memberInfo([nsid])); await sleep(15000);
@@ -1218,9 +1253,6 @@ async function finalize() {
   const ip = report.idProbe;
   if (ip) check('编号取证 ' + (ip.result || `http=${ip.http || '无'} sse=${ip.sse === ip.http && ip.http ? '同' : ip.sse || '无'}(${ip.sseN}) jsonl.uuid=${ip.jsonlUuid === ip.http && ip.http ? '同' : ip.jsonlUuid || '无'} jsonl.message.id=${ip.jsonlMsgId === ip.http && ip.http ? '同' : ip.jsonlMsgId || '无'}`), true);
   try { if (c) await shot('99-final'); } catch { /* ignore */ }
-  report.realCacUnchanged = hash(path.join(os.homedir(), '.cac', 'settings.json')) === report.realCacSettingsHash
-    && hash(path.join(os.homedir(), '.cac', '.credentials.json')) === report.realCacCredHash;
-  if (!report.realCacUnchanged) check('真实账号目录未被改动', false);
   try { if (hub && hub.log) fs.writeFileSync(path.join(out, 'hub-main.log'), hub.log().join('\n')); } catch { /* ignore */ }
   if (hub) { const h = hub; const q = await quitHub(); report.teardown = q; if (q && q.error) check('隔离 Hub 正常退出', false, clip(q.error)); void h;
     // 负责人 #456：正常退出后它拉起的成员 serve / DSH 宿主是否跟着退（区分「强杀造成的孤儿」和「产品正常退出也漏收」）；只记录、按 PID 收
@@ -1230,11 +1262,20 @@ async function finalize() {
       const shells = FAKE ? processTable().filter(p => /^cmd\.exe$/i.test(p.name) && /codeagent\.cmd/i.test(p.cmd) && p.cmd.toLowerCase().includes(path.basename(root).toLowerCase())).length : null;
       check(`正常退出后残留后端 serve=${(left.serve || []).length} dsh=${(left.dsh || []).length}${shells != null ? ` 假serve外壳cmd=${shells}` : ''}${n ? '（退出漏收，已按 PID 收）' : ''}`, true);
       if (n) killOwnBackends(['serve', 'dsh']); } catch { /* 尽力 */ } } }
+  if (quitFailed && !report.checks.some(x => x.name === '隔离 Hub 正常退出' && !x.ok)) check('隔离 Hub 正常退出', false, '场景中途有一次没确认退出');
+  // Hub 退出后：只删本次会话在原登录目录里的记录，核对设置文件没被改（--fake-serve 不用账号，跳过）
+  if (codeAgentLogin) {
+    try {
+      const done = codeAgentLogin.finish({ dataDir, quitOk: !quitFailed });
+      report.codeAgentRecordsRemoved = done.removed.length; report.codeAgentSettingsUnchanged = done.settingsUnchanged;
+      if (!done.settingsUnchanged) check('原登录目录未被改动（收尾核对）', false, clip(done.fatal.join('、')));
+    } catch (e) { check('原登录目录收尾', false, clip(e.message || e)); }
+  }
   report.passed = !report.error && report.checks.length > 0 && report.checks.every(x => x.ok);
   report.finishedAt = new Date().toISOString();
   // 紧凑摘要（≤5 KB）：每个场景每次的过/不过、失败类型、证据 ≤200 字
   const gc = { tool: report.tool, ver: report.hubVersion, kinds: KINDS, members: MEMBERS, passed: report.passed, error: report.error ? clip(report.error, 200) : undefined,
-    summary: report.summary, samples: report.samples, cac: report.realCacUnchanged, s: secs() };
+    summary: report.summary, samples: report.samples, cac: report.codeAgentSettingsUnchanged, s: secs() };
   let text = j(gc);
   for (let lim = 160; text.length > 5000 && lim >= 40; lim -= 40) { gc.samples = report.samples.map(x => ({ ...x, ev: x.ev ? clip(x.ev, lim) : undefined })); text = j(gc); }
   if (text.length > 5000) { gc.samples = report.samples.filter(x => !x.ok && !x.skip).slice(0, 12); gc.trimmed = true; text = j(gc); }

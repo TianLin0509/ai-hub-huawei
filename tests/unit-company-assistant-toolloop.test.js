@@ -57,14 +57,14 @@ const tool = (opts, name) => opts.tools.find(x => x.name === name);
 
 test('工具表：每个功能只给自己的固定工具，动作与读外部按调用参数判定', () => {
   assert.deepEqual(TL.FEATURE_TOOLS.desk, TOOLSETS.desk);
-  assert.equal(TL.FEATURE_TOOLS.desk.length, 18);
+  assert.equal(TL.FEATURE_TOOLS.desk.length, 19);
   // 按模板填（2026-12-12）：素材助理对话和做页都挂 ppt_fill
   assert.deepEqual(TL.FEATURE_TOOLS.pptFind, ['ppt_find', 'ppt_read', 'ppt_library', 'ppt_materials', 'ppt_fill']);
   assert.deepEqual(TL.FEATURE_TOOLS.pptMake, ['ppt_make', 'ppt_make_skeleton', 'ppt_materials', 'ppt_fill']);
   const hub = { invoke: async r => r };
   const desk = TL.buildTools({ feature: 'desk', hubTools: hub, callerId: 'c1' });
-  // 18 个固定工具 + 写文件出口 need_write_session（C31：要写文件时交给 CodeAgent 会话）
-  assert.equal(desk.length, 19);
+  // 19 个固定工具（含 welink_draft_send）+ 写文件出口 need_write_session（C31：要写文件时交给 CodeAgent 会话）
+  assert.equal(desk.length, 20);
   assert.equal(desk.at(-1).name, 'need_write_session');
   assert.equal(desk.at(-1).sideEffect({}), 'action', '转交按动作算：读过外部内容后要确认（C31b 复审 r3 P0-2）');
   assert.ok(desk.every(x => x.parameters && x.parameters.type === 'object' && typeof x.run === 'function'));
@@ -97,7 +97,7 @@ test('工作目录只读工具：只能读工作目录里面，越界和写都�
   fs.mkdirSync(path.join(dir, 'sub'));
   fs.writeFileSync(path.join(dir, 'sub', 'plan.md'), '第一行\nSRS 周期 20ms\n第三行\n', 'utf8');
   const tools = TL.buildTools({ feature: 'desk', hubTools: { invoke: async () => ({}) }, callerId: 'c', workDir: dir });
-  assert.equal(tools.length, 22, '18 个固定工具 + 3 个只读文件工具 + 写文件出口');
+  assert.equal(tools.length, 23, '19 个固定工具 + 3 个只读文件工具 + 写文件出口');
   const run = (n, a) => tools.find(x => x.name === n).run(a);
   assert.deepEqual((await run('list_dir', {})).items, ['sub/']);
   assert.match((await run('read_file', { path: 'sub/plan.md' })).text, /SRS 周期 20ms/);
@@ -119,7 +119,7 @@ test('电脑助理问今天的会：不开 CodeAgent 会话，材料按意图内
   assert.equal(o.tainted, true, '提问里内联了 WeLink 材料');
   assert.match(o.system, /本问由 Hub 直接调用你/);
   assert.match(o.messages[0].content, /SRS 周期配置评审/);
-  assert.equal(o.tools.length, 19, '18 个固定工具 + 写文件出口 need_write_session');
+  assert.equal(o.tools.length, 20, '19 个固定工具 + 写文件出口 need_write_session');
   const c = f.chat(item.id);
   assert.equal(c.state, 'done');
   assert.match(c.a, /SRS 周期配置评审/);

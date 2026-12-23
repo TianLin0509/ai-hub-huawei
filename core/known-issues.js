@@ -139,16 +139,16 @@ const KNOWN_ISSUES = [
     title: m => `${m[1]}，可先用免费模型`,
     fix: '点「改用免费模型」：Hub 接上免费模型（没领过就用 w3 一键领），打开新建会话并选好免费模型，点「创建会话」就能接着用。要用 CodeAgent 自己的模型，再找本部门负责人申请权限。',
     action: USE_FREE,
-    more: [{ label: '打开自有 API', act: 'known:open-company-api' }] },
+    more: [{ label: '打开连接管理', act: 'known:open-company-api' }] },
   { id: 'codeagent-no-model', areas: ['company-proxy', 'session-create', 'codeagent', 'model-service', 'hub-alert', 'notice'],
     test: /CodeAgent 认为没有可用的模型|CodeAgent 账号读不到任何可用模型/,
     title: 'CodeAgent 账号没有可用模型',
     // m34 第 3 项（2026-12-09）：公司版不再让人去申请权限，主按钮就地改用免费模型接着做（renderer/use-free-model.js）。
     fix: () => (freeModelOffered()
       ? '这个 CodeAgent 账号现在一个可用模型都没有（多半是没开通内置模型权限），重新启动模型通道解决不了。点「改用免费模型继续」，Hub 会接上免费模型（没领过就用 w3 一键领）并接着做，不用等。'
-      : '这个 CodeAgent 账号现在一个可用模型都没有（多半是没开通内置模型权限），重新启动模型通道解决不了。点「打开自有 API」接部门 API 网关或自己的接口，让 Claude Code、Codex、DSH 先用起来。'),
-    action: () => (freeModelOffered() ? USE_FREE : { label: '打开自有 API', act: 'known:open-company-api' }),
-    more: () => [...(freeModelOffered() ? [{ label: '打开自有 API', act: 'known:open-company-api' }] : []), { label: '重新启动模型通道', act: 'known:proxy-restart' }] },
+      : '这个 CodeAgent 账号现在一个可用模型都没有（多半是没开通内置模型权限），重新启动模型通道解决不了。点「打开连接管理」接部门 API 网关或自己的接口，让 Claude Code、Codex、DSH 先用起来。'),
+    action: () => (freeModelOffered() ? USE_FREE : { label: '打开连接管理', act: 'known:open-company-api' }),
+    more: () => [...(freeModelOffered() ? [{ label: '打开连接管理', act: 'known:open-company-api' }] : []), { label: '重新启动模型通道', act: 'known:proxy-restart' }] },
   // 签名探测里 CodeAgent 以 Windows 崩溃码退出（如 -1073741819 = 0xC0000005 内存访问违例，Issue #28）：程序自己崩了，
   // 不是账号问题，主按钮给一键升级（重装程序文件）。旧版文案只有「退出码 -1073741819」也认。排在 codeagent-account-unusable 前。
   { id: 'codeagent-crashed', areas: ['company-proxy', 'session-create', 'codeagent', 'model-service', 'hub-alert', 'notice'],

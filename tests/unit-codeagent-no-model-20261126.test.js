@@ -20,7 +20,7 @@ test('签名探测：两个候选模型都被拒时，写出真实试过的两�
   // m34 第 3 项（2026-12-09）：不再让人去找负责人申请权限，下一步是免费模型或自有 API。
   assert.doesNotMatch(msg, /申请/);
   assert.match(msg, /改用免费模型/);
-  assert.match(msg, /「设置 → 自有 API」接部门 API 网关/);
+  assert.match(msg, /到 Token 页「部门 API」接部门 API 网关/);
 });
 
 test('签名探测：候选只有一个、重试用的是同一个模型时，不说「换了一个模型」', async () => {

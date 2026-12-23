@@ -85,6 +85,8 @@ test('explicit DSH repair fixes the user npm install directly, without a compone
 test('repair root resolution failure reports an error without launching npm', async t => {
   const f = fixture(t), calls = [];
   t.mock.method(require('../core/dsh-cli-profile'), 'resolveDshCliRuntime', () => { throw new Error('selected runtime missing'); });
+  // 本机装了 DSH 时体检会先认到用户目录、提前返回，走不到上面这条：固定为「没认到」，结果不随本机环境变
+  t.mock.method(require('../core/dsh-cli-profile'), 'diagnoseDshRuntime', () => null);
   const result = await createCliInstaller({ env: { AI_HUB_CLI_TOOLS_DIR: path.join(f.root, 'tools') }, npmRun: async args => calls.push(args) }).install('dsh', { repair: true });
   assert.equal(result.tools.dsh.phase, 'error');
   assert.match(result.tools.dsh.error, /selected runtime missing/);

@@ -115,7 +115,7 @@ function classify({ status = 0, body = '', networkCode = '', model = '', group =
   // 自有接口「测试连接」靠它自动补 /v1（main/ipc/config-handlers.js）。
   const namesModel = !!model && text.toLowerCase().includes(String(model).toLowerCase());
   if (gone || RE.modelGone.test(text) || (status === 404 && namesModel)) {
-    return out('model_gone', '网关上没有这个模型', `网关上已经没有${named}（可能已下线换新）。请换个模型；一键体检会刷新最新的模型表。${otherText}`, ['switch-model'], false, 400);
+    return out('model_gone', '网关上没有这个模型', `网关上已经没有${named}（可能已下线换新）。请换个模型；在网关设置里点「测速已勾选模型」会刷新模型表。${otherText}`, ['switch-model'], false, 400);
   }
   if (status === 429 || RE.rate.test(text)) {
     return out('rate_limited', '网关限流了', '网关限流了：请求太密，请稍等半分钟再发。', ['retry'], true, 429);

@@ -22,7 +22,7 @@ const clock = at => { const d = new Date(at); return `${String(d.getHours()).pad
 const daysLeft = (exp, now = Date.now()) => Math.max(0, Math.ceil((exp - now) / 86400000));
 
 const MODEL_ERR = {
-  policy: '当前所选后端被公司版策略拦下，请在设置 › 功能使用的 Agent 中改用 CodeAgent：',
+  policy: '当前所选后端被公司版策略拦下，请在「设置 → 模型与账号 → 日常功能」中改用 CodeAgent：',
   timeout: '模型回答超时，暂时没有草稿，请直接回复：',
   missing: '未找到可用的模型命令行，暂时没有草稿，请直接回复：',
   failed: '模型调用未成功，暂时没有草稿，请直接回复：',
@@ -593,7 +593,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
     el.hidden = !mode;
     el.dataset.passthrough = '0';
     if (!mode) { el.innerHTML = ''; return; }
-    if (mode === 'disabled') { el.innerHTML = `<div class="box"><h3>团队不可用</h3><p>已开启纯离线模式。可在 设置 › 高级 中关闭。</p></div>`; return; }
+    if (mode === 'disabled') { el.innerHTML = `<div class="box"><h3>团队不可用</h3><p>已开启纯离线模式。可在「设置 → 会话与文件 → 组队与隐私 → 隐私」中关闭。</p></div>`; return; }
     if (mode === 'loading') {
       const sec = loadStartedAt ? Math.round((Date.now() - loadStartedAt) / 1000) : 0;
       el.innerHTML = `<div class="box"><h3>正在读取团队数据…</h3><p><span class="cc-spin" aria-hidden="true"></span> <span data-slot="loadsec">已用 ${sec} 秒</span>，一般 1 秒内完成；可以先去「广场」或「排行榜」。</p></div>`;

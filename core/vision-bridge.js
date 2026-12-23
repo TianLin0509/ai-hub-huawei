@@ -275,7 +275,7 @@ async function prepare(request = {}, session, { notify = () => {}, signal } = {}
 }
 
 function noModelMessage() {
-  return '没找到能看图的公司模型，这条消息只带图片路径发出（当前模型看不到图片内容）。下一步：在 CodeAgent 里确认能用看图模型后重发；或到「设置 → 自有 API → API 网关」粘贴部门 API key，Hub 会自动用网关上能看图的模型。';
+  return '没找到能看图的公司模型，这条消息只带图片路径发出（当前模型看不到图片内容）。下一步：在 CodeAgent 里确认能用看图模型后重发；还没接过任何 API Key 的，也可以到 Token 页「部门 API」点「添加 API Key」粘贴部门 API key，Hub 会自动用网关上能看图的模型。';
 }
 function failureMessage(f) {
   if (!f) return noModelMessage();
@@ -284,9 +284,9 @@ function failureMessage(f) {
   if (f.kind === 'aborted') return '读图已取消，这条消息只带图片路径发出。';
   if (f.kind === 'timeout') return '看图模型 90 秒内没答完，图片没有转述，这条消息只带图片路径发出。下一步：稍后重发，或把图截小一点。';
   // 公司代理回 403 且说明是没权限（白名单）：重发没用，直接说要找管理员开通哪个模型（2026-12-10 黄区实测）。
-  if (f.status === 403 && /无权限|白名单|permission|not allowed|forbidden/i.test(f.message || '')) return `你的号还没有看图模型 ${modelLabel(f.model) || ''} 的使用权限，图片没有转述，这条消息只带图片路径发出。下一步：请管理员给你的号开通这个模型（加入模型白名单）后重发；或到「设置 → 自有 API → API 网关」粘贴部门 API key，改用网关上能看图的模型。`;
+  if (f.status === 403 && /无权限|白名单|permission|not allowed|forbidden/i.test(f.message || '')) return `你的号还没有看图模型 ${modelLabel(f.model) || ''} 的使用权限，图片没有转述，这条消息只带图片路径发出。下一步：请管理员给你的号开通这个模型（加入模型白名单）后重发；还没接过任何 API Key 的，也可以到 Token 页「部门 API」点「添加 API Key」粘贴部门 API key，改用网关上能看图的模型。`;
   // 公司上游对非多模态模型回 406（2026-12-10 黄区实测）：这个模型就是看不了图，重发没用。
-  if (f.status === 406) return `${modelLabel(f.model) || '这个模型'} 不支持看图，图片没有转述，这条消息只带图片路径发出。下一步：到「设置 → 自有 API → API 网关」粘贴部门 API key 改用网关上能看图的模型，或请管理员开通公司的看图模型。`;
+  if (f.status === 406) return `${modelLabel(f.model) || '这个模型'} 不支持看图，图片没有转述，这条消息只带图片路径发出。下一步：请管理员开通公司的看图模型；还没接过任何 API Key 的，也可以到 Token 页「部门 API」点「添加 API Key」粘贴部门 API key，改用网关上能看图的模型。`;
   if (f.kind === 'login' || f.status === 401) return 'CodeAgent 登录已失效，看图模型用不了，这条消息只带图片路径发出。下一步：重新登录 CodeAgent 后重发。';
   return `看图模型没能读图（${f.message || f.kind}），这条消息只带图片路径发出。下一步：稍后重发；一直不行请在「一键反馈」里说明。`;
 }

@@ -97,7 +97,7 @@ const extTag = r => (r.kind === 'promise' ? '承诺待回收' : `群分身低把
 const backstage = require('./backstage-jump');
 const { createSelfPortrait } = require('./self-portrait');
 function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = () => {}, showMessage = () => {}, selectSession = () => {} }) {
-  let page, root, data = null, targets = null, sel = 'all', tab = 'inbox', error = '', busy = '', wiz = null, confirmBox = null, notice = null, logFilter = 'all', logPage = 0, logPick = -1, noticeTimer = null;
+  let page, root, data = null, targets = null, sel = 'all', tab = 'inbox', error = '', busy = '', wiz = null, confirmBox = null, notice = null, imgPreview = null, logFilter = 'all', logPage = 0, logPick = -1, noticeTimer = null;
   const itemSel = {}, edits = {}, ack = {}, ackNote = {}, rawOpen = {};
   // 待确认翻页与批量（#2256）：inboxPg 按视图记页码；picked 是勾选的事项键（跨页保留）；batch 是正在跑或刚跑完的批量（进度、逐条失败原因）；
   // inboxFit 是按实测收过的每页条数（窗口改大小后重算）。
@@ -128,7 +128,7 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
   const rowOf = key => [...extList(), ...(data?.items || [])].find(r => keyOf(r) === key) || (fixes[key]?.snap?.external ? fixes[key].snap : null);
   async function call(op, payload = {}) {
     const result = await ipcRenderer.invoke('avatar:' + op, payload);
-    if (!result || (result.ok === false && !result.needAck)) throw new Error(result?.error || '没有收到结果，请重试');
+    if (!result || (result.ok === false && !result.needAck && !result.partial && !result.partialRecall)) throw new Error(result?.error || '没有收到结果，请重试');
     return result;
   }
   async function callAny(ops, payload = {}) {
@@ -317,7 +317,7 @@ ${data?.reason || ''}`);
     const prevAct = root.querySelector('.avx-head .avx-hact');
     // 待确认的批量栏和翻页栏（#2256）同理：内容没变就沿用原元素，「上一页 / 下一页 / 确认发送」不会因后台刷新丢点击。
     const prevKeep = new Map([...root.querySelectorAll('[data-keep]')].map(e => [e.dataset.keep, e]));
-    root.innerHTML = head() + banners() + health() + main() + (wiz ? wizard() : '') + (confirmBox ? confirmDialog() : '') + (autoBox ? autoDialog() : '');
+    root.innerHTML = head() + banners() + health() + main() + (wiz ? wizard() : '') + (confirmBox ? confirmDialog() : '') + (autoBox ? autoDialog() : '') + (imgPreview ? imagePreviewDialog() : '');
     const nextAct = root.querySelector('.avx-head .avx-hact');
     if (nextAct) { const html = nextAct.outerHTML; if (prevAct && prevAct.__avxHtml === html) nextAct.replaceWith(prevAct); else nextAct.__avxHtml = html; }
     root.querySelectorAll('[data-keep]').forEach(e => { const old = prevKeep.get(e.dataset.keep), html = e.outerHTML; if (old && old.__avxHtml === html) e.replaceWith(old); else e.__avxHtml = html; });
@@ -514,9 +514,17 @@ ${data?.reason || ''}`);
     else if (it.external) foot = `${it.draft ? `<label class="avx-lb">群分身在群里的草稿</label><div class="avx-q dim">${esc(it.draft)}</div>` : `<div class="avx-note"><span>${it.kind === 'promise' ? '群分身在群里答应了「确认后再回」，等你给出正确说法。' : '群分身没写出草稿。'}</span></div>`}
       <div class="avx-line act"><button class="avx-btn p" data-av="fix-open" data-key="${esc(key)}">答错了，这样改</button><span class="avx-m">纠正只记在本地，不自动替群分身发群。</span></div>`;
     else if (remind) foot = `<div class="avx-line act"><button class="avx-btn p" data-av="done" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}"${lock}>知道了</button><button class="avx-btn" data-av="redraft" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}"${lock}>让分身起草一条</button><button class="avx-btn" data-av="drop" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}"${lock}>不用管</button>${lockNote}</div>`;
-    else foot = `<label class="avx-lb" for="avx-draft">草稿，可以直接改</label><textarea id="avx-draft" class="avx-ta" rows="5" data-edit="${esc(key)}"${batch?.running ? ' readonly title="批量处理进行中，完成后再改"' : ''}>${esc(text)}</textarea>
+    else {
+      const atts = Array.isArray(it.attachments) ? it.attachments : [];
+      const textLocked = Boolean(it.sendProgress?.textSent);
+      const partialRetry = Boolean(it.sendProgress || atts.some(a => a.sent));
+      const sendLabel = ack[key] ? '确认发送' : busy === '正在发送' ? (it.sendStep?.label || '正在发送…') : partialRetry ? '仅重试未发附件' : '发送';
+      const attBlock = attachmentBlock(it, key, lock);
+      foot = `<label class="avx-lb" for="avx-draft">${textLocked ? '文字部分已发出，以下仅重试未发附件' : partialRetry ? '部分附件已发出，以下仅重试未发附件' : '草稿，可以直接改'}</label><textarea id="avx-draft" class="avx-ta" rows="5" data-edit="${esc(key)}"${batch?.running || textLocked ? ` readonly title="${textLocked ? '文字已发出，不可再改' : '批量处理进行中，完成后再改'}"` : ''}>${esc(text)}</textarea>
+      ${attBlock}
       <p class="avx-hint" id="avx-risk">${ack[key] ? esc(ackNote[key] || '这句话在向上级应承一件事。确认无误就点「确认发送」。') : leader && COMMIT_HINT.test(text) ? '这句话可能在向上级应承一件事，请确认后再发。' : ''}</p>
-      <div class="avx-line act"><button class="avx-btn p" data-av="send" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}" data-key="${esc(key)}"${lock}>${ack[key] ? '确认发送' : busy === '正在发送' ? '正在发送…' : '发送'}</button><button class="avx-btn fixb" data-av="fix-open" data-key="${esc(key)}"${lock}>答错了，这样改</button><button class="avx-btn" data-av="redraft" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}"${lock}>让分身重写</button><button class="avx-btn" data-av="remind-only" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}"${lock}>改成只提醒</button><button class="avx-btn" data-av="drop" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}"${lock}>丢弃</button><span class="avx-m">${batch?.running ? '批量处理进行中，完成后再单独操作' : it.prefixed ? `发出时带「🤖【${esc(it.prefix)}】」` : '以你本人名义发出，不带前缀'}</span></div>`;
+      <div class="avx-line act"><button class="avx-btn p" data-av="send" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}" data-key="${esc(key)}"${lock}>${esc(sendLabel)}</button><button class="avx-btn" data-av="att-add" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}" data-key="${esc(key)}"${lock || atts.length >= 5 ? ' disabled' : ''}>添加图片/文件${atts.length ? ` (${atts.length}/5)` : ''}</button>${it.canRecallPartial ? `<button class="avx-btn" data-av="recall" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}"${lock}>撤回已发</button>` : ''}<button class="avx-btn fixb" data-av="fix-open" data-key="${esc(key)}"${lock}>答错了，这样改</button><button class="avx-btn" data-av="redraft" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}"${lock || partialRetry ? ' disabled' : ''}>让分身重写</button><button class="avx-btn" data-av="remind-only" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}"${lock || partialRetry ? ' disabled' : ''}>改成只提醒</button><button class="avx-btn" data-av="drop" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}"${lock}>丢弃</button><span class="avx-m">${batch?.running ? '批量处理进行中，完成后再单独操作' : atts.length ? '带附件草稿仅由你确认发送，不走自动回复' : it.prefixed ? `发出时带「🤖【${esc(it.prefix)}】」` : '以你本人名义发出，不带前缀'}</span></div>`;
+    }
     return `<div class="avx-split"><div class="avx-card ls" data-sc="il">${batchBar(own, pOwn, scopeKey)}<div class="avx-ilist" data-inbox-rows>${listHtml}</div>${pager}</div>
       <div class="avx-card scroll" data-sc="id">${head}<div class="avx-q">${esc(it.text)}</div>${extra}${fx ? '' : why + basis}${foot}</div></div>`;
   }
@@ -547,8 +555,32 @@ ${data?.reason || ''}`);
     const a = sel === 'all' ? null : cur();
     return (data?.items || []).filter(i => (!a || i.avatarId === a.id) && picked.has(keyOf(i)));
   }
-  // 可重试：回上级的应承话（要单条确认）、点了停止的、提醒类（没有草稿）都不算。
-  const retryable = f => !f.needAck && !f.stopped && !f.noDraft;
+  // 可重试：回上级的应承话（要单条确认）、带附件草稿（要单条预览）、点了停止的、提醒类（没有草稿）都不算。
+  const retryable = f => !f.needAck && !f.hasAttachments && !f.stopped && !f.noDraft;
+  function attachmentBlock(it, key, lock) {
+    const atts = Array.isArray(it.attachments) ? it.attachments : [];
+    if (!atts.length && !it.sendProgress) return '';
+    const rows = atts.map(att => {
+      const thumb = att.previewDataUrl
+        ? `<button type="button" class="avx-att-thumb" data-av="att-zoom" data-key="${esc(key)}" data-att="${esc(att.id)}" title="点击放大预览"><img src="${esc(att.previewDataUrl)}" alt="${esc(att.name)}"></button>`
+        : `<span class="avx-att-ico" aria-hidden="true">${att.kind === 'image' ? '图' : '文'}</span>`;
+      const modeBtn = !att.sent
+        ? (att.kind === 'image'
+          ? `<button type="button" class="avx-lk" data-av="att-kind" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}" data-att="${esc(att.id)}" data-kind="file"${lock}>改按文件发</button>`
+          : (att.canSwitchToImage ? `<button type="button" class="avx-lk" data-av="att-kind" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}" data-att="${esc(att.id)}" data-kind="image"${lock}>改按图片发</button>` : ''))
+        : '';
+      const warn = att.warning ? `<div class="avx-att-warn">${esc(att.warning)}${att.overImageSoftLimit && att.kind === 'image' && !att.sent ? ` <button type="button" class="avx-btn s" data-av="att-kind" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}" data-att="${esc(att.id)}" data-kind="file"${lock}>改按文件发送</button>` : ''}</div>` : '';
+      const err = att.error ? `<div class="avx-att-err">发送失败：${esc(att.error)}</div>` : '';
+      return `<div class="avx-att-item${att.sent ? ' sent' : ''}">${thumb}<div class="avx-att-meta"><div class="avx-att-name" title="${esc(att.name)}"><b>${esc(att.name)}</b><span class="avx-ch">${att.kind === 'image' ? '按图片发' : '按文件发'}</span><span class="avx-ch b">${esc(att.originLabel || '本机选择')}</span><span class="avx-m">${esc(att.sizeText || '')}</span>${att.sent ? '<span class="avx-ch g">已发送 ✓</span>' : ''}</div>${warn}${err}<div class="avx-att-acts"><button type="button" class="avx-lk" data-av="att-open" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}" data-att="${esc(att.id)}">打开所在位置</button>${modeBtn}${att.sent ? '' : `<button type="button" class="avx-lk d" data-av="att-del" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}" data-att="${esc(att.id)}"${lock}>移除</button>`}</div></div></div>`;
+    }).join('');
+    const stepLine = it.sendStep?.label ? `<div class="avx-m avx-att-step">${esc(it.sendStep.label)}</div>` : '';
+    const partialLine = it.sendProgress?.lastError ? `<div class="avx-att-err">上次发送中断：${esc(it.sendProgress.lastError)}（已发出的部分不会重复发送）</div>` : '';
+    return `<div class="avx-att-box" data-att-box><div class="avx-att-list">${rows}</div>${stepLine}${partialLine}<p class="avx-m avx-att-note">图片和文件将先上传到你的 WeLink 云盘个人空间并生成查看链接，与文字分条按序发出。</p></div>`;
+  }
+  function imagePreviewDialog() {
+    if (!imgPreview) return '';
+    return `<div class="avx-mask" data-av="att-zoom-close"><div class="avx-modal avx-imgpv" role="dialog" aria-label="图片预览"><div class="avx-line"><h3>${esc(imgPreview.name)}</h3><span class="avx-m">${esc(imgPreview.sizeText || '')}</span><button type="button" class="avx-x big avx-push" data-av="att-zoom-close" aria-label="关闭">×</button></div><div class="avx-imgpv-body"><img src="${esc(imgPreview.src)}" alt="${esc(imgPreview.name)}"></div></div></div>`;
+  }
   const batchItem = r => ({ key: keyOf(r), avatarId: r.avatarId, itemId: r.id, who: r.who, ...(edits[keyOf(r)] !== undefined ? { text: String(edits[keyOf(r)]).trim() } : {}) });
   // 忽略一次调用批量接口；发送逐条调用，才能报「正在发送 x / n」，中途能停。每条都有结果，整批必有终态。
   async function runBatch(op, list) {
@@ -753,12 +785,12 @@ ${data?.reason || ''}`);
     return picked.kind === 'claude' && picked.source ? { ...picked, auto: !!choice.auto } : null;
   }
   function overrideText(o) {
-    if (o.kind !== 'claude') return `当前生效的是「设置 → 功能使用的 Agent → 分身」选的 ${esc(o.model)}${o.codeagentModelProviderLabel ? ' · ' + esc(o.codeagentModelProviderLabel) : ''}（所有分身共用），这里的模型选择暂不生效。`;
+    if (o.kind !== 'claude') return `当前生效的是「设置 → 模型与账号 → 日常功能 → 分身」选的 ${esc(o.model)}${o.codeagentModelProviderLabel ? ' · ' + esc(o.codeagentModelProviderLabel) : ''}（所有分身共用），这里的模型选择暂不生效。`;
     let source = o.source;
     try { source = require('../core/harness-route').LABELS[o.source] || o.source; } catch { /* 用来源 id */ }
     const line = `Claude Code · ${esc(source)}${o.model ? ' · ' + esc(o.model) : ''}`;
     return o.auto ? `没检测到可用 CodeAgent，自动用 ${line}（所有分身共用），这里的账号和模型选择暂不生效。`
-      : `当前生效的是「设置 → 功能使用的 Agent → 分身」：${line}（所有分身共用），这里的账号和模型选择暂不生效。`;
+      : `当前生效的是「设置 → 模型与账号 → 日常功能 → 分身」：${line}（所有分身共用），这里的账号和模型选择暂不生效。`;
   }
   // 部门 API key（网关）行选中时（所有分身共用，R45）：账号卡亮它，模型卡列网关模型。
   const gatewayOn = () => data?.backends?.rows?.find(r => r.gateway && r.selected) || null;
@@ -1265,16 +1297,41 @@ ${data?.reason || ''}`);
     if (op === 'confirm-no') { confirmBox = null; render(); return; }
     if (op === 'confirm-yes') { const c = confirmBox; confirmBox = null; render(); await c.run(c.id); return; }
     if (op === 'open-session') { const r = await call('session', { avatarId: sel }); if (!r.sessionId) { flash('分身会话还没启动，有新消息时会自动启动'); render(); return; } close(); await selectSession(r.sessionId); return; }
+    if (op === 'att-zoom') {
+      const it = rowOf(b.dataset.key);
+      const att = (it?.attachments || []).find(x => x.id === b.dataset.att);
+      if (att?.previewDataUrl) { imgPreview = { src: att.previewDataUrl, name: att.name, sizeText: att.sizeText }; render(); }
+      return;
+    }
+    if (op === 'att-zoom-close') {
+      if (event?.target?.closest?.('.avx-modal') && !event.target.closest('[data-av="att-zoom-close"].avx-x')) return;
+      imgPreview = null; render(); return;
+    }
+    if (op === 'att-add') {
+      const r = await run('正在添加附件', 'pick-attachment', payload);
+      if (r && !r.canceled && Array.isArray(r.warnings) && r.warnings.length) { flash(r.warnings[0]); render(); }
+      return;
+    }
+    if (op === 'att-del') { await run('正在移除附件', 'remove-attachment', { ...payload, attachmentId: b.dataset.att }); return; }
+    if (op === 'att-kind') { await run('正在切换方式', 'toggle-attachment-kind', { ...payload, attachmentId: b.dataset.att, kind: b.dataset.kind }); return; }
+    if (op === 'att-open') { try { await call('open-attachment', { ...payload, attachmentId: b.dataset.att }); } catch (e) { error = e.message; render(); } return; }
     if (op === 'send') {
-      const key = b.dataset.key, text = (edits[key] ?? data.items.find(x => keyOf(x) === key)?.draft ?? '').trim();
-      if (!text) { error = '草稿是空的'; render(); return; }
+      const key = b.dataset.key, curItem = data.items.find(x => keyOf(x) === key), text = (edits[key] ?? curItem?.draft ?? '').trim();
+      const hasAtts = Array.isArray(curItem?.attachments) && curItem.attachments.length > 0;
+      if (!text && !hasAtts) { error = '草稿是空的'; render(); return; }
       const r = await run('正在发送', 'send', { ...payload, text, ackRisk: !!ack[key] });
       // 回上级应承的二次确认是正常流程：中性提示写在草稿下面，按钮原地变「确认发送」，不用红色报错条。
       if (r?.needAck) { ack[key] = true; ackNote[key] = r.error || ''; error = ''; render(); return; }
-      if (r?.ok) { delete edits[key]; delete ack[key]; delete ackNote[key]; flash(r.edited ? '已发送，你的改稿已存为范例' : '已发送', r.canRecall ? { op: 'recall', a, i, label: '撤回' } : null); render(); }
+      if (r?.partial) { error = r.error || '部分附件发送失败，可点「仅重试未发附件」继续'; render(); return; }
+      if (r?.ok) { delete edits[key]; delete ack[key]; delete ackNote[key]; const attNote = r.attachmentsSent ? `（含 ${r.attachmentsSent} 个附件）` : ''; flash(r.edited ? `已发送${attNote}，你的改稿已存为范例` : `已发送${attNote}`, r.canRecall ? { op: 'recall', a, i, label: '撤回' } : null); render(); }
       return;
     }
-    if (op === 'recall') { if (await run('正在撤回', 'recall', payload)) { notice = null; flash('已撤回'); render(); } return; }
+    if (op === 'recall') {
+      const r = await run('正在撤回', 'recall', payload);
+      if (r?.partialRecall) { error = r.warning || '部分消息未撤回，可重试或到 WeLink 手动撤回'; render(); return; }
+      if (r) { notice = null; flash('已撤回'); render(); }
+      return;
+    }
     if (['done', 'drop', 'remind-only', 'redraft'].includes(op)) { const r = await run('正在处理', op, payload); if (r) { delete edits[`${a}|${i}`]; delete ack[`${a}|${i}`]; if (op === 'redraft') flash(r.queued ? '分身正在处理别的消息，这条排在后面；写好会回到「待确认」，写不出也会说明原因' : '已交给分身起草，写好会回到「待确认」，写不出也会说明原因'); render(); } return; }
     if (op === 'log-filter') { logFilter = b.dataset.k; logPage = 0; logPick = -1; render(); return; }
     if (op === 'log-page') { logPage = Math.max(0, logPage + Number(b.dataset.d)); render(); return; }

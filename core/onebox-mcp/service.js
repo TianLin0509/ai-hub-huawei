@@ -330,7 +330,7 @@ class OneboxMcpService {
       return Promise.resolve({
         ok: false,
         code: 'write-disabled',
-        message: 'OneBox 在线表格写入默认关闭；如需让 AI 填写或修改表格，请在设置 → 可选功能中开启「OneBox 在线表格写入」',
+        message: 'OneBox 在线表格写入默认关闭；如需让 AI 填写或修改表格，请在「设置 → 性能与组件 → 功能与组件 → 可选功能」中开启「OneBox 在线表格写入」',
       });
     }
     const checked = policy.checkOneboxUrl(url, safe(() => this.domain()) || '', {

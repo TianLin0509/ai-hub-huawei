@@ -10,6 +10,8 @@ function home(env = process.env) { return env.AI_HUB_ANTIGRAVITY_HOME || env.CLA
 function configRoot(env = process.env) { return path.join(home(env), '.gemini', 'antigravity-cli'); }
 function resolveCommand(env = process.env) {
   if (env.AI_HUB_ANTIGRAVITY_COMMAND) return env.AI_HUB_ANTIGRAVITY_COMMAND;
+  // 隔离实例没指定假 CLI：不起真 CLI（主账号登录在系统凭据管理器里，换用户目录也读得到）。生产不设这个变量。
+  if (env.CLAUDE_HUB_HOME_DIR) return path.join(env.CLAUDE_HUB_HOME_DIR, 'no-real-antigravity', 'agy.exe');
   // 2026-11-20 起先问定位中心（同一份结论）；它没有找到 agy 程序时仍按下面原来的位置找一遍。
   try {
     const hit = require('./harness-locator').quickAll('antigravity', { env }).find(c => c.form && c.form.kind === 'native');

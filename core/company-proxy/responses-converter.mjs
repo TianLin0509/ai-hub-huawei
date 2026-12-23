@@ -194,7 +194,30 @@ export function customInputDecoder() {
   };
 }
 
-export async function convertChatToResponses(response, { signal, request, rememberReasoning, rememberToolArguments, requireUpstreamModel = false, failureWho = '' } = {}) {
+// #2992（12-22）：公司上游在流里回的是后端真实名（maas-deepseek-v4-1-flash-261017），请求里是目录别名
+// （maas-deepseek-v4.1-flash-volcengine-codeagent），严格相等就把 Codex 每一轮都掐断。只放过「同一个模型」：
+// 两边把 . _ 空格 / 当 -、去掉线路 / 供应商标签后，家族 + 版本 + 规格词必须完全一致；版本段里的数字一律保留。
+// 只对「末尾」的 4 位以上日期 / 构建戳网开一面（重档审查 P1：不能放过明确指定的不同日期版本）：
+//   两边都有：相同，或短的是长的末尾（1017 ↔ 261017）才算同一个；只有上游有：目录别名不带戳、后端带构建戳，放行；
+//   只有请求有：用户明确点了那一版，上游回的不带戳，拦。换家族 / 版本 / 规格、不认识的标签，照旧当成上游换了模型拦下。
+const ROUTE_TAGS = new Set(['maas', 'codeagent', 'volcengine', 'volcano', 'ascend']);
+function modelParts(name) {
+  const tokens = String(name || '').toLowerCase().replace(/[._\s/]+/g, '-').split('-').filter(t => t && !ROUTE_TAGS.has(t));
+  const stamp = tokens.length > 1 && /^\d{4,}$/.test(tokens[tokens.length - 1]) ? tokens.pop() : '';
+  return { core: tokens.join('-'), stamp };
+}
+const sameStamp = (a, b) => a === b || (a.length !== b.length && (a.length > b.length ? a.endsWith(b) : b.endsWith(a)) && Math.min(a.length, b.length) >= 4);
+export function sameUpstreamModel(requested, upstream) {
+  if (!requested || !upstream) return false;
+  if (requested === upstream) return true;
+  const a = modelParts(requested), b = modelParts(upstream);
+  if (!a.core || a.core !== b.core) return false;
+  if (a.stamp && b.stamp) return sameStamp(a.stamp, b.stamp);
+  return !a.stamp; // 只有上游带戳（或都不带）放行；只有请求带戳拦
+}
+const logName = v => String(v || '').replace(/[\x00-\x1f\x7f]/g, '').slice(0, 120);
+
+export async function convertChatToResponses(response, { signal, request, rememberReasoning, rememberToolArguments, requireUpstreamModel = false, failureWho = '', onModelAlias = null } = {}) {
   if (typeof requireUpstreamModel !== 'boolean') throw error('Invalid upstream model verification option');
   if (!response.ok) return response;
   if (!response.body || !(response.headers.get('content-type') || '').includes('text/event-stream')) throw error('Responses bridge requires Chat SSE', 502);
@@ -213,7 +236,7 @@ export async function convertChatToResponses(response, { signal, request, rememb
   const envelope = (status, usage = null, incomplete_details = null) => ({ id, object: 'response', created_at: created, status, model: request?.model, output, error: null, incomplete_details, usage });
   const stream = new ReadableStream({
     async start(controller) {
-      let sequence = 0, buffer = '', done = false, finish = null, usage = null, modelObserved = false;
+      let sequence = 0, buffer = '', done = false, finish = null, usage = null, modelObserved = false, aliasLogged = false;
       let message = null, messageIndex = null, reasoning = '', reasoningItem = null, reasoningIndex = null;
       const calls = new Map();
       const emit = (type, data) => { if (cancelled) throw signal?.reason || error('Response cancelled', 499); controller.enqueue(encoder.encode(`event: ${type}\ndata: ${JSON.stringify({ type, ...data, sequence_number: sequence++ })}\n\n`)); };
@@ -239,8 +262,12 @@ export async function convertChatToResponses(response, { signal, request, rememb
         if (raw === '[DONE]') { done = true; return; }
         const chunk = JSON.parse(raw);
         if (chunk.error) throw error('Upstream returned a streaming error', 502);
-        if (chunk.model && request?.model && chunk.model !== request.model) throw error('Upstream model identity differs from the requested model', 502);
-        if (typeof chunk.model === 'string' && chunk.model === request?.model) modelObserved = true;
+        if (chunk.model && request?.model && chunk.model !== request.model) {
+          if (!sameUpstreamModel(request.model, chunk.model)) throw error('Upstream model identity differs from the requested model', 502);
+          // 同一模型的后端真实名：放行，每个响应首次遇到别名时记一次（与「已见到合法模型名」分开记，审查：首块原名、后块别名时漏记）
+          if (!aliasLogged) { aliasLogged = true; try { onModelAlias?.({ requested: logName(request.model), upstream: logName(chunk.model) }); } catch { /* 只是日志 */ } }
+        }
+        if (typeof chunk.model === 'string' && sameUpstreamModel(request?.model, chunk.model)) modelObserved = true;
         if (chunk.usage) usage = { input_tokens: chunk.usage.prompt_tokens ?? 0, output_tokens: chunk.usage.completion_tokens ?? 0, total_tokens: chunk.usage.total_tokens ?? ((chunk.usage.prompt_tokens ?? 0) + (chunk.usage.completion_tokens ?? 0)), input_tokens_details: { cached_tokens: chunk.usage.prompt_tokens_details?.cached_tokens ?? 0 }, output_tokens_details: { reasoning_tokens: chunk.usage.completion_tokens_details?.reasoning_tokens ?? 0 } };
         const choice = chunk.choices?.[0]; if (!choice) return;
         const delta = choice.delta || {};

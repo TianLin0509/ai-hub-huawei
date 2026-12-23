@@ -12,6 +12,20 @@ function sessionWith(state, id, at, extra = {}) {
   return s;
 }
 
+test('限流倒计时的终端输出不进待你看，停手后恢复，真授权和登录故障仍优先', () => {
+  const { sidebarItemClassification } = require('../core/session-sidebar-state');
+  const at = Date.now();
+  const resumeCandidate = { source: 'rate', auto: true };
+  const s = sessionWith('ready', 'limited', at, { resumeCandidate, lastError: '429 Too Many Requests' });
+  assert.equal(attentionQueue([s]).length, 0);
+  assert.equal(attentionQueue([{ ...s, resumeCandidate: null }]).length, 1);
+  const approval = sessionWith('input', 'approval', at, { resumeCandidate });
+  assert.equal(attentionQueue([approval])[0].needsInput, true);
+  assert.equal(sidebarItemClassification(approval).state, 'wait');
+  const auth = { ...s, status: 'error', lastError: '401 Unauthorized 登录失效', lastCompletedAt: at };
+  assert.equal(sidebarItemClassification(auth).state, 'error');
+});
+
 test('只有未读计数（后台答完的真实情况）也算有新结果', () => {
   const queue = attentionQueue([{ id: 'u', kind: 'codeagent', unreadCount: 1, status: 'idle', attentionState: 'none', lastMessageTime: 5 }]);
   assert.deepEqual(queue.map(row => row.session.id), ['u']);

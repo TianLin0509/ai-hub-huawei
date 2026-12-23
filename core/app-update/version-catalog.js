@@ -83,6 +83,7 @@ function settlePin(dataDir, current, lastResult = null) {
 // SQLite 库（2026-11-16 审查 P1-2）：Hub 运行时库可能开着、带 WAL；逐个复制主库和 -wal/-shm 不是同一时刻的样子。
 // 改用 VACUUM INTO 取一致快照并 quick_check 校验，-wal/-shm/-journal 不单独复制；任何一个库快照失败，整份备份作废并如实报错。
 const KEEP_EXT = /\.(json|sqlite|db|flag|txt|ini|yaml|yml)$/i;
+const { isUserWorkspaceRelative } = require('../data-dir');
 const SIDE = ['-wal', '-shm', '-journal'];
 const SKIP_DIR = /^(backups|app-update|logs?|cache|caches|Cache|GPUCache|Code Cache|crashpad|Crashpad|tmp|temp|node_modules|blob_storage|Session Storage|Local Storage|IndexedDB|Service Worker)$/i;
 function isSqliteFile(file) {
@@ -95,6 +96,7 @@ function collectSmallFiles(dataDir, { maxFile = 20 * 1024 * 1024, maxTotal = 200
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
     for (const e of entries) {
       const abs = path.join(dir, e.name), r = rel ? `${rel}/${e.name}` : e.name;
+      if (isUserWorkspaceRelative(r)) continue;
       if (e.isDirectory()) { if (level < depth && !SKIP_DIR.test(e.name)) walk(abs, r, level + 1); continue; }
       if (!e.isFile() || !KEEP_EXT.test(e.name)) continue;
       let size = 0; try { size = fs.statSync(abs).size; } catch (_) { continue; }
@@ -206,7 +208,9 @@ function applyPendingRestore(dataDir, { now = new Date(), copy = fs.copyFileSync
   };
   if (!req || !path.resolve(String(req.dir || '')).startsWith(root + path.sep)) return finish({ ok: false, fatal: true, reason: '还原请求不合规' });
   let doc; try { doc = JSON.parse(fs.readFileSync(path.join(req.dir, 'backup.json'), 'utf8')); } catch (_) { return finish({ ok: false, fatal: true, reason: '备份清单读不到' }); }
-  const list = (doc.list || []).filter(f => { const r = String(f.rel || ''); return r && !r.split('/').includes('..') && !path.isAbsolute(r); });
+  // 旧版生成的备份和恢复点可能含用户文件，覆盖和删除两条路径都要跳过。
+  const restorable = r => r && !r.split(/[\\/]/).includes('..') && !path.isAbsolute(r) && !isUserWorkspaceRelative(r);
+  const list = (doc.list || []).filter(f => restorable(String(f.rel || '')));
   const missing = list.filter(f => !fs.existsSync(relPath(path.join(req.dir, 'files'), f.rel)));
   if (missing.length) return finish({ ok: false, fatal: true, reason: `备份里缺文件：${missing[0].rel}` });
   // 要动的目标：备份里的文件 + 库的旁路文件（备份里的库是一致快照，现有 -wal/-shm 留着会叠加到还原后的库上）。
@@ -215,7 +219,7 @@ function applyPendingRestore(dataDir, { now = new Date(), copy = fs.copyFileSync
   // 恢复点记下的「还原前不存在」的文件：再还原这个恢复点时删掉它们（删前照样先存进新恢复点）。只认登记过的，不碰未登记的新文件。
   for (const r of (Array.isArray(doc.absent) ? doc.absent : [])) {
     const rel = String(r || '');
-    if (rel && !rel.split('/').includes('..') && !path.isAbsolute(rel) && !inList.has(rel) && !removeRels.includes(rel) && fs.existsSync(relPath(dataDir, rel))) removeRels.push(rel);
+    if (restorable(rel) && !inList.has(rel) && !removeRels.includes(rel) && fs.existsSync(relPath(dataDir, rel))) removeRels.push(rel);
   }
   for (const f of list) if (f.sqlite) for (const sfx of SIDE) if (!inList.has(f.rel + sfx) && fs.existsSync(relPath(dataDir, f.rel + sfx))) removeRels.push(f.rel + sfx);
   const touched = [...list.map(f => f.rel), ...removeRels];

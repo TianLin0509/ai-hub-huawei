@@ -53,8 +53,8 @@ function agentAvailable(agent, { now = Date.now(), probe = probeForTests } = {})
     else {
       value = !!require('./cli-tools/registry').managed(agent);
       if (!value && agent === 'claude') {
-        const c = require('./harness-locator').quick('claude');
-        value = !!(c && c.form && c.form.kind !== 'placeholder' && c.form.kind !== 'missing');
+        value = require('./harness-locator').quickAll('claude').some(c =>
+          c.form && !c.form.brokenTarget && c.form.kind !== 'placeholder' && c.form.kind !== 'missing');
       }
     }
   } catch { value = false; }
@@ -95,4 +95,4 @@ function noteInstallState(state, dataDir) {
   }
 }
 
-module.exports = { isRemovedConfigDir, shouldSkipDeploy, markRemoved, releaseAgent, noteInstallState, _resetForTests: (probe = null) => { availMemo.clear(); lastPhase.clear(); memo = null; probeForTests = probe; } };
+module.exports = { agentAvailable, isRemovedConfigDir, shouldSkipDeploy, markRemoved, releaseAgent, noteInstallState, _resetForTests: (probe = null) => { availMemo.clear(); lastPhase.clear(); memo = null; probeForTests = probe; } };

@@ -1,11 +1,15 @@
 'use strict';
+// CodeAgent 用绿区电脑上原本登录着的账号目录（--codeagent-config <用户目录>\.cac 加 --on-test-machine 显式给出，不复制；tests/helpers/codeagent-login-dir.js）。
+const codeAgentLogin = require('./helpers/codeagent-login-dir').codeAgentLoginDir(module);
 // 黄区真机 A/B（2026-11-29，E2）：CodeAgent ①纯 PTY / ②纯 ACP（Lite 关回退，需关回退的被测副本）/ ③ACP 主导 + PTY 兜底（Lite 原样），
-// 以及 Claude Code 终端 vs ACP 试点（stream-json）。基础设施（隔离启动、两道守卫、真实 ~/.cac 看护、内存口径）沿用 tests/e2e-company-sess-stress-real.js。
+// 以及 Claude Code 终端 vs ACP 试点（stream-json）。基础设施（隔离启动、两道守卫、账号目录看护、内存口径）沿用 tests/e2e-company-sess-stress-real.js。
+// 只在公司绿区跑：必须加 --codeagent-config <用户目录>\.cac --on-test-machine，CodeAgent 直接用那台电脑上已登录的原目录（不复制、不改设置文件，收尾只删本次新建的会话记录）。
 //   --case suite|long|input|recover|cooldown|attach|mem  --agent codeagent|claude  --mode pty|lite|card  --group 1|2|3  --n 10  --port 198xx
 //   会话建出后断言 channelPrimary === 'structured'；被测版本没有这个入口就直接报错，不悄悄退回别的方式。
 const fs = require('fs'), path = require('path'), os = require('os'), crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const { launchIsolatedHub, gracefulQuit } = require('./helpers/hub-launcher');
+const { sessionIdsFromHubData } = require('./helpers/codeagent-login-dir');
 const { connectFirstPage } = require('./helpers/cdp-client');
 
 delete process.env.ELECTRON_RUN_AS_NODE; // 本脚本借 Hub 程序当 Node 跑，拉起的 Hub 不能继承
@@ -20,7 +24,7 @@ if (arg('--root-file')) fs.writeFileSync(arg('--root-file'), root);
 const j = JSON.stringify, sleep = ms => new Promise(r => setTimeout(r, ms));
 const hash = p => { try { return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'); } catch { return null; } };
 const READY = /Anything I can assist you with|bypass permissions on \(/;
-const out = path.join(root, 'out'), cac = path.join(root, 'cac-home', '.cac'), dataDir = path.join(root, 'data'), work = path.join(root, 'work');
+const out = path.join(root, 'out'), cac = codeAgentLogin.dir, dataDir = path.join(root, 'data'), work = path.join(root, 'work');
 const report = { case: caseName, argv, startedAt: new Date().toISOString(), root, exe, checks: [], screenshots: [], timeline: [], passed: false };
 const t0 = Date.now();
 const save = () => { try { fs.writeFileSync(path.join(out, 'report.json'), j(report, null, 1)); } catch {} };
@@ -44,22 +48,10 @@ const screenText = async sid => String(await ipc('debug:get-session-buffer', sid
 const overlayText = () => c.eval(`(document.querySelector('#msg-overlay')?.innerText || '')`).catch(() => '');
 
 function prepare() {
-  for (const d of [out, cac, dataDir, work]) fs.mkdirSync(d, { recursive: true });
-  const real = path.join(os.homedir(), '.cac');
-  report.realCacSettingsHash = hash(path.join(real, 'settings.json'));
-  report.realCacCredHash = hash(path.join(real, '.credentials.json'));
+  for (const d of [out, dataDir, work]) fs.mkdirSync(d, { recursive: true });
+  // CodeAgent 直接用已登录的原目录（不复制；同级 .cac.json 本来就在旁边）。设置文件只记字段短哈希，收尾由 codeAgentLogin.finish 核对。
   report.realCacFieldsBefore = cacFields();
   watchRealCac();
-  for (const name of fs.readdirSync(real)) {
-    const src = path.join(real, name);
-    if (!fs.statSync(src).isFile()) continue;
-    if (/^history\.jsonl$|\.log$|\.bak|hub-backup|\.(cjs|html)$|^build-asar/i.test(name)) continue;
-    if (fs.statSync(src).size > 2 * 1024 * 1024) continue;
-    fs.copyFileSync(src, path.join(cac, name));
-  }
-  // 根下的 ~/.cac.json 一并复制到副本目录旁：CodeAgent 新版模型清单（enterpriseModelOptionsCacheV3_5）只存在那里，
-  // Hub 对 *.cac 目录会读它的同级 .cac.json。只复制目录时只剩 ~/.cac/.cac.json 里的旧清单，压测里默认模型被误判「不在清单」（A-08 附带）。
-  try { fs.copyFileSync(path.join(os.homedir(), '.cac.json'), path.join(path.dirname(cac), '.cac.json')); } catch { /* 没有就算了 */ }
 }
 
 // ---------- 进程与内存 ----------
@@ -70,10 +62,10 @@ function processTable() {
 }
 let baselinePids = new Set();
 
-// ---------- 真实 ~/.cac/settings.json 看护：只记字段名和短哈希，不记内容 ----------
+// ---------- 原登录目录 settings.json 看护：只记字段名和短哈希，不记内容 ----------
 // 公司机上会改它的不止隔离实例：生产 Hub 的 CodeAgent 会话、别的任务直接跑的 codeagentcli（不带 --config-dir 就用 ~/.cac）。
 // 每次修改时间变了，记下哪些字段变了、当时有哪些 CodeAgent 进程用着真实目录、是不是本隔离 Hub 进程树里的。
-const realCacDir = path.join(os.homedir(), '.cac');
+const realCacDir = cac;   // 现在就是 --codeagent-config 给出的已登录原目录
 function cacFields() {
   try {
     const v = JSON.parse(fs.readFileSync(path.join(realCacDir, 'settings.json'), 'utf8').replace(/^\uFEFF/, ''));
@@ -87,7 +79,7 @@ function treeOf(table, rootPid) {
   while (stack.length) { const pid = stack.pop(); for (const k of byParent.get(pid) || []) { if (seen.has(k.pid) || (k.created && created.get(pid) && k.created < created.get(pid))) continue; seen.add(k.pid); stack.push(k.pid); } }
   return seen;
 }
-// 用真实 ~/.cac 的 CodeAgent 进程：命令行写了 --config-dir <真实目录>，或者没写 --config-dir（落到默认 ~/.cac；本 Hub 的会话靠环境变量指向临时目录，单列 mineNoFlag）。
+// 用原登录目录的 CodeAgent 进程（本 Hub 的会话现在也用它，只作归因证据，不判失败）：命令行写了 --config-dir <真实目录>，或者没写 --config-dir（落到默认 ~/.cac；本 Hub 的会话靠环境变量指向临时目录，单列 mineNoFlag）。
 function realCacUsers(table) {
   const mine = hub && hub.pid ? treeOf(table, hub.pid) : new Set();
   const realLower = realCacDir.toLowerCase();
@@ -132,7 +124,6 @@ function watchRealCac() {
       if (report.mineCodeagent[u.pid]) continue;
       const chain = []; for (let cur = byPid.get(u.ppid), n = 0; cur && cur.pid !== hub.pid && n < 6; cur = byPid.get(cur.ppid), n++) chain.push(cur.name + ':' + String(cur.cmd || '').split(os.homedir()).join('~').replace(/--token\s+\S+/g, '--token ***').slice(0, 160));
       report.mineCodeagent[u.pid] = { ...u, chain };
-      if (u.flag === 'real') log('本 Hub 进程树里出现用真实 ~/.cac 的 CodeAgent', report.mineCodeagent[u.pid]);
     }
   };
   const timer = setInterval(() => {
@@ -143,7 +134,7 @@ function watchRealCac() {
     const now = cacFields(); const keys = changedKeys(fields, now); fields = now;
     let users = []; try { users = realCacUsers(processTable()); } catch (error) { users = [{ error: String(error.message || error) }]; }
     if (report.realCacEvents.length < 30) report.realCacEvents.push({ mtime: new Date(m).toISOString(), changedKeys: keys, users });
-    log('真实 ~/.cac/settings.json 修改时间变了', { changedKeys: keys, mineWriters: users.filter(u => u.mine && u.flag !== 'none').length, others: users.filter(u => !u.mine).length });
+    log('原登录目录 settings.json 修改时间变了', { changedKeys: keys, mineWriters: users.filter(u => u.mine && u.flag !== 'none').length, others: users.filter(u => !u.mine).length });
   }, 3000);
   timer.unref();
 }
@@ -214,7 +205,11 @@ async function createSession(kind, runMode = null) {
       const confirm = await c.eval(`(() => { const b = [...document.querySelectorAll('button')].find(x => x.innerText.trim() === '换成它并创建' && x.getBoundingClientRect().width > 0);
         if (!b) return null; b.setAttribute('data-e2e-switch', '1'); const box = b.closest('[role=dialog], .modal, .dialog, section, div');
         return (box?.parentElement?.innerText || box?.innerText || '').replace(/\\s+/g, ' ').slice(0, 500); })()`).catch(() => null);
-      if (confirm) { switched = confirm; log('模型确认弹窗', confirm); if (!report.modelSwitchShot) { report.modelSwitchShot = true; await shot('model-confirm'); } await click('[data-e2e-switch="1"]'); }
+      // 默认模型不可用时弹「换成它并创建」：用原登录目录时不代点（点了会改写账号 settings.json），记下并判失败（12-22 复审）。
+      if (confirm) { switched = confirm; log('模型确认弹窗', confirm); if (!report.modelSwitchShot) { report.modelSwitchShot = true; await shot('model-confirm'); }
+        report.modelConfirmRefused = [...(report.modelConfirmRefused || []), { kind, text: String(confirm).slice(0, 200) }];
+        check(`新建 ${kind}：默认模型可用（没弹「换成它并创建」）`, false, String(confirm).slice(0, 200));
+        throw Object.assign(Error('新建 ' + kind + ' 时弹了「换成它并创建」：默认模型不可用，用原登录目录时不代点换模型'), { ui: { modelConfirm: String(confirm).slice(0, 500) } }); }
       await sleep(1000);
     }
   }
@@ -265,7 +260,7 @@ async function bootHub(tag) {
   if (!fs.existsSync(welinkStub)) fs.writeFileSync(welinkStub, "console.log(JSON.stringify({ authenticated: false, loggedIn: false }));\n");
   hub = await launchIsolatedHub({ dataDir, port, windowMode: 'background', label: 'acp-e2 ' + tag, executablePath: exe,
     entryPath: arg('--entry') || path.resolve(__dirname, '..'), cwd: path.dirname(exe), extraEnv: {
-      AI_HUB_CODEAGENT_CONFIG_DIR: cac, CLAUDE_HUB_HOME_DIR: path.join(root, 'home'), AI_HUB_WORKSPACE_ROOT: work,
+      ...codeAgentLogin.hubEnv(dataDir), CLAUDE_HUB_COMPANY_ASSISTANT: '0', CLAUDE_HUB_HOME_DIR: path.join(root, 'home'), AI_HUB_WORKSPACE_ROOT: work,
       // --real-update：走真实用户的更新源（内源），只给 update 用例用；其他用例一律给不可达的源，防隔离副本自升级。
       ...(flag('--real-update') ? {} : { AI_HUB_UPDATE_SOURCES: j([{ id: 'none', name: '测试不更新', manifest: 'http://127.0.0.1:9/latest.json', files: 'http://127.0.0.1:9/v{version}/' }]) }),
       ...(flag('--attach-no-mcp') ? { E2E_ATTACH_NO_MCP_FILE: (() => { const f = path.join(root, 'no-mcp.json'); fs.writeFileSync(f, '{"mcpServers":{}}'); return f; })() } : {}),
@@ -351,7 +346,24 @@ const sessInfo = sid => c.eval(`(() => { const s = sessions.get(${j(sid)}); retu
 async function closeSess(sid) { const r = await ipc('close-session', sid).catch(e => ({ error: String(e) })); await sleep(4000); return r; }
 
 // ---------- CodeAgent / Claude 自己的会话记录 ----------
-const transcriptRoots = () => [path.join(cac, 'projects'), dataDir, path.join(root, 'home'), path.join(os.homedir(), '.claude', 'projects')];
+// 原登录目录只读本次隔离 Hub 自己建的会话（<dataDir>/state.json 里的 ccSessionId / codeagentSessionId）各自那一个记录 <cac>/projects/*/<编号>.jsonl（12-22 复审）：
+//   不按跑前跑后的文件差、不按修改时间认领（同一账号别的会话这期间新建的记录也会出现在差里），别的会话的记录一概不读。
+function ownCacRecords() {
+  const ids = [...sessionIdsFromHubData(dataDir)], acc = []; let groups = [];
+  try { groups = fs.readdirSync(path.join(cac, 'projects'), { withFileTypes: true }).filter(e => e.isDirectory()); } catch { return acc; }
+  for (const g of groups) for (const id of ids) { const f = path.join(cac, 'projects', g.name, id + '.jsonl'); if (fs.existsSync(f)) acc.push(f); }
+  return acc;
+}
+// 本脚本自己经 serve 建的会话（不在 Hub 状态里）：按它拿到的编号直接找那一个记录文件。
+function cacRecordById(id) {
+  if (!id || !/^[\w.-]+$/.test(String(id))) return null;
+  let groups = []; try { groups = fs.readdirSync(path.join(cac, 'projects'), { withFileTypes: true }).filter(e => e.isDirectory()); } catch { return null; }
+  for (const g of groups) { const f = path.join(cac, 'projects', g.name, id + '.jsonl'); if (fs.existsSync(f)) return f; }
+  return null;
+}
+// 其余只扫本次测试根下的目录（隔离数据目录与测试家目录）；本机真实的 ~/.claude 不扫（Claude 账号一律不用，也不读它的会话）。
+const transcriptRoots = () => [dataDir, path.join(root, 'home')];
+const transcriptFiles = () => [...ownCacRecords(), ...transcriptRoots().flatMap(d => listJsonl(d))];
 function listJsonl(dir, depth = 0, acc = []) {
   if (depth > 7) return acc; let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return acc; }
   for (const e of ents) { const p = path.join(dir, e.name);
@@ -362,7 +374,7 @@ function listJsonl(dir, depth = 0, acc = []) {
 const contentText = v => typeof v === 'string' ? v : Array.isArray(v) ? v.filter(b => b && b.type === 'text').map(b => b.text).join('') : '';
 const isToolResult = e => Array.isArray(e.message?.content) && e.message.content.some(b => b && b.type === 'tool_result');
 function transcriptTurn(marker) {
-  for (const file of transcriptRoots().flatMap(d => listJsonl(d))) {
+  for (const file of transcriptFiles()) {
     let raw; try { raw = fs.readFileSync(file, 'utf8'); } catch { continue; } if (!raw.includes(marker)) continue;
     const entries = raw.split(/\r?\n/).filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
     let start = -1; for (let k = entries.length - 1; k >= 0; k--) { const e = entries[k]; if (e.type === 'user' && !isToolResult(e) && contentText(e.message?.content).includes(marker)) { start = k; break; } }
@@ -468,8 +480,9 @@ async function caseSuite() {
       sample('S1', i, a1.ok, { createMs: made.ms, boxMs: made.boxMs, answerMs: a1.ms, totalMs: Date.now() - t, screenAtSend: screen, switched: !!made.switched, info: made.info, sendError: a1.sendError,
         promptCount: tr1 ? tr1.promptCount : 0, alerts: a1.ok ? undefined : await visibleAlerts() });
       if (!a1.ok) { await shot(`suite-s1-fail-${i}`).catch(() => {}); }
-      // S2（只测 CodeAgent：两种方式都走 codeagent:switch-model）
-      if (agent === 'codeagent') {
+      // S2（只测 CodeAgent：两种方式都走 codeagent:switch-model）。用原登录目录时跳过：切模型会改写账号 settings.json。
+      if (agent === 'codeagent' && codeAgentLogin) { if (i === 0) log('S2 切模型已跳过：用原登录目录时切模型会改写账号 settings.json'); report.s2Skipped = '用原登录目录时不切模型'; }
+      else if (agent === 'codeagent') {
         await readyForNext(sid);
         // 模型清单可能还在读（Lite 首次要等 serve 读回）：像用户点开菜单后等一会儿，最多 90 秒。
         let listed = null; const tl = Date.now();
@@ -923,7 +936,7 @@ function serveCall(h, method, pathname, body, ms = 30000) {
   });
 }
 const brief = r => ({ status: r.status, keys: r.json && typeof r.json === 'object' ? Object.keys(r.json).slice(0, 30) : null, head: clip(r.text, 600) });
-function jsonlById(id) { for (const f of transcriptRoots().flatMap(d => listJsonl(d))) if (path.basename(f, '.jsonl') === id) return f; return null; }
+function jsonlById(id) { const own = cacRecordById(id); if (own) return own; for (const f of transcriptFiles()) if (path.basename(f, '.jsonl') === id) return f; return null; }
 function readEntries(f) { try { return fs.readFileSync(f, 'utf8').split(/\r?\n/).filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean); } catch { return []; } }
 // 某轮（带标记）之后的 assistant 块：思考字数、正文
 function turnBlocks(entries, marker) {
@@ -967,8 +980,10 @@ async function caseProbe() {
   // ③ 思考强度：另开一个 serve 会话（不碰 Hub 的会话），同一类题用 5 种 thinking 各问一次
   const sess = await serveCall(h, 'POST', '/api/v2/session' + q, { title: 'e2-probe467', permission_mode: 'bypassPermissions' });
   const pid = sess.json && sess.json.id; report.probe.probeSession = { status: sess.status, id: pid };
-  const model = getHub.json && getHub.json.model ? { providerID: getHub.json.model.providerID, modelID: getHub.json.model.id } : null;
-  report.probe.model = model;
+  // 原登录目录模式不指定模型（12-22 定：指定模型可能改写账号设置）：只记下 Hub 会话用的模型，探针会话用账号默认模型。
+  const hubModel = getHub.json && getHub.json.model ? { providerID: getHub.json.model.providerID, modelID: getHub.json.model.id } : null;
+  const model = null;
+  report.probe.model = null; report.probe.hubModel = hubModel;
   const variants = [['none', undefined], ['disabled', { type: 'disabled' }], ['b8k', { type: 'enabled', budget_tokens: 8000 }], ['b32k', { type: 'enabled', budget_tokens: 32000 }], ['b64k', { type: 'enabled', budget_tokens: 64000 }]];
   if (pid) for (let vi = 0; vi < variants.length; vi++) {
     const [name, thinking] = variants[vi];
@@ -1032,20 +1047,23 @@ async function main() {
 const quitHub = process.env.E2E_INJECT_QUIT_FAIL === '1' ? async () => { throw Error('注入的退出失败'); } : async h => (h.selftest ? { ok: true, selftest: true } : gracefulQuit(h));
 async function finalize() {
   try { if (c && hub && hub.pid) await shot('99-final'); } catch {}
-  if (process.env.E2E_INJECT_CAC_CHANGE === '1') report.realCacSettingsHash = 'injected-change';
-  report.realCacUnchanged = hash(path.join(os.homedir(), '.cac', 'settings.json')) === report.realCacSettingsHash
-    && hash(path.join(os.homedir(), '.cac', '.credentials.json')) === report.realCacCredHash;
+  try { if (hub && hub.log) fs.writeFileSync(path.join(out, 'hub-main.log'), hub.log().join(String.fromCharCode(10))); } catch {}
+  // 隔离 Hub 没确认退出（抛错或进程还在）：判失败，原登录目录只核对不删（quitOk:false）。
+  let quitOk = true;
+  if (hub) {
+    try { report.teardown = await quitHub(hub); if (!hub.selftest && hub.isAlive && hub.isAlive()) throw Error('退出后进程还在'); }
+    catch (error) { quitOk = false; report.teardownError = String(error.message || error); check('隔离 Hub 正常退出', false, report.teardownError); }
+  }
+  // Hub 退出后：只删本次会话在原登录目录里的记录，核对设置文件没被改（E2E_INJECT_CAC_CHANGE=1 模拟被改）
   report.realCacFieldsAfter = cacFields();
   report.realCacChangedKeys = changedKeys(report.realCacFieldsBefore, report.realCacFieldsAfter);
-  if (!report.realCacUnchanged) check('真实账号目录未被改动', false, { changedKeys: report.realCacChangedKeys, events: (report.realCacEvents || []).length });
-  // 归因：本隔离 Hub 进程树里有没有用真实 ~/.cac 的 CodeAgent（命令行写明真实目录才算；靠环境变量的指向临时目录）。
-  const mineReal = [...(report.realCacEvents || []).flatMap(e => e.users || []), ...Object.values(report.mineCodeagent || {})].filter(u => u.mine && u.flag === 'real');
-  check('本隔离 Hub 没有用真实 ~/.cac 的 CodeAgent 进程', !mineReal.length, mineReal.length ? mineReal : undefined);
-  try { if (hub && hub.log) fs.writeFileSync(path.join(out, 'hub-main.log'), hub.log().join(String.fromCharCode(10))); } catch {}
-  if (hub) {
-    try { report.teardown = await quitHub(hub); }
-    catch (error) { report.teardownError = String(error.message || error); check('隔离 Hub 正常退出', false, report.teardownError); }
-  }
+  try {
+    // 探针另开的 serve 会话不在 Hub 状态里：把脚本自己拿到的编号一并交给收尾删。
+    const done = codeAgentLogin.finish({ dataDir, quitOk, sessionIds: [report.probe && report.probe.probeSession && report.probe.probeSession.id].filter(Boolean) });
+    if (process.env.E2E_INJECT_CAC_CHANGE === '1') { done.settingsUnchanged = false; done.changed = ['injected-change']; }
+    report.codeAgentRecordsRemoved = done.removed.length; report.codeAgentSettingsUnchanged = done.settingsUnchanged;
+    if (!done.settingsUnchanged) check('原登录目录未被改动（收尾核对）', false, { changed: done.changed, fatal: (done.fatal || []).slice(0, 20), changedKeys: report.realCacChangedKeys, events: (report.realCacEvents || []).length });
+  } catch (error) { check('原登录目录收尾', false, String(error.message || error).slice(0, 200)); }
   report.passed = !report.error && report.checks.length > 0 && report.checks.every(x => x.ok);
   report.finishedAt = new Date().toISOString(); save();
   console.log('REPORT ' + path.join(out, 'report.json'));

@@ -1605,9 +1605,12 @@ sessionListEl.addEventListener('keydown', event => {
     const kids = (teamUi.treeChildren?.(id) || []).map(k => treeStateOf(k, guard)).filter(Boolean);
     const all = kids.flatMap(k => [k.own, ...k.all]);
     const s = sessionMap.get(id);
-    const base = s ? classify(s).state || 'idle' : 'idle';
+    const local = s && classify(s);
+    const base = local?.state || 'idle';
     teamUi.noteLocalState?.(id, base);
-    const own = STATE5_LABELS[remote.state5] ? remote.state5 : 'work';
+    // 倒计时可能先于 team:tree 刷新到达，旧的「卡住」也不能计入折叠子树。
+    const own = local?.activity?.kind === 'rate' && remote.state5 === 'stuck'
+      ? 'wait' : STATE5_LABELS[remote.state5] ? remote.state5 : 'work';
     const roll = rollupStates(all);
     const node = { own, all, remote, roll, top: rollupStates([own, ...all]).top || own };
     treeStates.set(id, node);
@@ -1943,7 +1946,7 @@ sessionListEl.addEventListener('keydown', event => {
         : showWaiting ? 'wait'
         : isDecideReply ? 'decide-reply'
         : s2State === 'decide' ? 'decide'
-        : (activity && (activity.kind === 'bg' || activity.kind === 'quota')) ? activity.kind
+        : (activity && (activity.kind === 'bg' || activity.kind === 'quota' || activity.kind === 'rate')) ? activity.kind
         : B_OF[s2State]
         || (activity && activity.kind === 'timer' && !showUnread ? 'timer' : '')
         || (teamMember?.status === 'dismissed' && !agg ? 'left' : '')
@@ -2445,7 +2448,7 @@ sessionListEl.addEventListener('keydown', event => {
     if (!sidebarFolders) for (const item of rest) appendItem(item);
     else {
       noticeRestoredFromDeletedFolder();
-      const DETAILS_LABEL = '详细信息', DETAILS_TIP = '详细信息：会话行下显示模型、上下文与用量（再点收起；用量可在设置「外观与输入」里隐藏）';
+      const DETAILS_LABEL = '详细信息', DETAILS_TIP = '详细信息：会话行下显示模型、上下文与用量（再点收起；用量可在「设置 → 会话与文件 → 输入与会话」里隐藏）';
       const NEW_FOLDER_LABEL = '新建目录', NEW_FOLDER_TIP = '新建目录；也可以把会话拖到这里，建好后直接放进去';
       const FOLDER_SLEEP = '休眠', FOLDER_SLEEP_TIP = '把这个目录里当前没在跑的会话休眠以释放内存（记录仍留在列表里）';
       const controls = doc.createElement('div'); controls.className = 'sidebar-folder-tools'; controls.dataset.sidebarRenderKey = 'folder-tools';

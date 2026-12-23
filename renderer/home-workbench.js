@@ -9,6 +9,7 @@ const {
   sessionNeedsUserInput,
 } = require('../core/session-attention-state.js');
 const { replyAttention } = require('../core/reply-attention.js');
+const { sidebarItemClassification } = require('../core/session-sidebar-state.js');
 const {
   RUNTIME_FAILED,
   RUNTIME_DORMANT,
@@ -70,7 +71,9 @@ function runStartedAtOf(session, now = Date.now()) {
 }
 
 function makeSessionItem(session, now = Date.now(), { isTeamMember = false } = {}) {
-  const unreadCount = Math.max(0, Number(session.unreadCount || 0));
+  const rate = session.resumeCandidate?.source === 'rate' && session.resumeCandidate.auto
+    && sidebarItemClassification(session, { now }).activity?.kind === 'rate';
+  const unreadCount = rate ? 0 : Math.max(0, Number(session.unreadCount || 0));
   const kind = baseKind(session.kind);
   const runtime = getSessionRuntimeTruth(session, { now });
   const running = sessionRuntimeIsActive(session, { now }) || isGroupChatMemberRunning(session, now);
@@ -78,7 +81,7 @@ function makeSessionItem(session, now = Date.now(), { isTeamMember = false } = {
   const lastActivityAt = Math.max(itemTime(session), finiteNumber(session._lastOutputTs) || 0);
   const elapsedMs = running && runStartedAt > 0 ? Math.max(0, now - runStartedAt) : null;
   const contextPct = finiteNumber(session.contextPct);
-  const rawUnread = sessionHasCompletedUnread(session);
+  const rawUnread = !rate && sessionHasCompletedUnread(session);
   const replyLevel = rawUnread ? replyAttention(session, { now, truth: runtime }) : null;
   const completedUnread = rawUnread && replyLevel !== 'quiet';
   // 组队成员的回复对象是负责人，其「等你定」不计入面向用户的底栏/主页「等你」。
@@ -98,14 +101,14 @@ function makeSessionItem(session, now = Date.now(), { isTeamMember = false } = {
     runStartedAt,
     elapsedMs,
     longRunning: elapsedMs != null && elapsedMs >= LONG_TASK_MS,
-    status: runtime.state,
+    status: rate ? 'quota' : runtime.state,
     runtimeSource: runtime.source || '',
     runtimeConfidence: runtime.confidence || '',
-    errorText: String(runtime.state === RUNTIME_FAILED && runtime.evidence
+    errorText: rate ? '' : String(runtime.state === RUNTIME_FAILED && runtime.evidence
       ? runtime.evidence
       : session.lastError || session.error || session.spawnError || ''),
     running,
-    waiting: runtime.state === 'waiting' || sessionNeedsUserInput(session) || decideReply,
+    waiting: !rate && (runtime.state === 'waiting' || sessionNeedsUserInput(session) || decideReply),
     decideReply,
     completedUnread,
     unreadCount: completedUnread ? unreadCount : 0,

@@ -30,6 +30,7 @@ function state5(classification, extras = {}) {
   const base = Object.hasOwn(BASE, state) ? BASE[state] : 'work';
   if (base === 'stuck' || base === 'decision') return base;
   if (extras.decision) return 'decision';
+  if (state === 'rate') return 'wait';
   if (base === 'work') return 'work';
   if (extras.delivered && !extras.childBusy) return 'done';
   if (extras.childBusy || extras.inflight) return 'wait';

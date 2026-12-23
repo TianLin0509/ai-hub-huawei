@@ -288,7 +288,7 @@ function createUnifiedSearch({
     const navId = { memos: 'btn-assistant', outlook: 'btn-company-assistant', meetings: 'btn-company-meeting', ppt: 'btn-company-ppt' }[source];
     const nav = navId && document.getElementById(navId);
     const name = F.DEDICATED[source] || F.sourceLabel(source);
-    if (!nav) { showMessage(`这个版本没开启「${name}」，可以到 设置 → 可选功能 打开`); return; }
+    if (!nav) { showMessage(`没开启「${name}」，设置里搜「可选功能」可打开`); return; }
     nav.click();
     if (source === 'outlook') {
       const b = await waitFor(() => { const x = document.querySelector('[data-ca="outlook-drawer"]'); return x && !x.hidden ? x : null; });

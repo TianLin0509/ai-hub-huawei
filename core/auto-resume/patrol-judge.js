@@ -10,6 +10,11 @@
 //       action=remind 给「续跑」按钮；login 只提醒重新登录；quota 只显示「等额度」（交给已有额度续跑 / 换号）。
 const { parseResetAt } = require('./quota-reset');
 function faultFields(text, cause, at) {
+  if (cause === 'rate') {
+    const reset = parseResetAt(text, at);
+    const delay = /请稍等半分钟再发/.test(text) ? 30000 : 0;
+    return { failureClass: 'rate', tokenRate: TOKEN_RATE_RE.test(text), retryAt: reset || (delay ? at + delay : null) };
+  }
   if (cause === 'quota') {
     const resetAt = parseResetAt(text, at);
     return resetAt && resetAt - at <= 32 * 86400000 ? { resetAt } : {};
@@ -22,7 +27,7 @@ function faultFields(text, cause, at) {
     : /服务(?:繁忙|暂时不可用)|Bad Gateway|Internal Server Error|Service Unavailable/i.test(text) ? 'unavailable' : 'disconnect';
   return { faultSig };
 }
-const { looksLikeAskingUser, classifyFailure } = require('./decide');
+const { looksLikeAskingUser, classifyFailure, TOKEN_RATE_RE } = require('./decide');
 
 const VERSION = 'patrol-v1';
 const MIN = 60_000;
@@ -35,7 +40,7 @@ const END_SLACK_MS = 5000;
 const LABEL = {
   'hub-restart': 'Hub 重启', 'cli-reopen': 'CLI 重开', 'api-error': '网络或服务端错误', 'partial-reply': '回复半截',
   'not-started': '送达未开工', compact: '压缩后没接上', 'wait-lost': '等结果没叫醒', 'stage-stop': '阶段汇报后停',
-  login: '需重新登录', quota: '等额度',
+  login: '需重新登录', quota: '等额度', rate: '限流',
 };
 // 说了在等外部结果 / 会被自动叫醒（最后一段）。
 const WAIT_RE = /等.{0,24}(?:结果|回执|跑完|完成|合入|交卷|出来|到齐|回来|结束)|自动(?:叫醒|提醒|送到|通知|回报)|收到.{0,8}(?:就|再|后)(?:接着|继续)?|回来(?:查|看|再)|到时(?:候)?(?:我|再)|(?:完成|跑完|结束|出来)(?:后|之后|了)(?:我|再)|稍后(?:我|再)|过.{0,6}(?:分钟|小时)(?:后|再)/;
@@ -73,7 +78,8 @@ function judgeStall(state = {}, facts = {}) {
   // 不是用户按的停止（Issue #24）。由断了的会话判定（core/resume-candidates.js）按 Hub 退出时刻核对后传入。
   if (facts.intent || (state.lastKind === 'interrupted' && !facts.hubExitInterrupt)) return no('user-stop', '用户主动停的（按了 Esc 或主动关闭）');
   const lastAt = state.lastAt ?? null;
-  if (facts.userInputAt && (now - facts.userInputAt < USER_QUIET_MS || (lastAt != null && facts.userInputAt > lastAt))) return no('user-active', '用户最近在这个会话里操作过');
+  const rate = state.lastKind === 'api-error' && state.errorClass === 'rate';
+  if (facts.userInputAt && ((!rate && now - facts.userInputAt < USER_QUIET_MS) || (lastAt != null && facts.userInputAt > lastAt))) return no('user-active', '用户最近在这个会话里操作过');
   if (facts.draftPending) return no('draft', '输入框里有没发出去的内容');
   if (facts.needsInput) return no('needs-input', '在等授权或选择');
   if (state.lastKind === 'local-command') return no('user-active', '用户刚调过设置');
@@ -83,7 +89,8 @@ function judgeStall(state = {}, facts = {}) {
   // 非 Claude 后端（Codex、Antigravity 等）：会话记录读法一期只接了 Claude，其余只判进程退出 / 启动失败。
   // HUB-H：CodeAgent 是 Claude Code 衍生、记录同格式，按 Claude 家族判。
   if (!require('../ai-kinds').isClaudeFamily(kind) && !exited) return no('backend-limited', '这个后端一期只看进程退出');
-  if (facts.turnActive && !exited && state.lastKind !== 'api-error') return no('working', '正在干活');
+  if (facts.turnActive && !exited && (rate || state.lastKind !== 'api-error')) return no('working', '正在干活');
+  if (rate && (facts.turnStartedAt > lastAt || facts.turnCompletedAt > lastAt)) return no('resolved', '失败之后又跑起来了');
   // 回合结束的硬证据：记录里的结束标记（Stop 回执 stop_hook_summary / turn_duration），或 Hub 收到的回合完成事件
   // 不早于记录最后一条（之后没有新消息、新通知进来）。没写结束原因的末条回复有它就算答完，不再当「回复半截」（内源 #163、#52 的误报）。
   const hubDone = Number(facts.turnCompletedAt) > 0 && Number(facts.turnCompletedAt) >= lastAt - END_SLACK_MS;
@@ -98,8 +105,8 @@ function judgeStall(state = {}, facts = {}) {
       const cls = state.errorClass || 'network';
       if (cls === 'quota') { cause = 'quota'; action = 'quota'; group = 'fault'; }
       else if (cls === 'auth') { cause = 'login'; action = 'login'; group = 'fault'; }
-      else { cause = 'api-error'; group = 'fault'; }
-      evidence = `最后一条是报错：${String(state.errorText).slice(0, 80)}`;
+      else { cause = rate ? 'rate' : 'api-error'; group = 'fault'; }
+      evidence = rate ? '本轮限流' : `最后一条是报错：${String(state.errorText).slice(0, 80)}`;
       break;
     }
     case 'partial-reply': cause = 'partial-reply'; group = 'fault'; evidence = '回复写到一半，没有回合结束记录'; break;
@@ -150,12 +157,13 @@ function judgeStall(state = {}, facts = {}) {
     }
     default: return no('not-stalled', '');
   }
-  const thresholdMs = thresholdFor(group, role);
+  const thresholdMs = rate ? 0 : thresholdFor(group, role);
   const idle = now - lastAt;
   if (idle < thresholdMs) return no('below-threshold', `停了 ${fmt(idle)}，还没到 ${fmt(thresholdMs)} 的判停线`);
   // 自动续跑（W5）要用的两样：报错属于哪一类、回复半截是不是被截断 / 拒答（这两种原样续跑还会停在同一处）。
   const extra = cause === 'api-error' ? { failureClass: classifyFailure(state.errorText) } : cause === 'partial-reply' ? { cutOff: !!state.cutOff } : {};
-  return { stalled: true, action, cause, label: LABEL[cause], evidence, thresholdMs, since: lastAt, idleMs: idle, idleText: fmt(idle), version: VERSION, ...extra, ...faultFields(state.errorText, cause, lastAt) };
+  const fields = cause === 'rate' && state.rate ? state.rate : faultFields(state.errorText, cause, lastAt);
+  return { stalled: true, action, cause, label: LABEL[cause], evidence, thresholdMs, since: lastAt, idleMs: idle, idleText: fmt(idle), version: VERSION, ...extra, ...fields };
 }
 
 // Codex / DSH 等非 Claude 后端（W5）：不读会话记录，只凭 Hub 收到的结构化事件判——
@@ -173,12 +181,18 @@ function judgeStructured(facts = {}) {
   const f = facts.lastFailure;
   const at = Number(f && f.at) || 0;
   if (!at) return no('no-failure', '没有收到失败事件');
-  if (facts.userInputAt && (now - facts.userInputAt < USER_QUIET_MS || facts.userInputAt > at)) return no('user-active', '用户最近在这个会话里操作过');
+  const cls = classifyFailure(f.message, f.word);
+  if (facts.userInputAt && ((cls !== 'rate' && now - facts.userInputAt < USER_QUIET_MS) || facts.userInputAt > at)) return no('user-active', '用户最近在这个会话里操作过');
   if (facts.draftPending) return no('draft', '输入框里有没发出去的内容');
   if (facts.needsInput) return no('needs-input', '在等授权或选择');
   if (facts.turnActive && facts.processAlive !== false) return no('working', '正在干活');
   if (Number(facts.turnStartedAt) > at + END_SLACK_MS || Number(facts.turnCompletedAt) > at + END_SLACK_MS) return no('resolved', '失败之后又跑起来了');
-  const cls = classifyFailure(f.message, f.word);
+  if (cls === 'rate') {
+    if (facts.turnStartedAt > at || facts.turnCompletedAt > at) return no('resolved', '失败之后又跑起来了');
+    return { stalled: true, action: 'remind', cause: 'rate', label: LABEL.rate, evidence: '本轮限流',
+      thresholdMs: 0, since: at, idleMs: now - at, idleText: fmt(now - at), version: VERSION,
+      structured: true, ...(f.rate || faultFields(f.message, 'rate', at)) };
+  }
   const action = cls === 'login' ? 'login' : cls === 'quota' ? 'quota' : 'remind';
   const cause = action === 'remind' ? 'api-error' : action;
   const idle = now - at;
@@ -187,4 +201,4 @@ function judgeStructured(facts = {}) {
     since: at, idleMs: idle, idleText: fmt(idle), version: VERSION, structured: true, failureClass: cls, ...faultFields(f.message, cause, at) };
 }
 
-module.exports = { judgeStall, judgeStructured, VERSION, THRESHOLD, LABEL, WAIT_RE, CONT_RE };
+module.exports = { judgeStall, judgeStructured, faultFields, VERSION, THRESHOLD, LABEL, WAIT_RE, CONT_RE };

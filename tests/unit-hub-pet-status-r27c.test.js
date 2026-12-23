@@ -132,7 +132,7 @@ function rig(t, sessions, opts = {}) {
   t.after(() => { c.dispose(); fs.rmSync(root, { recursive: true, force: true }); });
   const state = () => sent.filter(x => x.channel === 'hub-pet:state').map(x => x.payload).pop();
   const pet = () => ({ sender: c.getWindow().webContents });
-  return { c, bus, sent, toHub, ipcMain, state, pet, setMeeting: v => { meeting = v; } };
+  return { c, bus, sent, toHub, ipcMain, state, pet, root, setMeeting: v => { meeting = v; } };
 }
 
 test('会话状态灯：在跑的排前面，答完和出错的各亮一盏；点灯直达会话并熄掉；关了「跟着会话」就不亮', t => {
@@ -248,9 +248,10 @@ test('r27d-3：真实失败事件 → err:true 通知 → 橙灯与「出错了�
   assert.equal(r.state().bubble.err, true);
   assert.deepEqual(plain(r.state().lamps), [{ id: 'f1', title: '回归测试', st: 'err' }]);
   assert.equal(r.state().dots, 0, '重复上报按 id 去重，不另起一张');
-  // main.js 两条权威失败路径都接上了，中止路径没有
+  // 核对各入口，不把函数定义或限流两小时停手的回调算成另一个失败会话。
   const main = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
-  assert.equal((main.match(/petTurnFailed\(/g) || []).length, 4, '定义 + Codex 失败 + CLI 退回终端 + CodeAgent 屏幕报错');
+  assert.match(main, /petTurnFailed\(sessionId, failedAt, 'CLI 已退出到系统终端/);
+  assert.match(main, /if \(!resumeCandidates\?\.service\.isRatePending\(sessionId\)\) petTurnFailed\(sessionId, failedAt, message\)/);
   const aborted = main.slice(main.indexOf("transcriptTap.on('turn-aborted'"), main.indexOf("transcriptTap.on('turn-error'"));
   assert.ok(aborted.length > 0 && !aborted.includes('petTurnFailed'), '中止不亮橙灯');
 });
@@ -329,15 +330,27 @@ function realFailureHandler(r, turn) {
   manager.sessions = new Map([[turn.id, { info: { id: turn.id, title: '当前会话', kind: 'codeagent' }, ...turn.entry }]]);
   const real = SessionManager.prototype.noteAgentTurnFinished;
   manager.noteAgentTurnFinished = (...args) => (r.accepted = real.apply(manager, args));
+  manager.getAllSessions = () => [manager.getSession(turn.id)];
+  const stop = main.slice(main.indexOf('onRateStop: (id, reason)'), main.indexOf('onForget: id => global.__hubCli'));
+  const onRateStop = require('node:vm').runInNewContext(helper + '({' + stop + '}).onRateStop', {
+    require: require('node:module').createRequire(require.resolve('../main.js')), sessionManager: manager,
+    getHubConfig: () => ({ team: { antiStall: false } }), hubPetController: r.c, HUB_PET_ASSISTANT_PURPOSES: new Set(),
+    Date: { now: () => NOON }, console,
+  });
+  let time = NOON;
+  const resumeCandidates = require('../main/resume-candidates-service').createResumeCandidatesService({
+    dataDir: r.root, ipcMain: { handle() {} }, sessionManager: manager, now: () => time,
+    autoEnabled: () => true, onRateStop,
+  });
   let listener;
   require('node:vm').runInNewContext(helper + handler, {
     require: name => name === './core/hub-pet/state' ? require('../core/hub-pet/state') : require(name),
-    sessionManager: manager,
+    sessionManager: manager, resumeCandidates, normalizeEventTime: value => value, queueMicrotask,
     completionNotifier: { noteTurnFailed() {} }, codexAccountSwitch: { onFailure: async () => {} },
     codexAccountTurnEvent: x => x, sendToRenderer() {}, hubPetController: r.c,
     HUB_PET_ASSISTANT_PURPOSES: new Set(), transcriptTap: { on: (name, fn) => { if (name === 'turn-error') listener = fn; } }, console,
   });
-  return { fire: listener, manager };
+  return { fire: listener, manager, service: resumeCandidates.service, advance: ms => { time += ms; resumeCandidates.service.tick(); } };
 }
 
 test('r27e-2：上一轮迟到的失败（旧回合标识 / 早于本回合开始）不弹出错卡、不亮橙灯，新回合运行中和结束后都一样', t => {
@@ -362,7 +375,7 @@ test('r27e-2：上一轮迟到的失败（旧回合标识 / 早于本回合开�
   }
 });
 
-test('r27e-3：本回合合法失败照旧弹出错卡、亮橙灯——运行中失败、Stop 先到失败后到都算', t => {
+test('r27e-3：本回合合法失败照旧弹出错卡、亮橙灯——运行中失败、Stop 先到失败后到都算', async t => {
   for (const stopFirst of [false, true]) {
     const id = stopFirst ? 'stop-first' : 'running-fail';
     const r = rig(t, [], { known: [{ id, title: '当前会话', startedAt: NOON - 1000 }] });
@@ -371,8 +384,32 @@ test('r27e-3：本回合合法失败照旧弹出错卡、亮橙灯——运行�
     const ev = { turnId: 'current-turn', failedAt: NOON };
     assert.equal(manager.isCurrentAgentTurnEvent(id, ev), true);
     fire({ hubSessionId: id, message: '网络中断', ...ev });
+    await Promise.resolve();
     assert.equal(r.accepted, !stopFirst, stopFirst ? 'Stop 先到时管理器已不在跑' : '运行中失败被管理器接受');
     assert.equal(r.state().bubble.err, true, `stopFirst=${stopFirst}：弹出错卡`);
     assert.deepEqual(plain(r.state().lamps), [{ id, title: '当前会话', st: 'err' }], `stopFirst=${stopFirst}：保留本回合橙灯`);
   }
+});
+
+test('等限流时桌宠没有出错卡和橙灯，持续两小时停手才报一次', async t => {
+  const id = 'rate-wait';
+  const r = rig(t, [], { known: [{ id, title: '当前会话', startedAt: NOON - 1000 }] });
+  r.c.setSettings({ enabled: true });
+  const { fire, service, advance } = realFailureHandler(r, { id, entry: {
+    pty: {}, agentTurnActive: true, agentTurnId: 'current-turn', agentTurnStartedAt: NOON - 1000,
+  } });
+  const notices = [];
+  const route = r.c.routeDesktopNotice.bind(r.c);
+  r.c.routeDesktopNotice = n => { notices.push(n); return route(n); };
+  fire({ hubSessionId: id, turnId: 'current-turn', failedAt: NOON, message: '429 Too Many Requests' });
+  await Promise.resolve();
+  assert.ok(service.isRatePending(id));
+  assert.equal(notices.length, 0);
+  assert.ok(!r.state().bubble?.err && !r.state().lamps.some(l => l.st === 'err'));
+  advance(2 * 3600000 + 1);
+  advance(1000);
+  assert.equal(service.isRatePending(id), false);
+  assert.equal(notices.length, 1);
+  assert.equal(r.state().bubble.err, true);
+  assert.deepEqual(r.state().lamps.filter(l => l.st === 'err').map(l => l.id), [id]);
 });

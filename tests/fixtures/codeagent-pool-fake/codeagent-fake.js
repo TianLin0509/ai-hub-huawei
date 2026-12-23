@@ -34,7 +34,9 @@ const configDir = process.env.CODEAGENT3_CONFIG_DIR || '';
 const log = process.env.CODEAGENT_POOL_FAKE_LOG;
 const resumeAt = args.indexOf('--resume');
 const resumeId = resumeAt >= 0 && /^[0-9a-f-]{36}$/i.test(args[resumeAt + 1] || '') ? args[resumeAt + 1] : null;
-const sessionId = resumeId || crypto.randomUUID();
+// CODEAGENT_FAKE_RESUME_NEW_ID=1：模拟恢复时换新对话号的 CLI（--resume 旧号 → 新号，旧记录拷进新号的记录文件，SessionStart 报 source=resume + 新号）。
+const resumeNewId = !!resumeId && process.env.CODEAGENT_FAKE_RESUME_NEW_ID === '1';
+const sessionId = resumeNewId ? crypto.randomUUID() : (resumeId || crypto.randomUUID());
 const cwd = process.cwd();
 const isProbe = !process.env.CLAUDE_HUB_SESSION_ID;
 let transcript = null;
@@ -42,6 +44,7 @@ if (configDir && !isProbe) {
   const dir = path.join(configDir, 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'));
   fs.mkdirSync(dir, { recursive: true });
   transcript = path.join(dir, `${sessionId}.jsonl`);
+  if (resumeNewId && fs.existsSync(path.join(dir, `${resumeId}.jsonl`)) && !fs.existsSync(transcript)) fs.copyFileSync(path.join(dir, `${resumeId}.jsonl`), transcript);
   if (!fs.existsSync(transcript)) {
     fs.writeFileSync(transcript, JSON.stringify({ type: 'user', sessionId, cwd, uuid: crypto.randomUUID(),
       timestamp: new Date().toISOString(), message: { role: 'user', content: 'fake' } }) + '\n');
@@ -94,7 +97,7 @@ function fireHook(event, name, extra = {}) {
   try { settings = JSON.parse(fs.readFileSync(path.join(configDir, 'settings.json'), 'utf8')); } catch { return; }
   const groups = settings && settings.hooks && settings.hooks[event];
   if (!Array.isArray(groups)) return;
-  const payload = JSON.stringify({ session_id: sessionId, transcript_path: transcript, cwd, hook_event_name: event, source: resumeId ? 'resume' : 'startup', ...extra });
+  const payload = JSON.stringify({ session_id: sessionId, transcript_path: transcript, cwd, hook_event_name: event, source: resumeId ? (process.env.CODEAGENT_FAKE_RESUME_SOURCE || 'resume') : 'startup', ...extra });
   for (const group of groups) for (const hook of group.hooks || []) {
     if (group.matcher && ['PreToolUse', 'PostToolUse', 'PostToolUseFailure'].includes(event)
         && !new RegExp(group.matcher).test(String(extra.tool_name || ''))) continue;

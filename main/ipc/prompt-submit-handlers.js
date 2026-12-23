@@ -829,6 +829,7 @@ function registerPromptSubmitIpc(ipcMain, deps) {
     submitPrompt,
     resendAfterModelSwitch,
     submissionStatus: (sessionId, clientSubmissionId) => receiptStatus.get(sessionId + '|' + clientSubmissionId) || null,
+    hasQueuedPrompt: (sessionId, text) => busyQueued.pending?.(sessionId)?.some(item => item.text === text) === true,
     isAssistantSubmissionPending:sessionId=>assistantSubmissions.has(sessionId),
     dispose() {
       drafts.closeSharedDraftStore();

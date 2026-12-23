@@ -433,7 +433,7 @@ function createModelUiController({
         go.type = 'button';
         go.className = 'model-picker-item model-picker-settings';
         go.dataset.r49Settings = '1';
-        go.textContent = '去 设置 → 自有 API 添加模型';
+        go.textContent = '去「连接管理」添加模型';
         const base = String(kind).replace(/-resume$/, '');
         go.addEventListener('click', event => {
           event.stopPropagation();

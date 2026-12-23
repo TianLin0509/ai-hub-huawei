@@ -1,4 +1,6 @@
 'use strict';
+// CodeAgent 用绿区电脑上原本登录着的账号目录（--codeagent-config <用户目录>\.cac 加 --on-test-machine 显式给出，不复制；tests/helpers/codeagent-login-dir.js）。
+const codeAgentLogin = require('./helpers/codeagent-login-dir').codeAgentLoginDir(module);
 // 真机验收（2026-12-21，卡片划词「问一下」）：在绿区用本机已登录的 CodeAgent（不复制任何凭据，配置目录直接指向本机原有目录）跑：
 // 账号口径：只在绿区跑，用的是公司侧在绿区自己登录的 CodeAgent（负责人 12-21 明确：绿区的 CodeAgent 不受「隔离测试不借号」限制）；
 //   不碰 Claude、Codex、Gemini、DeepSeek 等任何个人账号，不复制凭据文件。不要在其他机器上运行。
@@ -7,7 +9,8 @@
 //   3. 不补问题直接点「提问」→ 历史里引用 + 「解释一下这段」→ 收到回答。
 //   4. 不该弹：只选 1 个字；在输入框里选中文字。Esc 收起。
 // 结束：退出 Hub，删掉临时目录。结果只回布尔值、计数与耗时，不回账号、回答原文与日志。
-// 用法（仅绿区）：node tests/e2e-20261221-card-selection-ask-real.js --green-zone [--out <截图目录>]
+// 用法（仅绿区）：node tests/e2e-20261221-card-selection-ask-real.js --codeagent-config <用户目录>\.cac --on-test-machine [--out <截图目录>]
+//   旧的 --green-zone 不再需要（由 --on-test-machine 确认），带上也不影响。
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), net = require('node:net'), crypto = require('node:crypto');
 const { launchIsolatedHub, gracefulQuit } = require('./helpers/hub-launcher');
 const { connectFirstPage } = require('./helpers/cdp-client');
@@ -20,42 +23,10 @@ const freePort = () => new Promise((resolve, reject) => { const s = net.createSe
 const report = { ok: false, stage: 'init', checks: [], timings: {} };
 const check = (name, ok, detail) => { report.checks.push({ name, ok: !!ok, ...(detail !== undefined ? { detail } : {}) }); console.error((ok ? 'PASS ' : 'FAIL ') + name + (detail !== undefined ? ' ' + j(detail) : '')); return !!ok; };
 
-// 原 CodeAgent 配置目录的写入副作用（审查第 2 轮）：隔离 Hub 会按需部署钩子脚本、改 settings.json、给临时工作区写信任记录。
-// 只在内存里记下 settings.json 与 scripts/ 的原内容，测完还原（新增的删掉）；.cac.json 里只删本次临时工作区的信任项，
-// 不整份回写（里面可能有测试期间刷新的登录状态）。凭据文件不读、不碰。
-function snapshotProfile(profile) {
-  const files = new Map();
-  const add = f => { try { if (fs.statSync(f).isFile()) files.set(f, fs.readFileSync(f)); } catch { /* 不存在 */ } };
-  add(path.join(profile, 'settings.json'));
-  const walk = d => { let list = []; try { list = fs.readdirSync(d, { withFileTypes: true }); } catch { return; } for (const e of list) { const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else add(f); } };
-  walk(path.join(profile, 'scripts'));
-  return files;
-}
-function restoreProfile(profile, before, tmpRoot) {
-  const result = { restored: 0, removed: 0, trustRemoved: 0, errors: 0 };
-  const now = snapshotProfile(profile);
-  for (const [f, buf] of before) {
-    const cur = now.get(f);
-    if (!cur || !cur.equals(buf)) { try { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, buf); result.restored++; } catch { result.errors++; } }
-  }
-  for (const f of now.keys()) if (!before.has(f)) { try { fs.rmSync(f, { force: true }); result.removed++; } catch { result.errors++; } }
-  const state = path.join(profile, '.cac.json');
-  try {
-    const data = JSON.parse(fs.readFileSync(state, 'utf8'));
-    const norm = v => String(v).replace(/\\/g, '/').toLowerCase();
-    const mark = norm(tmpRoot);
-    for (const k of Object.keys(data.projects || {})) if (norm(k).startsWith(mark)) { delete data.projects[k]; result.trustRemoved++; }
-    if (result.trustRemoved) { const t = state + '.e2e-' + process.pid + '.tmp'; fs.writeFileSync(t, JSON.stringify(data, null, 2)); fs.renameSync(t, state); }
-  } catch { /* 没有状态文件或读不了：不动 */ }
-  const after = snapshotProfile(profile);
-  result.clean = [...before].every(([f, b]) => after.get(f)?.equals(b)) && [...after.keys()].every(f => before.has(f));
-  return result;
-}
+// 原 CodeAgent 配置目录（12-22 定）：隔离 Hub 不传目录变量，启动时不往里装钩子、不改 settings.json；脚本也不写回、不还原任何文件。
+// 收尾只删本次会话编号的记录，再核对 settings*.json 没被改动（tests/helpers/codeagent-login-dir.js 的 finish）。
 
 async function main() {
-  if (!argv.includes('--green-zone')) throw Error('GREEN_ZONE_ONLY'); // 只在绿区由派单命令显式带上
-  const profile = process.env.AI_HUB_CODEAGENT_CONFIG_DIR || process.env.CODEAGENT3_CONFIG_DIR || path.join(os.homedir(), '.cac');
-  if (!fs.existsSync(profile)) throw Error('NO_CODEAGENT_PROFILE');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hubh-card-ask-'));
   const out = path.resolve(arg('--out', path.join(__dirname, '..', 'output', 'card-selection-ask-' + Date.now())));
   fs.mkdirSync(out, { recursive: true });
@@ -63,7 +34,7 @@ async function main() {
   const dataDir = path.join(tmp, 'data'), work = path.join(tmp, 'work');
   fs.mkdirSync(dataDir, { recursive: true }); fs.mkdirSync(work, { recursive: true });
   fs.writeFileSync(path.join(dataDir, 'config.json'), j({ runtime: { codeagentRunMode: 'serve' } }));
-  let hub, c, profileBefore = null;
+  let hub, c;
   const wait = async (fn, ms = 60000, label = 'wait') => { const end = Date.now() + ms; do { const r = await fn(); if (r) return r; await pause(400); } while (Date.now() < end); throw Error('TIMEOUT_' + label); };
   const mouse = async (type, x, y, extra = {}) => c.send('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: 1, ...extra });
   const click = async (selector, label) => {
@@ -100,10 +71,9 @@ async function main() {
   const floatShown = () => c.eval('(() => { const b = document.querySelector(".card-ask-float"); return !!b && !b.hidden && b.getBoundingClientRect().width > 0; })()');
 
   try {
-    profileBefore = snapshotProfile(profile);
     report.stage = 'launch';
     hub = await launchIsolatedHub({ dataDir, port: await freePort(), label: 'card-selection-ask', windowMode: 'hidden',
-      extraEnv: { AI_HUB_CODEAGENT_CONFIG_DIR: profile, CLAUDE_HUB_HOME_DIR: path.join(tmp, 'home'), AI_HUB_WORKSPACE_ROOT: work, DEEPSEEK_API_KEY: '',
+      extraEnv: { ...codeAgentLogin.hubEnv(dataDir), CLAUDE_HUB_COMPANY_ASSISTANT: '0', CLAUDE_HUB_HOME_DIR: path.join(tmp, 'home'), AI_HUB_WORKSPACE_ROOT: work, DEEPSEEK_API_KEY: '',
         AI_HUB_ONBOARDING: '0', AI_HUB_FIRST_RUN_PREP: '0' } });
     c = await connectFirstPage(hub, t => /renderer[\\/]index\.html/.test(t.url), { waitMainMs: 90000 });
     await c.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -197,12 +167,17 @@ async function main() {
     report.stage = 'done';
   } finally {
     if (c) { try { c.close(); } catch { /* 已断 */ } }
-    if (hub) { try { await gracefulQuit(hub, { captureDiagnostics: false }); } catch { report.hubExitError = true; } }
+    // 隔离 Hub 没确认退出：原登录目录只核对不删（quitOk:false），判失败。
+    let quitOk = true;
+    if (hub) { try { await gracefulQuit(hub, { captureDiagnostics: false }); if (hub.isAlive && hub.isAlive()) throw Error('still alive'); } catch { report.hubExitError = true; quitOk = false; } }
     await pause(1500);
-    if (profileBefore) { report.profileRestore = restoreProfile(profile, profileBefore, tmp); check('原 CodeAgent 配置目录已还原（settings、scripts 原样，临时工作区信任项已删）', report.profileRestore.clean && !report.profileRestore.errors, report.profileRestore); }
+    const doneLogin = codeAgentLogin.finish({ dataDir, quitOk });
+    report.codeAgentRecordsRemoved = doneLogin.removed.length;
+    check('隔离 Hub 正常退出', quitOk);
+    check('原登录目录的设置文件没被改动（只核对，不写回）', doneLogin.settingsUnchanged, doneLogin.fatal.length ? { fatal: doneLogin.fatal.map(f => path.basename(f)) } : undefined);
     if (/hubh-card-ask-/.test(path.basename(tmp))) { try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 1000 }); } catch { report.cleanupPending = true; } }
   }
-  report.ok = report.checks.length >= 15 && report.checks.every(x => x.ok);
+  report.ok = report.checks.length >= 16 && report.checks.every(x => x.ok);
 }
 
 main().catch(e => { report.error = /^[A-Z_0-9-]{2,60}$/.test(e.message) ? e.message : 'STEP_FAILED'; report.errorText = String(e.message || '').slice(0, 200); })

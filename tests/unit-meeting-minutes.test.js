@@ -5,6 +5,14 @@ const test = require('node:test');
 const minutes = require('../core/company-assistant/meeting-minutes');
 const { relevant } = require('../core/company-assistant/meeting-context');
 
+test('首轮合并后仍为空才需要重问，已有纪要照常保留', () => {
+  for (const text of ['本轮无更新', '暂无', '本轮小结：无', '']) {
+    assert.equal(minutes.apply('', text).needsFullMinutes, true);
+    assert.ok(!minutes.apply('- [T1] 上行测量评审', text).needsFullMinutes);
+  }
+  assert.ok(!minutes.apply('', '- [T1] 上行测量评审').needsFullMinutes);
+});
+
 test('只回改动的条目：新增、修改、删除都合并进原纪要，按类排好', () => {
   let s = minutes.apply('', '- [T1] 吞吐下降排查 [事件 3]\n- [D1] 步长回退到 0.5 [事件 9]\n- [Q1] PF 权重是否要改（王磊提议）[事件 5]\n本轮小结：定了步长').summary;
   assert.equal(s, '## 议题\n- [T1] 吞吐下降排查 [事件 3]\n## 决定\n- [D1] 步长回退到 0.5 [事件 9]\n## 待确认\n- [Q1] PF 权重是否要改（王磊提议）[事件 5]');

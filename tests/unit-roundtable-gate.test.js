@@ -1,7 +1,7 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {ClickBudget}=require('./fixtures/click-budget');
+const {ClickBudget}=require('../core/click-budget');
 const {runGate,allowedGate}=require('../core/web-roundtable/site-gate');
 const home='https://gemini.google.com/app';
 const url='http://114.114.114.114:9421/proxycontrolwarn/warning.html';
@@ -43,7 +43,7 @@ test('closed, disabled, missing listener, duplicate, redirect stop immediately',
   }
 });
 
-test('six gates wait outside the lock for both shared windows, never more than three clicks each',async t=>{
+test('six gates wait outside the lock for the minute window; the half-hour window hands over to the user',async t=>{
   t.mock.timers.enable({apis:['Date','setTimeout'],now:10000});
   const budget=new ClickBudget(), clicked=[];
   const states=Array.from({length:6},()=>({url,tries:0}));
@@ -62,11 +62,10 @@ test('six gates wait outside the lock for both shared windows, never more than t
   for(let i=0;i<130;i++)await step(500);
   assert.equal(clicked.length,15);
   assert.ok(states.every(state=>state.tries>=2));
-  await step(1699000);
-  assert.equal(clicked.length,15);
-  for(let i=0;i<70;i++)await step(500);
-  assert.deepEqual(states.map(s=>s.tries),[3,3,3,3,3,3]);
+  // 半小时额度用完：立刻交给用户手动放行，不再等 25 分钟后突然代点。
   await Promise.all(tasks);
+  await step(1800000);
+  assert.equal(clicked.length,15);
   for(const at of clicked){
     assert.ok(clicked.filter(t=>at>=t&&at-t<60000).length<=10);
     assert.ok(clicked.filter(t=>at>=t&&at-t<1800000).length<=15);
@@ -83,5 +82,17 @@ test('waiting for shared quota aborts on disable or navigation without arming th
       wait:async ms=>{time+=ms;},dispatchMouse:async()=>{clicks++;}});
     assert.ok(time>0&&time<=1000);
     assert.deepEqual([arms,clicks],[0,0]);
+  }
+});
+test('the hidden page is prepared before it is measured and restored afterwards; a failed preparation costs nothing',async()=>{
+  for(const fail of [false,true]){
+    let time=0;const steps=[],budget=new ClickBudget({now:()=>time});
+    const run=runGate({state:{url,tries:0},site:'gemini',home,budget,one:true,now:()=>time,wait:async ms=>{time+=ms;},active:()=>true,current:()=>url,
+      prepare:async()=>{steps.push('prepare');if(fail)throw Error('page closed');return ()=>steps.push('restore');},
+      evaluate:async code=>{if(code.includes(',"arm",')){steps.push('arm');return {x:1,y:2};}return code.includes(',"fallback",')?'clicked':'ready';},
+      dispatchMouse:async()=>{steps.push('mouse');}});
+    if(fail)await assert.rejects(run,/page closed/);else await run;
+    assert.deepEqual(steps,fail?['prepare']:['prepare','arm','mouse','restore']);
+    assert.equal(budget.clicks.length,fail?0:1);
   }
 });

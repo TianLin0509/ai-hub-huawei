@@ -171,6 +171,15 @@ function createComponentUninstaller(deps = {}) {
   function isProtected(p) {
     const r = norm(p);
     if (r.length < 6 || norm(path.parse(r).root) === r) return true;
+    // 配置目录和安装根可以由环境变量指定。即使末级恰好叫 .claude，也不能整删用户项目里的文件。
+    const work = path.join(dataDir(), 'workspaces', 'user');
+    if (isInside(p, work) || isInside(work, p)) return true;
+    if (exists(work) && exists(p)) {
+      try {
+        const target = fs.realpathSync.native(p), root = fs.realpathSync.native(work);
+        if (isInside(target, root) || isInside(root, target)) return true;
+      } catch { return true; }
+    }
     return protectedDirs().some(d => isInside(d, p));   // p 等于或是受保护目录的上级
   }
 

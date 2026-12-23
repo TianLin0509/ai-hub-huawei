@@ -1,7 +1,11 @@
 'use strict';
+// CodeAgent 用绿区电脑上原本登录着的账号目录（--codeagent-config <用户目录>\.cac 加 --on-test-machine 显式给出，不复制；tests/helpers/codeagent-login-dir.js）。
+// --standin 自检模式不用真实账号，不过这道检查。
+const codeAgentLogin = process.argv.includes('--standin') ? null : require('./helpers/codeagent-login-dir').codeAgentLoginDir(module);
 // 绿区真机验收（2026-12-18，ROI ⑤ 卡片会话独立目录默认自动）：真实 CodeAgent CLI + 绿区已登录测试账号，隔离 Hub、隐藏窗口。
-// 用法：node tests/e2e-20261218-card-dir-auto-real.js [--pkg-dir <解压后的安装包目录> | --exe <exe>] [--out <产物目录>]
-//   不传 --pkg-dir / --exe 时从本仓源码树启动。账号目录取 AI_HUB_CODEAGENT_CONFIG_DIR / CODEAGENT3_CONFIG_DIR / ~\.cac。
+// 用法：node tests/e2e-20261218-card-dir-auto-real.js --codeagent-config <用户目录>\.cac --on-test-machine [--pkg-dir <解压后的安装包目录> | --exe <exe>] [--out <产物目录>]
+//   不传 --pkg-dir / --exe 时从本仓源码树启动。账号目录就是共用入口核过的原目录（隔离 Hub 不传目录变量，启动不往里写东西；
+//   收尾只删本次会话编号的记录并核对设置文件没被改动）。
 // 「登录文件原地续期」怎么造：不碰真实登录文件。自动模式只看隔离数据目录里的观察记录（runtime/codeagent-card-config/renewal-<账号>.json），
 //   预先写一条「同一个登录文件、到期时间早 1 秒」的上次观察，Hub 启动卡片后台时就判为原地续期（判定逻辑本身由单测覆盖）。
 // 第 1 轮（不设开关 = 默认自动）：启动中心建 CodeAgent 卡片会话，发一句（真实模型，一问一答）→ 记录应只写在隔离数据目录的独立目录里，账号目录没有；
@@ -9,6 +13,7 @@
 //   休眠卡片读历史（parse-session-transcript）、恢复历史列表（list-past-sessions）、全文搜索（search-past-sessions）三处都找得到这段对话。
 // --standin：自检模式（作者本机没有真实 CodeAgent 时用）：替身 serve + 隔离假账号目录，回答换成替身的「收到：」，
 //   第 1 轮后按 CodeAgent 真实格式补写一份记录（替身不写记录）；用来核对脚本本身的每一步，不能代替真机验收。
+//   假账号目录建在本次测试根里（启动器只认测试根内的账号目录），里面只有现编的短假值。
 // 收尾只删本脚本建的隔离目录（独立目录里的联接先单独摘掉，不穿透到账号目录）；不写剪贴板，不弹窗。
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), net = require('node:net');
 const { launchIsolatedHub, gracefulQuit } = require('./helpers/hub-launcher');
@@ -64,24 +69,26 @@ async function main() {
   fs.mkdirSync(OUT, { recursive: true });
   const report = { startedAt: new Date().toISOString(), mark: MARK, checks: {}, rounds: [] };
   let root = '';
+  const finishCtx = { dataDir: '', quitOk: true }; // 真机模式收尾核对原登录目录用
   const savedFlag = process.env.AI_HUB_CODEAGENT_CARD_HISTORY;
   try {
-    let standinCmd = '', profile = path.resolve(process.env.AI_HUB_CODEAGENT_CONFIG_DIR || process.env.CODEAGENT3_CONFIG_DIR || path.join(os.homedir(), '.cac'));
+    let standinCmd = '', profile = STANDIN ? '' : codeAgentLogin.dir;
+    if (!STANDIN && /(?:fixtures|fake|standin|stub)/i.test(process.env.AI_HUB_CODEAGENT_COMMAND || '')) throw Error('AI_HUB_CODEAGENT_COMMAND 指向替身，不是真实 CLI');
+    // 独立目录用硬链接，隔离数据目录必须和账号目录同盘（自检模式的假账号目录就在测试根里）。
+    const tmpBase = STANDIN || path.parse(os.tmpdir()).root.toLowerCase() === path.parse(profile).root.toLowerCase() ? os.tmpdir() : path.join(path.parse(profile).root, 'hub-e2e-tmp');
+    fs.mkdirSync(tmpBase, { recursive: true });
+    root = fs.mkdtempSync(path.join(tmpBase, 'hubh-carddir-real-'));
+    const dataDir = path.join(root, 'data'), work = path.join(root, 'work'), home = path.join(root, 'home');
+    for (const p of [dataDir, work, home]) fs.mkdirSync(p);
     if (STANDIN) {
-      const s = fs.mkdtempSync(path.join(os.tmpdir(), 'hubh-carddir-standin-'));
+      const s = path.join(root, 'standin-account');
       profile = path.join(s, 'codeagent'); fs.mkdirSync(path.join(profile, 'projects'), { recursive: true });
       fs.writeFileSync(path.join(profile, '.credentials.json'), j({ idaasOAuth: { xAuthToken: 't', xAuthExpires: Date.now() + 3600_000, mtoken: 'm' } }));
       standinCmd = writeStandIn(s);
       report.standin = s;
     }
     if (!fs.existsSync(path.join(profile, '.credentials.json'))) throw Error('测试账号没登录：' + profile + ' 下没有 .credentials.json');
-    if (!STANDIN && /(?:fixtures|fake|standin|stub)/i.test(process.env.AI_HUB_CODEAGENT_COMMAND || '')) throw Error('AI_HUB_CODEAGENT_COMMAND 指向替身，不是真实 CLI');
-    // 独立目录用硬链接，隔离数据目录必须和账号目录同盘。
-    const tmpBase = path.parse(os.tmpdir()).root.toLowerCase() === path.parse(profile).root.toLowerCase() ? os.tmpdir() : path.join(path.parse(profile).root, 'hub-e2e-tmp');
-    fs.mkdirSync(tmpBase, { recursive: true });
-    root = fs.mkdtempSync(path.join(tmpBase, 'hubh-carddir-real-'));
-    const dataDir = path.join(root, 'data'), work = path.join(root, 'work'), home = path.join(root, 'home');
-    for (const p of [dataDir, work, home]) fs.mkdirSync(p);
+    finishCtx.dataDir = STANDIN ? '' : dataDir;
     report.root = root; report.profile = profile;
     // 造「上次观察」：同一个登录文件、到期时间早 1 秒 → 这次判为原地续期。
     const cred = cardHome.credMeta(path.join(profile, '.credentials.json'));
@@ -107,7 +114,7 @@ async function main() {
         hub = await launchIsolatedHub({
           ...(executablePath ? { executablePath, cwd: path.dirname(executablePath) } : {}),
           dataDir, port: await freePort(), label: 'card-dir-auto-real-' + label, windowMode: 'hidden',
-          extraEnv: { AI_HUB_CODEAGENT_CONFIG_DIR: profile, CLAUDE_HUB_HOME_DIR: home, AI_HUB_WORKSPACE_ROOT: work, DEEPSEEK_API_KEY: '',
+          extraEnv: { ...(STANDIN ? { AI_HUB_CODEAGENT_CONFIG_DIR: profile } : { ...codeAgentLogin.hubEnv(dataDir), CLAUDE_HUB_COMPANY_ASSISTANT: '0' }), CLAUDE_HUB_HOME_DIR: home, AI_HUB_WORKSPACE_ROOT: work, DEEPSEEK_API_KEY: '',
             AI_HUB_ONBOARDING: '0', AI_HUB_FIRST_RUN_PREP: '0', ...extra,
             ...(standinCmd ? { AI_HUB_CODEAGENT_COMMAND: standinCmd } : process.env.AI_HUB_CODEAGENT_COMMAND ? { AI_HUB_CODEAGENT_COMMAND: process.env.AI_HUB_CODEAGENT_COMMAND } : {}) },
         });
@@ -122,7 +129,7 @@ async function main() {
         try { r.bodyTail = String(await c.eval('document.body.innerText')).replace(/\s+/g, ' ').slice(-1500); } catch { /* 拿不到就算了 */ }
       } finally {
         r.cardDirLog = (hub && hub.log ? hub.log() : []).filter(l => /serve-card-dir/.test(l)).slice(-5).map(l => String(l).slice(0, 400));
-        try { if (hub) await gracefulQuit(hub); } catch (e) { r.quitError = e.message; }
+        try { if (hub) { await gracefulQuit(hub); if (hub.isAlive && hub.isAlive()) throw Error('退出后进程还在'); } } catch (e) { r.quitError = e.message; finishCtx.quitOk = false; }
       }
       return r;
     }
@@ -192,11 +199,19 @@ async function main() {
   } catch (e) {
     report.ok = false; report.error = e.stack || e.message;
   } finally {
+    // 真机模式：两轮都退出后只删本次会话编号的记录，再核对原登录目录（隔离 Hub 没确认退出时只核对不删，判失败）。
+    if (codeAgentLogin && finishCtx.dataDir) {
+      const done = codeAgentLogin.finish({ dataDir: finishCtx.dataDir, quitOk: finishCtx.quitOk });
+      report.codeAgentRecordsRemoved = done.removed.length;
+      report.checks.hub_quit_ok = finishCtx.quitOk;
+      report.checks.account_settings_unchanged = done.settingsUnchanged;
+      if (done.fatal.length) report.codeAgentFatal = done.fatal.map(f => path.basename(f));
+      if (!finishCtx.quitOk || !done.settingsUnchanged) report.ok = false;
+    }
     if (savedFlag === undefined) delete process.env.AI_HUB_CODEAGENT_CARD_HISTORY; else process.env.AI_HUB_CODEAGENT_CARD_HISTORY = savedFlag;
     report.finishedAt = new Date().toISOString();
     fs.writeFileSync(path.join(OUT, '20261218-card-dir-auto-real-report.json'), j(report, null, 2));
     if (root && !process.argv.includes('--keep')) { try { removeTree(root); } catch (e) { report.cleanupError = e.message; } }
-    if (report.standin && !process.argv.includes('--keep')) { try { removeTree(report.standin); } catch { /* 自检的假账号目录 */ } }
   }
   console.log(j({ ok: report.ok, checks: report.checks, error: report.error ? String(report.error).split('\n')[0] : undefined,
     rounds: report.rounds.map(r => ({ label: r.label, error: r.error ? String(r.error).split('\n')[0] : undefined, history: r.history, searchError: r.searchError })) }, null, 1));

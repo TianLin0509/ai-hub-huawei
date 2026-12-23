@@ -126,7 +126,7 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
     try { const plan = rt.resolveRuntime('distill', { dataDir }); return plan?.mode === 'interface' ? plan : null; } catch { return null; }
   }
   async function callModelLegacy(b, prompt) {
-    if (b.run?.kind === 'interface') throw new Error('公司模型接口这次没调通，本机也没有 CodeAgent 可以兜底；请稍后重试，或到「设置 › 自有 API › API 网关」检查密钥');
+    if (b.run?.kind === 'interface') throw new Error('公司模型接口这次没调通，本机也没有 CodeAgent 可以兜底；请稍后重试，或到启动中心左下「连接管理」检查密钥');
     // 公司版只放行 CodeAgent（原来不分后端一律拦，黄区点「蒸馏自己」秒回 model-failed）。companyOnly 只给测试注入。
     require('../core/company-ai-policy').assertFeatureKindAllowed(b.run?.kind, companyOnly);
     const invoke = (run, cwd) => (runFeature || require('../core/feature-agent-run').run)(run, prompt, { dataDir, timeoutMs: 300000, crew: true, ...(cwd ? { cwd } : {}) });

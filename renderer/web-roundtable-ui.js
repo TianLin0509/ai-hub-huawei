@@ -359,7 +359,7 @@ function createWebRoundtableUi({
       const recover = !!job.recoveryRequired && job.status === 'attention' && m.exists && !loginFirst && !gate; // 自动提取不出来，要用户去原网页选中回答
       const leadTaken = gate || loginFirst || recover;
       const lead = [], icons = [], more = [];
-      if (gate) lead.push(...(job.gateConsent ? [btn('gate-allow', '以后自动放行', 'wrt-primary'), btn('view', '自己去点', 'wrt-btn')] : [btn('view', '打开网页放行', 'wrt-primary'), ...(job.gateManualOnly || data.autoPassGate !== true || m.gateTries >= 3 ? [] : [btn('gate-retry', '再自动试一次', 'wrt-btn')])]));
+      if (gate) lead.push(...(job.gateConsent ? [btn('gate-allow', '以后自动放行', 'wrt-primary'), btn('view', '自己去点', 'wrt-btn')] : [btn('view', '打开网页放行', 'wrt-primary'), ...(job.gateManualOnly || job.gateReading || data.autoPassGate !== true || m.gateTries >= 3 ? [] : [btn('gate-retry', '再自动试一次', 'wrt-btn')])]));
       if (loginFirst) lead.push(btn('view', '去登录', 'wrt-primary'));
       if (recover) lead.push(btn('view', job.allowSelection ? '去原网页选回答' : '去原网页核对', 'wrt-primary'));
       if (recover && job.allowSelection) lead.push(btn('copy-answer', '复制回答进圆桌', 'wrt-btn', '先在原网页选中这一轮的回答'));
@@ -385,8 +385,8 @@ function createWebRoundtableUi({
     // 一位成员的正文：回答、等待、报错或要用户处理的事。四种界面共用。
     function answerBodyHtml(table, job) {
       const active = ACTIVE.has(job.status), lead = jobParts(table, job).lead;
-      const notice = job.gateBlocked && job.gateManualOnly ? '<p class="wrt-err wrt-gate"><strong>要你手动放行</strong>这个浏览器不能自动点。打开网页，点「接受风险并访问」，这一轮请直接在网页里提问。</p>'
-        : job.gateBlocked ? `<p class="wrt-err wrt-gate"><strong>${job.gateConsent ? '公司网络要确认一次' : '还差你点一下'}</strong>${job.gateConsent ? '可以让圆桌以后替你点「接受风险并访问」，也可以自己打开网页点。' : data.autoPassGate !== true ? '公司网络要确认。打开网页，点「接受风险并访问」。' : '自动放行没成功。打开网页，点「接受风险并访问」。'}3 分钟内放行会接着提问，超时点「重新发送」。</p>`
+      const notice = job.gateBlocked && job.gateManualOnly && !job.gateReading ? '<p class="wrt-err wrt-gate"><strong>要你手动放行</strong>这个浏览器不能自动点。打开网页，点「接受风险并访问」，这一轮请直接在网页里提问。</p>'
+        : job.gateBlocked ? `<p class="wrt-err wrt-gate"><strong>${job.gateConsent ? '公司网络要确认一次' : '还差你点一下'}</strong>${job.gateConsent ? '可以让圆桌以后替你点「接受风险并访问」，也可以自己打开网页点。' : data.autoPassGate !== true ? '公司网络要确认。打开网页，点「接受风险并访问」。' : '自动放行没成功。打开网页，点「接受风险并访问」。'}${job.gateReading ? '问题已经发出，放行后接着读回答，不会重发。' : '3 分钟内放行会接着提问，超时点「重新发送」。'}</p>`
         : job.error ? `<p class="wrt-err">${esc(job.error)}</p>${liteHintRow(job.error)}` : '';
       const waiting = notice || job.text ? '' : job.reextracting ? '正在重读原网页，不会重新提问' : active ? (/放行|拦截/.test(job.statusText) ? '公司网络要确认，正在等放行' : job.status === 'queued' || job.status === 'preparing' ? '正在打开网页' : '等它开始回答') : job.status === 'skipped' ? '本轮已跳过' : job.status === 'stopped' ? '已停止' : '没有正文';
       return `${job.text ? `<div class="wrt-md${job.status === 'streaming' ? ' wrt-typing' : ''}">${markdown(job.text)}</div>` : ''}`
@@ -1072,20 +1072,24 @@ function createWebRoundtableUi({
   document.body.append(panel);
 
   // 设置里的开关：勾选立即保存；没问过（null）时显示未勾。主进程没有这项设置时整行不出现。
-  const gateBox = document.getElementById('cfg-roundtable-gate');
+  // 本脚本在 index.html 里排在设置窗口前面，执行时开关还不在页面上：每次同步时再找，找到才挂事件。
+  let gateBox = null;
   function syncGateBox() {
-    const field = document.getElementById('cfg-roundtable-gate-field');
-    if (!gateBox || !field || gateBox.disabled) return;
+    const field = document.getElementById('cfg-roundtable-gate-field'), box = document.getElementById('cfg-roundtable-gate');
+    if (!box || !field) return;
+    if (gateBox !== box) { gateBox = box; box.addEventListener('change', onGateChange); }
+    if (box.disabled) return;
     field.hidden = data.autoPassGate === undefined;
-    gateBox.checked = data.autoPassGate === true;
+    box.checked = data.autoPassGate === true;
   }
-  gateBox?.addEventListener('change', async () => {
+  document.addEventListener('DOMContentLoaded', syncGateBox, { once: true });
+  async function onGateChange() {
     const on = gateBox.checked;
     gateBox.disabled = true;
     try { acceptData(await call('web-roundtable:set-gate', { autoPassGate: on })); } catch (e) { report(e); }
     gateBox.disabled = false;
     syncGateBox();
-  });
+  }
 
   let openSeq = 0;   // 连着点开两场时，先点的那次迟到了不再抢画面
   const splitSurfaces = new Set();
@@ -1110,8 +1114,8 @@ function createWebRoundtableUi({
   const observer = window.ResizeObserver ? new window.ResizeObserver(() => place()) : null;
 
   async function open({ tableId: wanted, sites, setup: wantSetup } = {}) {
-    const seq = ++openSeq;
     try { beforeShow(); } catch (e) { console.warn('[web-roundtable] 收起其他视图失败：', e.message); }
+    const seq = ++openSeq;   // 必须在收起其他视图之后取号：那一步会调到本面板的 close()，先取号会把这次打开自己作废
     panel.hidden = false;
     document.body.classList.add('web-roundtable-open');
     place();

@@ -3,6 +3,9 @@
 // 用户报「左侧仍显示运行中，点进去提示重新开启后台终端，有时已中断」。本脚本照 repro-lite-busy-cdp.js 的隔离 Hub + 替身 serve：
 // A 发「沉默」（长工具调用）→ 点「后台」看实时终端 → 新建 B 并切过去 → 每 10 秒记 A 的状态、后台终端进程、serve 中断与休眠留痕 → 切回 A。
 // 用法：node tests/repro-2874-running-suspend-cdp.js [分钟，默认 5] [标签]
+//   默认替身模式：替身 serve + 测试根里自造的假 CodeAgent 目录（无真实凭据），任何机器可跑。
+//   真机模式（只在绿区）：REPRO_REAL=1 node tests/repro-2874-running-suspend-cdp.js [分钟] [标签] --codeagent-config <用户目录>\.cac --on-test-machine
+//   用那台电脑上已登录的原目录（不复制、隔离 Hub 不传目录变量、不改设置文件），收尾只删本次会话记录并核对（tests/helpers/codeagent-login-dir.js）。
 const fs = require('fs');
 const os = require('os');
 const net = require('net');
@@ -10,8 +13,12 @@ const path = require('path');
 const { launchIsolatedHub, gracefulQuit } = require('./helpers/hub-launcher');
 const { connectFirstPage } = require('./helpers/cdp-client');
 
-const MINUTES = Math.max(1, Number(process.argv[2]) || 5);
-const LABEL = process.argv[3] || 'run';
+// 真机模式过共用入口的三道检查（不过就退出 2，不建临时目录、不起 Hub）；替身模式不用。
+const codeAgentLogin = process.env.REPRO_REAL === '1' ? require('./helpers/codeagent-login-dir').codeAgentLoginDir(module) : null;
+// 位置参数（分钟、标签）跳过 --codeagent-config <目录>、--on-test-machine 这类选项。
+const POSITIONAL = process.argv.slice(2).filter((a, i, all) => !a.startsWith('--') && all[i - 1] !== '--codeagent-config');
+const MINUTES = Math.max(1, Number(POSITIONAL[0]) || 5);
+const LABEL = POSITIONAL[1] || 'run';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const freePort = () => new Promise((resolve, reject) => { const s = net.createServer(); s.on('error', reject); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
 
@@ -67,11 +74,12 @@ async function main() {
     CODEX_HOME: '', CLAUDE_CONFIG_DIR: '', ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '', OPENAI_API_KEY: '',
   };
   for (const provider of ['CODEX', 'CLAUDE', 'KIMI', 'GEMINI']) env[`HUB_SESSION_SEARCH_${provider}_ROOTS`] = path.join(root, 'empty');
-  // REPRO_REAL=1（绿区已登录测试账号）：用真 CodeAgent、真登录目录，只隔离 Hub 数据与工作区；长任务换成真的 4 分钟命令。
+  // REPRO_REAL=1（绿区已登录测试账号）：用真 CodeAgent、原登录目录（共用入口：目录变量清空、用户目录由启动器按登记放行），
+  // 只隔离 Hub 数据与工作区；长任务换成真的 4 分钟命令。
   if (REAL) {
-    for (const k of ['USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA', 'CLAUDE_HUB_E2E_FAKE_HOME', 'AI_HUB_CODEAGENT_COMMAND', pathKey]) delete env[k];
-    env.AI_HUB_CODEAGENT_CONFIG_DIR = process.env.AI_HUB_CODEAGENT_CONFIG_DIR || process.env.CODEAGENT3_CONFIG_DIR || path.join(os.homedir(), '.cac');
-    env.AI_HUB_ONBOARDING = '0'; env.AI_HUB_FIRST_RUN_PREP = '0';
+    for (const k of ['USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA', 'CLAUDE_HUB_E2E_FAKE_HOME', 'AI_HUB_CODEAGENT_COMMAND', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', pathKey]) delete env[k];
+    // 两个目录变量清空、Claude / Codex 家目录与按量 Key 由启动时并进的 hubEnv(data) 给（见下面 launchIsolatedHub）。
+    env.AI_HUB_ONBOARDING = '0'; env.AI_HUB_FIRST_RUN_PREP = '0'; env.CLAUDE_HUB_COMPANY_ASSISTANT = '0';
     if (process.env.AI_HUB_CODEAGENT_COMMAND) env.AI_HUB_CODEAGENT_COMMAND = process.env.AI_HUB_CODEAGENT_COMMAND;
   }
   const report = { label: LABEL, minutes: MINUTES, tier: env.AI_HUB_HW_TIER, root, timeline: [] };
@@ -119,7 +127,7 @@ async function main() {
   const shot = async name => { try { const r = await cdp.send('Page.captureScreenshot', { format: 'png' }); const f = path.join(OUT, `20261217-2874-${LABEL}-${name}.png`); fs.writeFileSync(f, Buffer.from(r.data, 'base64')); return f; } catch (e) { return 'shot failed ' + e.message; } };
   const screenText = () => cdp.eval(`(()=>{const pick=s=>[...document.querySelectorAll(s)].filter(e=>e.getBoundingClientRect().width>0).map(e=>e.innerText.trim()).join(' | ').slice(0,400);return {toasts:pick('.toast, .hub-toast, .notice'),body:document.body.innerText.replace(/\\s+/g,' ').slice(0,600)};})()`).catch(e => ({ error: e.message }));
   try {
-    hub = await launchIsolatedHub({ dataDir: data, port: await freePort(), label: '2874-' + LABEL, extraEnv: env, windowMode: 'hidden' });
+    hub = await launchIsolatedHub({ dataDir: data, port: await freePort(), label: '2874-' + LABEL, extraEnv: codeAgentLogin ? { ...env, ...codeAgentLogin.hubEnv(data) } : env, windowMode: 'hidden' });
     hub.child.stdout?.on('data', d => allLog.push(...String(d).split(/\r?\n/).filter(Boolean)));
     hub.child.stderr?.on('data', d => allLog.push(...String(d).split(/\r?\n/).filter(Boolean)));
     cdp = await connectFirstPage(hub);
@@ -190,13 +198,26 @@ async function main() {
   } finally {
     report.suspendLog = suspendLog().slice(-60);
     report.logHits = allLog.filter(l => /auto-suspend|low-overhead|suspend|休眠|terminal|终端|abort|中断/i.test(l)).slice(-200).map(l => l.slice(0, 240));
-    if (hub) report.teardown = await gracefulQuit(hub).catch(e => ({ error: e.message }));
+    let quitOk = true;
+    if (hub) report.teardown = await gracefulQuit(hub).catch(e => { quitOk = false; return { error: e.message }; });
+    if (hub && hub.isAlive && hub.isAlive()) quitOk = false;
+    // 真机模式：只删本次会话编号的记录再核对原登录目录；隔离 Hub 没确认退出时只核对不删。
+    if (codeAgentLogin) {
+      try {
+        const done = codeAgentLogin.finish({ dataDir: data, quitOk });
+        report.codeAgent = { quitOk, recordsRemoved: done.removed.length, settingsUnchanged: done.settingsUnchanged, fatal: done.fatal.map(f => path.basename(f)) };
+      } catch (error) { report.codeAgent = { quitOk, settingsUnchanged: false, finishError: String(error && error.message || error) }; }
+      // 收尾失败（没确认退出、原登录目录设置被改、核对本身出错）与是否 REPRO_ASSERT 无关，一律非零退出。
+      const ca = report.codeAgent;
+      teardownFailures = [...(ca.quitOk ? [] : ['隔离 Hub 没确认退出（原登录目录只核对未删记录）']), ...(ca.settingsUnchanged ? [] : ['原登录目录的设置文件被改动或没核对成']), ...(ca.finishError ? ['收尾核对出错：' + ca.finishError] : [])];
+    }
     const f = path.join(OUT, `20261217-2874-repro-${LABEL}.json`);
     fs.writeFileSync(f, JSON.stringify(report, null, 1));
     console.log('RESULT ' + f + ' ' + JSON.stringify({ timeline: report.timeline, final: report.final && { A: report.final.A, aborts: report.final.aborts.length, tui: report.final.tui, doneSeen: report.final.doneSeen, body: String(report.final.screen && report.final.screen.body || '').slice(0, 300) }, tuiAfterBackstage: report.tuiAfterBackstage, tuiBase: report.tuiBase, permission: report.permission, suspendLog: report.suspendLog.slice(-6), backScreen: report.backScreen && report.backScreen.toasts, error: report.error || null }));
   }
 }
 const REAL = process.env.REPRO_REAL === '1';
+let teardownFailures = []; // 真机模式收尾失败项（main 的 finally 里填）
 const LONG_TASK = '请用命令行工具执行：ping -n 300 127.0.0.1（大约 5 分钟，中途不要停也不要放到后台），执行完只回复 DONE-2874 这一个词。';
 const OUT = path.resolve(process.env.HUB_E2E_ARTIFACT_DIR || path.join(__dirname, '..', 'artifacts'));
 fs.mkdirSync(OUT, { recursive: true });
@@ -212,12 +233,15 @@ function verdict(report) {
   }
   const fin = report.final && report.final.A;
   if (fin && ['interrupted', 'failed', 'aborted'].includes(fin.state)) bad.push(`切回后 A 这一轮是 ${fin.state}`);
+  if (report.codeAgent && !report.codeAgent.quitOk) bad.push('隔离 Hub 没确认退出（原登录目录只核对未删记录）');
+  if (report.codeAgent && !report.codeAgent.settingsUnchanged) bad.push('原登录目录的设置文件被改动');
   return bad;
 }
 main().then(() => {
+  if (teardownFailures.length) { console.error('TEARDOWN FAIL ' + JSON.stringify(teardownFailures)); process.exitCode = 1; }
   if (process.env.REPRO_ASSERT !== '1') return;
   const f = path.join(OUT, `20261217-2874-repro-${LABEL}.json`);
   const bad = verdict(JSON.parse(fs.readFileSync(f, 'utf8')));
   console.log(bad.length ? 'VERDICT FAIL ' + JSON.stringify([...new Set(bad)]) : 'VERDICT PASS');
   if (bad.length) process.exitCode = 1;
-}).catch(e => { console.error(e); process.exitCode = 1; });
+}).catch(e => { console.error(e); process.exitCode = 1; if (teardownFailures.length) console.error('TEARDOWN FAIL ' + JSON.stringify(teardownFailures)); });

@@ -166,7 +166,7 @@
   // 设置页「日常功能」不因此变长（一个 Tab 一屏）；ⓘ 在截断文字之外，永不被裁。行内只在「只有助理一项、本机又没有 CodeAgent」时
   // 提示可改用部门 key。手填模型框默认收起，下拉选「手填模型名…」才展开。
   const GATEWAY_INFO = 'Claude Code / Codex / DSH 在这里只当外壳：模型来自启动中心同一份来源——部门 API key（经 Hub 本机反代连部门网关，key 用 Windows 账户加密，不落明文）、'
-    + '公司模型（CodeAgent 账号）、「设置 → 自有 API」里的自有接口和自有 API 账号。会话类功能用 Claude Code 外壳（只挂该功能自己的工具）；单次任务（问问 Hub、PPT 库地图、进展卡）三个外壳都能用。'
+    + '公司模型（CodeAgent 账号）、「连接管理」里的自有接口和自有 API 账号。会话类功能用 Claude Code 外壳（只挂该功能自己的工具）；单次任务（问问 Hub、PPT 库地图、进展卡）三个外壳都能用。'
     + '没有可用的 CodeAgent（没装或没有模型权限）时，没选过的功能默认沿用启动中心给 Claude Code 选好的线路，没选过再用部门 key；选过的照旧。部门 key 的模型可以手填，先试跑一句测通再用。';
   const GATEWAY_LINE = 'Claude Code、Codex、DSH 只当外壳，模型来自部门 API key、公司模型或自有 API';
   // 公司版外壳没有可用模型（没存部门 key、也没有 CodeAgent 账号）：底部一行说清缺什么，旁边一键去配置（开箱即用），不每行重复。

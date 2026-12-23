@@ -308,7 +308,9 @@ function autoSendOf(av) {
 function autoSendBlock(av, item, { sentToday = 0, flags: fresh = null, lastGroupAutoSentAt = 0, now = 0 } = {}) {
   const a = autoSendOf(av);
   if (!a.on) return '没开自动回复';
-  if (!item || item.state !== 'ready' || !clean(item.draft)) return '没有可发的草稿';
+  if (!item || item.state !== 'ready') return '没有可发的草稿';
+  if (Array.isArray(item.attachments) && item.attachments.length > 0) return '带图片或文件附件的草稿不会自动回复，留给你预览确认后再发';
+  if (!clean(item.draft)) return '没有可发的草稿';
   if (item.asked || item.externalTwin) return '你点名要的草稿或转交的事项，等你确认';
   if (a.since && (Number(item.since) || Number(item.at) || 0) < a.since) return '自动回复开启前就在等的消息，留给你确认';
   if (item.maybeAnswered) return '可能已经有人回过，留给你确认';

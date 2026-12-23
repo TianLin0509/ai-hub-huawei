@@ -51,8 +51,8 @@ function createFeatureGate({ document, window, id, page, badgeSlot, onEnabled = 
     if (entry && !entry.on) {
       gate.innerHTML = `<div class="of-gate-box"><h2>${esc(entry.name)}</h2><div class="of-gate-state">可选功能 · 未开启</div>
         <p>${esc(entry.desc)}</p><p class="of-gate-cost">${esc(entry.cost)}。关着时后台不为它花时间。</p>
-        <div class="of-gate-row"><button type="button" data-of-gate="on">开启${esc(entry.name)}</button>${entry.navHidden ? '' : '<button type="button" class="of-gate-quiet" data-of-gate="hide" title="左侧导航不再显示这个入口；以后可在设置菜单「🧩 可选功能」里打开">不用，收起左侧入口</button>'}<span class="of-gate-err" hidden></span></div>
-        <p class="of-gate-cost">以后可在设置菜单「可选功能」里开关；关掉的功能不在左侧导航显示。</p></div>`;
+        <div class="of-gate-row"><button type="button" data-of-gate="on">开启${esc(entry.name)}</button>${entry.navHidden ? '' : '<button type="button" class="of-gate-quiet" data-of-gate="hide" title="左侧导航不再显示这个入口；以后可在「设置 → 性能与组件 → 功能与组件 → 可选功能」里打开">不用，收起左侧入口</button>'}<span class="of-gate-err" hidden></span></div>
+        <p class="of-gate-cost">以后可在「设置 → 性能与组件 → 功能与组件 → 可选功能」里开关；关掉的功能不在左侧导航显示。</p></div>`;
     }
     if (entry && entry.on) badge.innerHTML = `可选功能 · <b>已开启</b><button type="button" data-of-gate="off" title="关掉后后台不再为它取数">关闭</button>`;
     if (!on) alignGate();
@@ -77,7 +77,7 @@ function createFeatureGate({ document, window, id, page, badgeSlot, onEnabled = 
     const hide = event.target.closest('[data-of-gate="hide"]');
     if (hide) {
       hide.disabled = true;
-      try { await api().set(id, false); render(); showMessage?.(`已收起「${entry?.name || ''}」的左侧入口，要用时在设置菜单「🧩 可选功能」里打开`); }
+      try { await api().set(id, false); render(); showMessage?.(`已收起「${entry?.name || ''}」，设置里搜「可选功能」可再打开`); }
       catch (error) { const err = gate.querySelector('.of-gate-err'); err.textContent = error.message; err.hidden = false; hide.disabled = false; }
       return;
     }

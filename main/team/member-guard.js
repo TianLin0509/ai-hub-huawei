@@ -160,7 +160,7 @@ function createMemberGuard({ getTeamService, getSession, hubDataDir, isolated = 
           ? `；同类会反复出现时可用 \`hub-team pass --to ${member.memberId} --scope ${hit.category}\`（30 分钟内同类不再逐条拦，${hit.category === 'git' ? '只覆盖整条命令就是 git push [-u] [-f|--force-with-lease] <远端> <功能分支>:<同名分支> 的推送，强推时目标写 refs/heads/<同名分支>' : '只覆盖工作根第 2 层以下与临时目录'}）` : '';
         try {
           service.notifyLead?.(team.leadSid, `【权限拦截】${member.memberId}（${member.title || member.role || ''}）的命令被拦下：${hit.label}。\n原因：${hit.reason}\n命令：${hit.command}\n` +
-            `能定就自己定：放行这一条用 \`hub-team pass --to ${member.memberId}\`（30 分钟内原样重试一次有效）${scopeHint}；不可逆或对外的事先问用户。`, { wake: true });
+            `能定就自己定：放行这一条用 \`hub-team pass --to ${member.memberId}\`（30 分钟内原样重试一次有效）${scopeHint}；不可逆或对外的事先问用户。\n这条命令只处理组队守卫拦截，终端确认框需要到成员会话手动处理。`, { wake: true });
         } catch (error) { logger.warn?.('[member-guard] 通知负责人失败', error.message); }
       }
       return { decision: 'deny', reason: `已拦截，已报告负责人：${hit.label}——${hit.reason}。不要换别的命令或通道绕过；等负责人放行后原样重试这一条，或改用不触碰这条边界的做法。` };

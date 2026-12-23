@@ -412,6 +412,11 @@ function sessionRuntimeIssue(session, truth, opts = {}) {
   const now = Number(opts && opts.now) || Date.now();
   const issue = rawRuntimeIssue(session, truth || getSessionRuntimeTruth(session), now);
   if (!issue) return null;
+  // 只延长本次限流的自愈窗口。新出现的断连、鉴权、送达不明仍按原规则显示。
+  if (!opts?.includeSelfHeal && session?.resumeCandidate?.source === 'rate' && session.resumeCandidate.auto &&
+      issue.rule === 'failed' && session.nativeRuntime?.submission?.status !== 'unknown' &&
+      session.nativeRuntime?.connection !== 'disconnected' &&
+      require('./auto-resume/decide').classifyFailure(issue.message) === 'rate') return null;
   if (issue.selfHeal && !opts?.includeSelfHeal) return null;
   return issue;
 }

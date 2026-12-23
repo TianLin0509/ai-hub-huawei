@@ -94,7 +94,7 @@ async function dispatchGateMouse(send, {x,y}, stillHere, checkHover) {
   await send({type:'mouseReleased',x,y,button:'left',buttons:0,clickCount:1});
 }
 
-async function runGate({state, site, home, active, current, evaluate, dispatchMouse, notify = () => {}, one = false,
+async function runGate({state, site, home, active, current, evaluate, dispatchMouse, prepare = async () => () => {}, notify = () => {}, one = false,
   budget = null, now = Date.now, wait = ms => new Promise(r=>setTimeout(r,ms))}) {
   const url = state.url;
   // 点击额度由主进程传入（和其他放行共用一份）；没有它就不点。
@@ -106,6 +106,8 @@ async function runGate({state, site, home, active, current, evaluate, dispatchMo
     while (stillHere()) {
       const quota = budget.check();
       if (quota.ok) break;
+      // 一分钟额度等一下就有；半小时额度用完要等很久，交给用户手动放行，不让界面一直显示「正在自动放行」。
+      if (quota.until - now() > 60000) return;
       await wait(Math.max(1, Math.min(1000, quota.until - now())));
     }
     if (!stillHere()) return;
@@ -121,22 +123,26 @@ async function runGate({state, site, home, active, current, evaluate, dispatchMo
     const clicked = await budget.exclusive(async () => {
       if (!stillHere()) return false;
       if (!budget.check().ok) return 'defer';
-      const key = '__gate_' + randomUUID();
-      const point = await evaluate(gateScript(url,'arm',key));
-      if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y) || !stillHere()) return false;
-      if (!budget.check().ok) return 'defer';
-      // Debit once before input. A lost protocol reply can mean navigation, so
-      // never replay a mouse command or issue a script click after that error.
-      budget.take();
-      state.tries++;
+      // 后台网页先临时给正常尺寸和焦点，点完撤掉；准备不成就不点、不占额度。
+      const restore = await prepare();
       try {
-        const result = await dispatchMouse(point,stillHere,()=>evaluate(gateScript(url,'hover',key)));
-        if (result === 'reject' || !stillHere()) return false;
-        if (result !== 'miss') await wait(500);
-        if (!stillHere()) return false;
-        return await evaluate(gateScript(url,'fallback',key)) === 'clicked';
-      } catch { return false; }
-      finally { notify(); }
+        const key = '__gate_' + randomUUID();
+        const point = await evaluate(gateScript(url,'arm',key));
+        if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y) || !stillHere()) return false;
+        if (!budget.check().ok) return 'defer';
+        // Debit once before input. A lost protocol reply can mean navigation, so
+        // never replay a mouse command or issue a script click after that error.
+        budget.take();
+        state.tries++;
+        try {
+          const result = await dispatchMouse(point,stillHere,()=>evaluate(gateScript(url,'hover',key)));
+          if (result === 'reject' || !stillHere()) return false;
+          if (result !== 'miss') await wait(500);
+          if (!stillHere()) return false;
+          return await evaluate(gateScript(url,'fallback',key)) === 'clicked';
+        } catch { return false; }
+        finally { notify(); }
+      } finally { await restore(); }
     }, state);
     if (clicked === 'defer') continue;
     if (!clicked) return;

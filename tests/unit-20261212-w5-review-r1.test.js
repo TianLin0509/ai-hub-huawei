@@ -122,7 +122,7 @@ test('[P0-4] 草稿：主进程草稿库有稿不发；输入框发出 / 倒计�
   assert.ok(t.factsOf('pt').userInputAt > 0, '之后真敲键照样算');
 });
 
-test('[P0-5][P1-1] 认不出是网络问题的都不自动续：DSH 没拿到原因、网关超长 / 禁用 / 欠费、413、token 消耗过快、余额、无权限', () => {
+test('[P0-5][P1-1] 不应自动续：DSH 没拿到原因、网关超长 / 禁用 / 欠费、413、当日额度用完、余额、无权限', () => {
   const structured = ['DSH 这一轮没跑完，没有拿到具体原因；可以直接再发一次', '请求内容超过了网关允许的单次长度上限', '您的 API key 已被网关禁用，请联系管理员',
     '当前账号在网关已欠费停用', 'Prompt exceeds max 512 tokens'];
   for (const msg of structured) {
@@ -131,7 +131,7 @@ test('[P0-5][P1-1] 认不出是网络问题的都不自动续：DSH 没拿到原
     assert.equal(decide.autoResumeDecision(v).auto, false, msg);
   }
   const T = 1_800_000_000_000;
-  for (const msg of ['API Error: 413 Payload Too Large', 'API Error: 公司模型上游返回 HTTP 413（请求太大）', 'API Error token消耗过快， 已达到4亿上限',
+  for (const msg of ['API Error: 413 Payload Too Large', 'API Error: 公司模型上游返回 HTTP 413（请求太大）', 'API Error token消耗过快，当日额度已用完',
     'API Error: credit balance is too low', 'API Error: 你的账号暂无 CodeAgent 权限，可先用免费模型']) {
     const v = judge.judgeStall(summarize([user('x', T), asst(msg, T + 1, undefined, { isApiErrorMessage: true })]), { now: T + 10 * MIN });
     assert.equal(decide.autoResumeDecision(v).auto, false, msg);

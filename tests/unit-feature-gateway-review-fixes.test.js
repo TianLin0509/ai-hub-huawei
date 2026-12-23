@@ -77,7 +77,7 @@ test('恢复：渲染层伪造 featureAgent / 选型 / 网关标记一概不认�
 
 test('恢复：部门 key 已删时恢复旧网关会话被拦，给一步可做的人话，不起会话', async t => {
   const f = resumeFixture(t, { available: false, saved: { hubId: 'h5', kind: 'claude', featureAgent: 'text', purpose: 'company-ai', featureAgentChoice: GW, cwd: os.tmpdir() } });
-  await assert.rejects(() => f.resume({ hubId: 'h5', kind: 'claude' }), e => /部门 API key/.test(e.message) && /设置 → API 网关/.test(e.message));
+  await assert.rejects(() => f.resume({ hubId: 'h5', kind: 'claude' }), e => /部门 API key/.test(e.message) && /Token 页「部门 API」点「添加 API Key」/.test(e.message));
   assert.equal(f.created.length, 0); assert.equal(f.auth.length, 0);
 });
 
@@ -91,7 +91,7 @@ test('全局 Claude「自有 API」配坏了不误杀网关功能；部门 key �
   assert.doesNotThrow(() => config.assertLaunchConfigured('claude', broken, gatewayOpts()));
   assert.doesNotThrow(() => config.assertLaunchConfigured('claude-resume', broken, gatewayOpts()));
   configured = false;
-  assert.throws(() => config.assertLaunchConfigured('claude', broken, gatewayOpts()), e => e.code === 'API_GATEWAY_KEY_MISSING' && /设置 → API 网关/.test(e.message));
+  assert.throws(() => config.assertLaunchConfigured('claude', broken, gatewayOpts()), e => e.code === 'API_GATEWAY_KEY_MISSING' && /Token 页「部门 API」点「添加 API Key」/.test(e.message));
   // 伪造的（缺 none 档）不享受豁免，照常走全局检查（这里不是公司版时直接返回，不抛网关错）。
   assert.doesNotThrow(() => { try { config.assertLaunchConfigured('claude', {}, gatewayOpts({ mcpProfile: 'full' })); } catch (e) { assert.notEqual(e.code, 'API_GATEWAY_KEY_MISSING'); } });
 });

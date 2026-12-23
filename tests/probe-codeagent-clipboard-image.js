@@ -1,8 +1,11 @@
 'use strict';
+require('./helpers/no-real-credentials').refuseRealCredentialRun(module, '直接用原登录目录跑 CodeAgent，但会话归属只能按前后文件差集判断，可能误删、误读别人的会话记录；改成拿到明确会话编号前停用。');
+const codeAgentLogin = null; // 停用：不再取原登录目录
 // 探针：CodeAgent（PTY 交互界面）在收到哪种输入时会去读系统剪贴板里的图片、插进「[Image #N]」。
 // 用法（公司机，Hub 的 exe 当 node 跑）：
-//   set ELECTRON_RUN_AS_NODE=1 && "AI Hub Community.exe" probe-codeagent-clipboard-image.js <探针根目录> <node-pty 目录> [variant,...]
-// 每个变体单开一个 CodeAgent（隔离配置目录），等界面就绪后只写输入、不按回车（不发给模型、不花 token），
+//   set ELECTRON_RUN_AS_NODE=1 && "AI Hub Community.exe" probe-codeagent-clipboard-image.js <探针根目录> <node-pty 目录> [variant,...] --codeagent-config <用户目录>\.cac --on-test-machine
+// 只在公司绿区跑：CodeAgent 直接用那台电脑上已登录的原配置目录（不复制、不改设置文件），收尾只删本次新建的会话记录。
+// 每个变体单开一个 CodeAgent，等界面就绪后只写输入、不按回车（不发给模型、不花 token），
 // 4 秒后数屏幕上的图片占位符，然后结束这个 CodeAgent。
 // 剪贴板：开始前把用户剪贴板逐格式备份到磁盘（tests/helpers/clipboard-guard.ps1），放一张 2600×2600 的纯色图，
 // 结束时只在剪贴板仍是这张图时才原样恢复（期间用户自己复制了别的就不覆盖），再逐格式核对。
@@ -11,9 +14,11 @@ const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
-const root = process.argv[2];
-const ptyDir = process.argv[3];
-const only = (process.argv[4] || '').split(',').filter(Boolean);
+// 位置参数跳过 --codeagent-config <目录>（或 --codeagent-config=<目录>）与 --on-test-machine
+const pos = process.argv.slice(2).filter((a, i, all) => a !== '--codeagent-config' && all[i - 1] !== '--codeagent-config' && !a.startsWith('--codeagent-config=') && a !== '--on-test-machine');
+const root = pos[0];
+const ptyDir = pos[1];
+const only = (pos[2] || '').split(',').filter(Boolean);
 const pty = require(ptyDir);
 const guardPs1 = path.join(__dirname, 'helpers', 'clipboard-guard.ps1');
 const out = path.join(root, 'probe-result.json');
@@ -60,6 +65,12 @@ const VARIANTS = {
 // 带 +enter 的变体：写完再按回车真正提交（花一次低档模型 token），看 CodeAgent 屏幕报错与会话记录里存了什么。
 for (const base of ['hubInlineBlank', 'wholePasteBlank']) VARIANTS[base + '+enter'] = async w => { await VARIANTS[base](w); await sleep(1500); w('\r'); };
 
+// 原登录目录 projects/<组>/<编号>.jsonl 的路径（只列名字，不读内容）；开跑前记一份，之后多出来的就是本次新建的会话。
+const listSessionFiles = dir => { const outList = []; let groups = []; try { groups = fs.readdirSync(path.join(dir, 'projects'), { withFileTypes: true }).filter(e => e.isDirectory()); } catch { return outList; }
+  for (const g of groups) { try { for (const n of fs.readdirSync(path.join(dir, 'projects', g.name))) if (n.endsWith('.jsonl')) outList.push(path.join(dir, 'projects', g.name, n)); } catch {} } return outList; };
+let sessionFilesBefore = new Set();
+const newSessionFiles = dir => listSessionFiles(dir).filter(f => !sessionFilesBefore.has(f));
+
 async function runVariant(name, cacDir, cwd) {
   const cmd = process.env.ComSpec || 'cmd.exe';
   const env = { ...process.env, CODEAGENT3_CONFIG_DIR: cacDir, WT_SESSION: 'ai-hub' };
@@ -88,8 +99,8 @@ async function runVariant(name, cacDir, cwd) {
   row.apiError = (after.match(/[^\n]{0,40}API\s?Error[^\n]{0,200}/i) || [''])[0].replace(/\s+/g, ' ');
   if (name.endsWith('+enter')) {
     // 会话记录最后几条：类型、内容块类型、文字开头（看图片块与报错怎么存）。
-    const files = []; const walk = d => { for (const e of (() => { try { return fs.readdirSync(d, { withFileTypes: true }); } catch { return []; } })()) { const q = path.join(d, e.name); if (e.isDirectory()) walk(q); else if (e.name.endsWith('.jsonl')) files.push(q); } };
-    walk(path.join(cacDir, 'projects'));
+    // 只看本次运行新出现的会话记录（原登录目录里别的记录不读）
+    const files = newSessionFiles(cacDir);
     const newest = files.map(f => ({ f, t: fs.statSync(f).mtimeMs })).sort((x, y) => y.t - x.t)[0];
     row.transcript = newest ? fs.readFileSync(newest.f, 'utf8').split('\n').filter(Boolean).slice(-6).map(l => { try { const r = JSON.parse(l); const ct = r.message?.content;
       const parts = typeof ct === 'string' ? [{ type: 'text', text: ct }] : Array.isArray(ct) ? ct : [];
@@ -103,15 +114,9 @@ async function runVariant(name, cacDir, cwd) {
 (async () => {
   const backup = path.join(root, 'clip-backup');
   try {
-    const cacDir = path.join(root, 'cac-home', '.cac'), cwd = path.join(root, 'work');
-    fs.mkdirSync(cacDir, { recursive: true }); fs.mkdirSync(cwd, { recursive: true });
-    const real = path.join(os.homedir(), '.cac');
-    for (const name of fs.readdirSync(real)) {
-      const src = path.join(real, name);
-      if (!fs.statSync(src).isFile() || /^history\.jsonl$|\.log$|\.bak|hub-backup|\.(cjs|html)$|^build-asar/i.test(name) || fs.statSync(src).size > 2 * 1024 * 1024) continue;
-      fs.copyFileSync(src, path.join(cacDir, name));
-    }
-    try { fs.copyFileSync(path.join(os.homedir(), '.cac.json'), path.join(root, 'cac-home', '.cac.json')); } catch {}
+    const cacDir = codeAgentLogin.dir, cwd = path.join(root, 'work');
+    fs.mkdirSync(cwd, { recursive: true });
+    sessionFilesBefore = new Set(listSessionFiles(cacDir));
     result.backup = ps(guardPs1, ['backup', backup]);
     if (!/^BACKED-UP/.test(result.backup)) throw new Error('剪贴板无法原样备份，放弃：' + result.backup);
     result.formatsBefore = formats();
@@ -131,7 +136,14 @@ async function runVariant(name, cacDir, cwd) {
       }
     } catch (e) { result.restoreError = String(e.message || e).slice(0, 300); }
     result.formatsAfter = (() => { try { return formats(); } catch { return '?'; } })();
+    // CodeAgent 都已结束：只删本次新建的会话记录（按开跑前后的差集取编号），核对设置文件没被改
+    try {
+      const sessionIds = newSessionFiles(codeAgentLogin.dir).map(f => path.basename(f, '.jsonl'));
+      const done = codeAgentLogin.finish({ sessionIds });
+      result.codeAgentRecordsRemoved = done.removed.length; result.codeAgentSettingsUnchanged = done.settingsUnchanged;
+      if (!done.settingsUnchanged) result.error = (result.error ? result.error + '\n' : '') + '原登录目录的设置文件被改动：' + done.changed.join('、');
+    } catch (e) { result.codeAgentFinishError = String(e.message || e).slice(0, 300); }
     result.ended = new Date().toISOString(); save();
-    process.exit(0);
+    process.exit(result.codeAgentSettingsUnchanged === false ? 1 : 0);
   }
 })();

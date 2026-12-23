@@ -1,4 +1,7 @@
 'use strict';
+// CodeAgent 用绿区电脑上原本登录着的账号目录（--codeagent-config <用户目录>\.cac 加 --on-test-machine 显式给出，不复制；tests/helpers/codeagent-login-dir.js）。
+require('./helpers/no-real-credentials').skipNeedsCompanyAssistant(module, "年度徽章从助理页入口打开，接口 company-assistant:annual-badges 只在助理服务里注册");
+const codeAgentLogin = require('./helpers/codeagent-login-dir').codeAgentLoginDir(module);
 // 级别只在本机页面显示（12-21）：截图前把 .lv 遮住，遮不上就不存这张图。
 async function maskedShot(c, file, report) {
   const set = on => c.eval(`(()=>{const r=document.getElementById('annual-badges-host')?.shadowRoot;if(!r)return true;let s=r.getElementById('e2e-lv-mask');if(${on}){if(!s){s=document.createElement('style');s.id='e2e-lv-mask';s.textContent='.lv{visibility:hidden!important}';r.appendChild(s)}return [...r.querySelectorAll('.lv')].every(e=>getComputedStyle(e).visibility==='hidden')}s?.remove();return true})()`);
@@ -7,11 +10,12 @@ async function maskedShot(c, file, report) {
   finally { await set(false).catch(() => {}); }
 }
 // 年度徽章 v2 真机验收（2026-12-20，绿区，经 tests/e2e-isolated-hub.js 当驱动用）：
-//   已安装的 Hub 程序 + 本分支代码 + 本机真实长期档案的只读副本 + 真实个人 CodeAgent（账号配置复制进临时目录）。
+//   已安装的 Hub 程序 + 本分支代码 + 本机真实长期档案的只读副本 + 真实个人 CodeAgent（直接用绿区电脑上已登录的原目录，不复制）。
 //   从助理页入口打开 → 用 CodeAgent 生成 → 逐位看伙伴卡 → 详情 → 我的画像 → 统计依据 → 统计范围（含部门开关）。
 // WeLink 只换成返回本机档案账号的假桩：绿区桌面端平时不登录（用户的 WeLink 一般登在黄区），不在测试里登录或刷新真账号。
 // 报告只记数字和真假，不记同事姓名与聊天原文；截图留在本机（含姓名，不外传）。
-//   node tests/e2e-annual-badges-green-real.js --exe <AI Hub Community.exe> --entry <app dir> --port 19700 --root-file <f>
+//   node tests/e2e-annual-badges-green-real.js --exe <AI Hub Community.exe> --entry <app dir> --codeagent-config <用户目录>\.cac --on-test-machine --port 19700 --root-file <f>
+//   只在公司绿区跑，用那台电脑上已登录的 CodeAgent 账号（不改设置文件，收尾只删本次新建的会话记录）。
 //        [--expect-sha <某位伙伴姓名的 sha256>]   核对该伙伴在前十里（报告只写名次）
 //        [--real-welink-yellow]   查真实通讯录（部门、级别）；不加时只用替身，见下
 const fs = require('fs'), path = require('path'), os = require('os'), crypto = require('crypto');
@@ -32,8 +36,8 @@ if (realWelink && /[\\/]green-work[\\/]/i.test([__dirname, process.cwd()].join('
 if (!realWelink && !(standinCli && fs.existsSync(standinCli))) stopWelink('没设 WeLink 替身：请把 CLAUDE_HUB_WELINK_CLI 指到替身（如 tests/fixtures/welink-cli-standin.js）；查真实通讯录须显式加 --real-welink-yellow，且只在黄区');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hubsess-badges-'));
 if (arg('--root-file')) fs.writeFileSync(arg('--root-file'), root);
-const out = path.join(root, 'out'), dataDir = path.join(root, 'data'), cac = path.join(root, 'cac-home', '.cac'), work = path.join(root, 'work');
-for (const d of [out, dataDir, cac, work]) fs.mkdirSync(d, { recursive: true });
+const out = path.join(root, 'out'), dataDir = path.join(root, 'data'), cac = codeAgentLogin.dir, work = path.join(root, 'work');
+for (const d of [out, dataDir, work]) fs.mkdirSync(d, { recursive: true });
 const j = JSON.stringify, sleep = ms => new Promise(r => setTimeout(r, ms));
 const sha = s => crypto.createHash('sha256').update(String(s)).digest('hex');
 const hash = p => { try { return sha(fs.readFileSync(p)); } catch { return null; } };
@@ -46,15 +50,7 @@ let hub = null, c = null;
 
 function prepare() {
   const home = os.homedir();
-  // 1) 个人 CodeAgent 账号：复制到临时目录（真实 ~/.cac 只读，结束时核对哈希）
-  const real = path.join(home, '.cac');
-  report.realCac = { settings: hash(path.join(real, 'settings.json')), cred: hash(path.join(real, '.credentials.json')) };
-  for (const name of fs.readdirSync(real)) {
-    const src = path.join(real, name);
-    if (!fs.statSync(src).isFile() || /^history\.jsonl$|\.log$|\.bak|hub-backup|\.(cjs|html)$|^build-asar/i.test(name) || fs.statSync(src).size > 2 * 1024 * 1024) continue;
-    fs.copyFileSync(src, path.join(cac, name));
-  }
-  try { fs.copyFileSync(path.join(home, '.cac.json'), path.join(path.dirname(cac), '.cac.json')); } catch {}
+  // 1) CodeAgent 账号：直接用 --codeagent-config 给出的已登录原目录（12-22 定），不复制；收尾由 codeAgentLogin.finish 核对设置文件。
   // 2) 真实长期档案：取私聊最多的那份，整目录复制（只读源）
   const srcDir = path.join(home, '.ai-hub-community', 'company-assistant');
   const archives = fs.readdirSync(path.join(srcDir, 'archive')).map(name => {
@@ -114,7 +110,7 @@ async function guard(pid) {
     log('准备完成', report.archive);
     hub = await launchIsolatedHub({ dataDir, port, windowMode: 'background', label: 'badges-green', executablePath: exe,
       entryPath: arg('--entry') || path.resolve(__dirname, '..'), cwd: path.dirname(exe), extraEnv: {
-        AI_HUB_CODEAGENT_CONFIG_DIR: cac, CLAUDE_HUB_HOME_DIR: path.join(root, 'home'), AI_HUB_WORKSPACE_ROOT: work,
+        ...codeAgentLogin.hubEnv(dataDir), CLAUDE_HUB_HOME_DIR: path.join(root, 'home'), AI_HUB_WORKSPACE_ROOT: work,
         AI_HUB_UPDATE_SOURCES: j([{ id: 'none', name: '测试不更新', manifest: 'http://127.0.0.1:9/latest.json', files: 'http://127.0.0.1:9/v{version}/' }]),
         DEEPSEEK_API_KEY: '', CLAUDE_HUB_WELINK_CLI: stub, CLAUDE_HUB_COMPANY_ASSISTANT: '1', CLAUDE_HUB_ASSISTANT_TIMER: '0', CLAUDE_HUB_FORUM_TIMER: '0' } });
     report.pids.push(hub.pid);
@@ -248,10 +244,15 @@ async function guard(pid) {
     try { if (c) await maskedShot(c, path.join(out, '20261220-badges-green-failure.png'), report); } catch {}
   } finally {
     try { if (c) await c.close(); } catch {}
-    try { if (hub) report.teardown = await gracefulQuit(hub); } catch (e) { report.teardownError = String(e.message || e).slice(0, 200); }
-    const real = path.join(os.homedir(), '.cac');
-    report.realCacUnchanged = hash(path.join(real, 'settings.json')) === report.realCac?.settings && hash(path.join(real, '.credentials.json')) === report.realCac?.cred;
-    if (!report.realCacUnchanged) { report.passed = false; check('真实账号目录未被改动', false); }
+    // 隔离 Hub 没确认退出（抛错或进程还在）：判失败，原登录目录只核对不删（quitOk:false）。
+    let quitOk = true;
+    try { if (hub) { report.teardown = await gracefulQuit(hub); if (hub.isAlive && hub.isAlive()) throw Error('退出后进程还在'); } } catch (e) { quitOk = false; report.passed = false; report.teardownError = String(e.message || e).slice(0, 200); check('隔离 Hub 正常退出', false, report.teardownError); }
+    // Hub 退出后：只删本次会话在原登录目录里的记录，核对设置文件没被改
+    try {
+      const done = codeAgentLogin.finish({ dataDir, quitOk });
+      report.codeAgentRecordsRemoved = done.removed.length; report.codeAgentSettingsUnchanged = done.settingsUnchanged;
+      if (!done.settingsUnchanged) { report.passed = false; check('原登录目录的设置文件未被改动', false, done.changed); }
+    } catch (e) { report.passed = false; report.codeAgentFinishError = String(e.message || e).slice(0, 200); }
     report.finishedAt = new Date().toISOString();
     save();
     console.log('REPORT ' + path.join(out, 'report.json'));

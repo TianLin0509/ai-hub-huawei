@@ -63,7 +63,8 @@ test('只有「## 」标题、解析不出条目的回复不收（如「## 无�
   assert.equal(c.load(m.id).revision, 0, '标题不算纪要');
   st.answer = { id: 'no-update', text: '本轮无更新\n本轮小结：没有新内容。', timestamp: job.sentAt + 2000 };
   await tick(c, m.id, st, 30000);
-  const cur = c.load(m.id); assert.equal(cur.revision, 1); assert.equal(cur.job, null);
+  const cur = c.load(m.id); assert.equal(cur.job, null, '收下本轮回执');
+  assert.equal(cur.revision, 0, '空纪要不升版'); assert.equal(cur.requested, true, '重问一次');
 });
 
 test('没有本轮任何回复：3 分钟后这一轮作废、状态行说清楚，不重发、也不自动重试', async t => {

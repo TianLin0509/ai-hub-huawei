@@ -116,6 +116,7 @@ function meetingArgs(now, page = 1, size = MEETING_PAGE_MAX, range = null, type 
   return ['meeting', 'query-list', '--page', String(page), '--size', String(meetingPageSize(size)), '--meeting-start-time', String(begin), '--meeting-end-time', String(end), '--type', type, '--meeting-sort', 'asc'];
 }
 
+const limitLabel = lost => `${lost ? 'WeLink 登录失效，请重新登录' : 'WeLink 限流'}，已保留上次结果`;
 async function collectMeetings(runJson, now, { size = MEETING_PAGE_MAX, maxPages = 30, range = null, type = '1', diagnose = async () => {} } = {}) {
   type = meetingType(type);
   size = meetingPageSize(size); // 参数与短页判断必须使用同一个实际页大小。
@@ -127,6 +128,7 @@ async function collectMeetings(runJson, now, { size = MEETING_PAGE_MAX, maxPages
     try { raw = await runJson(`${meetingTypeLabel(type)}会议`, meetingArgs(now, page, size, range, type)); }
     catch (error) {
       if (error.code !== WELINK_RATE_LIMITED) throw error;
+      if (error.loginLost) coverage.loginLost = true; // 停下的原因是掉登录，不是限流
       coverage.status = 'deferred'; coverage.reason = 'rate-limited'; break;
     }
     coverage.pages += 1;
@@ -170,7 +172,7 @@ async function collectMeetings(runJson, now, { size = MEETING_PAGE_MAX, maxPages
     coverage.status = coverage.invalid || coverage.timeUnknown || coverage.versionConflicts || fewer || more ? 'partial' : 'complete';
     coverage.reason = coverage.timeUnknown ? 'unknown-time' : coverage.invalid ? 'invalid-record' : coverage.versionConflicts ? 'version-conflict' : fewer ? 'early-end' : more ? 'total-mismatch' : 'exhausted';
   }
-  coverage.reasonLabel = { 'rate-limited': 'WeLink 限流，已保留上次结果', 'page-limit': '会议超过本轮分页上限', 'query-failed': '会议查询失败，日历仍可补充', 'invalid-shape': '会议返回结构与已核对接口不一致',
+  coverage.reasonLabel = { 'rate-limited': limitLabel(coverage.loginLost), 'page-limit': '会议超过本轮分页上限', 'query-failed': '会议查询失败，日历仍可补充', 'invalid-shape': '会议返回结构与已核对接口不一致',
     'invalid-record': '部分会议缺少时间或编号', 'unknown-time': '部分会议的时间或时区待核对', 'early-end': '会议实例数少于接口报告的总数', 'total-mismatch': '会议实例数超过接口报告的总数，查询期间数据可能变化',
     'version-conflict': `${coverage.versionConflicts} 个会议实例存在不同记录版本，待核对`, 'repeated-page': '会议接口重复返回已取得的记录', exhausted: '会议查询完成' }[coverage.reason];
   if (coverage.versionConflicts && coverage.reason !== 'version-conflict') coverage.reasonLabel += `；${coverage.versionConflicts} 个会议实例存在不同记录版本，待核对`;
@@ -202,7 +204,8 @@ async function collectMeetingAgenda(runJson, now, options = {}) {
   const status = limited ? 'deferred' : complete ? 'complete' : failed ? 'failed' : 'partial';
   return { meetings, coverage: {
     status, reason: limited ? 'rate-limited' : versionConflicts ? 'version-conflict' : complete ? 'exhausted' : queryFailed ? 'query-failed' : failed ? 'category-failed' : 'category-incomplete',
-    reasonLabel: limited ? 'WeLink 限流，已保留上次结果' : queryTypes.map(type => `${meetingTypeLabel(type)}：${byType[type].reasonLabel}`).join('；')
+    ...(parts.some(x => x.loginLost) ? { loginLost: true } : {}),
+    reasonLabel: limited ? limitLabel(parts.some(x => x.loginLost)) : queryTypes.map(type => `${meetingTypeLabel(type)}：${byType[type].reasonLabel}`).join('；')
       + (versionConflicts ? `；${versionConflicts} 个会议实例存在不同记录版本，待核对` : ''),
     pages: parts.reduce((sum, x) => sum + x.pages, 0),
     // 状态切换时两类可能重叠；总数不能简单相加，各类接口总数留在 byType 中。

@@ -48,7 +48,7 @@ function screen(items, guardOpts) { const kept = [], blocked = []; for (const x 
 const NOTES = {
   'few-msgs': n => `本人消息只有 ${n} 条（不到 ${MIN_MSGS} 条），先只出统计；等档案建好或消息多了再重新蒸馏`,
   'stats-only': () => '按「只统计」档，没有调用模型',
-  'no-backend': () => '没找到可用的模型后端（CodeAgent 或「设置 › 功能模型 › 蒸馏自己」里选的后端），先只出统计',
+  'no-backend': () => '没找到可用的模型后端（CodeAgent 或「设置 → 模型与账号 → 日常功能 → 蒸馏自己」里选的后端），先只出统计',
   'bad-format': () => '模型回答的格式不对，这次先只出统计，可点「重试」重新蒸馏',
   'model-timeout': () => '模型超时没有回答，这次先只出统计，可点「重试」重新蒸馏',
   'model-failed': () => '模型调用没成功，这次先只出统计，可点「重试」重新蒸馏',
@@ -131,7 +131,7 @@ async function distill({ rows, names = [], source = {}, previous = null, statsOn
       // 复审 r1 P1-2：只有 CodeAgent / 公司模型接口的登录失效才给「重新登录 CodeAgent」；部门密钥走的 API 网关鉴权失败指向检查密钥。
       const authOf = x => !!(x && x.kind === 'auth' && !x.gateway);
       relogin = authOf(e) || authOf(e?.firstError);
-      if (e?.gateway && e.kind === 'auth') detail = `API 网关密钥没通过（${detail}），请到「设置 › 自有 API › API 网关」检查密钥`;
+      if (e?.gateway && e.kind === 'auth') detail = `API 网关密钥没通过（${detail}），请到启动中心左下「连接管理」检查密钥`;
     }
   }
   // 统计出的口头禅也过一遍闸（短句一般不会命中原话 12 字，主要拦人名、代号和联系方式）。

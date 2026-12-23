@@ -124,6 +124,7 @@ function slotB({ kind = '', since = 0, at = 0, resuming = false, now = Date.now(
     const label = valid ? `${require('./sidebar-time-slot').clockOf(target)}醒` : '定时';
     return `<span class="sl-time s2-slot" data-slot="timer" title="${esc(t || '定时待唤醒')}">${TIMER_ICO_SVG}<span>${esc(label)}</span></span>`;
   }
+  if (kind === 'rate') return `<span class="sl-time s2-slot" data-slot="quota" title="${esc(t || '等限流')}">${QUOTA_ICO_SVG}<span>等限流</span></span>`;
   if (kind === 'quota') {
     const target = Math.floor(Number(at));
     const valid = Number.isFinite(target) && target > 0;

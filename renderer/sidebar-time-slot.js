@@ -51,6 +51,7 @@ function slotHtml({ state, since = 0, at = 0, resuming = false, tip = '', now = 
     const text = tip ? `定时 · ${tip}` : '定时待唤醒';
     return `<span class="sl-time sl-state" data-slot="timer" title="${esc(text)}" aria-label="${esc(text)}">${esc(label)}</span>`;
   }
+  if (state === 'rate') return `<span class="sl-time sl-state" data-slot="quota" title="${esc(tip || '等限流')}">等限流</span>`;
   if (state === 'quota') {
     const target = Math.floor(Number(at));
     const label = resuming ? '续跑中' : Number.isFinite(target) && target > 0 ? `${clockOf(target)}续` : '等额度';

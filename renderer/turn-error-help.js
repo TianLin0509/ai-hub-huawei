@@ -69,7 +69,7 @@ const NO_ACCESS_RULE = { kind: 'codeagent-no-access', detail: '点「改用免�
   actions: ['free-model', 'company-api'], labels: { 'free-model': '改用免费模型' } };
 const FALLBACK = { kind: 'other', title: '模型服务返回了错误', detail: '可以先重试；还不行就换个模型，或者把原始报错反馈给维护人。', actions: ['retry', 'model', 'feedback'] };
 
-const ACTION_LABELS = { 'restart-resend': '重启会话并重发', 'company-api': '打开自有 API 设置', 'gateway-settings': '打开网关设置', retry: '重试这一条', model: '换个模型', accounts: require('../core/distribution').target === 'company' ? '打开 Token 页' : '打开账号页', compact: '压缩上下文', 'new-session': '开新会话', feedback: '一键反馈', 'ask-hub': '问问 Hub' };
+const ACTION_LABELS = { 'restart-resend': '重启会话并重发', 'company-api': '打开连接管理', 'gateway-settings': '打开网关设置', retry: '重试这一条', model: '换个模型', accounts: require('../core/distribution').target === 'company' ? '打开 Token 页' : '打开账号页', compact: '压缩上下文', 'new-session': '开新会话', feedback: '一键反馈', 'ask-hub': '问问 Hub' };
 
 function isErrorLine(text) { return ERROR_LINE.test(String(text || '')); }
 

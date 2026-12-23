@@ -1,11 +1,15 @@
 'use strict';
-// CodeAgent 真机验收：在装有公司 Code Agent CLI 的电脑上，启动已安装的 AI Hub（隔离数据目录），
-// 用真实 CLI 和真实账号逐项验证最容易出错的链路，输出 report.md / report.json 与每步截图。
+// CodeAgent 用绿区电脑上原本登录着的账号目录（--codeagent-config <用户目录>\.cac 加 --on-test-machine 显式给出，不复制；tests/helpers/codeagent-login-dir.js）。
+const codeAgentLogin = require('./helpers/codeagent-login-dir').codeAgentLoginDir(module);
+// CodeAgent 真机验收：在装有公司 Code Agent CLI 的绿区测试机上，启动已安装的 AI Hub（隔离数据目录），
+// 用真实 CLI 和那台电脑上已登录的账号逐项验证最容易出错的链路，输出 report.md / report.json 与每步截图。
 //
-//   node tests/acceptance-codeagent-real.js --exe "<AI Hub Community.exe 的完整路径>" [--skip-group] [--model MiniMax-M2.7]
+//   node tests/acceptance-codeagent-real.js --codeagent-config <用户目录>\.cac --on-test-machine --exe "<AI Hub Community.exe 的完整路径>" [--skip-group]
 //
-// 只用 Node 自带模块和随包的 ws。Hub 的状态回报会合并进真实的 Code Agent 配置目录（默认 ~/.cac/settings.json），
-// 这是正常使用时也会发生的；其他工具的条目不受影响。每一步独立判定，某步失败后后续步骤照常尝试。
+// 只用 Node 自带模块和随包的 ws。原目录模式（12-22 定）：隔离 Hub 不传目录变量，启动不往原目录装钩子、不改 settings.json；
+// 脚本不指定、不切换 CodeAgent 模型（群聊成员也不带模型；旧的 --model / --group-models 不再生效）。
+// 「状态回报合并进 settings.json」原目录模式下没法测（01 改核「没写进去」），需在一次性假目录里另测。
+// 收尾只删本次会话编号的记录，再核对设置文件没被改动。每一步独立判定，某步失败后后续步骤照常尝试。
 // 发送的都是极短测试消息；工作目录在系统临时目录下，结束后保留供查看。
 const fs = require('fs');
 const os = require('os');
@@ -22,14 +26,13 @@ const exe = arg('--exe') || process.env.AI_HUB_EXE || '';
 const skipGroup = argv.includes('--skip-group');
 // --steps 01,03,04,11：只跑这些步骤（排查单项问题用）；未列出的步骤记为跳过。
 const onlySteps = arg('--steps') ? new Set(arg('--steps').split(',').map(s => s.trim())) : null;
-const secondModel = arg('--model') || 'MiniMax-M2.7';
 const home = process.env.USERPROFILE || os.homedir();
 // 在 Code Agent 自己的会话里运行本脚本时，会继承「当前会话」的变量；嵌套启动的 CLI 不能带着它们
 // （2026-10-08 公司第二轮实测：清掉这些后嵌套启动正常，登录走 .credentials.json）。
 for (const key of Object.keys(process.env)) {
   if (/^CODEAGENT_HUB_/.test(key) || ['CODEAGENT3_LAUNCHER_PID', 'CODEAGENT3_X_AUTH_TOKEN'].includes(key)) delete process.env[key];
 }
-const configDir = path.resolve(process.env.AI_HUB_CODEAGENT_CONFIG_DIR || process.env.CODEAGENT3_CONFIG_DIR || path.join(home, '.cac'));
+const configDir = codeAgentLogin ? codeAgentLogin.dir : ''; // 只读：核对钩子条目、找本次会话记录
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-acceptance-'));
 const out = path.join(root, 'report');
 fs.mkdirSync(out, { recursive: true });
@@ -40,7 +43,7 @@ const READY = String.raw`Anything I can assist you with|bypass permissions on \(
 const BLOCKING = String.raw`版本更新提醒|Quick safety check|Yes, I trust this folder|Bypass Permissions mode`;
 
 const report = { startedAt: new Date().toISOString(), exe, configDir, root, steps: [], facts: {} };
-let hub = null, c = null;
+let hub = null, c = null, quitFailed = false;
 const ctx = {};
 
 function redact(text) {
@@ -141,8 +144,9 @@ function hookEntries() {
 async function launch(label) {
   // --member-run-mode pty：启动前写好成员运行方式开关（对照组：群聊成员全走终端）。
   if (arg('--member-run-mode')) { fs.mkdirSync(path.join(root, 'data'), { recursive: true }); fs.writeFileSync(path.join(root, 'data', 'config.json'), JSON.stringify({ runtime: { memberRunMode: arg('--member-run-mode') } })); }
-  hub = await launchIsolatedHub({ dataDir: path.join(root, 'data'), port: await freePort(), executablePath: exe, windowMode: 'background', label,
-    extraEnv: { AI_HUB_CODEAGENT_CONFIG_DIR: configDir, CLAUDE_HUB_HOME_DIR: path.join(root, 'home'), DEEPSEEK_API_KEY: '',
+  const dataDir = path.join(root, 'data');
+  hub = await launchIsolatedHub({ dataDir, port: await freePort(), executablePath: exe, windowMode: 'background', label,
+    extraEnv: { ...codeAgentLogin.hubEnv(dataDir), CLAUDE_HUB_COMPANY_ASSISTANT: '0', CLAUDE_HUB_HOME_DIR: path.join(root, 'home'), DEEPSEEK_API_KEY: '',
       ...(process.env.AI_HUB_CODEAGENT_COMMAND ? { AI_HUB_CODEAGENT_COMMAND: process.env.AI_HUB_CODEAGENT_COMMAND } : {}) } });
   c = await connectFirstPage(hub);
   await c.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
@@ -150,7 +154,11 @@ async function launch(label) {
 }
 async function quit() {
   if (c) { try { c.close(); } catch {} c = null; }
-  if (hub) { try { report.facts['exit-' + hub.label] = await gracefulQuit(hub); } catch (error) { report.facts['exitError-' + hub.label] = error.message; } hub = null; }
+  if (hub) {
+    try { report.facts['exit-' + hub.label] = await gracefulQuit(hub); if (hub.isAlive && hub.isAlive()) throw new Error('退出后进程还在'); }
+    catch (error) { report.facts['exitError-' + hub.label] = error.message; quitFailed = true; }
+    hub = null;
+  }
 }
 // 这次启动 Hub 侧的模型：终端里的 --model、Hub 启动记录（logs/codeagent-model.log）的 settings/model 字段、
 // Hub 写的 --settings 文件；最后才是沿用的 CodeAgent 配置目录 settings.json（不算 Hub 侧来源，见 helpers/codeagent-acceptance-checks.js）。
@@ -201,17 +209,19 @@ async function main() {
   const workGroup = path.join(root, 'work-group');
   for (const d of [workA, workGroup]) fs.mkdirSync(d, { recursive: true });
 
-  await step('01', '启动 Hub，状态回报合并进 Code Agent 配置，其他工具的条目不变', async note => {
+  // 原目录模式不写账号目录：01 改核「隔离 Hub 启动后 settings.json 里的钩子条目原样、没有新增字段」（只读）。
+  // 「状态回报合并进 settings.json」此项需在一次性假目录里另测。
+  await step('01', '启动 Hub，原登录目录的 settings.json 没被写入（钩子条目与字段原样）', async note => {
     await launch('acceptance-1');
     report.facts.windowTitleVersion = await c.eval('document.title');
     const after = hookEntries();
     if (after.error) throw new Error('读取 settings.json 失败：' + after.error);
-    note(`其他工具的 hook 条目：之前 ${before.foreign.length}，之后 ${after.foreign.length}；Hub 条目 ${after.hub.length}（事件：${[...new Set(after.hub.map(h => h.event))].join(', ')}）`);
-    if (after.foreign.length !== before.foreign.length) throw new Error('其他工具的 hook 条目数量变了');
-    const removed = before.foreign.filter(h => !after.foreign.some(x => x.event === h.event && x.command === h.command));
-    if (removed.length) throw new Error('有其他工具的 hook 被改动：' + removed.map(h => h.event).join(', '));
-    if (!after.hub.some(h => h.event === 'Stop') || !after.hub.some(h => h.event === 'UserPromptSubmit')) throw new Error('Hub 的 Stop / UserPromptSubmit 条目没有写入');
-    const addedKeys = after.keys.filter(k => !before.keys.includes(k) && k !== 'hooks');
+    note(`hook 条目：其他工具 之前 ${before.foreign.length} / 之后 ${after.foreign.length}；Hub 条目 之前 ${before.hub.length} / 之后 ${after.hub.length}`);
+    note('原目录模式不写账号目录，「状态回报合并进 settings.json」此项需在一次性假目录里另测');
+    if (after.foreign.length !== before.foreign.length || after.hub.length !== before.hub.length) throw new Error('hook 条目数量变了：隔离 Hub 往原登录目录写了东西');
+    const changed = [...before.foreign, ...before.hub].filter(h => ![...after.foreign, ...after.hub].some(x => x.event === h.event && x.command === h.command));
+    if (changed.length) throw new Error('有 hook 条目被改动：' + changed.map(h => h.event).join(', '));
+    const addedKeys = after.keys.filter(k => !before.keys.includes(k));
     if (addedKeys.length) throw new Error('settings.json 被新增了字段：' + addedKeys.join(', '));
     ctx.hub = true;
   });
@@ -396,10 +406,10 @@ async function main() {
   }, { needs: ['turn1'] });
 
   if (!skipGroup) {
-    await step('11', `群聊：两名 CodeAgent 成员（GLM-5.2-WX-Auto 与 ${secondModel}）都回答`, async note => {
-      // --group-models a,b,c：按给的模型建成员（卡片化验收用 3 名成员）；不给时沿用两名成员。
-      const groupModels = arg('--group-models') ? arg('--group-models').split(',').map(x => x.trim()).filter(Boolean) : ['GLM-5.2-WX-Auto', secondModel];
-      const slots = groupModels.map(model => ({ kind: 'codeagent', model }));
+    await step('11', '群聊：两名 CodeAgent 成员都回答', async note => {
+      // 用原登录目录时不给成员指定模型（指定会改写账号 settings.json）：两名成员都沿用账号当前模型；弹出「换成它并创建」不代点。
+      const slots = [{ kind: 'codeagent' }, { kind: 'codeagent' }];
+      if (arg('--group-models') || arg('--model')) note('原目录模式不指定模型：--group-models / --model 已忽略');
       // 建群要逐个起成员（可能弹模型确认），不在一次 CDP 求值里干等：先发出、再轮询，超时把页面上的弹窗文字记进报告。
       await c.eval(`(() => { window.__accGroup = null; window.__accGroupErr = null; ipcRenderer.invoke('create-meeting', ${j({ title: 'CodeAgent 验收群聊', scene: 'general', workspace: workGroup, slots })}).then(g => { window.__accGroup = g; }, e => { window.__accGroupErr = String(e && e.message || e); }); return true; })()`);
       const tGroup = Date.now();
@@ -486,6 +496,14 @@ main().catch(error => {
 }).finally(async () => {
   try { if (hub) report.facts.hubLogTail = hub.log().filter(l => /codeagent|serve|meeting|群聊|member|model|模型|error|失败/i.test(l) && !/配置漂移/.test(l)).slice(-60).map(redact); } catch {}
   await quit();
+  // 原登录目录：只删本次会话编号的记录，再核对（隔离 Hub 没确认退出时只核对不删）；结果计入通过条件。
+  try {
+    const done = codeAgentLogin.finish({ dataDir: path.join(root, 'data'), quitOk: !quitFailed });
+    report.facts.codeAgentRecordsRemoved = done.removed.length;
+    report.facts.codeAgentSettingsUnchanged = done.settingsUnchanged;
+    if (!done.settingsUnchanged) report.fatal = (report.fatal ? report.fatal + '\n' : '') + '原登录目录有会改变账号行为的变化：' + done.fatal.map(f => path.basename(f)).join('、');
+  } catch (error) { report.fatal = (report.fatal ? report.fatal + '\n' : '') + '收尾核对原登录目录出错：' + redact(error.message); }
+  if (quitFailed) report.fatal = (report.fatal ? report.fatal + '\n' : '') + '隔离 Hub 没确认退出：本次会话记录未删，需人工核对';
   report.finishedAt = new Date().toISOString();
   const pass = report.steps.filter(s => s.status === 'pass').length;
   const md = [`# CodeAgent 真机验收报告`, '', `- 时间：${report.startedAt} → ${report.finishedAt}`, `- Code Agent 版本：${report.facts.codeagentVersion || '未知'}`,

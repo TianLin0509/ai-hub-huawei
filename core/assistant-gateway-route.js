@@ -175,7 +175,7 @@ function gatewayFailure(text) {
   const hit = failure(text);
   if (hit) return hit;
   const raw = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 120);
-  return { line: `${LABEL}：${raw ? `网关报错（${raw}）` : 'Claude Code 没能连上部门网关'}，可以重试；仍不行请到设置 →「API 网关」检查 key。`, actions: ['retry'] };
+  return { line: `${LABEL}：${raw ? `网关报错（${raw}）` : 'Claude Code 没能连上部门网关'}，可以重试；仍不行请到启动中心左下「连接管理」检查 key。`, actions: ['retry'] };
 }
 
 module.exports = { KIND, LABEL, FEATURE_PURPOSES, FEATURE_IDS, ROUTE_SOURCES, launchValues, routeOf, routeAvailability, allowedSession, isGatewayChoice, isGatewaySession, resumeFields, availability, autoDefault, codeagentMissing, personalCatalogEmpty, inUse, failure, gatewayFailure };

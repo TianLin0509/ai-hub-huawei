@@ -41,7 +41,7 @@ export function preStreamMessage(error, { timedOut = false } = {}) {
   const code = typeof error?.code === 'string' && /^[A-Z0-9_]{2,80}$/.test(error.code) ? error.code : '';
   if (timedOut) return '公司模型这次没有回复：等待公司上游超时（请求超过了反代的等待时间）。可以直接重试。';
   const step = failureStep(code);
-  return `公司模型这次没有回复：卡在「${step || '调用公司上游'}」这一步${code ? `（${code}）` : ''}。可以直接重试；反复出现请到「设置 → 自有 API」看公司模型反代的状态。`;
+  return `公司模型这次没有回复：卡在「${step || '调用公司上游'}」这一步${code ? `（${code}）` : ''}。可以直接重试；反复出现请到 Token 页「部门 API」点任一工具的「设置」，在「公司模型」里看公司模型反代的状态。`;
 }
 
 // Credentials and personal fields an upstream error body may echo back. The detail is shown in the UI and also

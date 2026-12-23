@@ -1692,7 +1692,7 @@
   const STRUCTURED_RUN_NOTE = '运行方式：结构化主通道（实验）';
   function structuredRunNoteFull(kind) {
     const name = { claude: 'Claude Code', codeagent: 'CodeAgent', 'deepseek-acp': 'DSH' }[kind] || '这一家';
-    return `设置「高级」里开了实验 · 结构化主通道：之后新建的 ${name} 单独会话平时看卡片，点「后台」只切到工作记录，`
+    return `「设置 → 模型与账号 → 接入与默认模型」里开了「实验：结构化主通道」，之后新建的 ${name} 单独会话平时看卡片，点「后台」只切到工作记录，`
       + '真实终端从「后台」旁的「⋯」打开；出问题自动回终端。组队、群聊等仍用终端。';
   }
   function paintRunMode() {
@@ -2186,7 +2186,7 @@
       : !ready ? [diagnosis.message, '']
       : [`pi ${diagnosis.version} 已就绪（${diagnosis.source === 'hub' ? 'Hub 安装' : '本机已装'}）。`, (routes
         ? `模型线路：${routes}。`
-        : '没有找到 Hub 可用的模型钥匙：pi 会用它自己的配置或登录；还没配过就在 pi 终端里 /login，或在设置里填 DeepSeek Key。')
+        : '没有找到 Hub 可用的模型钥匙：pi 会用它自己的配置或登录；还没配过就在 pi 终端里 /login。')
         // 两种情况都说明降级功能（r39 审查：以前只有走 Hub 线路时才说）。
         + 'Hub 的「问一下」与分支按钮暂不支持 pi，终端里 /fork 可用。pi 本身不问权限，由 Hub 的权限关卡按所选档把关（卡片和终端都管）。'];
     fieldHint.setLabelText(text, headline);
@@ -2817,7 +2817,7 @@
       if (result.ok) await loadRecent();
       else if (!result.canceled) setError(result.message);
     } catch (error) {
-      setError(`默认工作目录没改成：${(error && error.message) || error}。可在设置 → 新建会话默认工作目录里再试。`);
+      setError(`默认工作目录没改成：${(error && error.message) || error}。可在「设置 → 会话与文件 → 文件位置 → 新建会话默认工作目录」里再试。`);
     } finally {
       rootEditing = false; paint();
     }
@@ -2881,7 +2881,7 @@
     if (!options.preserveDraft) handoffLocalOnly = typeof options.handoffLocalOnly === 'string' ? options.handoffLocalOnly : '';
     for (const key of Object.keys(modelCardsExpanded)) delete modelCardsExpanded[key];
     void codeagentSetup.refresh().catch(error => setError('安装检测失败：' + error.message));
-    window.__codeagentAccountsHide?.();
+    // 整页（Token、个人主页、社区）不在这里收：按 Esc 关掉启动窗口要回到原来那一页；建好会话进去时由 selectSession 收。
     if (!menuEl) return;
     if (options.preserveDraft) {
       setError(''); paint(); menuEl.style.display = 'flex';
@@ -4221,7 +4221,7 @@
         value: ['card', 'pty'].includes(detail.cardRunMode) ? detail.cardRunMode : '',
         ...(stopped ? { disabled: true, hint: '成员运行方式已在设置里关停（全部走终端），群聊 DSH 成员也走终端。' }
           : !on ? { disabled: true, hint: '群聊 DSH 卡片开关未打开，成员走终端。' }
-          : noBaseUrl ? { disabled: true, hint: 'DSH 自有接口还没填接口地址：先到「设置 → 自有 API → DSH」填写，再选卡片模式。' } : {}) });
+          : noBaseUrl ? { disabled: true, hint: 'DSH 自有接口还没填接口地址：先到 Token 页「部门 API」点 DSH 的「设置」填写，再选卡片模式。' } : {}) });
     }
     // 账号
     if (kind === 'codeagent' && (companyAccounts || codeagentPool.usable > 0)) {
@@ -4255,7 +4255,7 @@
     }
     if (companyApiKind(kind) && companyProvider[kind]?.apiProfiles?.length) {
       add({ key: 'cliApiProfileId', scope: 'detail', group: 'account', type: 'select', label: 'API 账号',
-        options: [{ value: '', label: '按「自有 API」里保存的来源' }, ...companyProvider[kind].apiProfiles.map(p => ({ value: p.id, label: p.label || p.name || p.id }))],
+        options: [{ value: '', label: '按「连接管理」里保存的来源' }, ...companyProvider[kind].apiProfiles.map(p => ({ value: p.id, label: p.label || p.name || p.id }))],
         value: typeof detail.cliApiProfileId === 'string' ? detail.cliApiProfileId : '' });
     }
     const subscription = (key, accounts) => add({ key, scope: 'detail', group: 'account', type: 'select', label: '用量账号',

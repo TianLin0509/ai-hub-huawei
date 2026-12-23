@@ -355,6 +355,16 @@ function buildComposerStatusModel(session, options = {}) {
       // startCancel：启动阶段运行态的可信度还低，输入框凭这个标记照样亮出停止按钮（取消这次启动）。
       quickReplies: [], action: null, canStop: true, startCancel: true, runtime };
   }
+  // CodeAgent 卡片没跟上后台（#3050/#2912）：后台在另一个对话号上出字，卡片核实不了是不是同一段对话，不自动接；原处给「重新接上」。
+  // 有待答的审批 / 选择题、或提交结果不明时让位（R19 P1-3）：那些更要紧，换号提示等它们处理完再显示。
+  // 休眠、正在停止、状态待核对时也让位（R19 复审 Gemini P1-1）；停止按钮按「这一轮真在跑」亮，不按残留的 turnId。
+  if (session?.runtimeBackend === 'acp' && session.nativeRuntime?.cardBehind && session.nativeRuntime.connection === 'connected'
+      && session.status !== 'dormant' && !session._resumePending
+      && !(session.nativeRuntime.requests || []).length && session.nativeRuntime.submission?.status !== 'unknown'
+      && truth.cancellation?.status !== 'pending' && truth.state !== 'unknown') {
+    return { state: COMPOSER_STATUS_WAITING, text: '卡片没跟上后台', detail: '后台有新输出，卡片没收到；点「重新接上」只重连这个会话，记录不丢、不重发',
+      quickReplies: [], canStop: ['starting', 'running', 'waiting'].includes(truth.state), runtime, action: { kind: 'rejoin-backstage', label: '重新接上' } };
+  }
   if(session?.runtimeBackend==='codex-app-server' && session.nativeRuntime?.connection==='disconnected'
       && session.nativeRuntime.observation?.state==='reconnecting') {
     const prolonged=now-session.nativeRuntime.observation.since>=30000;

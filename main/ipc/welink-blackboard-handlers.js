@@ -84,7 +84,7 @@ function registerWelinkBlackboardIpc(ipcMain, { service = null, getService = () 
         return { ok: true, snapshot: { ...s, ...stubOverlay }, ...(name === 'start-login' ? { flow: stubOverlay.loginFlow } : {}), ...(name === 'find-cli' ? { search: { state: 'found', path: s.cli.path } } : {}), ...(name === 'install-cli' ? { result: { ok: true } } : {}) };
       }
       const result = await handler(request); changed(); return { ok: true, ...result, snapshot: snapshot() };
-    } catch (error) { return { ok: false, error: error?.publicMessage || proxyHint(error) || '操作未完成：' + (error?.code === 'WELINK_RATE_LIMITED' ? 'WeLink 限流，请稍后再试' : ['WELINK_BUSY', 'ABORT_ERR'].includes(error?.code) ? error.message : name === 'logout' && request?.confirmed !== true ? '请先确认退出 WeLink 登录' : '请检查公司网络与 WeLink 状态后重试') }; }
+    } catch (error) { return { ok: false, error: error?.publicMessage || proxyHint(error) || '操作未完成：' + (error?.loginLost ? error.message : error?.code === 'WELINK_RATE_LIMITED' ? 'WeLink 限流，请稍后再试' : ['WELINK_BUSY', 'ABORT_ERR'].includes(error?.code) ? error.message : name === 'logout' && request?.confirmed !== true ? '请先确认退出 WeLink 登录' : '请检查公司网络与 WeLink 状态后重试') }; }
   });
   // Event driven only: no polling, watcher or idle timer. Non-company builds skip disk reads.
   if (!enabled || !blackboard) return { snapshot: () => null, changed: () => {}, dispose: () => {} };

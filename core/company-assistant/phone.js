@@ -15,6 +15,7 @@ const welinkAccount = require('./welink-account');
 const D = require('./data');
 const Identity = require('./identity');
 const welinkMedia = require('./welink-media');
+const sendMedia = require('./welink-send-media');
 const { extractAndFormatRichMedia, richMediaPlaceholder } = require('./welink-bot-group');
 const { FALLBACK_POLL_MS, OFFLINE_TEXT, RECOVERED_TEXT, quietGapMs } = require('../welink-native/fallback');
 const BOT_DOWN_MS = 2 * 60000, BOT_QUEUE_MAX = 20, BOT_QUEUE_TTL_MS = 2 * 3600000, SESSION_LIST_TTL_MS = 30 * 60000;
@@ -22,10 +23,14 @@ const BOT_DOWN_MS = 2 * 60000, BOT_QUEUE_MAX = 20, BOT_QUEUE_TTL_MS = 2 * 360000
 const PREFIX = '【助理】';
 const DEFAULT_PHONE = Object.freeze({ enabled: false, groupId: '', groupName: '', pushWatched: true, pushStuck: true, since: 0, extraIds: Object.freeze([]) });
 const POLL_MS = 6000, WATCH_TICK_MS = 10000;
+const { LOST_TEXT } = require('./welink-cooldown');
+const { signedQueryOk } = require('./welink-gate');
+const LOST_KEEP_MS = 12 * 3600000; // 登录失效期间收发的消息，恢复后最多补这么久以内的
 const FRESH_MS = 120000, RATE_PER_MIN = 20, CHUNK = 1500, ACK_MS = 20000, AT_DESK_S = 300, WATCH_TTL_MS = 24 * 3600000;
 const PHONE_NOTE = '（这句是我在手机 WeLink 上发的，你的回答会由 Hub 发回我手机：先说结论，尽量 300 字以内，不用表格。）';
 // 手机页「回答风格：完整」（2026-11-27，默认仍是简洁）：不限字数，只要求手机上好读。
 const PHONE_NOTE_FULL = '（这句是我在手机 WeLink 上发的，你的回答会由 Hub 发回我手机：先说结论，再把理由和细节完整讲清楚，分段写，不用表格。）';
+const { CODE: OWNER_CHANGED } = require('./welink-owner-guard');
 const NON_TEXT_HINT = '现在只看得懂文字消息，图片和文件请在电脑上处理。';
 // 手机上的斜杠命令（借鉴 CodeAgent /welink）：没识别的斜杠开头的话照常当问题交给助理。
 const COMMANDS_HELP = ['可用命令：', '/new 开始新话题（不再带前面的对话）', '/model 看助理用的模型，/model 2 改用第 2 个', '/dir 看工作目录', '/session 列出 Hub 里的会话，/session 2 接着做XX 把话交给第 2 个会话', '/ok、/no 确认或拒绝助理要执行的动作', '/help 看这份说明'].join('\n');
@@ -44,6 +49,14 @@ function normalizeExtraIds(value) {
 const EMPLOYEE_ID = /^[a-zA-Z]?([0-9]{8})$/;
 const WELINK_EMP_ID = /^[a-zA-Z]{0,3}[0-9]{5,10}$/;
 const AUTH_STRICT_DENY = new Set(['signed-out', 'account-mismatch', 'needs-scan', 'missing']);
+// 群里另一个账号的形态：employee = 工号形态（含外包、合作方 wx/lwx 等前缀，以及带分隔符或后缀的写法），一律不许确认为助手；
+// unsure = 看不出是机器人（可能是拼音账号的真人），确认前多提醒一句；bot = 账号里带机器人字样。
+function assistantAccountKind(account) {
+  const s = String(account || '').trim().normalize('NFKC');
+  // 只要含一段 4–12 位数字就按工号形态拒（前缀、分隔符、后缀写法太多，宁可错拒）；更长的数字串是系统编号，按拿不准提醒。
+  if (!s || /(?<!\d)\d{4,12}(?!\d)/.test(s)) return 'employee';
+  return /bot|robot|assistant|xiaowei/i.test(s) && !/\d{5,}/.test(s) ? 'bot' : 'unsure';
+}
 const AUTH_STRICT_CHECK_TIMEOUT_MS = 15000;
 const AUTH_STRICT_FORCE_COOLDOWN_MS = 10000;
 const CONFIRM_REPLAY_TTL_MS = 60000;
@@ -119,6 +132,7 @@ class PhoneChannel {
     this.lastTalkAt = this.now(); this.lastPollStartAt = 0;
     this.botDownSince = 0; this.fallingBack = false;
     this.inFlightBotSeen = new Set();
+    this.mediaSending = 0; this.mediaQuietUntil = 0; // 正在往手机群回传附件 / 回执没给编号时的短暂静默：轮询别把自己发的图当成本人发来的
     this.transientConfirmBindings = new Map(); // messageId -> { actionId, at }，防止 /ok /no 因瞬态延迟重放误确认后续动作
   }
   desktopAccountFor(cliUid = '') {
@@ -156,7 +170,7 @@ class PhoneChannel {
   active() { const p = this.settings(); return !!(p.enabled && (this.viaBot(p) ? this.a.bot?.hasCred() : p.groupId)); }
   // 收问时的接通方式与群号（#2602）：迟到答复补发前核对还是同一套，关了或换了群就不发。
   bindKey(p = this.settings()) { return p.enabled ? (this.viaBot(p) ? 'bot' : 'group|' + (p.groupId || '')) : ''; }
-  origin(p = this.settings()) { return { bind: this.bindKey(p) }; }
+  origin(p = this.settings(), me = '') { return { bind: this.bindKey(p), ...(me ? { me } : {}) }; } // me：收问时核对过发件人的那个账号，回答只用它发
   peekChannel(p = this.settings()) {
     if (!this.active()) return 'off';
     if (!this.viaBot(p)) return 'group';
@@ -298,6 +312,7 @@ class PhoneChannel {
   async me() {
     // R32 换过工号：命令行还登着旧账号时不认旧账号（缓存的也不认），等本人在助理页重新登录。
     const auth = this.a.auth?.status?.();
+    if (auth?.state === 'signed-out') throw new Error('已退出 WeLink 登录，手机对话暂停；重新登录后自动恢复');
     if (auth?.state === 'account-mismatch') throw new Error('WeLink 命令行还登着旧账号，手机对话暂停；在助理页点「重新登录」后自动恢复');
     // 刚重新登录：登录守护里已是新账号，快照和 1 小时缓存可能还是旧的，以守护为准（审查 #6）。
     if (auth?.state === 'online' && auth.login?.ok && auth.login.uid) {
@@ -338,12 +353,16 @@ class PhoneChannel {
       const r = await this.a.welink(args, { timeoutMs: 20000, priority: 'phone' });
       if (this.peekChannel() !== channel) return;
       const list = welink.groupMessages(r.stdout);
-      if (list == null) throw new Error(short(r.stderr || r.stdout || 'welink-cli 没有输出', 160));
+      // 退出码 0 但业务报错（限流、500）时也解析得出空列表：不能当成「没有新消息」，否则会以为已经恢复。
+      if (list == null || !list.length && !signedQueryOk(r)) throw new Error(short(r.stderr || r.stdout || 'welink-cli 没有输出', 160));
       const cursor = fresh ? null : BigInt(st.cursor);
       const seen = new Set(st.seen), sent = st.sent.filter(x => now - x.at < 30 * 60000);
       let inbound = st.inbound.filter(t => now - t < 60000), top = cursor, throttled = false;
       const added = {};
+      let skipped = 0, held = false;
       for (const m of list) {
+        // 补答积压时一分钟的名额用完：停在这里，游标不越过没处理的，下次接着补。
+        if (st.lostFrom && inbound.length >= RATE_PER_MIN) { held = true; break; }
         if (top === null || m.n > top) top = m.n;
         if ((cursor !== null && m.n <= cursor) || seen.has(m.id)) continue;
         seen.add(m.id);
@@ -355,25 +374,70 @@ class PhoneChannel {
         if (!isOwnAccount(m.sender, me, this.ownIds(me, pollDesktop), { desktopAccount: pollDesktop })) { this.note('in', `${short(text, 40)}（${m.sender || '未知账号'} 发的，你的账号是 ${me}）如果这是你本人，可在手机设置里添加该账号。`, 'other'); continue; }
         if (text.startsWith(PREFIX) || sent.some(x => x.hash === digest(text))) continue; // Hub 自己发出去的
         // 只认开启（或换群）之后发的，关掉期间发的重新开启后也不补执行；平时超过 120 秒的旧消息不执行（时间以 WeLink 服务器为准）。
-        if (m.at ? m.at < (p.since || 0) : fresh) continue;
+        if (m.at ? m.at < Math.max(p.since || 0, st.ignoreBefore || 0) : fresh || st.dropUntimed) continue; // 退出后第一次查：没写时间的分不清是不是退出前发的，也不处理
         if (fallback && m.at && m.at < (this.fallbackSince || 0)) continue; // 回落前发到群里的不补执行
-        if (m.at && now - m.at > FRESH_MS) { this.note('in', text, 'stale'); continue; }
-        if (m.type && !/TEXT/i.test(m.type)) { this.note('in', '（' + m.type + '）', 'unsupported'); void this.send(NON_TEXT_HINT, 'info', groupOut); continue; }
+        // Hub 自己回传的图片和文件（发件人也是本人账号）：按消息编号认；上传途中编号还没回来，先不提示。放在最前：掉线恢复后补看时也不能当成他发的。
+        const nonText = !!m.type && !/TEXT/i.test(m.type);
+        if (nonText && (this.mediaSending || this.now() < this.mediaQuietUntil || (this.state().sentMedia || []).includes(m.id))) continue;
+        // 登录失效期间发来的：恢复后补答（最多 12 小时内）；斜杠命令可能是在确认当时的动作，过后不替他执行。
+        const missed = m.at && now - m.at > FRESH_MS;
+        if (missed && !(st.lostFrom && m.at >= st.lostFrom - FRESH_MS && now - m.at < LOST_KEEP_MS)) { this.note('in', text, 'stale'); continue; }
+        // 图片、文件的原文以「/:um_begin{」开头，不是斜杠命令。
+        if (st.lostFrom && !nonText && text.startsWith('/') && (!m.at || m.at >= st.lostFrom)) { this.note('in', text, 'stale'); skipped += 1; continue; }
+        if (nonText) { this.note('in', '（' + m.type + '）', 'unsupported'); void this.send(NON_TEXT_HINT, 'info', groupOut); continue; }
         if (inbound.length >= RATE_PER_MIN) { if (!throttled) { throttled = true; void this.send(`一分钟内超过 ${RATE_PER_MIN} 条，先歇一下，这条没处理。`, 'info', groupOut); } this.note('in', text, 'throttled'); continue; }
         inbound.push(now);
         this.note('in', text);
-        if (this.command(text, reply => this.send(reply, 'info', fallback ? p.groupId : ''), { group: fallback ? p.groupId : '' })) continue;
+        if (this.command(text, reply => this.send(reply, 'info', fallback ? p.groupId : ''), { group: fallback ? p.groupId : '', me })) continue;
         const item = this.a.ask(text, { via: 'phone' });
-        added[item.id] = { at: now, acked: false, ...this.origin(p), ...(fallback ? { group: p.groupId } : {}) };
+        added[item.id] = { at: now, acked: false, ...this.origin(p, me), ...(fallback ? { group: p.groupId } : {}) };
         this.update(cur => ({ pending: { ...cur.pending, ...added } }));
       }
-      this.save({ cursor: top === null ? '' : String(top), cursorGroup: p.groupId, seen: [...seen].slice(-300), inbound, lastPollAt: now, lastOkAt: now, lastError: '' });
+      if (skipped) void this.send(`WeLink 登录失效期间你发的 ${skipped} 条命令没有执行，还需要的话请重发。`, 'info', groupOut);
+      // 一页装满说明后面还有没取完的，下一次接着补，补完才算接上。
+      this.save({ cursor: top === null ? '' : String(top), cursorGroup: p.groupId, seen: [...seen].slice(-300), inbound, lastPollAt: now, lastOkAt: now, lastError: '', ...(st.dropUntimed && (fresh || list.length < 30) ? { dropUntimed: false } : {}), ...(st.lostFrom && !held && (fresh || list.length < 30) ? { lostFrom: 0 } : {}) });
       this.backoffUntil = 0;
+      this.flushLost();
     } catch (error) {
-      this.save({ lastPollAt: now, lastError: error.message });
+      const lost = error.loginLost || !!this.a.welinkGate?.loginLost?.(), cur = this.state();
+      this.save({ lastPollAt: now, lastError: lost ? LOST_TEXT : error.message, ...(lost && !cur.lostFrom ? { lostFrom: cur.lastOkAt || now } : {}) });
       this.backoffUntil = this.now() + 60000; // 出错（多半是登录过期）时一分钟后再试
       this.a.changed();
     } finally { this.polling = false; }
+  }
+
+  // 登录恢复：不等退避，马上查一次群。
+  resumeAfterLogin() { this.backoffUntil = 0; this.lastPollStartAt = 0; if (this.started && this.pollTimer) void this.poll().catch(() => {}); }
+  // 本人退出登录：掉线期间攒下的提问和回答都不要了，免得下次登录（可能是别的账号）时补出来。
+  // 退出之前发的消息（含 /ok）马上重新登录也不再处理；等 /ok 的动作一并取消。
+  signedOut() { this.save({ lostFrom: 0, lostOut: [], ignoreBefore: this.now(), dropUntimed: true }); this.a.declinePhoneActions?.(); }
+  // 登录账号确认为另一个人：上一个人对小微助手的确认作废，换回来也要重新点。掉线后同一账号恢复不受影响。
+  // 同时一次清掉上一个人留下的全部手机积压：待答、盯着的会话、卡住提醒、补发队列、会话清单、往来记录，停掉他从手机发起的任务，
+  // 没推出去的会议室通知也不再推。之后产生的内容才算新账号的（在途的由 welink-owner-guard.js 在发送前拦）。
+  accountSeen(uid) {
+    if (!uid) return;
+    const pin = this.settings().assistantPin, st = this.state(), prev = st.owner || st.groupCheck?.owner || st.me || ''; // 旧版没记归属：用本机记着的账号判断
+    if (pin && !welinkAccount.same(pin.owner, uid)) this.a.setPhoneAssistantPin?.(null);
+    if (prev && welinkAccount.same(prev, uid)) { if (!st.owner) this.save({ owner: uid }); return; }
+    if (!prev) { this.save({ owner: uid }); return; }
+    // 先清别处的，成功了才记新账号：中途写盘失败时归属仍是上一个人，手机发送照旧被拦，下次核对登录再清。
+    try { this.a.dropPhoneBacklog?.(); } catch (e) { console.warn('[company-phone] 换账号后清理积压失败，下次核对登录时再清：', e.message); return; }
+    this.lateRoutes.clear();
+    // 此刻已经卡住的会话是上一个人留下的：记成已提醒，等它解除后再卡住才提醒。
+    const stuck = {}; try { for (const r of this.a.tools?.rows?.({ closed: 0 }) || []) if (r.state === 'stuck') stuck[r.id] = this.now(); } catch { /* 会话列表读不到 */ }
+    this.save({ owner: uid, ownerSince: this.now(), pending: {}, watches: {}, stuck, lostOut: [], lostFrom: 0, sessionList: null, groupCheck: null,
+      log: [{ at: this.now(), dir: 'out', kind: 'stale', text: '换了 WeLink 登录账号：上一个账号没发出的内容已丢弃' }] });
+  }
+  flushLost() {
+    const waiting = this.state().lostOut || [];
+    if (!waiting.length) return;
+    this.save({ lostOut: [] });
+    // 关了手机对话、换了群：旧的不再发。是不是换了账号由发送前的统一把关核对；没记账号的说不清是谁的，丢弃并记一行。
+    const bind = this.bindKey();
+    for (const x of waiting) {
+      if (this.now() - x.at >= LOST_KEEP_MS || x.bind !== bind || x.group !== this.settings().groupId) continue;
+      if (x.me) void this.send(x.text, x.kind, x.group, x.me); else this.note('out', '（分不清是哪个账号的，没有补发）', 'stale');
+    }
   }
 
   // 从带附件的私聊消息中提取用户实际输入的文字（剥离富媒体占位符，保留正常换行，避免把纯发图误判为带文字提问）。
@@ -650,7 +714,7 @@ class PhoneChannel {
 
   // ---- 斜杠命令 ----
   // 认出就回一行并返回 true；不是命令（或不认识的斜杠命令）返回 false，照常交给助理。
-  command(text, reply, { group = '', route = null } = {}) {
+  command(text, reply, { group = '', route = null, me = '' } = {}) {
     const m = /^\/(new|clear|model|dir|session|sessions|help|ok|no)(?:\s+([\s\S]*))?$/i.exec(String(text || '').trim());
     if (!m) return false;
     const name = m[1].toLowerCase(), arg = String(m[2] || '').trim();
@@ -673,7 +737,7 @@ class PhoneChannel {
         return true;
       }
       if (name === 'model') return this.modelCommand(arg, reply);
-      return this.sessionCommand(arg, reply, { group, route });
+      return this.sessionCommand(arg, reply, { group, route, me });
     } catch (error) {
       void reply(`${'/' + name} 没办成：${short(error.message, 120)}`);
       return true;
@@ -697,7 +761,7 @@ class PhoneChannel {
     void reply(`好，之后改用 ${hit.label || hit.id}（正在答的这一问不受影响）。`);
     return true;
   }
-  sessionCommand(arg, reply, { group = '', route = null } = {}) {
+  sessionCommand(arg, reply, { group = '', route = null, me = '' } = {}) {
     const tools = this.a.tools;
     if (!tools || typeof tools.rows !== 'function') { void reply('现在看不到 Hub 会话列表'); return true; }
     const STATE = { running: '在跑', stuck: '卡住等你', reply: '等你回复', idle: '空闲', closed: '已关闭' };
@@ -719,13 +783,14 @@ class PhoneChannel {
     // 接续交给助理用会话工具办（推进、盯着、做完推回手机），和直接说「让某某会话接着做」走同一条路。
     const item = this.a.ask(`请让会话「${r.title || r.id}」（会话编号 ${r.id}）接着做下面这件事，做完或卡住时告诉我：\n${n[2].trim()}`, { via: 'phone' });
     const now = this.now();
-    this.update(cur => ({ pending: { ...cur.pending, [item.id]: { at: now, acked: false, ...this.origin(), ...(route ? { entry: route } : {}), ...(group ? { group } : {}) } } }));
+    this.update(cur => ({ pending: { ...cur.pending, [item.id]: { at: now, acked: false, ...this.origin(undefined, me), ...(route ? { entry: route } : {}), ...(group ? { group } : {}) } } }));
     return true;
   }
 
   // ---- 发 ----
-  send(text, kind = 'answer', targetGroup = '') {
-    const p = this.settings();
+  // owner：这条是替谁发的（提问人）；不传按入队时的登录账号。排队、掉线补发期间换了人，执行前会核对出来、不发。
+  send(text, kind = 'answer', targetGroup = '', owner = '') {
+    const p = this.settings(), expectUid = owner || this.state().owner || this.a.senderUid?.() || '';
     if (!targetGroup && this.viaBot(p)) { if (this.peekChannel(p) === 'group-fallback') targetGroup = p.groupId; else return this.sendBot(text, kind); }
     if (targetGroup) p.groupId = targetGroup;
     if (!p.groupId) return Promise.resolve(false);
@@ -735,22 +800,184 @@ class PhoneChannel {
       for (let i = 0; i < parts.length; i += 1) {
         const body = PREFIX + (parts.length > 1 ? `（${i + 1}/${parts.length}）` : '') + parts[i];
         try {
-          const r = await this.a.welink(['im', 'send-to-group', '--group-id', p.groupId, '--text', body], { sendGroup: p.groupId, timeoutMs: 30000, priority: 'phone' });
-          if (r.code !== 0) throw new Error(short(r.stderr || r.stdout || '发送命令失败', 160));
+          const r = await this.a.welink(['im', 'send-to-group', '--group-id', p.groupId, '--text', body], { sendGroup: p.groupId, ...(expectUid ? { expectUid } : {}), timeoutMs: 30000, priority: 'phone' });
+          if (r.code !== 0) throw Object.assign(new Error(short(r.stderr || r.stdout || '发送命令失败', 160)), { loginLost: /sign\/nonce\/timestamp/i.test(String(r.stderr || '') + String(r.stdout || '')) }); // 缺签名：服务端没收，可以补发
           const receipt = welink.parseJson(r.stdout), code = receipt?.code ?? receipt?.resultCode ?? receipt?.error?.error_code;
           if (receipt?.ok === false || receipt?.success === false || code !== undefined && !['0', '200'].includes(String(code)))
             throw new Error(short(receipt?.error?.error_msg || receipt?.message || receipt?.resultContext || `发送业务码 ${code}`, 160));
           this.update(cur => ({ sent: [...cur.sent.filter(x => this.now() - x.at < 30 * 60000), { hash: digest(body), at: this.now() }].slice(-100) }));
           this.note('out', body, kind);
         } catch (error) {
+          // 登录失效、还没发出去：这一段和后面的先留着，恢复后补发。
+          if (error.loginLost && kind !== 'welcome' && kind !== 'ack') {
+            const at = this.now(), rest = parts.slice(i).map(part => ({ at, bind: this.bindKey(), me: expectUid || this.state().me || '', group: p.groupId, kind, text: part }));
+            this.update(cur => ({ lostOut: [...(cur.lostOut || []), ...rest].slice(-20), lastError: LOST_TEXT }));
+            this.note('out', body, 'queued');
+            return false;
+          }
           this.save({ lastError: '发到手机没成功：' + error.message });
-          this.note('out', body, 'failed');
+          this.note('out', error.code === OWNER_CHANGED ? '（换了 WeLink 登录账号，这条没有发出）' : body, 'failed');
           return false;
         }
       }
       return true;
     }).catch(() => false);
     return this.outbox;
+  }
+  // 手机助理把本次会话生成的成品图片/文件回传到用户自己绑定的手机专用群（仅发给本人，绝不发给他人）。
+  async sendMedia(rawAttachments, caption = '', { allowedDirs = [], excludedDirs = [], sessionStartedAt = 0, fsModule = null, owner = '' } = {}) {
+    const p = this.settings();
+    if (!p.enabled) throw new Error('手机对话没有开启，未能回传图片或文件');
+    const targetGroup = String(p.groupId || '').trim();
+    if (!targetGroup) {
+      throw new Error('当前还没有绑定本人专用手机群（私聊助理暂不支持直接发文件）；请在助理设置「手机」页绑定本人专用群，或到电脑上查看文件');
+    }
+    const items = Array.isArray(rawAttachments) ? rawAttachments : [];
+    if (!items.length) throw new Error('没有要回传的附件');
+    if (items.length > sendMedia.MAX_ATTACHMENTS_PER_DRAFT) {
+      throw new Error(`单次回传最多 ${sendMedia.MAX_ATTACHMENTS_PER_DRAFT} 个附件`);
+    }
+
+    // 实时核对在线身份与目标群里只有本人（最多另加经确认的小微系统号），绝不复用旧缓存，防拉入同事或切号后误发。
+    const startUid = typeof this.a.currentUid === 'function' ? String(this.a.currentUid() || '').trim() : '';
+    if (!startUid) {
+      throw new Error('当前未确认 WeLink 登录账号，请先完成 WeLink 扫码登录后再回传附件');
+    }
+    if (owner && !welinkAccount.same(owner, startUid) || sessionStartedAt && sessionStartedAt < (this.state().ownerSince || 0)) throw new Error('提问之后换了 WeLink 登录账号，这些文件没有回传');
+    const firstCheck = await this.checkGroup(targetGroup);
+    if (!firstCheck.selfOnly) {
+      throw new Error(firstCheck.assistant && firstCheck.assistant.kind !== 'employee'
+        ? '还没确认手机专用群里的助手账号，暂不回传文件；请到助理设置「手机」页点「查看群成员」，核对后点「这是我的小微助手」'
+        : '手机专用群里包含其他成员或成员校验未通过，为防信息外泄已拒绝自动回传文件；请先把同事移出该群，或到电脑上查看文件');
+    }
+
+    const validated = [];
+    const warnings = [];
+    const seen = new Set();
+    const norm = s => (process.platform === 'win32' ? String(s).toLowerCase() : String(s));
+    for (const item of items) {
+      const filePath = typeof item === 'string' ? item : String(item?.path || '');
+      const kind = typeof item === 'object' && item?.kind ? String(item.kind) : 'auto';
+      const att = sendMedia.inspectAttachment(filePath, {
+        origin: 'session-generated',
+        kind,
+        allowedDirs,
+        excludedDirs,
+        sessionStartedAt,
+        autoDowngradeLargeImage: true,
+        withPreview: false,
+        ...(fsModule ? { fsModule } : {}),
+      });
+      if (seen.has(norm(att.path))) continue;
+      seen.add(norm(att.path));
+      validated.push(att);
+      if (att.warning) warnings.push(att.warning);
+    }
+    if (!validated.length) throw new Error('没有通过校验的可回传附件');
+
+    const cap = plain(String(caption || '')).slice(0, 1000);
+    const fullText = cap ? PREFIX + cap : '';
+    this.lastTalkAt = this.now();
+
+    let sendResult = null;
+    this.outbox = this.outbox.then(async () => {
+      try {
+        // 排队轮到真正执行时再做一次实时核对：启用状态、绑定群号、登录账号与群成员必须全部仍然匹配。
+        const verifyLiveTarget = async () => {
+          const curSettings = this.settings();
+          if (!curSettings.enabled || String(curSettings.groupId || '').trim() !== targetGroup) {
+            throw new Error('手机对话已关闭或绑定的专用群已变更，已中止回传');
+          }
+          const liveUid = typeof this.a.currentUid === 'function' ? String(this.a.currentUid() || '').trim() : '';
+          if (!liveUid || !welinkAccount.same(startUid, liveUid)) {
+            throw new Error('WeLink 登录账号已变化或未在线，已中止回传');
+          }
+          const liveCheck = await this.checkGroup(targetGroup);
+          if (!liveCheck.selfOnly) {
+            throw new Error('手机专用群成员已变化（包含其他成员或校验未通过），已中止后续回传');
+          }
+        };
+        await verifyLiveTarget();
+        let pkg;
+        this.mediaSending += 1;
+        try { pkg = await sendMedia.sendWelinkPackage({
+          welinkRun: (args, opts) => this.a.welink(args, { ...opts, expectUid: startUid }),
+          cli: typeof this.a.cli === 'function' ? this.a.cli() : '',
+          target: { group: true, id: targetGroup },
+          text: fullText,
+          attachments: validated,
+          priority: 'phone',
+          beforeRun: async () => {
+            const curSettings = this.settings();
+            if (!curSettings.enabled || String(curSettings.groupId || '').trim() !== targetGroup) {
+              throw new Error('手机对话已关闭或绑定的专用群已变更，已中止后续回传');
+            }
+            const liveUid = typeof this.a.currentUid === 'function' ? String(this.a.currentUid() || '').trim() : '';
+            if (!liveUid || !welinkAccount.same(startUid, liveUid)) {
+              throw new Error('WeLink 登录账号已变化或未在线，已中止后续回传');
+            }
+          },
+          ...(fsModule ? { fsModule } : {}),
+        });
+          const done = pkg.attachments.filter(a => a.sent), ids = done.map(a => String(a.messageId || '')).filter(Boolean);
+          let saved = true;
+          try { if (ids.length) this.update(cur => ({ sentMedia: [...(cur.sentMedia || []), ...ids].slice(-100) })); } catch { saved = false; } // 附件已发出，记编号失败不能报成发送失败
+          if (!saved || ids.length < done.length || !pkg.ok) this.mediaQuietUntil = this.now() + 60000; // 缺编号或结果不明：静默一分钟
+        } finally { this.mediaSending -= 1; }
+        if (fullText && pkg.textSent) {
+          this.update(cur => ({ sent: [...cur.sent.filter(x => this.now() - x.at < 30 * 60000), { hash: digest(fullText), at: this.now() }].slice(-100) }));
+        }
+        const sentFiles = pkg.attachments.filter(a => a.sent).map(a => ({ name: a.name, kind: a.kind, sizeText: a.sizeText, messageId: a.messageId || '' }));
+        const failedFiles = pkg.attachments.filter(a => !a.sent).map(a => ({ name: a.name, kind: a.kind, sizeText: a.sizeText, error: a.error || '' }));
+        const names = validated.map(a => `${a.name}（${a.kind === 'image' ? '图片' : '文件'}，${a.sizeText}）`).join('、');
+        if (!pkg.ok) {
+          const cleanErr = sendMedia.sanitizeMediaError(pkg.error, 160);
+          this.save({ lastError: '回传附件到手机群未完成：' + cleanErr });
+          this.note('out', `回传附件未全完成（已发 ${sentFiles.length}/${pkg.attachments.length}）：${names}（${cleanErr}）`, 'failed');
+          sendResult = {
+            ok: false,
+            partial: !!pkg.partial,
+            textSent: !!pkg.textSent,
+            error: cleanErr,
+            sentCount: sentFiles.length,
+            total: pkg.attachments.length,
+            sentFiles,
+            failedFiles,
+            messageIds: pkg.messageIds || [],
+            warnings,
+            ...(pkg.partial ? { note: '部分内容已发到手机群，请只针对 failedFiles 重试或让用户查看已发部分，切勿整包重发' } : {}),
+          };
+          return false;
+        }
+        this.note('out', `已回传 ${validated.length} 个附件到本人手机群：${names}`, 'artifact');
+        sendResult = {
+          ok: true,
+          partial: false,
+          textSent: !!pkg.textSent,
+          sentCount: validated.length,
+          total: validated.length,
+          groupId: targetGroup,
+          items: sentFiles,
+          sentFiles,
+          failedFiles: [],
+          messageIds: pkg.messageIds || [],
+          warnings,
+        };
+        return true;
+      } catch (error) {
+        const cleanErr = sendMedia.sanitizeMediaError(error?.message || '回传失败', 160);
+        this.save({ lastError: '回传附件到手机群失败：' + cleanErr });
+        this.note('out', `回传附件失败：${cleanErr}`, 'failed');
+        sendResult = { ok: false, partial: false, textSent: false, error: cleanErr, sentCount: 0, total: validated.length, sentFiles: [], failedFiles: validated.map(a => ({ name: a.name, kind: a.kind, sizeText: a.sizeText })), messageIds: [], warnings };
+        return false;
+      }
+    }).catch(() => false);
+    await this.outbox;
+    if (!sendResult?.ok) {
+      if (sendResult?.partial) return sendResult;
+      throw new Error(sendResult?.error || '回传附件失败');
+    }
+    return sendResult;
   }
   // 专属助手：私聊里的消息天然分得清谁发的，不用加「【助理】」前缀。助手只能回到对应对话，没说过话之前发不出去。
   sendBot(text, kind, entry = null, opts = {}) {
@@ -811,8 +1038,11 @@ class PhoneChannel {
     }
     // 私聊里问的只回私聊：答完前改回了专用群，这条不往群里发（群里的人看不到上下文，也可能不止本人），只记一行。
     if (p.entry) { if (this.viaBot()) void this.sendBot(text, kind, p.entry, lateOpts); else this.note('out', text, 'failed'); return; }
+    // 在旧群里问的，回答生成期间换了群：不发到新群（新群的人看不到上下文，也可能不止本人），只记一行。
+    const now = this.bindKey();
+    if (!p.group && String(p.bind || '').startsWith('group|') && now.startsWith('group|') && p.bind !== now) { this.note('out', text, 'failed'); return; }
     // 回落期间在群里问的：回答回到群里（私聊助理这时多半还没恢复）。
-    void this.send(text, kind, p.group || '');
+    void this.send(text, kind, p.group || '', p.me || '');
   }
 
   // ---- 盯会话 ----
@@ -882,10 +1112,30 @@ class PhoneChannel {
   }
 
   // ---- 设置页用 ----
+  // 本人确认过的助手：本人账号、群、助手账号三项都一致才算；换号、换群、换助手自动失效。
+  assistantPinned(groupId, account, me) {
+    const pin = this.settings().assistantPin, norm = v => String(v || '').trim().toLowerCase();
+    return !!(pin && me && norm(account) && norm(pin.account) === norm(account) && String(pin.groupId) === String(groupId) && welinkAccount.same(pin.owner, me));
+  }
+  // 本人在「手机」页点「这是我的小微助手」：点的那一刻重新查一次成员，和页面上显示的账号一致才记。
+  async confirmAssistant({ groupId = '', account = '' } = {}) {
+    const gid = String(groupId || '').trim(), shown = String(account || '').trim();
+    if (!gid || !shown) throw new Error('请先点「查看群成员」');
+    if (gid !== String(this.settings().groupId || '').trim()) throw new Error('这个群还没接通，请先点「接通」再确认');
+    const live = await this.checkGroup(gid), a = live.assistant;
+    if (!a || a.account !== shown) throw new Error('群成员和刚才显示的不一样了，请重新点「查看群成员」');
+    if (a.kind === 'employee') throw new Error('这是工号形态的账号（同事、外包或合作方），不能确认为助手');
+    const owner = live.owner, current = typeof this.a.currentUid === 'function' ? this.a.currentUid() : owner;
+    if (!owner || !current || !welinkAccount.same(owner, current)) throw new Error('WeLink 登录账号刚变过，请重新点「查看群成员」');
+    if (gid !== String(this.settings().groupId || '').trim()) throw new Error('绑定的群刚变过，请重新点「查看群成员」');
+    this.a.setPhoneAssistantPin({ owner, groupId: gid, account: a.account, at: this.now() });
+    return this.checkGroup(gid);
+  }
   async checkGroup(groupId = this.settings().groupId) {
     if (!groupId) throw new Error('请先填群 ID');
     const r = await this.a.welink(['im', 'query-group-member', '--group-id', String(groupId)], { timeoutMs: 20000, priority: 'phone' });
-    const members = welink.groupMembers(r.stdout);
+    const strict = welink.groupMembersStrict(r);
+    const members = strict.ok ? strict.members : welink.groupMembers(r.stdout);
     if (!members.length && r.code !== 0) throw new Error(short(r.stderr || r.stdout || '没查到群成员', 160));
     let me = ''; try { me = await this.me(); } catch { /* 没登录也能看成员 */ }
     if (!me && typeof this.a.currentUid === 'function') me = this.a.currentUid() || '';
@@ -909,19 +1159,45 @@ class PhoneChannel {
       resolvedEntries = res?.entries || null;
     }
     const labelOf = m => Identity.formatContactName(m.account, { seed: m.name, names: resolvedEntries }).text;
-    const others = members.filter(m => !isOwnAccount(m.account, me, this.ownIds(me)));
-    const check = { at: this.now(), groupId: String(groupId), count: members.length, names: members.map(labelOf).slice(0, 10), ok: members.length <= 2,
-      note: members.length <= 2 ? '群里只有你和' + ((others[0] && Identity.cleanSeedName(labelOf(others[0]), others[0].account)) || '小微助手') + '，可以用。' : `群里有 ${members.length} 个成员（${others.map(labelOf).slice(0, 5).join('、')}）。别人也能看到 Hub 发的回答，建议先把同事移出群。` };
+    const desktop = this.desktopAccountFor(me);
+    const isSelf = m => isOwnAccount(m.account, me, this.ownIds(me, desktop), { desktopAccount: desktop });
+    // 回传判定只认当前在线的登录账号，不用缓存的旧账号，也不认「额外属于我的账号」（那份只用来收消息，填错会把同事当成本人）。
+    const live = typeof this.a.currentUid === 'function';
+    if (live && !this.a.currentUid()) { try { await this.a.auth?.check?.({ force: true, refresh: false }); } catch { /* 下面按未确认登录处理 */ } }
+    const uid = live ? this.a.currentUid() : me;
+    const isLogin = m => !!uid && isOwnAccount(m.account, uid, [], { desktopAccount: this.desktopAccountFor(uid) });
+    const others = members.filter(m => !isLogin(m)), only = strict.ok && uid && members.length === 2 && others.length === 1 ? others[0] : null;
+    const kind = only ? assistantAccountKind(only.account) : '';
+    const assistant = only ? { account: only.account, name: String(only.name || '').trim() || Identity.lookupEntry(resolvedEntries, only.account)?.name || '', kind,
+      confirmed: kind !== 'employee' && this.assistantPinned(groupId, only.account, uid) } : null;
+    // 回传文件的唯一判定，页面的「成员没问题」也用它：成员列表完整，且恰好只有本人，或恰好是本人 + 本人亲手确认过的那个助手账号。
+    const selfOnly = Boolean(strict.ok && uid && members.length - others.length === 1 && (others.length === 0 || assistant?.confirmed));
+    // 变化即失效：完整名单和确认时对不上，就删掉那次确认；人再变回来也要重新点。
+    const pin = this.settings().assistantPin;
+    if (strict.ok && uid && pin && String(pin.groupId) === String(groupId) && !assistant?.confirmed) this.a.setPhoneAssistantPin?.(null);
+    const note = selfOnly ? (assistant ? `群里只有你和已确认的助手「${assistant.name || assistant.account}」，可以回传图片和文件。` : '群里只有你自己，可以回传图片和文件。')
+      : !strict.ok ? '群成员没查完整，暂时不能回传图片和文件，请稍后再点「查看群成员」。'
+        : !uid ? '还没确认 WeLink 登录账号，请先确认 WeLink 已登录，再点「查看群成员」。'
+          : !others.length ? `群里有 ${members.length} 个成员记录，和「只有你自己」对不上，暂时不能回传图片和文件。`
+          : assistant ? (kind === 'employee' ? `另一个成员 ${labelOf(only)} 是工号形态的账号（同事、外包或合作方），不能当作助手，不会往这个群回传图片和文件。` : '群里除了你还有 1 个账号，确认它是你的小微助手后才能回传图片和文件。')
+            : `群里有 ${members.length} 个成员（${(members.filter(m => !isSelf(m)).length ? members.filter(m => !isSelf(m)) : others).map(labelOf).slice(0, 5).join('、')}）。别人也能看到 Hub 发的回答，建议先把同事移出群。`;
+    const check = { at: this.now(), groupId: String(groupId), count: members.length, names: members.map(labelOf).slice(0, 10), ok: selfOnly, selfOnly, assistant, note, v: 2, owner: uid || '' };
     this.save({ groupCheck: check });
     return check;
+  }
+  // 上次查到的成员结果：旧版记的（只按人数判断）不再显示；换号、换群、改过确认后，旧的「成员没问题」作废。
+  validGroupCheck(check, uid) {
+    if (!check || check.v !== 2 || !uid || !welinkAccount.same(check.owner, uid)) return null;
+    const a = check.assistant;
+    return a && a.confirmed !== (a.kind !== 'employee' && this.assistantPinned(check.groupId, a.account, uid)) ? null : check;
   }
   status() {
     // 设置页显示的额外账号只给当前已确认登录账号名下的那份（换号后不把前一个人的号回填进表单）。
     const p0 = this.settings(), st = this.state(), uid = typeof this.a.currentUid === 'function' ? this.a.currentUid() : '';
-    const p = { ...p0, extraIds: D.ownExtraIds({ phone: p0 }, uid || String.fromCharCode(0)) }; delete p.extraIdsOwner;
+    const p = { ...p0, extraIds: D.ownExtraIds({ phone: p0 }, uid || String.fromCharCode(0)) }; delete p.extraIdsOwner; delete p.assistantPin;
     return { settings: p, transport: this.transport(p), channel: this.peekChannel(p), bot: this.a.bot?.status() || null, active: this.active(), lastPollAt: st.lastPollAt, lastOkAt: st.lastOkAt, lastError: st.lastError, log: st.log.slice(0, 15),
-      watching: Object.entries(st.watches).map(([id, w]) => ({ id, title: w.title, at: w.at })), pending: Object.keys(st.pending).length, groupCheck: st.groupCheck };
+      watching: Object.entries(st.watches).map(([id, w]) => ({ id, title: w.title, at: w.at })), pending: Object.keys(st.pending).length, groupCheck: this.validGroupCheck(st.groupCheck, uid) };
   }
 }
 
-module.exports = { POLL_MS, PhoneChannel, LATE_REPLY_HEAD, DEFAULT_PHONE, PREFIX, PHONE_NOTE, PHONE_NOTE_FULL, NON_TEXT_HINT, GROUP_COMMANDS_HELP, GROUP_PRIVATE_CMD_DENIED, GROUP_PRIVATE_COMMANDS, WELCOME, plain, chunks, normalizeExtraIds, validateExtraIds, isOwnAccount };
+module.exports = { assistantAccountKind, POLL_MS, PhoneChannel, LATE_REPLY_HEAD, DEFAULT_PHONE, PREFIX, PHONE_NOTE, PHONE_NOTE_FULL, NON_TEXT_HINT, GROUP_COMMANDS_HELP, GROUP_PRIVATE_CMD_DENIED, GROUP_PRIVATE_COMMANDS, WELCOME, plain, chunks, normalizeExtraIds, validateExtraIds, isOwnAccount };

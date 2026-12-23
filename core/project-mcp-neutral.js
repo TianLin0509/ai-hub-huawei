@@ -84,7 +84,7 @@ function syncProjectMcp(cwd, hubConfigFile, hubDataDir, fsModule = fs) {
   try {
     if (!cwd || !hubDataDir) return {};
     const rel = path.relative(path.resolve(hubDataDir), path.resolve(cwd));
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return {};
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || require('./data-dir').isUserWorkspaceRelative(rel)) return {};
     const file = path.join(cwd, '.mcp.json'), mark = path.join(cwd, PROJECT_MCP_MARK);
     let mcpServers = {};
     if (hubConfigFile) {

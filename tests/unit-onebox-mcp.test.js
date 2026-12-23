@@ -851,7 +851,7 @@ test('service: eligibleSession isolation, per-session constant-time pass, revoke
   const blocked = await defaultReadOnlySvc.writeSheet({ url: 'https://onebox.example.com/v/abcdef123456', op: 'write_range', rows: [['v']], callerSessionId: 'ro' });
   assert.equal(blocked.ok, false);
   assert.equal(blocked.code, 'write-disabled');
-  assert.match(blocked.message, /设置 → 可选功能/);
+  assert.match(blocked.message, /设置 → 性能与组件 → 功能与组件 → 可选功能/);
   assert.match(blocked.message, /OneBox 在线表格写入/);
   assert.equal(writeTouched, 0);
 

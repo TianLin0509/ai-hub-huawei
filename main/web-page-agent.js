@@ -142,11 +142,15 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
     };
   }
   const label = id => memberInfo(id).name;
+  // 问题发出后才遇到确认页，正停着等放行。
+  const readingAtGate = job => { const p = watching.get(job.requestId)?.pendingRead; return !!p && !p.historyUntil; };
   function publicTable(t) {
     const gateState = job => {
-      const gateBlocked = !!job.waitingForSite && job.status === 'preparing' && web.warmInfo?.(job.member)?.warm === 'blocked';
-      return {gateBlocked, gateManualOnly:gateBlocked && !!web.warmInfo?.(job.member)?.gateManualOnly,
-        gateConsent:gateBlocked && web.state().autoPassGate === null,
+      // 问题发出后才遇到确认页：同样要给手动放行入口，放行后接着读，不重发。
+      const gateReading = readingAtGate(job);
+      const gateBlocked = (gateReading || !!job.waitingForSite && job.status === 'preparing') && web.warmInfo?.(job.member)?.warm === 'blocked';
+      return {gateBlocked, gateReading:gateBlocked && gateReading, gateManualOnly:gateBlocked && !!web.warmInfo?.(job.member)?.gateManualOnly,
+        gateConsent:gateBlocked && web.state().autoPassGate === null && !web.warmInfo?.(job.member)?.gateManualOnly,
         waitingForSite:!!job.waitingForSite && !gateBlocked && job.status === 'preparing'};
     };
     return {
@@ -656,7 +660,7 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
   function setGatePreference(request) {
     if (request.jobId) {
       const {job} = locate(request.tableId,request.jobId);
-      if (job.phase !== 'not_sent' || job.status !== 'preparing' || !job.waitingForSite)
+      if (!readingAtGate(job) && (job.phase !== 'not_sent' || job.status !== 'preparing' || !job.waitingForSite))
         throw new Error('本轮已停止等待，请核对原网页。');
     }
     // A failed save still changes the current session's preference.

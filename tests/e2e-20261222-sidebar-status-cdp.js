@@ -288,6 +288,10 @@ async function main() {
     // 先切到空状态或保持非选中，再注入全部状态样例。
     await cdp.eval(`activeSessionId = null; 1`);
     await cdp.eval(fixtureExpr(bound.id, workDir));
+    // 底栏计数 0.5 秒内只算一次、最晚 0.6 秒后补算（session-list-renderer.js currentSessionCounts）：等它刷新再断言，固定等 0.4 秒会偶发读到旧数字。
+    const injectedAt = Date.now();
+    await waitFor(async () => { const f = (await cdp.eval(INSPECT_EXPR)).footer; return f.waiting === 2 && f.unread === 2; }, '底栏计数刷新', 5000).catch(() => {}); // 没等到就让下面的断言报出实际数字
+    console.log('FOOTER_MS', Date.now() - injectedAt);
     await sleep(400);
 
     // 2. 经典风格（S2 Classic, zh-CN）校验 + 后台筛选交互

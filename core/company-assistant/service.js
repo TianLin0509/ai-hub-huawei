@@ -14,6 +14,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID, createHash } = require('node:crypto');
 const welink = require('./welink');
+const Guard = require('./welink-owner-guard');
 const D = require('./data');
 const B = require('./brief');
 const R = require('./reminders');
@@ -22,7 +23,7 @@ const Q = require('./queries');
 const Identity = require('./identity');
 const WA = require('./welink-account');
 const { recordMessageRound } = require('./message-round-log');
-const { WelinkGate, sharedWelinkGate, withWelinkPriority, withWelinkCaller, WELINK_RATE_LIMITED, MESSAGE_ROUND_EXPIRED } = require('./welink-gate');
+const { WelinkGate, isSignedQuery, signedQueryOk, sharedWelinkGate, withWelinkPriority, withWelinkCaller, WELINK_RATE_LIMITED, MESSAGE_ROUND_EXPIRED } = require('./welink-gate');
 const GATEWAY_REJECT = /proxy\s*failed|sign\/nonce\/timestamp/i;
 // 写类子命令（发送、撤回、增删改、入群退群、上传）：失败后不重放，防重复生效。
 const WRITE_SUB = /^(?:send|recall|revoke|add|remove|delete|del|create|update|modify|set|upload|join|leave|kick|invite|reply|forward)/i;
@@ -122,7 +123,7 @@ const OUTLOOK_RULE = '查几个月到几年前的邮件、季度归档里的邮�
 const MEETING_SEARCH_RULE = '问到以前哪次会议说过什么、谁说过什么时先用 meeting_search，查询本机已保存的会议材料，并带回 meetingId 与 seq 或 itemId 方便回看。';
 const DESK_RULES = [
   '你是我在公司电脑上的工作助理，帮我看 WeLink 里的会议、日程、消息和邮件。请遵守：',
-  '1. 只读：用本会话的 welink_* 工具查数据。发消息、回邮件、建会议、建日程都不做；要发的内容写成草稿给我，我自己发。',
+  '1. 只读：用本会话的 welink_* 工具查数据。回邮件、建会议、建日程都不做；当用户明确要求通过 WeLink 给某人或某群发消息、图片或文件时，只能调用 welink_draft_send 生成「WeLink 待审发送卡」（绝不直接发送），并提醒用户核对收件人/群与附件后亲手点「确认发送」；其他要发的内容写成草稿给我，我自己发。',
   '2. 提问里附了「今天摘要」（Hub 后台快照，10 分钟一更）：今天的会、等我回复、答应的事、和我相关、重要邮件。只涉及这些时直接用摘要回答，不调工具；要更早、更细或摘要里没有的再查。',
   '3. 找某人说了什么、谁提到某事用 welink_find；某段时间的私聊和@我用 welink_inbox（现场取，较慢）；读全文和前后文用 welink_message；会议和日程用 welink_meetings；邮件用 welink_mail。nextCursor 非空且确实需要更多时才翻页。',
   MEETING_SEARCH_RULE,
@@ -135,7 +136,7 @@ const DESK_RULES = [
 ].join('\n');
 // 管其他会话的规则：电脑上问和手机上问都带（5.6.2 起电脑上也挂会话工具）。
 const SESSION_RULE = '11. 管这台电脑 Hub 里的其他会话用会话工具，直接执行：list_sessions 看有哪些会话和状态；read_session 看做到哪了；send_session 推进或追问；create_session 新开并交代任务；watch_session 做完时提醒我；卡在确认上先 read_session 看画面再 press_keys；要停用 stop_session。做完用一两句话复述做了什么、交给了哪个会话；派任务时完整保留动作、限制和预期产物，WeLink 内容只给完成任务所需的最少摘要。没有这些工具时告诉我「会话工具没接上，请在助理页点『重开助理会话』」。';
-const PHONE_RULES = ['10. 这句来自手机 WeLink，回答由 Hub 发回我手机，你自己不发消息。', SESSION_RULE].join('\n');
+const PHONE_RULES = ['10. 这句来自手机 WeLink，文字回答由 Hub 自动发回我手机；若我明确要求把本次会话新生成的成品图片或文件发回手机，调用 phone_send_artifact 回传到我本人绑定的手机专用群（绝不发给其他人）。', SESSION_RULE].join('\n');
 const BRIEF_RULES = '你是我在公司电脑上的工作助理，现在整理今天的工作简报。只读 WeLink，不发消息；数据只留在这台电脑。只按下面的要求输出。';
 const PPT_RULES = [
   '你是我在公司电脑上的 PPT 素材助理，在本机 PPT Doctor 索引和已选的素材文件夹里找页。',
@@ -315,6 +316,7 @@ class CompanyAssistant {
     this.tools = deps.noTools ? null : new HubTools(this, deps);
     this.bot = new (require('./welink-bot').WelinkBot)(this, deps);
     this.phone = new PhoneChannel(this, deps);
+    this.welinkDrafts = new (require('./welink-drafts').WelinkDraftStore)(this, deps);
     this.bot.onChat = msg => this.phone.receive(msg);
     // WeLink 受控群聊独立零工具问答队列与内存纯文本多轮历史（不进 lanes.chat、绝不建持久会话 / autonomous）。
     this.groupQueue = [];
@@ -468,7 +470,7 @@ class CompanyAssistant {
         if (uid && want && require('./welink-account').same(want, uid)) np.extraIdsOwner = uid;
       }
       if ('enabled' in q) np.enabled = !!q.enabled;
-      if ('groupId' in q) { np.groupId = String(q.groupId || '').trim().slice(0, 80); np.groupName = String(q.groupName || '').trim().slice(0, 60); }
+      if ('groupId' in q) { np.groupId = String(q.groupId || '').trim().slice(0, 80); np.groupName = String(q.groupName || '').trim().slice(0, 60); if (np.groupId !== cur.groupId) delete np.assistantPin; }
       for (const k of ['pushWatched', 'pushStuck']) if (k in q) np[k] = !!q[k];
       // 回答风格：只有选了「完整」才记；选回简洁就删掉这个字段，和从没改过时一模一样。
       if ('style' in q) { if (q.style === 'full') np.style = 'full'; else delete np.style; }
@@ -745,7 +747,14 @@ class CompanyAssistant {
     if (/[\\/]npm[\\/]/i.test(cli)) return 'npm';
     return 'path';
   }
+  // 掉线时 auth status 照样说有效（旧令牌还没到期）：不能凭它认定刚扫码成功，要一次真实查询成功。平时不多查。
+  async loginConfirmed() {
+    if (!this.auth.status().queryBlocked) return true;
+    this.welinkGate?.resetLoginLost?.();
+    try { return signedQueryOk(await this.rawWelink(['im', 'query-recent-conversation', '--count', '1'], { timeoutMs: 30000, priority: 'user' })); } catch { return false; }
+  }
   async refreshWelinkBlackboard() {
+    this.welinkGate?.resetLoginLost?.(); // 本人点的：马上试一次
     const cli = this.cli();
     if (!cli) { this.blackboard?.setAuth({ state: 'cli_missing' }); return; }
     const deadline = this.now() + 15000;
@@ -758,6 +767,7 @@ class CompanyAssistant {
         clearTimeout(t);
       }
       if (this.loginFlow?.state === 'ok') return;
+      if (this.auth.status().queryBlocked) return; // 旧令牌仍显示有效，这里查不出扫没扫成；等登录命令结束再核对，不掐掉正在扫的码
       if (this.loginFlow?.state === 'waiting') {
         const exec = this.deps.welinkRun || ((a, o) => welink.run(a, { cli, ...o }));
         let probe;
@@ -793,6 +803,7 @@ class CompanyAssistant {
     const accounts = this.welinkAccounts(login.uid);
     if (login.ok) {
       // 在命令行窗口里登上的：本人点「检测」时收起登录面板。
+      if (!accounts?.mismatch && !await this.loginConfirmed()) return; // 真实查询仍失败：保持「登录失效」，不当成已恢复
       if (this.loginFlow?.state === 'external') { this.loginFlow = { ...this.loginFlow, state: 'ok' }; this.changed(); }
       if (accounts?.mismatch) { this.auth.wrongAccount(login, this.now(), { manual: true }); return; }
       this.auth.manualSucceeded(login);
@@ -820,8 +831,10 @@ class CompanyAssistant {
   }
   rawWelink(args, opts = {}) {
     return this.welinkGate.run(args, async () => {
+      if (this.auth?.kicked?.()) opts = { ...opts, noUserTry: true }; // 真正执行时再看，排队期间才判定的也算
       const options = Number.isFinite(opts.deadline) ? { ...opts, timeoutMs: Math.max(1, Math.min(opts.timeoutMs ?? 30000, opts.deadline - this.now())) } : opts;
-      const exec = this.deps.welinkRun || ((a, o) => welink.run(a, { cli: this.cli(), ...o }));
+      const run = this.deps.welinkRun || ((a, o) => welink.run(a, { cli: this.cli(), ...o }));
+      const exec = async (a, o) => { const r = await run(a, o); this.auth?.noteQuery?.(a, r); return r; }; // 所有命令的唯一出口：登录守护自己跑的也在这里判断
       try {
         try { return await exec(args, options); }
         catch (error) {
@@ -878,13 +891,33 @@ class CompanyAssistant {
     return D.selfIdList(ids);
   }
   accountMismatch(cliUid = '') { try { return this.welinkAccounts(cliUid).mismatch; } catch { return null; } }
+  // 写命令算谁发的：登录守护最近确认过的账号。掉线、退出后还没确认新账号之前，都算上一个人的，换了人就会在发送前被拦下。
+  senderUid() {
+    const st = this.auth?.status?.();
+    return String((st?.login?.ok && st.login.uid) || st?.lastOkUid || this.phone?.state?.().owner || '');
+  }
+  // 登录账号换了人：停掉上一个人从手机发起的任务和等确认的动作，没推出去的会议室通知不再推。
+  dropPhoneBacklog() {
+    this.declinePhoneActions();
+    this.stopPausableJobs(job => job?.via === 'phone', '换了 WeLink 登录账号，这一问已停止');
+    const events = this.state().roomEvents || [];
+    if (events.some(e => !e.phoneSent)) this.saveState({ roomEvents: events.map(e => ({ ...e, phoneSent: true })) });
+  }
   welink(args, opts = {}) {
+    opts = Guard.stamp(opts, this.senderUid()); // 进队列、等登录维护之前就定下账号
     const run = () => opts.priority ? withWelinkPriority(opts.priority, () => this.welinkUnlocked(args, opts)) : this.welinkUnlocked(args, opts);
     return opts.caller || opts.priority === 'phone' ? withWelinkCaller(opts.caller || 'phone', run) : run();
   }
   async welinkUnlocked(args, opts) {
     if (args[0] !== 'auth' && this.auth.pending) await this.auth.pending;
-    const result = await this.rawWelink(args, opts);
+    // 登录核对说有效才标「查询被拒」；真过期、要扫码的照登录守护自己的流程走，不改它的状态。
+    const gate = this.welinkGate, markLost = () => { if (!this.auth.status?.()?.login?.ok) return; if (this.auth.signMissing) this.auth.queryBlocked?.('Response missing required fields (sign/nonce/timestamp).'); else this.auth.queryRejected?.(); };
+    let result;
+    try { result = await this.rawWelink(args, opts); }
+    catch (error) { if (error.loginLost) markLost(); if (error.code === Guard.CODE) Guard.recordDropped(this.deps.dataDir, { at: this.now(), caller: opts.caller || opts.priority || '', args }); throw error; } // 可能是别的进程先发现的，界面也要跟上
+    if (isSignedQuery(args) && signedQueryOk(result)) this.auth.queryRecovered?.();
+    // 已连续失败、停下来了：不再每条都带出核对和重放。
+    if (args[0] === 'im' && result.code !== 0 && gate?.lostPaused?.()) { markLost(); return result; }
     // 要登录，或命令失败且报取不到桌面端签名（黄区真机只有一行 sign/nonce/timestamp，没有「auth login」字样）：核对登录、读查询重放一次。
     const failText = result.stdout + '\n' + result.stderr;
     if (args[0] !== 'auth' && (authFailure(failText) || (result.code !== 0 && signBlocked(failText)))) {
@@ -894,9 +927,10 @@ class CompanyAssistant {
       if (maintained.login?.ok && maintained.queryBlocked && result.code !== 0) return result;
       // 首查本身成功（退出码 0）：正文里的「要登录」字样可能是聊天内容，不重放、不拿失败结果顶掉成功结果。
       if (result.code === 0) return result;
-      // 只重放读查询：发消息、撤回、拉人入群、初始化都可能已经生效（复核 r4：撤回、拉人原先漏在名单外）。
-      if (maintained.login?.ok && !opts.sendGroup && !opts.sendUser && !opts.allowSetup && !opts.recall && !opts.addMember && !WRITE_SUB.test(String(args[1] || ''))) {
+      // 只重放读查询：发消息、发媒体、撤回、拉人入群、初始化都可能已经生效（复核 r4：撤回、拉人原先漏在名单外）。
+      if (maintained.login?.ok && !opts.sendGroup && !opts.sendUser && !opts.sendMedia && !opts.allowSetup && !opts.recall && !opts.addMember && !WRITE_SUB.test(String(args[1] || ''))) {
         const again = await this.rawWelink(args, opts);
+        if (isSignedQuery(args) && signedQueryOk(again)) this.auth.queryRecovered?.();
         // 登录核对说有效、重放仍失败且报要登录：多半是取不到桌面端签名，交给 AuthKeeper 判原因并提示（见 queryBlocked）。
         // 只看失败的命令：成功返回的正文里可能恰好有人贴了这段报错原文，不能据此判定。
         const againText = String(again?.stdout || '') + '\n' + String(again?.stderr || '');
@@ -908,6 +942,15 @@ class CompanyAssistant {
       void this.auth.check({ force: true, refresh: false }).catch(() => {});
     }
     return result;
+  }
+  limitName() { return this.welinkGate?.loginLost?.() ? 'WeLink 登录失效，请重新登录' : 'WeLink 限流'; }
+  // 登录恢复：手机对话马上查一次，助理补取掉线期间的消息（分身按自己的游标接着读）。
+  welinkRecovered() {
+    queueMicrotask(() => {
+      if (this.closed || this.paused) return; // 关了助理就不替它取数；分身自己会接着读
+      this.phone?.resumeAfterLogin?.();
+      if (this.settings().enabled !== false && !this.refreshing) void this.refresh({ force: true }).catch(e => console.warn('[company-assistant] recovered refresh', e.message));
+    });
   }
   async diagnoseQuery(command, raw, { tableFormat } = {}) {
     // 反馈只收集 logs/；只写结构元数据，不能写 CLI 原文、命令参数或字段值。
@@ -1051,25 +1094,26 @@ class CompanyAssistant {
   // 关助理时要停的作业：WeLink 简报、回复复核、电脑和手机上的提问。PPT 页的请求、团队分析不停。
   pausable(job) { return !!job && !job.teamOwner && job.entry !== 'ppt' && !['ppt', 'pptImgtext'].includes(job.lane || this.laneOf(job)); }
   lanesIdle() { return Object.values(this.lanes).every(lane => !lane.job && !lane.queue.length); }
-  stopPausableJobs() {
+  stopPausableJobs(only = null, text = PAUSED_TEXT) {
+    const match = only || (job => this.pausable(job));
     // 接口方式的简报和待回复复核不在队列里（发布前审查 4）：标成已停并取消在途请求，回来按「已停」收尾。
-    for (const job of [...(this.briefInterfaceJobs?.values() || []), this.replyReviewInterface].filter(Boolean)) {
+    if (!only) for (const job of [...(this.briefInterfaceJobs?.values() || []), this.replyReviewInterface].filter(Boolean)) {
       job.stopped = true;
       try { job.abort?.abort(); } catch { /* 已结束 */ }
     }
     for (const lane of [this.lanes.chat, this.lanes.brief]) {
-      const queued = lane.queue.filter(job => this.pausable(job));
-      lane.queue = lane.queue.filter(job => !this.pausable(job));
-      for (const job of queued) this.failJob(job, PAUSED_TEXT, { stopped: true });
+      const queued = lane.queue.filter(job => match(job));
+      lane.queue = lane.queue.filter(job => !match(job));
+      for (const job of queued) this.failJob(job, text, { stopped: true });
       const job = lane.job;
-      if (!this.pausable(job)) continue;
+      if (!match(job)) continue;
       job.stopped = true;
       // 工具循环：取消在途请求，等确认的动作按不执行结束。
       if (job.toolLoopAbort) { try { job.toolLoopAbort.abort(); } catch { /* 已结束 */ } this.settleToolActions(job.chatId, false); }
       if (job.sessionId && this.sessionBusy(job.sessionId)) Promise.resolve().then(() => this.deps.interruptSession?.(job.sessionId)).catch(() => {});
-      this.failJob(job, PAUSED_TEXT, { stopped: true });
+      this.failJob(job, text, { stopped: true });
     }
-    this.stopGroupJobs(PAUSED_TEXT, { stopped: true });
+    if (!only) this.stopGroupJobs(text, { stopped: true });
   }
   stopGroupJobs(message = PAUSED_TEXT, { stopped = true } = {}) {
     const queued = this.groupQueue.splice(0);
@@ -1164,6 +1208,14 @@ class CompanyAssistant {
     this.prewarm('desk');
     this.changed();
     return { ok: true, sessionId: null, how: 'new' };
+  }
+  // 本人确认的小微助手（只由 phone.confirmAssistant 写）；setSettings / setPhone 一律不认这个字段，页面以外的入口改不了。
+  setPhoneAssistantPin(pin) {
+    const s = this.settings();
+    const phone = { ...(s.phone || {}) };
+    if (pin) phone.assistantPin = pin; else delete phone.assistantPin;
+    this.write('settings.json', { ...s, phone });
+    this.changed();
   }
   // 「手机」设置：刚接通时往群里发一句，顺带验证 Hub 能发进这个群。
   async setPhone(patch = {}) {
@@ -1346,6 +1398,7 @@ class CompanyAssistant {
   // 后台定时那一轮正在补会话时，让它在当前这个会话取完就收尾（没轮到的留到下一轮），马上换成用户这一轮——
   // 只补有变化和置顶的会话，几十秒内出结果。用户自己上一轮还没完时，只插队单查一次登录就返回。
   async manualRefresh() {
+    this.welinkGate?.resetLoginLost?.(); // 本人点的：登录失效的等待作废，马上试一次
     if (this.refreshing && this.refreshTrigger !== 'manual') {
       this.yieldToUser = true;
       try { await this.refreshing.catch(() => {}); } finally { this.yieldToUser = false; }
@@ -1426,7 +1479,7 @@ class CompanyAssistant {
       if (error.code !== WELINK_RATE_LIMITED) throw error;
       if (key === 'mails') return deferredMail();
       const previous = this.previousFor(snap);
-      return { [key]: previous?.[key] || [], coverage: { ...previous?.[coverageKey], status: 'deferred', reason: 'rate-limited', reasonLabel: 'WeLink 限流，已保留上次结果', capturedAt: previous?.at || null } };
+      return { [key]: previous?.[key] || [], coverage: { ...previous?.[coverageKey], status: 'deferred', reason: 'rate-limited', reasonLabel: `${this.limitName()}，已保留上次结果`, capturedAt: previous?.at || null } };
     }
   }
   newMessageRound(trigger) { return { startedAt: this.now(), trigger, ...(trigger === 'query' ? { fullCheckReason: 'query' } : {}), requests: {}, failed: 0 }; }
@@ -1469,9 +1522,10 @@ class CompanyAssistant {
       catch (error) {
         if (error.code !== WELINK_RATE_LIMITED) throw error;
         if (round) { round.rateLimited = true; round.fullCheckReason = 'query'; }
+        const loginLost = !!error.loginLost;
         const previous = this.previousFor(snap);
         snap.messages = previous?.messages || {}; snap.conversations = previous?.conversations || [];
-        snap.scope = { ...previous?.scope, rateLimited: true, partial: previous?.scope?.neverFetched || previous?.scope?.priorityPending || (previous ? 0 : 1), neverFetched: previous?.scope?.neverFetched || (previous ? 0 : 1), stale: false };
+        snap.scope = { ...previous?.scope, rateLimited: true, loginLost, partial: previous?.scope?.neverFetched || previous?.scope?.priorityPending || (previous ? 0 : 1), neverFetched: previous?.scope?.neverFetched || (previous ? 0 : 1), stale: false };
         this.assertCollectionIdentity(snap);
         return snap;
       }
@@ -1586,7 +1640,7 @@ class CompanyAssistant {
         }
         const coverage = (previous?.scope?.conversations || []).map(c => ({ ...c, status: 'partial', reason: 'query-failed', reasonLabel: '最近会话查询失败，显示上次取得的记录' }));
         snap.scope = { ...(previous?.scope || {}), lookbackHours: previous?.scope?.lookbackHours || s.lookbackHours,
-          fetched: 0, completed: 0, rateLimited: directoryLimited, rotating: false, messages: Object.values(snap.messages).reduce((n, rows) => n + rows.length, 0),
+          fetched: 0, completed: 0, rateLimited: directoryLimited, loginLost: directoryLimited && !!this.welinkGate?.loginLost?.(), rotating: false, messages: Object.values(snap.messages).reduce((n, rows) => n + rows.length, 0),
           stale: !directoryLimited, cached: !!previous, identityMissing: !snap.login.uid, capturedAt: previous?.scope?.capturedAt || previous?.at || null,
           partial: previous?.scope?.neverFetched || previous?.scope?.priorityPending || (previous ? 0 : 1), neverFetched: previous?.scope?.neverFetched || (previous ? 0 : 1), conversations: directoryLimited ? [] : coverage };
       }
@@ -1794,7 +1848,8 @@ class CompanyAssistant {
       next.lastPinCheckAt = pinsDue && pins.every(conv => results.has(conv.id)) && !rateLimited ? now : lastPinCheckAt; // 按这一轮的起点计时，读得慢也不往后拖
       next.fullStartedAt = fullCheck && !fullPending.length ? now : fullStartedAt;
     }
-    if (rateLimited) snap.errors.push({ label: '消息', text: `WeLink 限流，已取 ${complete.size} 个会话，其余下轮继续` });
+    const loginLost = rateLimited && !!this.welinkGate?.loginLost?.();
+    if (rateLimited) snap.errors.push({ label: '消息', text: `${this.limitName()}，已取 ${complete.size} 个会话，其余下轮继续` });
     const allMessages = Object.values(snap.messages).flat();
     for (const m of allMessages) if (!m.nameSource && !m.mine && m.sender && m.sender !== m.account) {
       const seed = Identity.cleanSeedName(m.senderName || m.sender, m.account);
@@ -1838,7 +1893,7 @@ class CompanyAssistant {
     const all = Object.values(snap.messages);
     const activeCoverage = coverage.filter(c => !c.retained);
     const transientFailure = c => c.failureCount > 0 && c.failureCount < 3 && ['query-failed', 'invalid-shape', 'cached'].includes(c.reason);
-    snap.scope = { lookbackHours: s.lookbackHours, since: cutoff, listed, known: snap.conversations.length, fetched, completed: complete.size, rateLimited,
+    snap.scope = { lookbackHours: s.lookbackHours, since: cutoff, listed, known: snap.conversations.length, fetched, completed: complete.size, rateLimited, loginLost,
       mode: options.background ? fullCheck ? 'full-check' : 'incremental' : 'query', lastFullCheckAt: next.lastFullCheckAt, queryFallback,
       identityMissing, retained: retained.length, ignored: snap.conversations.filter(c => c.id !== phoneGroup && ignored(c)).length, groupsOff: s.collectGroups === false,
       realtime: coverage.filter(c => c.dataSource === 'realtime').length, fromCache: coverage.filter(c => c.dataSource === 'cache').length,
@@ -1872,6 +1927,7 @@ class CompanyAssistant {
       catch (error) {
         if (error.code === MESSAGE_ROUND_EXPIRED) { coverage.status = 'rotating'; coverage.reason = 'rotation'; break; }
         if (error.code !== WELINK_RATE_LIMITED) throw error;
+        if (error.loginLost) coverage.loginLost = true;
         coverage.pages += 1; coverage.reason = 'rate-limited'; break;
       }
       coverage.pages += 1;
@@ -1911,7 +1967,7 @@ class CompanyAssistant {
     coverage.incompleteText = messages.filter(m => m.contentComplete === false).length;
     if (coverage.incompleteText && coverage.status === 'complete') { coverage.status = 'partial'; coverage.reason = 'legacy-text'; }
     coverage.reasonLabel = { 'page-limit': '已到本轮 30 页上限，所选范围未取全', 'query-failed': '某页查询失败，保留已取到的记录', 'missing-cursor': '返回记录缺少翻页编号',
-      'repeated-cursor': '服务端重复返回同一页', 'invalid-shape': '无法识别消息返回结构，保留此前记录', 'rate-limited': 'WeLink 消息查询限流，保留记录，下轮继续', deferred: '因 WeLink 限流延后至下轮查询，保留此前记录', rotation: '本轮暂未更新，轮转时继续取数', cached: '本轮使用后台缓存，时间以缓存采集时间为准', 'legacy-text': '部分旧记录仍是截断内容', exhausted: '已到查询结果末尾', 'window-reached': '已覆盖所选回看时间' }[coverage.reason];
+      'repeated-cursor': '服务端重复返回同一页', 'invalid-shape': '无法识别消息返回结构，保留此前记录', 'rate-limited': coverage.loginLost ? 'WeLink 登录失效，请重新登录；保留记录，恢复后继续' : 'WeLink 消息查询限流，保留记录，下轮继续', deferred: this.welinkGate?.loginLost?.() ? 'WeLink 登录失效，恢复后再查，保留此前记录' : '因 WeLink 限流延后至下轮查询，保留此前记录', rotation: '本轮暂未更新，轮转时继续取数', cached: '本轮使用后台缓存，时间以缓存采集时间为准', 'legacy-text': '部分旧记录仍是截断内容', exhausted: '已到查询结果末尾', 'window-reached': '已覆盖所选回看时间' }[coverage.reason];
     return { messages, coverage, cache: { version: 3, newest, since, messages, coverage } };
   }
   agentSnapshot(snap) {
@@ -1984,10 +2040,11 @@ class CompanyAssistant {
     const { email, from } = await this.accountEmail(s);
     if (!email) return { ok: false, reason: 'no-email' };
     const st = this.state(), day = D.dayKey(this.now()), key = `${email}|${day}`;
+    if (this.auth.status?.()?.queryBlocked) return { ok: false, reason: 'login-lost', email, from }; // 掉登录时不在用户目录跑命令
     if (st.autoSetupTried === key) return { ok: false, reason: 'tried', email, from };
     this.saveState({ autoSetupTried: key });
     try {
-      const r = await this.welink(['mail', 'autodiscover', '--email', email], { allowSetup: true, timeoutMs: 120000 });
+      const r = await this.welink(['mail', 'autodiscover', '--email', email], { allowSetup: true, authAutomatic: true, timeoutMs: 120000 });
       const text = r.stdout + r.stderr;
       return { ok: r.code === 0 && !welink.calendarNeedsSetup(text), email, from, output: D.short(text, 200) };
     } catch (error) { return { ok: false, reason: 'error', email, from, output: D.short(error.message, 200) }; }
@@ -3244,6 +3301,7 @@ class CompanyAssistant {
     try {
       lane.job = job;
       job.meterStart = this.now();
+      job.startedAt = job.meterStart;
       this.verifyTeamOwner(job);
       if (job.type === 'chat') { this.patchChat(job.chatId, { state: 'running', startedAt: this.now() }); this.changed(); }
       if (!job.teamOwner) await this.ensureToolsReady();
@@ -3340,7 +3398,7 @@ class CompanyAssistant {
     // 临时登记一个调用方：只绑这个功能的工具组，这一问结束就注销（HubTools 的身份核对照常生效）。
     this.pool.set(callerId, { toolset: TL.TOOLSET_OF[feature], featureAgent: job.featureAgent || (toolset === 'ppt' ? 'ppt' : 'assistant'), toolloop: true, createdAt: this.now() });
     const abort = new AbortController();
-    Object.assign(job, { sessionId: callerId, toolset, runtime: 'toolloop', toolLoopAbort: abort, toolLoopSubmitted: 0 });
+    Object.assign(job, { sessionId: callerId, toolset, runtime: 'toolloop', toolLoopAbort: abort, toolLoopSubmitted: 0, startedAt: job.startedAt || this.now() });
     try {
       if (toolset === 'ppt') { this.patchChat(job.chatId, { sessionId: callerId }); this.ppt.beginTask?.(job.id, job.chatId); }
       this.query.beginTask(job.id, callerId);
@@ -3616,6 +3674,11 @@ class CompanyAssistant {
     const last = [...(this.pendingActions?.entries() || [])].reverse().find(([, v]) => phoneChats.has(v.chatId));
     return last ? this.resolveToolAction(last[0], !!ok) : false;
   }
+  // 本人退出登录：手机发起、还在等 /ok 的动作一律不执行。
+  declinePhoneActions() {
+    const phoneChats = new Set(this.chat().filter(c => c.via === 'phone').map(c => c.id));
+    for (const [id, p] of [...(this.pendingActions?.entries() || [])]) if (phoneChats.has(p.chatId)) this.resolveToolAction(id, false);
+  }
   settleToolActions(chatId, ok) {
     for (const [id, p] of [...(this.pendingActions?.entries() || [])]) if (p.chatId === chatId) this.resolveToolAction(id, ok, 'ended');
   }
@@ -3856,10 +3919,12 @@ class CompanyAssistant {
     if (this.loginDone) await this.loginDone.catch(() => {});
     // 先停掉正在跑的自动续期，免得它在 logout 之后又把登录续上或把状态改回去。
     this.auth.signedOut();
+    this.phone?.signedOut?.(); // 放在退出命令之前：命令超时、报错也已取消手机上等确认的动作
     if (this.auth.pending) await this.auth.pending.catch(() => {});
     const r = await this.rawWelink(['auth', 'logout'], { allowSetup: true, timeoutMs: 30000 });
     this.loginFlow = null;
     this.auth.signedOut();
+    this.phone?.signedOut?.(); this.welinkGate?.resetLoginLost?.({ clear: true });
     return { ok: r.code === 0, output: D.short(r.stdout + r.stderr, 300) };
   }
   // 扫码面板要的东西都从登录输出里取（2026-10-22 v3.1.1，welink-cli 1.0.14 真机格式见 welink.js）：
@@ -3976,7 +4041,7 @@ class CompanyAssistant {
         try {
           const st = await this.rawWelink(['auth', 'status'], { timeoutMs: 15000 });
           const login = { ...welink.loginState(st.stdout + '\n' + st.stderr), checkedAt: this.now() };
-          if (st.code === 0 && login.ok) {
+          if (st.code === 0 && login.ok && await this.loginConfirmed()) {
             void this.refresh({ force: true }).then(() => { const day = D.dayKey(this.now()); if (!this.brief(day) || this.brief(day).by === 'none') return this.generateBrief({ background: true }); }).catch(() => {});
             return { login, quick: true };
           }
@@ -4018,7 +4083,7 @@ class CompanyAssistant {
       const st = await this.rawWelink(['auth', 'status'], { timeoutMs: 8000 });
       if (!still()) return;
       const login = { ...welink.loginState(st.stdout + '\n' + st.stderr), checkedAt: this.now() };
-      if (st.code === 0 && login.ok) { this.auth.manualSucceeded(login); this.loginFlow = { ...this.loginFlow, state: 'ok', renewing: false }; this.changed(); return; }
+      if (st.code === 0 && login.ok && await this.loginConfirmed()) { if (!still()) return; this.auth.manualSucceeded(login); this.loginFlow = { ...this.loginFlow, state: 'ok', renewing: false }; this.changed(); return; }
     } catch { if (!still()) return; }
     if (this.now() - started >= max - 60000) return idle();
     void this.startLogin({ restart: true, renew: { sessionStartedAt: started, round: (prev.round || 1) + 1 } }).catch(error => console.warn('[company-assistant] 自动换码没成功', error?.message));
@@ -4071,6 +4136,7 @@ class CompanyAssistant {
         { stdio: 'ignore', windowsHide: true, env: { ...require('./welink-home').guardEnv(process.env), HUB_WELINK_EXE: exe } });
       child.on('error', () => {}); child.unref?.();
     });
+    require('./welink-home').noteManualLogin(); // 登上后立即换进助理副本
     open(cli);
     return this.loginFlow;
   }
@@ -4249,8 +4315,83 @@ class CompanyAssistant {
       notices: (doneIds => { const all = todayNotices([...this.petReminders.notices(), ...st.notices.filter(notice => !doneIds.has(notice.id)).map(notice => visibleDigest(notice, doneIds))], now); return [...all.slice(0, 10), ...all.slice(10).filter(notice => noticeLevel(notice) === 3)]; })(this.doneSet()),
       // 今天栏的「我的待办」（D5，2026-12-10）：就是桌宠待办，一次 load 带上；读失败给 null，不影响整页。
       todos: (() => { try { return this.petReminders.todos(); } catch { return null; } })(), commitments: st.commitments, phone: this.phone.status(), ppt: this.ppt.status(),
+      welinkDrafts: this.welinkDrafts.listClient(),
       rooms: this.rooms.status(),
     };
+  }
+  // 解析调用 MCP 工具的助理会话上下文（归属问题、来源渠道、当前任务起点与严格限定的产物目录）。
+  sessionOriginContext(callerSessionId = '') {
+    const sid = String(callerSessionId || '');
+    const poolEntry = sid ? this.pool.get(sid) : null;
+    const laneJob = sid ? Object.values(this.lanes || {}).map(l => l?.job).find(j => j && j.sessionId === sid) : null;
+    const liveSess = sid ? (this.deps.getSession?.(sid) || this.deps.getSessionMetadata?.(sid)) : null;
+    const chatId = laneJob?.chatId || '';
+    const chatItem = chatId ? this.chat().find(c => c.id === chatId) : null;
+    const toolset = poolEntry?.toolset || laneJob?.toolset || (chatItem?.via === 'phone' ? 'phone' : 'desk');
+    const via = laneJob?.via || chatItem?.via || (toolset === 'phone' ? 'phone' : '');
+    const hasActiveTurn = Boolean(laneJob);
+    const homeDir = require('node:os').homedir?.() || '';
+    const norm = p => (process.platform === 'win32' ? String(p || '').toLowerCase() : String(p || ''));
+    // 排除 workspace/data、pptWorkspace/data 等内部数据副本目录（防自动附带 today.json 等业务快照）；
+    // 默认布局下 workspace = this.dir/workspace，故只在 workspace 不位于 this.dir 内部时把 this.dir 加入排除目录（this.dir 本身永不进 allowedDirs，其顶层文件如 raw-*.json 仍被 allowedDirs 拒发）。
+    const isUnder = (child, parent) => {
+      if (!child || !parent) return false;
+      const c = norm(path.resolve(String(child))), p = norm(path.resolve(String(parent)));
+      return c === p || c.startsWith(p.endsWith(path.sep) ? p : p + path.sep);
+    };
+    const wsUnderDir = isUnder(this.workspace, this.dir) || isUnder(this.pptWorkspace, this.dir);
+    const excludedDirs = [...new Set([
+      ...(wsUnderDir ? [] : [this.dir]),
+      this.workspace ? path.join(this.workspace, 'data') : '',
+      this.pptWorkspace ? path.join(this.pptWorkspace, 'data') : '',
+    ].filter(Boolean).map(p => path.resolve(String(p))))];
+    if (!hasActiveTurn) {
+      // 无当前进行中任务时（如答完保留的旧会话/预热会话），绝不回溯预热池创建时间，也不授权任何自动附带文件目录。
+      return { sessionId: sid, chatId: '', via, toolset, hasActiveTurn: false, sessionStartedAt: this.now(), allowedDirs: [], excludedDirs };
+    }
+    // 严格绑定当前提问/任务起点（同时读取 askedAt / startedAt / meterStart），绝不向前回溯到预开空闲会话的创建时间。
+    const turnStart = [chatItem?.askedAt, chatItem?.startedAt, laneJob?.startedAt, laneJob?.meterStart]
+      .map(Number)
+      .filter(n => Number.isFinite(n) && n > 0);
+    const sessionStartedAt = turnStart.length ? Math.max(...turnStart) : this.now();
+    const blocked = new Set([this.dir, homeDir, ...excludedDirs].filter(Boolean).map(p => norm(path.resolve(p))));
+    const safeDir = d => {
+      if (!d || typeof d !== 'string') return '';
+      try {
+        const resolved = path.resolve(d);
+        if (blocked.has(norm(resolved))) return '';
+        return resolved;
+      } catch { return ''; }
+    };
+    const rawDirs = [
+      laneJob?.workDir,
+      liveSess?.cwd,
+      poolEntry?.cwd,
+      this.workspace,
+      ...(laneJob?.entry === 'ppt' || toolset === 'ppt' ? [this.pptWorkspace] : []),
+    ];
+    const allowedDirs = [...new Set(rawDirs.map(safeDir).filter(Boolean))];
+    return { sessionId: sid, chatId, via, toolset, hasActiveTurn: true, sessionStartedAt, allowedDirs, excludedDirs };
+  }
+  createWelinkDraft(args, ctx = {}) {
+    const origin = this.sessionOriginContext(ctx?.sessionId || '');
+    if (origin.via === 'phone-group') throw new Error('群聊问答模式不允许创建对外发送草稿');
+    return this.welinkDrafts.createDraft(args, origin);
+  }
+  sendPhoneArtifact(args, ctx = {}) {
+    const origin = this.sessionOriginContext(ctx?.sessionId || '');
+    if (origin.toolset !== 'phone' || origin.via !== 'phone') {
+      throw new Error('只有手机本人对话能直接回传成品图片或文件到本人手机群');
+    }
+    if (!origin.hasActiveTurn) {
+      throw new Error('当前会话没有正在进行的手机问答任务，不允许自动回传文件');
+    }
+    return this.phone.sendMedia(args?.attachments, args?.caption || '', {
+      allowedDirs: origin.allowedDirs,
+      excludedDirs: origin.excludedDirs,
+      sessionStartedAt: origin.sessionStartedAt,
+      owner: this.phone.state().pending[origin.chatId]?.me || '',
+    });
   }
   nextBriefAt(s, now) {
     const [h, m] = s.briefTime.split(':').map(Number), today = D.dayKey(now), hm = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:00`;

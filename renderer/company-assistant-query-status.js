@@ -9,7 +9,7 @@ function messageCoverage(scope) {
   const rotation = scope.rotating ? `${scope.priorityPending ? '可能有新消息的会话正优先更新' : '已优先核对可能有新消息的会话'}，其余定期核对（本轮更新 ${scope.completed || 0}/${scope.scheduled ?? scope.known ?? 0} 个会话）${scope.neverFetched ? `；${scope.neverFetched} 个会话尚未首次取到` : ''}` : '';
   const mode = scope.mode === 'full-check' ? '完整核对' : scope.mode === 'incremental' ? '增量更新' : scope.mode === 'query' ? '即时查询' : '';
   const audit = mode ? `${mode}；最近完整核对：${Number.isFinite(scope.lastFullCheckAt) ? displayTime(scope.lastFullCheckAt) : '尚未完成'}` : '';
-  const reasons = [scope.stale ? '最近会话查询失败，显示上次记录' : '', scope.rateLimited ? `WeLink 限流，已取 ${scope.completed || 0} 个会话，其余下轮继续` : scope.partial ? `${scope.partial} 个会话未取全` : '',
+  const reasons = [scope.stale ? '最近会话查询失败，显示上次记录' : '', scope.rateLimited ? `${scope.loginLost ? 'WeLink 登录失效，请重新登录' : 'WeLink 限流'}，已取 ${scope.completed || 0} 个会话，其余下轮继续` : scope.partial ? `${scope.partial} 个会话未取全` : '',
     !scope.rateLimited ? rotation : '', retrying ? `${retrying} 个会话查询失败，下轮重试` : '', failures.length ? failures.join('；') : '',
     scope.identityMissing ? '账号编号暂未取得，沿用缓存，下轮核对' : '', scope.retained ? `${scope.retained} 个会话已掉出最近列表，仅保留回看窗口内缓存` : '',
     scope.neverFetched && !scope.partial && !rotation ? `${scope.neverFetched} 个会话尚未首次取到` : '', scope.directoryFallback ? '已退回兼容查询，覆盖待核对' : '', scope.limited ? `按设置只查询最近 ${scope.maxConversations} 个会话` : '',

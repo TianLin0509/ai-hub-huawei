@@ -107,6 +107,9 @@ async function main() {
     await click('#btn-home');
 
     const settingsPath = path.join(home, '.claude', 'settings.json');
+    assert.ok(!fs.existsSync(path.dirname(settingsPath)), 'no Claude settings before installation');
+    // 模拟用户已有配置，让看护合并 hook。后装后立即建会话另见 e2e-home-footprint-cdp。
+    fs.mkdirSync(path.dirname(settingsPath));
     await until(`(()=>{try{return /session-hub-hook\\.(ps1|cmd)/.test(require('fs').readFileSync(${JSON.stringify(settingsPath)},'utf8'));}catch{return false;}})()`, 'hooks deployed to the fake home');
     const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
     // 2026-12-11 起转发类事件的命令开头先判断会话号、没有就 exit 0；12-16 起结构化卡片会话（CLAUDE_HUB_NATIVE_PROTOCOL=1）也直接 exit 0（core/hook-runner.js）；下面核对与改写成 ask-gate 都看去掉这段后的调用本身。

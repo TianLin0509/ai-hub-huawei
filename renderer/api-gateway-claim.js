@@ -5,7 +5,6 @@
 const SITE_URL = (() => {
   try { return new URL(require('../core/api-gateway').DEFAULT_BASE_URL).origin.replace(/^http:/i, 'https:') + '/'; } catch { return ''; }
 })();
-const EXPECT_TEXT = '通常 15–40 秒';
 
 // 只有公司版才有这个入口（网关只在公司内网可达）。
 function claimAvailable() {
@@ -26,10 +25,10 @@ async function runClaim({ ipcRenderer, useFor = [], onTick = () => {} }) {
   finally { clearInterval(timer); ipcRenderer.removeListener('api-gateway:claim-progress', onProgress); }
 }
 
-// 进行中的一行字：「正在…（已用 12 秒，通常 15–40 秒）」。
+// 进行中的一行字：「正在…（已用 12 秒）」。
 function busyLine(progress) {
   const p = progress || {};
-  return `${p.text || '正在领取…'}（已用 ${p.seconds || 0} 秒，${EXPECT_TEXT}）`;
+  return `${p.text || '正在领取…'}（已用 ${p.seconds || 0} 秒）`;
 }
 
 // 领到的 key 存在哪：默认源看 result.gateway，另存的源按 sourceId 从 result.sources 里取（模型数、默认模型都用它自己的，不拿默认源充数）。
@@ -57,4 +56,4 @@ function openSite() {
   try { require('electron').shell.openExternal(SITE_URL); } catch { /* 打不开就算了 */ }
 }
 
-module.exports = { claimAvailable, runClaim, busyLine, successNote, savedView, openSite, SITE_URL, EXPECT_TEXT };
+module.exports = { claimAvailable, runClaim, busyLine, successNote, savedView, openSite, SITE_URL };

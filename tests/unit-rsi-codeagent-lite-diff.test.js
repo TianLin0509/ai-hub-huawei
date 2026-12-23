@@ -59,7 +59,7 @@ function fakeButton(action) {
     async emit(t) { for (const fn of this.listeners[t] || []) await fn(); } };
 }
 
-test('#157: the sidebar right-click menu shows "改用终端模式新建" for card sessions only, with the list on hover, and runs it', async () => {
+test('#157/#3050: the sidebar right-click menu shows "改用终端模式继续" for card sessions only, with the list on hover, and runs it', async () => {
   assert.match(read('renderer/index.html'), /data-action="lite-to-terminal"/);
   const btn = fakeButton('lite-to-terminal');
   const menu = { style: {}, querySelector: sel => (sel.includes('lite-to-terminal') ? btn : null), querySelectorAll: () => [btn],
@@ -75,7 +75,7 @@ test('#157: the sidebar right-click menu shows "改用终端模式新建" for ca
   assert.equal(btn.style.display, '');
   assert.equal(btn.textContent, limits.MENU_LABEL);
   assert.equal(btn.disabled, false);
-  assert.match(btn.title, /新建一个终端模式会话/);
+  assert.match(btn.title, /接着原来的对话继续/);
   assert.match(btn.title, /卡片模式不支持：/);
   await btn.emit('click');
   assert.deepEqual(ran, ['card']);
@@ -103,22 +103,21 @@ function rendererRunner({ created, guard = null }) {
   return { api: ctx.window.__liteToTerminal, calls, toasts, selected, release: () => release() };
 }
 
-test('#157: running it creates one terminal session with the same folder, account and effort; guard only when remembered; double click creates one', async () => {
-  const r = rendererRunner({ created: { id: 'new-1' }, guard: '1' });
+test('#3050: running it switches the same session to terminal in place (no new session); double click switches once; failure toast', async () => {
+  const r = rendererRunner({ created: { ok: true }, guard: '1' });
   assert.equal(r.api.eligible('card'), true);
   const first = r.api.run('card');
   assert.equal(r.api.busy(), true);
   assert.equal(await r.api.run('card'), null, '进行中再点不会再建');
   r.release(); await first;
   assert.equal(r.calls.length, 1);
-  assert.deepEqual(JSON.parse(JSON.stringify(r.calls[0])), ['create-session', { kind: 'codeagent', opts: { cwd: 'D:/w', codeagentAccount: 'pool', codeagentPoolAccount: 'acc-2', effort: 'high', workspaceGuard: true, codeagentRunMode: 'pty' } }]);
-  assert.deepEqual(r.selected, ['new-1']);
+  assert.deepEqual(JSON.parse(JSON.stringify(r.calls[0])), ['codeagent:card-to-terminal', { sessionId: 'card' }]);
+  assert.deepEqual(r.selected, ['card'], '停在原会话');
   assert.equal(r.api.busy(), false);
   const noGuard = rendererRunner({ created: { ok: false, message: '额度用完' } });
   const p = noGuard.api.run('card'); noGuard.release(); await p;
-  assert.equal('workspaceGuard' in noGuard.calls[0][1].opts, false, '没开守卫就不带');
   assert.equal(noGuard.toasts.at(-1)[1], 'error');
-  assert.match(noGuard.toasts.at(-1)[0], /^没能用终端模式新建 CodeAgent 会话：额度用完。可以在启动中心/);
+  assert.match(noGuard.toasts.at(-1)[0], /^没能改用终端模式：额度用完。会话保持卡片模式。/);
 });
 
 test('#157: terminalSessionOpts keeps cwd, account and thinking effort; personal account and default effort cases', () => {
@@ -137,6 +136,6 @@ test('#157: every piece of the hover list and the menu entry has an English tran
   const before = i18n.getLanguage();
   try {
     i18n.setLanguage('en');
-    assert.match(i18n.t(limits.MENU_FAIL, 'x'), /^Could not create a terminal-mode CodeAgent session: x\./);
+    assert.match(i18n.t(limits.MENU_FAIL, 'x'), /^Could not switch to terminal mode: x\./);
   } finally { i18n.setLanguage(before); }
 });

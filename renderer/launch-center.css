@@ -58,6 +58,8 @@
 .sidebar-header .btn-options { width: 32px; height: 34px; border-radius: var(--radius-md); }
 
 .new-session-menu {
+  /* 它挂在会话栏里，而二十来个整页（个人主页、社区、账号等）打开时会把会话栏设成不可见：不跟着隐藏，否则在那些页上按 Ctrl+N 像没反应 */
+  visibility: visible;
   width: min(1040px, 94vw);
   max-width: min(1040px, 94vw);
   max-height: min(94vh, 860px);

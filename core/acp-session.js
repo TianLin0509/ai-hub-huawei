@@ -288,8 +288,12 @@ class AcpSession extends EventEmitter {
         mcpServers: this.options.mcpServers || [], ...(resumeId ? { sessionId: resumeId } : {}) });
       if (!current()) throw new Error('ACP 初始化期间连接已变化');
       const sessionId = result.sessionId || resumeId;
-      if (!sessionId || (resumeId && sessionId !== resumeId)) throw new Error('ACP 恢复返回了不同的会话 ID');
+      // 例外：CodeAgent serve 客户端已核实「后台把同一段对话续成了新编号」（result.rebound，core/codeagent-serve-client.js judgeLoadedIdentity），按新号绑定并落盘。
+      const rebound = !!(resumeId && sessionId !== resumeId && result.rebound && this.options.profileId === 'codeagent-serve');
+      if (!sessionId || (resumeId && sessionId !== resumeId && !rebound)) throw new Error('ACP 恢复返回了不同的会话 ID');
       this.threadId = sessionId;
+      // 改绑后立刻把新号写进显示历史：下次接回时 resumeId（Hub 存的新号）与存盘号一致，不报「身份不匹配」。
+      if (rebound) { if (this.options.resumeId) this.options.resumeId = sessionId; this.persist({ metadataOnly: true }); }
       this.restoring = false;
       for(const message of this.prebound || [])this.notification(message);
       this.prebound=[];
@@ -901,13 +905,16 @@ class AcpSession extends EventEmitter {
   // 同一会话在别处（如 CLI 自己的终端）聊过的轮次：接回时按 CLI 回放的历史补进卡片（ACP 卡片一族，options.importReplayTurns）。
   // 只补卡片最后一轮之后的部分（终端轮次总在卡片最后一轮之后），不往中间插：历史库按首次写入定顺序，中间插会乱序。
   // 卡片历史为空（会话从终端开始）时全部补入；卡片有历史却在回放里对不上，不补（宁缺勿错）。返回补入的轮数。
-  importReplayTurns(log) {
+  // requireLast：卡片最后一轮（有文字的）必须在回放里对上才补（CodeAgent 按会话记录补轮次时用，宁缺勿错）。
+  importReplayTurns(log, { requireLast = false } = {}) {
     // 结果记在 replayImport：ok 补上了（或无需补）；skipped 对不上没补；failed 出错。交接适配器据此决定待发箱能不能自动核对。
     this.replayImport = { state: 'ok', added: 0 };
     const replay = acpReplayTurns(log);
     if (!replay.length) return 0;
     const norm = value => String(value || '').replace(/\s+/g, ' ').trim();
-    const textOf = turn => norm((turn.items || []).filter(i => i.type === 'userMessage').flatMap(i => i.content || []).filter(c => c.type === 'text').map(c => c.text || '').join(' '));
+    // requireLast（CodeAgent 按记录补）：两侧都先拆掉 Hub 包装（规则、附件块）再比，卡片里存的可能是带包装的原文（R22 P1-2）。
+    const unwrap = requireLast ? value => require('./synthetic-user-filter').splitHubEnvelopes(value).text : value => value;
+    const textOf = turn => norm(unwrap((turn.items || []).filter(i => i.type === 'userMessage').flatMap(i => i.content || []).filter(c => c.type === 'text').map(c => c.text || '').join(' ')));
     const hub = [...this.history.values()];
     let from = 0;
     if (hub.length) {
@@ -919,7 +926,8 @@ class AcpSession extends EventEmitter {
         if (!text) return;
         for (let k = at; k < replay.length; k++) if (norm(replay[k].text) === text) { lastMatched = k; lastHubMatched = index; at = k + 1; break; }
       });
-      if (lastMatched < 0 || lastHubMatched < hub.length - 3) { this.replayImport = { state: 'skipped', added: 0 }; return 0; }
+      const lastWithText = hub.findLastIndex(turn => !!textOf(turn));
+      if (lastMatched < 0 || lastHubMatched < hub.length - 3 || (requireLast && lastHubMatched !== lastWithText)) { this.replayImport = { state: 'skipped', added: 0 }; return 0; }
       from = lastMatched + 1;
     }
     let added = 0;

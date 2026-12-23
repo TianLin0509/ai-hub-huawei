@@ -174,7 +174,10 @@ test('工具身份：只认 Hub 登记过的助理会话，并且只放行它那
 
 test('工具按用途挂载：电脑问答带会话管理、不带 PPT，抢会议室移出助理', () => {
   const names = set => toolsFor(set).map(t => t.name);
-  assert.deepEqual(names('desk'), names('phone'), '电脑和手机同一组：WeLink 查询 + 记忆 + 提醒 + 会话管理');
+  // 电脑问答带 WeLink 待审发送草稿工具，手机问答带本人专用群成品回传工具，其余工具完全一致
+  assert.deepEqual(names('desk').filter(n => n !== 'welink_draft_send'), names('phone').filter(n => n !== 'phone_send_artifact'), '电脑和手机共用 WeLink 查询 + 记忆 + 提醒 + 会话管理');
+  assert.ok(names('desk').includes('welink_draft_send') && !names('desk').includes('phone_send_artifact'));
+  assert.ok(names('phone').includes('phone_send_artifact') && !names('phone').includes('welink_draft_send'));
   assert.ok(names('desk').includes('list_sessions') && names('desk').includes('create_session'));
   assert.ok(names('phone').includes('send_session'));
   assert.ok(!names('desk').some(n => n.startsWith('ppt_')));

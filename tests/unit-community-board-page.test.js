@@ -100,7 +100,7 @@ test('格式与桌宠映射', () => {
 
 test('纯离线模式：社区页只剩一行锁定说明，不给数字、榜单，也没有重新加入按钮', () => {
   const html = pageHtml(viewModel(mock.STATES.disabled()));
-  assert.match(html, /已开启纯离线模式，社区页不可用。可在 设置 › 高级 中关闭/);
+  assert.match(html, /已开启纯离线模式，社区页不可用。可在「设置 → 会话与文件 → 组队与隐私 → 隐私」中关闭/);
   assert.ok(!/cmy-stats|cmy-podium|cmy-rows|cmy-nickpill|data-cmy=/.test(html));
   assert.ok(!/<button/.test(html), '锁定页不提供任何按钮');
   assert.ok(!/\d/.test(html.replace(/<[^>]+>/g, '').replace('AI HUB', '')), '锁定页不出现任何数字');

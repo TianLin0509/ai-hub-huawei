@@ -56,12 +56,14 @@ const SIDE_EFFECT = Object.freeze({
   // 按模板填：发起会读一份本机文件、在它旁边写新文件，算动作（读过外部内容后要用户点确认）；带 jobId 只是交方案，不算
   ppt_fill: args => (args?.jobId ? 'none' : 'action'),
   assistant_memory: args => (['list', 'search'].includes(args?.op || 'search') ? 'none' : 'action'),
+  // 手机回传附件会实际调用 welink-cli 发到本人手机群，按动作算（读过外部内容后需本人确认）；welink_draft_send 只写本机待审卡、绝不外发，按 none 算。
+  phone_send_artifact: () => 'action',
 });
 const sideEffectOf = (name, args) => (SIDE_EFFECT[name] ? SIDE_EFFECT[name](args) : 'none');
 // welink_inbox 现场取最慢 20–30 秒，给 45 秒；其余 30 秒。
 // PPT 找页的三个工具各自限时（实机：真实大库上一轮 180 秒全耗在工具里）：单个工具超时就把「超时」回喂模型，
 // 让它用已拿到的结果作答，不把整轮拖到超时。
-const TOOL_TIMEOUT_MS = Object.freeze({ welink_inbox: 45000, ppt_find: 40000, ppt_read: 40000, ppt_library: 40000, outlook_mail_search: 65000, outlook_mail_read: 65000 });
+const TOOL_TIMEOUT_MS = Object.freeze({ welink_inbox: 45000, ppt_find: 40000, ppt_read: 40000, ppt_library: 40000, outlook_mail_search: 65000, outlook_mail_read: 65000, phone_send_artifact: 240000 });
 // 一次最多读 10 页（规则本来就是「读前列至多 10 页」）；多给的截掉并告诉模型。
 const PPT_READ_MAX = 10;
 // 回喂模型的 PPT 内容：检索候选一次给 20 条（只留编号、文件名、页码、得分、命中词和 120 字摘录），
@@ -284,6 +286,10 @@ function buildTools({ feature, hubTools, callerId, workDir = '', question = '', 
     sideEffect: args => sideEffectOf(t.name, args),
     readsExternal: READS_EXTERNAL.has(t.name),
     ...(TOOL_TIMEOUT_MS[t.name] ? { timeoutMs: TOOL_TIMEOUT_MS[t.name] } : {}),
+    ...(t.name === 'phone_send_artifact' ? {
+      extendDeadline: true,
+      timeoutMessage: ms => `回传附件超过 ${Math.round(ms / 1000)} 秒尚未确认结果（后台上传可能仍在进行），请先在手机 WeLink 群核对是否已收到，切勿直接整包重发`,
+    } : {}),
     run: (args, ctx) => { abortedGuard(ctx); return hubTools.invoke({ name: t.name, arguments: args || {}, callerSessionId: callerId, signal: ctx?.signal }); },
   }));
   // 同一轮里参数相同的动作只执行一次（实机：模型第 2 步把同一条提醒又设了一遍）：第二次不弹确认、不占名额，直接回「已执行过」。
@@ -428,6 +434,10 @@ function describeAction(name, args = {}) {
   if (name === 'ppt_fill') return `按模板填：读「${s(String(args.file || args.filePath || '').split(/[\\/]/).pop(), 40)}」第 ${(Array.isArray(args.pages) ? args.pages : [args.pages]).join('、')} 页，在原稿旁另存一份填好的新文件`;
   if (name === 'pet_remind') return args.op === 'cancel' ? `取消提醒 ${s(args.id, 20)}` : args.op === 'todo' ? `记到我的待办「${s(args.title, 40)}」` : `设提醒「${s(args.title, 40)}」${args.at ? '，时间 ' + s(args.at, 25) : '（没给时间，执行后会马上提醒）'}`;
   if (name === 'assistant_memory') return args.op === 'remove' ? `删掉一条记忆 ${s(args.id, 20)}` : `记住（${s(args.kind, 12)}）${args.key ? s(args.key, 20) + '：' : ''}${s(args.text)}`;
+  if (name === 'phone_send_artifact') {
+    const cnt = Array.isArray(args.attachments) ? args.attachments.length : 0;
+    return `把本次生成的 ${cnt} 个图片/文件回传到本人手机专用群${args.caption ? `（「${s(args.caption, 40)}」）` : ''}`;
+  }
   return `${name}：${s(JSON.stringify(args), 80)}`;
 }
 

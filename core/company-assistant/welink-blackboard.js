@@ -355,7 +355,7 @@ class WelinkBlackboard {
     console.warn('[welink-blackboard] 释放续期租约失败，将等待租约自然过期：', this.lastIoFailure?.code || 'unknown');
     return false;
   }
-  record({ caller, args, durationMs, status = 'ok', reason = '' }) {
+  record({ caller, args, durationMs, status = 'ok', reason = '', loginLost = false, loginOk = false }) {
     caller = normalizeCaller(caller); if (!Object.hasOwn(statusSummary, status)) status = 'error';
     return this.update(s => {
       s.samples.push([this.now(), caller, status]);
@@ -364,10 +364,13 @@ class WelinkBlackboard {
       s.events.unshift({ id: 'ev-' + randomUUID(), at: this.now(), caller, callerLabel: CALLERS[caller][0], command: commandName(args), durationMs: Math.max(0, Math.round(durationMs || 0)), status, summary: status === 'error' && reason ? `${statusSummary.error}：${String(reason).slice(0, 40)}` : statusSummary[status] });
       s.events = s.events.slice(0, 30);
       if (status === 'ok') { s.lastSuccessAt = this.now(); if (Cooldown.countsForRecovery(args)) s.cooldown = Cooldown.onOk(s.cooldown); }
+      if (loginLost) s.loginLost = Cooldown.onLost(s.loginLost, this.now()); else if (loginOk) s.loginLost = null;
       if (status === 'rate_limited') s.cooldown = { ...Cooldown.onLimited(s.cooldown, this.now()), reason: REASONS.rate_limited, caller };
     });
   }
   clearCooldown() { return this.update(s => { s.cooldown = fresh().cooldown; }); }
+  // probeNow：本人点了刷新，马上放一条查询去试；clear：刚重新登录，从头算。
+  resetLoginLost({ clear = false } = {}) { if (!this.read().loginLost) return; return this.update(s => { s.loginLost = clear || !s.loginLost ? null : { ...s.loginLost, until: 0 }; }); }
   clearEvents() { return this.update(s => { s.events = []; }); }
   updatePolicy(request = {}) {
     if (request.groupReadMode !== undefined && !['hotspot_first', 'conservative_30s'].includes(request.groupReadMode)) throw new Error('请选择热点优先或保守 30 秒策略');

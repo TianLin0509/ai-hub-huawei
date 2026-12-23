@@ -132,7 +132,7 @@ function normalizeBaseUrl(url) {
 function defaultCodexSubscriptionProfiles() {
   return [
     { id: 'default', label: '主账号', home: '' },
-    { id: 'second', label: '新账号', home: path.join(os.homedir(), '.codex-profiles', 'second') },
+    { id: 'second', label: '新账号', home: path.join(process.env.CLAUDE_HUB_HOME_DIR || os.homedir(), '.codex-profiles', 'second') },
   ];
 }
 
@@ -230,6 +230,11 @@ function getConfig() {
     operations: normalizeOperationsConfig(rawConfig.operations),
     // 负责人组队（main/team/service.js）：autoApproveLeads（默认开，false 关回人工批准）。
     team: rawConfig.team && typeof rawConfig.team === 'object' && !Array.isArray(rawConfig.team) ? { ...rawConfig.team } : {},
+    // config.json 的 providers.codeagent（指定 CodeAgent 目录 configDir、命令 command、提问拦截 choiceGate 等）：v5.3.0 起
+    // core/codeagent-config.js、core/auto-dispatch-rules.js 等都按 getConfig().providers.codeagent 读，但这里从没带上，
+    // 写了也一直不生效（2026-12-22 复现）。只透传 codeagent 这一份的浅拷贝；其余 providers（含密钥）仍只经上面拍平的字段给出。
+    providers: { codeagent: rawConfig.providers && rawConfig.providers.codeagent && typeof rawConfig.providers.codeagent === 'object'
+      && !Array.isArray(rawConfig.providers.codeagent) ? { ...rawConfig.providers.codeagent } : {} },
   };
 
   const config = require('./company-api-config').applyCompanyConfig(_cachedConfig, rawConfig);

@@ -94,11 +94,14 @@ server.listen(Number(opts.port), opts.host || '127.0.0.1');
 // 事件格式照 tests/unit-codeagent-serve-session.test.js 的 FakeServe；按提示文字里的关键词回放剧本：
 // 「改文件」Edit + TodoWrite + 回答；「沉默」一个 running 的 Bash 之后不再发事件（直到中断）；「子任务」子会话跑约 20 秒；其他直接回答。
 // SERVE_FAKE_SUBTASK_MS 可改子任务时长。
+// SERVE_FAKE_SILENT_MATCH=<正则>：提示文字匹配时按「沉默」处理（模拟公司模型看图修正要好几分钟，等中断；tests/e2e-company-ppt-imgtext-real.js 用）。
 // SERVE_FAKE_REPLY_FILE=<文件>：提示里有「长回答验收」时，把文件内容分片流式答出来，并像真 CLI 那样写会话记录
 // <配置目录>/projects/<目录>/<会话号>.jsonl，Hub 重启后能读回（tests/e2e-20261222-brief-fold-codeagent-cdp.js 用）。
 // 斜杠命令验收（tests/e2e-codeagent-lite-slash-cdp.js）另用：命令清单、上下文用量、压缩、消息列表、撤销（形状照公司真机 1.2615.02.05）；
 // SERVE_FAKE_PROMPT_LOG=<文件> 记下每条送进发消息接口的正文（核对斜杠命令没被当普通话发给模型）。
 function scriptedSessions(opts = {}) {
+  const qa = process.env.UPGRADE_REPLAY_DIR && require('../upgrade-replay')(process.env.UPGRADE_REPLAY_DIR);
+  const resumed = new Map();
   const streams = new Set();
   const sessions = new Map();
   // SERVE_FAKE_STORE=<文件>：会话登记落盘，新起的假 serve 读回（模拟真 serve 按磁盘记录恢复会话，远程重连用）。
@@ -124,9 +127,45 @@ function scriptedSessions(opts = {}) {
   const later = (sid, ms, fn) => { const t = setTimeout(fn, ms); (timers.get(sid) || timers.set(sid, new Set()).get(sid)).add(t); };
   const clear = sid => { for (const t of timers.get(sid) || []) clearTimeout(t); timers.delete(sid); };
   const play = (sid, text) => {
-    const m = 'msg_' + (++seq);
+    const m = 'msg_' + (qa ? randomUUID() : ++seq);
+    if (qa) {
+      const requested = sid;
+      const info = sessions.get(sid) || qa.lookup(sid);
+      sid = resumed.get(sid) || sid;
+      const cwd = info?.directory || process.cwd();
+      const dir = path.join(opts['config-dir'], 'projects', require('../../../core/codeagent-transcript-dirs').projectSlugOf(cwd));
+      const file = path.join(dir, sid + '.jsonl');
+      const answer = qa.receive(text, sid, requested, 'serve', file);
+      if (answer) {
+        fs.mkdirSync(dir, { recursive: true });
+        qa.inherit(sid, file);
+        const row = (role, content) => JSON.stringify({ type: role, uuid: randomUUID(), timestamp: new Date().toISOString(),
+          sessionId: sid, cwd, message: { role, content, ...(role === 'assistant' ? { id: m, model: 'GLM-5.2-WX-Auto', stop_reason: 'end_turn' } : {}) } }) + '\n';
+        fs.appendFileSync(file, row('user', text));
+        busy(sid);
+        if (answer === 'PARTIAL_LIVE_BEFORE') {
+          // 只有正文开头，不发完成、idle 或后半段。旧进程退出即中断。
+          later(sid, 250, () => {
+            const partial = JSON.parse(row('assistant', [{ type: 'text', text: answer }]));
+            partial.message.stop_reason = null;
+            fs.appendFileSync(file, JSON.stringify(partial) + '\n');
+            part(sid, { id: m + '_t', messageID: m, type: 'text', text: '' });
+            emit(sid, 'message.part.delta', { messageID: m, partID: m + '_t', field: 'text', delta: answer });
+          });
+          return;
+        }
+        later(sid, 250, () => {
+          fs.appendFileSync(file, row('assistant', [{ type: 'text', text: answer }]));
+          reply(sid, m, answer);
+          idle(sid);
+        });
+        return;
+      }
+    }
     busy(sid);
-    if (text.includes('改文件')) {
+    // 会议预热和整理都带本轮回执。整理提示本身含「不改文件」，须先于改文件用例匹配。
+    const receipt = process.env.SERVE_FAKE_MEETING_FILE && text.match(/\[会议回执:[\da-f-]+\]/i)?.[0];
+    if (!receipt && text.includes('改文件')) {
       // 思考分片与回答用量（形状照真机：assistant 的 message.updated 带 tokens{input,output,reasoning,cache{read,write}}），卡片统计行用。
       later(sid, 60, () => emit(sid, 'message.part.delta', { messageID: m, partID: m + '_r', field: 'thinking', delta: '先读代码，' }));
       later(sid, 260, () => emit(sid, 'message.part.delta', { messageID: m, partID: m + '_r', field: 'thinking', delta: '再改 a 的值。' }));
@@ -150,8 +189,10 @@ function scriptedSessions(opts = {}) {
       later(sid, 4600, () => reply(sid, ids[2], '📌 **巡检正常**：第 100 步损失从 5.90 压到 1.75。\n本机清洗已完成 4/16 批。\n继续后台静默推进。'));
       later(sid, 4900, () => emit(sid, 'message.part.delta', { messageID: ids[3], partID: ids[3] + '_r', field: 'thinking', delta: 'Validation loss dropping sharply to 1.49.' }));
       later(sid, 4900 + hold, () => { reply(sid, ids[3], '📌 **全部完成**：第一轮训练结束，结果已归档。'); idle(sid); });
-    } else if (process.env.SERVE_FAKE_REPLY_FILE && text.includes('长回答验收')) {
-      const answer = fs.readFileSync(process.env.SERVE_FAKE_REPLY_FILE, 'utf8'), chunks = answer.match(/[\s\S]{1,120}/g) || [];
+    } else if (receipt || (process.env.SERVE_FAKE_REPLY_FILE && text.includes('长回答验收'))) {
+      const answer = receipt ? (text.includes('现在只做准备') ? '已就绪' : fs.readFileSync(process.env.SERVE_FAKE_MEETING_FILE, 'utf8')) + '\n' + receipt
+        : fs.readFileSync(process.env.SERVE_FAKE_REPLY_FILE, 'utf8');
+      const chunks = answer.match(/[\s\S]{1,120}/g) || [];
       later(sid, 200, () => part(sid, { id: m + '_t', messageID: m, type: 'text', text: '' }));
       chunks.forEach((delta, i) => later(sid, 300 + i * 120, () => emit(sid, 'message.part.delta', { messageID: m, partID: m + '_t', field: 'text', delta })));
       later(sid, 500 + chunks.length * 120, () => {
@@ -171,7 +212,7 @@ function scriptedSessions(opts = {}) {
       later(sid, 1100, () => part(sid, { id: m + '_b', messageID: m, type: 'tool', tool: 'bash', callID: m + '-bash', state: { status: 'error', input: { command: 'npm test', description: '跑单测' }, error: 'Error: 2 tests failed (expected 2, got 1)' } }));
       later(sid, 1200, () => emit(sid, 'message.updated', { info: { id: m, role: 'assistant', tokens: { input: 3100, output: 420, reasoning: 0, cache: { read: 41200, write: 600 } } } }));
       later(sid, 1300, () => { reply(sid, m, '单测有 2 个失败，原因是 a 的期望值没同步。'); idle(sid); });
-    } else if (text.includes('沉默')) {
+    } else if (text.includes('沉默') || (process.env.SERVE_FAKE_SILENT_MATCH && new RegExp(process.env.SERVE_FAKE_SILENT_MATCH).test(text))) {
       later(sid, 300, () => part(sid, { id: m + '_b', messageID: m, type: 'tool', tool: 'bash', callID: m + '-bash', state: { status: 'running', input: { command: 'npm test', description: '跑单测' } } }));
     } else if (text.includes('子任务')) {
       const child = 'ses_child_' + seq;
@@ -221,6 +262,7 @@ function scriptedSessions(opts = {}) {
           const id = 'ses_main_' + randomUUID().slice(0, 8);
           const info = { id, title: body.title || '', model: body.model || { providerID: 'w3', id: 'GLM-5.2-WX-Auto' }, ...(url.searchParams.get('directory') ? { directory: url.searchParams.get('directory') } : {}) };
           sessions.set(id, info);
+          if (qa) qa.remember(info);
           if (store) fs.writeFileSync(store, JSON.stringify(Object.fromEntries(sessions)));
           send(res, 200, info);
         });
@@ -250,6 +292,15 @@ function scriptedSessions(opts = {}) {
       }
       if (m[2] === '/revert') {
         readBody(req).then(body => { const info = sessions.get(sid); if (info) info.revert = { messageID: body.messageID, operation: body.operation }; send(res, 200, info || {}); });
+        return true;
+      }
+      if (qa && !m[2] && req.method === 'GET') {
+        const info = qa.lookup(sid);
+        if (!info) { send(res, 404, { error: 'not found' }); return true; }
+        const id = qa.resume(sid, 'serve');
+        if (id !== sid) { resumed.set(sid, id); qa.remember({ ...info, id }); }
+        sessions.set(sid, info);
+        send(res, 200, { ...info, id });
         return true;
       }
       if (!m[2] && req.method === 'GET') { send(res, sessions.has(sid) ? 200 : 404, sessions.get(sid) || { error: 'not found' }); return true; }

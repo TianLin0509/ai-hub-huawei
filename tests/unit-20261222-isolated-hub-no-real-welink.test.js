@@ -91,3 +91,43 @@ test('生产不变：没设数据目录、会话子进程带着默认数据目�
     assert.equal(plan.isolated, true, dir || '没设'); assert.equal(plan.env.USERPROFILE, r.iso); assert.equal(r.copied(), true);
   }
 });
+
+// ---- 与「掉登录修复」合并后新加的几条路 ----
+test('隔离 Hub + 副本失败、本人刚登录过、留着验证过的备份：都不回头用真实登录；同样情形正式环境照旧会试用户那份', async t => {
+  const NO_SIGN = { code: 1, stdout: '', stderr: 'Error: Response missing required fields (sign/nonce/timestamp).' }, OK = { code: 0, stdout: '{"code":"0","data":[]}', stderr: '' };
+  const IM = ['im', 'query-recent-conversation', '--count', '1'], { authFailed } = require('../core/company-assistant/welink');
+  const cred = tag => JSON.stringify({ userToken: tag.padEnd(376, 'x'), refreshToken: tag.padEnd(720, 'r'), uid: 'fake01', signature: 's'.repeat(44) });
+  for (const isolated of [true, false]) {
+    const r = rig(t), login = path.join(r.user, '.welink-cli', 'credentials.json'), copy = path.join(r.iso, '.welink-cli', 'credentials.json'), real = fs.readFileSync, reads = [];
+    // 旧测试目录最坏的样子：副本、验证过的备份、15 分钟内的本人登录标记都在（用正式环境造出来）
+    const prod = r.env(r.data, r.user, false); fs.writeFileSync(login, cred('GOOD')); await W.runIsolated(IM, { env: prod, home: r.iso }, async () => OK, authFailed);
+    assert.ok(fs.existsSync(path.join(r.iso, '.hub-welink-backup', 'verified.json'))); W.noteManualLogin({ iso: r.iso, home: r.user, env: prod });
+    fs.writeFileSync(login, cred('FRESH')); fs.writeFileSync(copy, cred('BAD')); const user = real(login, 'utf8'), files = () => fs.readdirSync(r.iso, { recursive: true }).sort().join(), was = files(), copyWas = real(copy, 'utf8');
+    const env = isolated ? r.env(r.data) : prod, seen = [];
+    fs.readFileSync = (f, ...a) => { if (path.resolve(String(f)) === path.resolve(login)) reads.push(String(f)); return real(f, ...a); };
+    try {
+      for (const [args, opt] of [[IM, {}], [['auth', 'status'], {}], [['auth', 'login'], { allowSetup: true }], [['auth', 'login'], { allowSetup: true, authAutomatic: true }]]) await W.runIsolated(args, { env, home: r.iso, ...opt }, async (_a, o) => { seen.push(o.env.USERPROFILE); return NO_SIGN; }, authFailed);
+      if (isolated) W.noteManualLogin({ iso: r.iso, home: r.user, env });
+    } finally { fs.readFileSync = real; }
+    if (isolated) {
+      assert.deepEqual([...new Set(seen)], [path.join(r.data, 'company-assistant', 'isolated', 'welink-home')]); assert.equal(seen.length, 4, '每条命令只跑一次');
+      assert.deepEqual(reads, [], '真实登录文件一次都没读'); assert.equal(files(), was); assert.equal(real(copy, 'utf8'), copyWas); assert.equal(real(login, 'utf8'), user);
+    } else assert.ok(seen.includes(r.user) && reads.length, '正式环境：副本失败后照旧直接试用户那份');
+  }
+});
+
+test('隔离 Hub：有一份没验出结果的用户凭据等着再验，查询跑完也不去验；写命令仍核对账号，不是同一个人就不发', async t => {
+  const OK = { code: 0, stdout: '{"code":"0","data":[]}', stderr: '' }, BUSY = { code: 1, stdout: '', stderr: 'HTTP 429 Too Many Requests' };
+  const IM = ['im', 'query-recent-conversation', '--count', '1'], { authFailed } = require('../core/company-assistant/welink'), cred = tag => JSON.stringify({ userToken: tag.padEnd(376, 'x'), refreshToken: tag.padEnd(720, 'r'), uid: 'fake01', signature: 's'.repeat(44) });
+  const now = Date.now; t.after(() => { Date.now = now; });
+  for (const isolated of [true, false]) {
+    const r = rig(t), login = path.join(r.user, '.welink-cli', 'credentials.json'), prod = r.env(r.data, r.user, false); fs.writeFileSync(login, cred('OLD'));
+    // 自动续期改写了用户那份，验证碰上限流：记下来等冷却后再验
+    const res = await W.runIsolated(['auth', 'login'], { env: prod, home: r.iso, allowSetup: true, authAutomatic: true }, async a => { if (a[0] === 'auth') { fs.writeFileSync(login, cred('NEW')); return { code: 0, stdout: 'ok', stderr: '' }; } return BUSY; }, authFailed);
+    assert.equal(res.credPending, true); Date.now = () => now() + 60000;
+    const seen = []; await W.runIsolated(IM, { env: isolated ? r.env(r.data) : prod, home: r.iso }, async (_a, o) => { seen.push(o.env.USERPROFILE); return OK; }, authFailed); Date.now = now;
+    if (isolated) assert.deepEqual(seen, [path.join(r.data, 'company-assistant', 'isolated', 'welink-home')]); else assert.ok(seen.includes(r.user), '正式环境照常再验');
+  }
+  const r = rig(t), cmds = []; await assert.rejects(W.runIsolated(['im', 'send-to-group'], { env: r.env(r.data), home: r.iso, sendGroup: 'g', expectUid: 'x00100001' }, async a => { cmds.push(a.join(' ')); return { code: 0, stdout: 'UID: x00200002\nUser Token: VALID (expires in 3h)', stderr: '' }; }, authFailed), e => e.code === 'WELINK_ACCOUNT_CHANGED');
+  assert.deepEqual(cmds, ['auth status']);
+});

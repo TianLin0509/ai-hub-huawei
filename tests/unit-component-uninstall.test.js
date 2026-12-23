@@ -27,6 +27,17 @@ function make(s, extra = {}) {
   return { u, marks };
 }
 
+test('组件卸载不能连带删除工作区里同名的配置目录和用户文件', async t => {
+  const s = sandbox(t);
+  hubInstall(s.tools, 'claude', '2.1.42', 'claude.exe');
+  const dir = path.join(s.data, 'workspaces', 'user', 'project', '.claude');
+  const file = put(path.join(dir, 'CLAUDE.md'), 'project rules');
+  s.env.CLAUDE_CONFIG_DIR = dir;
+  const { u } = make(s);
+  await u.uninstall({ ids: ['claude'], credentials: [dir] });
+  assert.equal(fs.readFileSync(file, 'utf8'), 'project rules');
+});
+
 test('HUB-H 装的 Claude Code：删程序目录和登记，勾选的凭据删掉、没勾的保留，报告里用户目录打码', async t => {
   const s = sandbox(t);
   hubInstall(s.tools, 'claude', '2.1.42', 'claude.exe');

@@ -19,7 +19,11 @@ function applyAccountEnv(env, config) {
   const credentials = config.configDir ? pool.readCredentials(config.configDir) : null;
   const ready = !!credentials?.authMaterialPresent && pool.accountState(credentials) === 'ready';
   const status = authStatus(env);
-  if (config.configDir) env[config.configDirEnv || 'CODEAGENT3_CONFIG_DIR'] = config.configDir;
+  if (config.configDir) {
+    env[config.configDirEnv || 'CODEAGENT3_CONFIG_DIR'] = config.configDir;
+    // 用了自定义变量名时，继承来的标准变量（可能指向号池账号）也改成选定的目录，免得子进程带着它开进别的号（R13 复审）
+    if (config.configDirEnv && config.configDirEnv !== 'CODEAGENT3_CONFIG_DIR' && env.CODEAGENT3_CONFIG_DIR) env.CODEAGENT3_CONFIG_DIR = config.configDir;
+  }
   if (ready) for (const key of authTokenKeys(env)) delete env[key];
   applyDirectCliEnv(env, config.command);
   return { ...status, ignoredForNewSessions: status.present && ready,

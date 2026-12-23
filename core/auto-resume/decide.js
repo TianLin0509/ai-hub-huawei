@@ -35,26 +35,42 @@ function patrolResumeText(label) {
 }
 
 // —— 报错归类（Claude 记录末条的报错原文、Codex / DSH「本轮失败」事件的原文 + 计数固定词共用） ——
-// login：登录失效，只提醒重新登录；quota：额度 / 限流，交给已有的等额度、换号；
+// login：登录失效，只提醒重新登录；quota：额度用完，沿用等额度规则；rate：本轮限流，留在原会话稍后试。
 // fatal：上下文超长、没有模型权限、被插件拦下、可信仓限制、请求本身不对这类，原样再发还会错，只提醒；
 // transport：连不上、连接中途断、超时、服务端 5xx / 过载，再发一次大概率就好，可以自动续；unknown：认不出（只提醒）。
 // 白名单制（审查 r1 P1-1）：只有原文里有明确的网络 / 连接 / 超时 / HTTP 5xx 证据才算 transport；
 // 计数固定词（turn-outcome，给显示用、命中「网关」两字就归连不上）只用来认登录 / 额度 / 致命，不用来放行自动续。
 // 致命、额度、登录的说法和 renderer/turn-error-help.js 收录的真实样本对齐（413、token 消耗过快、余额、无 CodeAgent 权限、网关 key 无效等）。
 const LOGIN_RE = /\/login|OAuth|token (?:revoked|expired)|\b401\b|Unauthorized|认证(?:过期|失效)|登录(?:失效|过期)|重新登录|key\s*(?:无效|已失效|已过期|invalid)|invalid[_ ]api[_ ]key|key[^\n]{0,12}(?:被|已)[^\n]{0,6}禁用/i;
-const QUOTA_RE = /session limit|usage limit|exceeded your current quota|insufficient_quota|\b429\b|rate.?limit|Too Many Requests|额度(?:用完|用尽|不足)|限流|消耗过快|已达到[^\n]{0,8}上限|credit balance|余额|配额|欠费|quota/i;
+const QUOTA_RE = /(?:session|usage|weekly|daily|5-hour)[ _-]limit|usage-credits|insufficient_quota|额度(?:已)?(?:耗尽|用完|用尽|不足|上限)|(?:当日|今日|每日|本周|本月)[^\n]{0,32}(?:耗尽|消耗空|用[完尽光]|上限|不足)|credit balance|余额|配额|欠费|quota/i;
+// 续跑只在此处认限速。样本见 codeagent-quota.js 的 token-cap 规则和 api-gateway-errors.js。
+// 反馈 #2901 区分消耗过快和当日耗尽，窗口不明从 5 分钟开始。号池继续独立避让。
+const TOKEN_RATE_RE = /\btokens?\s*消耗\s*过快/i;
+const RATE_RE = /(?:^|[^a-z0-9])429\b|\brate[ _-]*limit|too many requests|限流|请求(?:过密|太密|过于频繁|太频繁)|并发超限/i;
+// 不认识的疑似限速只记录固定特征。不能把任意报错、路径、账号或句子片段写进日志。
+function unclearRateFeature(text, word) {
+  if (/消耗\s*过快/.test(text)) return '消耗过快';
+  if (/限速|节流|throttl/i.test(text)) return '疑似限速';
+  if (/频率|频繁|过快|QPS|RPM|TPM/i.test(text) || word === 'err-rate') return '频率';
+  if (/token\s*不足/i.test(text)) return 'token不足';
+  return '';
+}
 const FATAL_RE = /插件拦下|refusal|可信(?:仓|目录)|trusted.?repo|(?:prompt|input|message|context|payload|request (?:body|entity))[^\n]{0,20}too (?:long|large)|too many tokens|exceeds? (?:the )?max(?:imum)?[^\n]{0,30}tokens|\b413\b|请求太大|长度上限|context[_ ](?:length|window)|maximum context|上下文(?:超|满|太长)|无模型权限|没有模型权限|暂无[^\n]{0,12}权限|没有[^\n]{0,12}权限|不让[^\n]{0,20}(?:用|使用)|不对你的分组开放|模型(?:不存在|已下线|不可用)|model[^\n]{0,30}(?:not found|does not exist|not available|no access)|invalid_request|\b400\b|\b403\b|\b404\b|签名(?:初始化|探测)|本地通道钥匙/i;
 const TRANSPORT_RE = /连接中途断|连不上|网络(?:不通|异常|错误|中断|波动)|超时|长时间没有回应|服务(?:繁忙|暂时不可用)|stream disconnected|disconnected|\bterminated\b|premature close|\bECONN[A-Z]+\b|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|socket hang up|fetch failed|other side closed|\bnetwork error\b|time(?:d)?\s*out|timeout|overloaded|Service Unavailable|Bad Gateway|Gateway Time-?out|Internal Server Error|(?:HTTP|status|Error:?|code)\s*[:=]?\s*5\d\d\b|\b5\d\d\s+(?:Internal|Bad|Service|Gateway)|Connection (?:lost|error|reset|closed|refused)|Reconnecting/i;
 const WORD_CLASS = {
-  'err-auth': 'login', 'err-quota': 'quota', 'err-rate': 'quota',
+  'err-auth': 'login', 'err-quota': 'quota',
   'err-context': 'fatal', 'err-no-model': 'fatal', 'err-proxy-key': 'fatal', 'err-signer': 'fatal', 'err-backend': 'fatal',
 };
 function classifyFailure(text, word) {
   const t = String(text || '');
-  if (word && WORD_CLASS[word]) return WORD_CLASS[word];
-  if (LOGIN_RE.test(t)) return 'login';
-  if (QUOTA_RE.test(t)) return 'quota';
-  if (FATAL_RE.test(t)) return 'fatal';
+  if (LOGIN_RE.test(t) || WORD_CLASS[word] === 'login') return 'login';
+  if (FATAL_RE.test(t) || WORD_CLASS[word] === 'fatal') return 'fatal';
+  if (QUOTA_RE.test(t) || /(?:hit|reached)\s+your\s+(?!rate[ _-]*limit)[^\n]{0,32}\blimit\b|limit\s*·\s*resets|\bbilling\b|past due|payment(?: is)? required|resource[_ ]exhausted|(?:monthly|spend(?:ing)?)[ _-]limit/i.test(t)) return 'quota';
+  // 消耗过快有时也附带总量上限，号池仍避让，当前会话留在原号等待。
+  if (TOKEN_RATE_RE.test(t)) return 'rate';
+  if (/已\s*达\s*到[^\n]{0,24}上\s*限/.test(t) || WORD_CLASS[word] === 'quota') return 'quota';
+  if (RATE_RE.test(t)) return 'rate';
+  if (unclearRateFeature(t, word)) return 'quota';
   return TRANSPORT_RE.test(t) ? 'transport' : 'unknown';
 }
 
@@ -70,6 +86,7 @@ function autoResumeDecision(verdict = {}, { enabled = true, sessionOff = false, 
   if (!scheduledQuota && verdict.action !== 'remind') return off(verdict.action || 'not-remind', verdict.action === 'login' ? '登录失效，只提醒重新登录' : '额度用尽，交给等额度 / 换号');
   if (!enabled) return off('global-off', '设置里关了自动续跑');
   if (sessionOff) return off('session-off', '这个会话关了自动续跑');
+  if (verdict.cause === 'rate' && verdict.failureClass === 'rate') return { auto: true, code: 'rate', reason: '限流' };
   if (!scheduledQuota && !AUTO_CAUSES.has(verdict.cause)) return off('semantic', '这类停顿靠回复内容推断，只提醒、点了才续');
   if (verdict.cause === 'partial-reply' && verdict.cutOff) return off('cut-off', '回复被截断或拒答，原样续跑还会停在同一处');
   if (verdict.cause === 'api-error') {
@@ -81,4 +98,4 @@ function autoResumeDecision(verdict = {}, { enabled = true, sessionOff = false, 
   return { auto: true, code: 'auto', reason: verdict.label || '外壳或 Hub 中断' };
 }
 
-module.exports = { looksLikeAskingUser, patrolResumeText, classifyFailure, autoResumeDecision, AUTO_CAUSES, AUTO_DELAY_MS, MAX_AUTO_IN_A_ROW };
+module.exports = { looksLikeAskingUser, patrolResumeText, classifyFailure, unclearRateFeature, autoResumeDecision, TOKEN_RATE_RE, AUTO_CAUSES, AUTO_DELAY_MS, MAX_AUTO_IN_A_ROW };

@@ -55,5 +55,5 @@
   "Key 只存在本机，用 Windows 账户加密。保存时只请求一次模型列表验证，不自动测速；要看各模型首字快慢，点「测速已勾选模型」（只测已勾选的，免得被限流）。": "The key stays on this computer, encrypted with your Windows account. Saving only requests the model list once and does not run a speed test; to see first-token times, click \"Speed-test checked models\" (only checked models are tested, to avoid rate limits).",
   "正在测速：已勾选的模型各发一句极短的话，测首字时间、工具调用和思考，约 10–60 秒…": "Speed testing: each checked model gets one very short message to measure first-token time, tool calls and thinking, about 10–60 seconds…",
   " 要看各模型快慢，到「模型勾选」挑常用的，再点「测速已勾选模型」。": " To see model speeds, pick the ones you use under \"Model selection\", then click \"Speed-test checked models\".",
-  "这个会话用的 API 源已被删除或 Key 已清空：请到「设置 → 自有 API → API 网关」重新添加，或新建会话换一个源。": "The API source used by this session was deleted or its key was cleared: add it again under Settings → Own API → API gateway, or start a new session with another source."
+  "这个会话用的 API 源已被删除或 Key 已清空，重新添加也接不回这个会话：请新建会话，换一个模型来源；没有别的来源，先到 Token 页「部门 API」点「添加 API Key」。": "The API source used by this session was deleted or its key was cleared. Adding it again will not reconnect this session: start a new session with another model source, or first click Add API key on Token page → Department API."
 }

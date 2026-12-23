@@ -7,7 +7,7 @@ const fs = require('node:fs'), os = require('node:os'), path = require('node:pat
 const { FleetService } = require('../core/avatar/fleet');
 
 const NOW = Date.UTC(2026, 11, 15), OWNER = 'owner-test';
-const GW_REASON = '本机没有 Claude Code，部门 key 要靠它作答（设置 → 自有 API → API 网关）';
+const GW_REASON = '本机没有 Claude Code，部门 key 要靠它作答（到 Token 页「部门 API」处理）';
 const BACKENDS = { rows: [{ id: 'auto', label: '自动', usable: false },
   { id: 'api-gateway', gateway: true, usable: false, configured: true, selected: false, reason: GW_REASON, models: ['m1'] }],
 codeagentAvailable: false, featureChoice: { choice: { kind: 'api-gateway', model: '' }, selected: null } };

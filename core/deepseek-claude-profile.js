@@ -25,7 +25,7 @@ const ROUTES = Object.freeze({
     id: 'api',
     label: 'DeepSeek 官方 API',
     baseUrl: 'https://api.deepseek.com/anthropic',
-    missingKey: '未配置 DeepSeek API Key（设置 → DeepSeek）',
+    missingKey: '未配置 DeepSeek API Key',
   }),
 });
 const ROUTE_IDS = Object.freeze(Object.keys(ROUTES));
@@ -129,7 +129,8 @@ function resolveLaunchRoute(requested, config = {}, env = process.env) {
 function configDir(env = process.env) {
   const override = String(env.AI_HUB_DEEPSEEK_CLAUDE_CONFIG_DIR || '').trim();
   if (override) return path.resolve(override);
-  return path.join(env.USERPROFILE || env.HOME || os.homedir(), '.claude-deepseek');
+  const isolatedHome = require('./data-dir').isolatedCliHome(env);
+  return path.join(isolatedHome || env.USERPROFILE || env.HOME || os.homedir(), '.claude-deepseek');
 }
 
 // 防封号底线：DeepSeek 专用配置目录里不能出现 Claude 的登录凭据。发现就拒绝启动，交给用户处理，

@@ -1,18 +1,20 @@
 'use strict';
+// CodeAgent 用绿区电脑上原本登录着的账号目录（--codeagent-config <用户目录>\.cac 加 --on-test-machine 显式给出，不复制；tests/helpers/codeagent-login-dir.js）。
+const codeAgentLogin = require('./helpers/codeagent-login-dir').codeAgentLoginDir(module);
 // 真机冒烟：会话附带的 Hub 小工具改为「默认不挂、用户勾选」（2026-12-11，包2 第二版 316 上车条件）。
-// 在装有公司 CodeAgent 的电脑上，用真实 CLI 和个人账号副本跑隔离 Hub（隔离数据目录、隐藏窗口；真实 ~/.cac 只读，结束时核对哈希）：
+// 只在公司绿区跑：用真实 CLI 和那台电脑上已登录的 CodeAgent 原目录（--codeagent-dir，不复制、不改设置文件，收尾只删本次新建的会话记录）跑隔离 Hub（隔离数据目录、隐藏窗口）：
 //   ① 不勾任何 Hub 小工具，新建 CodeAgent 终端会话：整个隔离 Hub 里 0 个 hub_tools 进程；让会话里的 AI 在命令行跑 hub w3 read 取回正文；
 //   ② 在新建会话面板勾 w3（界面勾选框；用不了时记原因并按 opts 勾选），再新建终端会话：出现 hub_tools 进程，AI 能调到 mcp__hub_tools__w3_search。
 // 通过的检查只有名字会被 tests/e2e-isolated-hub.js 带回，所以证据（进程数、正文开头、返回片段）写在检查名里。
-//   node tests/e2e-hub-tools-optin-real.js --exe <AI Hub Community.exe> --entry <app 目录> [--port 19700] [--root-file f]
+//   node tests/e2e-hub-tools-optin-real.js --exe <AI Hub Community.exe> --entry <app 目录> --codeagent-config <用户目录>\.cac --on-test-machine [--port 19700] [--root-file f]
 //        [--w3-url <w3 页面地址>] [--query <搜索词>] [--steps 1,2]
 // 公司域名不写进本文件：w3 地址由 --w3-url 传入；没传时让 AI 先 hub w3 search 再读第一条结果。
 // 2026-12-12 补：315 起 CodeAgent 普通会话默认 serve（卡片），两步本来定义在终端视图：
 //   1s —— 默认（serve、卡片视图）下新建会话，AI 用命令行 hub w3 read 能拿到正文（用户默认路径）；跑完退出这一实例；
 //   3 —— 发版准入（hubh-release-gate#1）：卡片、终端、终端+勾 w3 三个真实 CodeAgent 会话各收发一轮，记会话输出、后台日志告警行、乱码、弹窗；
 //   1、2 —— 隔离数据的 config.json 写 runtime.codeagentRunMode="pty" 后再起一次 Hub，在终端视图测。
-// ② 需要 w3 已登录：启动前从本机真实 ~/.ai-hub-community/w3-login 只读复制登录态到隔离数据目录（跳过锁与缓存），跑完即删；
-//   复制不到或复制后仍未登录，就在检查名里写「②需在已登录环境人工验」。真实 ~/.cac 被改动时列出被改文件、修改时间和本机 CodeAgent 进程启动时间。
+// ② 需要 w3 已登录：原先从本机真实 ~/.ai-hub-community/w3-login 复制登录态（含 Cookies）进隔离数据目录，12-22 复审起停用（隔离测试不复制任何真实凭据）；
+//   隔离 Hub 里 w3 没登录时，②整步与①/1s 的「取回正文」记进 report.manual（需人工验），单独计数、不计入通过数，结尾 SUMMARY 行列出。原登录目录的设置文件被改动时列出被改文件和本机 CodeAgent 进程启动时间。
 const fs = require('fs'), path = require('path'), os = require('os'), crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const { launchIsolatedHub, gracefulQuit } = require('./helpers/hub-launcher');
@@ -31,11 +33,31 @@ if (arg('--root-file')) fs.writeFileSync(arg('--root-file'), root);
 const j = JSON.stringify, sleep = ms => new Promise(r => setTimeout(r, ms));
 const hash = p => { try { return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'); } catch { return null; } };
 const READY = /Anything I can assist you with|bypass permissions on \(/;
-const out = path.join(root, 'out'), cac = path.join(root, 'cac-home', '.cac'), dataDir = path.join(root, 'data'), work = path.join(root, 'work');
-const report = { case: 'hub-tools-optin', argv, startedAt: new Date().toISOString(), root, exe, checks: [], screenshots: [], timeline: [], evidence: {}, passed: false };
+const out = path.join(root, 'out'), cac = codeAgentLogin.dir, dataDir = path.join(root, 'data'), work = path.join(root, 'work');
+const report = { case: 'hub-tools-optin', argv, startedAt: new Date().toISOString(), root, exe, checks: [], manual: [], screenshots: [], timeline: [], evidence: {}, passed: false };
 const t0 = Date.now();
 const save = () => { try { fs.writeFileSync(path.join(out, 'report.json'), j(report, null, 1)); } catch {} };
 const log = (msg, extra) => { const line = { s: Math.round((Date.now() - t0) / 1000), msg, ...(extra !== undefined ? { extra } : {}) }; report.timeline.push(line); console.log(j(line).slice(0, 2000)); save(); };
+// 隔离 Hub 里 w3 没登录（不再复制真实登录态）时测不了的项：单独记「需人工验」，不进 checks，不计入通过数（12-22 定）。
+const manual = (name, why) => { report.manual.push({ name, why: String(why || '') }); log('需人工验 ' + name, why); };
+// 「确认未登录」的唯一标识：hub-tools:catalog 返回 ok:true、有 w3 条目、available=false，且 reason 是 main.js hubToolProbes.w3 的
+// 「还没登录 w3…」（core/hub-tools-mcp/on-demand.js catalog 原样带出；挂载判定同 core/hub-tools-mcp/mount-rules.js w3Mount）。
+// 目录查询报错、没有 w3 条目、置灰原因不是未登录：都不是「测不了」，照常判失败。
+const W3_NOT_LOGGED_IN = /还没登录 w3/;
+const w3State = catalog => {
+  if (!catalog || catalog.ok !== true) return { ready: false, notLoggedIn: false, why: '勾选清单查询失败：' + String((catalog && catalog.error) || '没有返回') };
+  const it = (catalog.items || []).find(x => x.key === 'w3');
+  if (!it) return { ready: false, notLoggedIn: false, why: '勾选清单里没有 w3' };
+  if (it.available) return { ready: true, notLoggedIn: false, why: '' };
+  return { ready: false, notLoggedIn: W3_NOT_LOGGED_IN.test(String(it.reason || '')), why: 'w3 勾选项置灰：' + (it.reason || '（没给原因）') };
+};
+// 依赖 w3 的项：可用就返回 true 照常检查；确认未登录记「需人工验」；其余判失败。
+const w3Gate = (state, what) => {
+  if (state.ready) return true;
+  if (state.notLoggedIn) manual(what + '（需在 w3 已登录环境人工验）', state.why);
+  else check(what + '：w3 不可用且不是未登录（' + state.why + '）', false, state);
+  return false;
+};
 const check = (name, ok, detail) => { report.checks.push({ name, ok: !!ok, ...(detail !== undefined ? { detail } : {}) }); log((ok ? '通过 ' : '失败 ') + name, detail); return !!ok; };
 const flat = (s, n) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, n);
 let hub, c;
@@ -56,43 +78,14 @@ const screenText = async sid => String(await ipc('debug:get-session-buffer', sid
 const overlayText = () => c.eval(`(document.querySelector('#msg-overlay')?.innerText || '')`).catch(() => '');
 
 function prepare() {
-  for (const d of [out, cac, dataDir, work]) fs.mkdirSync(d, { recursive: true });
-  const real = path.join(os.homedir(), '.cac');
-  report.realCacSettingsHash = hash(path.join(real, 'settings.json'));
-  report.realCacCredHash = hash(path.join(real, '.credentials.json'));
-  for (const name of fs.readdirSync(real)) {
-    const src = path.join(real, name);
-    if (!fs.statSync(src).isFile()) continue;
-    if (/^history\.jsonl$|\.log$|\.bak|hub-backup|\.(cjs|html)$|^build-asar/i.test(name)) continue;
-    if (fs.statSync(src).size > 2 * 1024 * 1024) continue;
-    fs.copyFileSync(src, path.join(cac, name));
-  }
-  try { fs.copyFileSync(path.join(os.homedir(), '.cac.json'), path.join(path.dirname(cac), '.cac.json')); } catch { /* 没有就算了 */ }
+  for (const d of [out, dataDir, work]) fs.mkdirSync(d, { recursive: true });
   report.w3Copy = copyW3Login();
   log('w3 登录态复制', report.w3Copy);
 }
 
-// 只读复制真实 w3 登录态（Edge 资料目录 + state.json）到隔离数据目录；不写真实目录。锁文件、缓存目录跳过；被占用读不了的记下来。
-const W3_SKIP = /^(Cache|Code Cache|GPUCache|GrShaderCache|ShaderCache|GraphiteDawnCache|DawnCache|DawnGraphiteCache|DawnWebGPUCache|Service Worker|Crashpad|BrowserMetrics|component_crx_cache|Safe Browsing|optimization_guide_.*|lockfile|LOCK|profile\.lock|Singleton.*|.*\.lock)$/i;
+// 真实 w3 登录态（Edge 资料目录与 Cookies）不再复制进隔离数据目录（12-22 复审：隔离测试不复制任何真实凭据）；名字保留，只返回「没复制」。
 function copyW3Login() {
-  const src = path.join(os.homedir(), '.ai-hub-community', 'w3-login');
-  const dst = path.join(dataDir, 'w3-login');
-  const res = { source: fs.existsSync(src), files: 0, kb: 0, failed: [], cookies: false };
-  if (!res.source) return res;
-  const walk = (from, to) => {
-    fs.mkdirSync(to, { recursive: true });
-    for (const name of fs.readdirSync(from)) {
-      if (W3_SKIP.test(name)) continue;
-      const a = path.join(from, name), b = path.join(to, name);
-      let st; try { st = fs.lstatSync(a); } catch { continue; }
-      if (st.isSymbolicLink()) continue;
-      if (st.isDirectory()) { walk(a, b); continue; }
-      try { fs.copyFileSync(a, b); res.files++; res.kb += Math.round(st.size / 1024); if (/^Cookies$/i.test(name)) res.cookies = true; }
-      catch (e) { if (res.failed.length < 12) res.failed.push(path.relative(src, a) + ' ' + (e.code || '')); }
-    }
-  };
-  try { walk(src, dst); } catch (e) { res.error = String(e.message || e).slice(0, 200); }
-  return res;
+  return { source: false, files: 0, kb: 0, failed: [], cookies: false, disabled: '不复制真实 w3 登录态' };
 }
 function dropW3Copy() { try { fs.rmSync(path.join(dataDir, 'w3-login'), { recursive: true, force: true, maxRetries: 3, retryDelay: 300 }); return true; } catch { return false; } }
 
@@ -153,7 +146,8 @@ async function submitModal(kind) {
     if (!sid) {
       const confirm = await c.eval(`(() => { const b = [...document.querySelectorAll('button')].find(x => x.innerText.trim() === '换成它并创建' && x.getBoundingClientRect().width > 0);
         if (!b) return null; b.setAttribute('data-e2e-switch', '1'); return 'yes'; })()`).catch(() => null);
-      if (confirm) { log('模型确认弹窗，点「换成它并创建」'); await click('[data-e2e-switch="1"]'); }
+      // 用原登录目录时不代点「换成它并创建」（点了会改写账号 settings.json）：记下并判失败（12-22 复审）。
+      if (confirm) { log('模型确认弹窗：默认模型不可用，不代点「换成它并创建」'); check(`新建 ${kind}：默认模型可用（没弹「换成它并创建」）`, false); throw Error('新建 ' + kind + ' 时弹了「换成它并创建」：默认模型不可用，用原登录目录时不代点换模型'); }
       await sleep(1000);
     }
   }
@@ -205,7 +199,7 @@ async function bootHub() {
   fs.writeFileSync(welinkStub, "console.log(JSON.stringify({ authenticated: false, loggedIn: false }));\n");
   hub = await launchIsolatedHub({ dataDir, port, windowMode: 'background', label: 'hub-tools-optin', executablePath: exe,
     entryPath: arg('--entry') || path.resolve(__dirname, '..'), cwd: path.dirname(exe), extraEnv: {
-      AI_HUB_CODEAGENT_CONFIG_DIR: cac, CLAUDE_HUB_HOME_DIR: path.join(root, 'home'), AI_HUB_WORKSPACE_ROOT: work,
+      ...codeAgentLogin.hubEnv(dataDir), CLAUDE_HUB_COMPANY_ASSISTANT: '0', CLAUDE_HUB_HOME_DIR: path.join(root, 'home'), AI_HUB_WORKSPACE_ROOT: work,
       AI_HUB_UPDATE_SOURCES: j([{ id: 'none', name: '测试不更新', manifest: 'http://127.0.0.1:9/latest.json', files: 'http://127.0.0.1:9/v{version}/' }]),
       DEEPSEEK_API_KEY: '', CLAUDE_HUB_WELINK_CLI: welinkStub } });
   report.pids = [...(report.pids || []), hub.pid];
@@ -264,7 +258,8 @@ async function stepOne() {
   report.evidence.w3LogA = w3Log;
   check('①-AI 回答了（' + Math.round((Date.now() - t) / 1000) + ' 秒）', !!ans, ans ? undefined : report.evidence.screenA.slice(-800));
   check('①-终端里能看到实际执行了 hub w3 read', ranCmd, flat(screen.slice(-1500), 800));
-  check(`①-证据·hub w3 read 正文前 200 字：${flat(bodyLine, 200) || '（无）'}`, !!bodyLine && flat(bodyLine, 200).length >= 20 && !errLine, { errLine: flat(errLine, 300), w3Log });
+  const w3A = w3State(catalog);
+  if (w3Gate(w3A, '①-hub w3 read 取回正文')) check(`①-证据·hub w3 read 正文前 200 字：${flat(bodyLine, 200) || '（无）'}`, !!bodyLine && flat(bodyLine, 200).length >= 20 && !errLine, { errLine: flat(errLine, 300), w3Log });
   check(`①-证据·命令行 hub w3 read 用的命令：${flat((/命令[:：]?\s*([^\n]{1,300})/.exec(ans || '') || [])[1], 260) || '（无）'}`, ranCmd);
   const procsAfter = toolProcs(); report.evidence.procsAfterCmdA = procsAfter;
   check(`①-证据·按需调用后 hub_tools 进程数仍=${procsAfter.filter(p => p.hubTools).length}（小工具 MCP 进程总数=${procsAfter.length}）`, procsAfter.length === 0, procsAfter);
@@ -299,15 +294,18 @@ async function stepOneServe() {
   const w3Log = hubLog(/w3-reader|w3-login|hub-tool/i); report.evidence.w3LogS = w3Log;
   check('1s-AI 回答了（' + Math.round((Date.now() - t) / 1000) + ' 秒）', !!ans, ans ? undefined : flat(overlay.slice(-800), 800));
   check(`1s-证据·命令行用的命令：${cmdLine || '（无）'}`, /hub(\.cmd)?\s+w3\s+read/i.test(cmdLine) || /hub(\.cmd)?\s+w3\s+read/i.test(overlay));
-  check(`1s-证据·hub w3 read 正文前 200 字：${flat(bodyLine, 200) || '（无）'}`, !!bodyLine && flat(bodyLine, 200).length >= 20 && !errLine, { errLine: flat(errLine, 300), w3Log });
+  const w3S = w3State(await ipc('hub-tools:catalog').catch(e => ({ error: String(e) })));
+  if (w3Gate(w3S, '1s-hub w3 read 取回正文')) check(`1s-证据·hub w3 read 正文前 200 字：${flat(bodyLine, 200) || '（无）'}`, !!bodyLine && flat(bodyLine, 200).length >= 20 && !errLine, { errLine: flat(errLine, 300), w3Log });
   const procsAfter = toolProcs(); report.evidence.procsAfterS = procsAfter;
   check(`1s-证据·按需调用后 hub_tools 进程数仍=${procsAfter.filter(p => p.hubTools).length}（小工具 MCP 进程总数=${procsAfter.length}）`, procsAfter.length === 0, procsAfter);
   await shot('step1s');
 }
 
 // 关掉当前实例（只关自己起的 PID），写入终端视图配置，准备再起一次
+// 中途重启那次没确认退出也记下：收尾时原登录目录只核对不删。
+let quitFailed = false;
 async function restartAsTerminal() {
-  try { report.teardownServe = await gracefulQuit(hub); } catch (error) { check('1s-隔离 Hub 正常退出', false, String(error.message || error)); }
+  try { report.teardownServe = await gracefulQuit(hub); if (hub.isAlive && hub.isAlive()) throw Error('退出后进程还在'); } catch (error) { quitFailed = true; check('1s-隔离 Hub 正常退出', false, String(error.message || error)); }
   hub = null; c = null;
   await sleep(3000);
   writeTerminalConfig();
@@ -330,7 +328,9 @@ async function stepTwo() {
   const w3Item = (catalog.items || []).find(x => x.key === 'w3');
   const w3c = report.w3Copy || {};
   const copyNote = `登录态复制：源${w3c.source ? '在' : '不在'}、${w3c.files || 0} 个文件、Cookies ${w3c.cookies ? '已复制' : '没复制到'}${(w3c.failed || []).length ? '、读不了 ' + w3c.failed.length + ' 个' : ''}`;
-  check(`②-证据·w3 勾选项 ${w3Item ? (w3Item.available ? '可勾' : '置灰：' + w3Item.reason + '（②需在已登录环境人工验）') : '不存在'}；${copyNote}`, !!w3Item && w3Item.available, { w3Item, w3Copy: w3c });
+  const w3B = w3State(catalog);
+  if (!w3Gate({ ...w3B, why: w3B.why + '；' + copyNote }, '②-勾 w3 后出现 hub_tools、AI 能调到 mcp__hub_tools__w3_search')) { await shot('step2-manual'); return; }
+  check(`②-证据·w3 勾选项可勾；${copyNote}`, true, { w3Item, w3Copy: w3c });
   await openModal('codeagent');
   let how = '';
   const box = await c.eval(`(() => { const b = document.querySelector('[data-hub-tool="w3"]'); return b ? { checked: b.checked, disabled: b.disabled } : null; })()`).catch(() => null);
@@ -404,7 +404,8 @@ async function stepThree() {
     check(`3-会话${r.tag}（${r.label}${r.w3 ? '、勾 w3' : ''}，实际 ${info && info.runMode}）收发一轮：${ans ? '回答 ' + flat(ans, 60) : '没回答'}`, !!ans, row.screenTail.slice(-600));
     const modeOk = r.mode === 'serve' ? (info && info.runMode === 'serve') : !(info && (info.runMode === 'serve' || info.runMode === 'remote'));
     check(`3-会话${r.tag} 实际运行方式符合（要 ${r.mode}，实际 ${info && info.runMode}）`, modeOk, info);
-    if (r.w3) { const n = toolProcs().filter(p => p.hubTools).length; check(`3-会话${r.tag} 勾 w3 后 hub_tools 进程数=${n}`, n > 0); }
+    // 未登录 w3（也没装员工助手）时产品按设计不挂 hub_tools（core/w3-reader/service.js sessionPlan → mountWhen）：确认未登录转人工验，其余照常判。
+    if (r.w3 && w3Gate(w3State(await ipc('hub-tools:catalog').catch(e => ({ error: String(e) }))), `3-会话${r.tag} 勾 w3 后出现 hub_tools 进程`)) { const n = toolProcs().filter(p => p.hubTools).length; check(`3-会话${r.tag} 勾 w3 后 hub_tools 进程数=${n}`, n > 0); }
     check(`3-会话${r.tag} 终端/卡片里无权限规则告警与乱码（${screenWarn.length} 处）`, screenWarn.length === 0, screenWarn);
     check(`3-会话${r.tag} 无弹窗（${popups.length} 个${popups.length ? '：' + popups.join(' / ').slice(0, 120) : ''}）`, popups.length === 0, popups);
     check(`3-证据·会话${r.tag} 期间后台日志告警行 ${warns.length} 条${warns.length ? '：' + warns.slice(-2).join(' | ').slice(0, 200) : ''}`, true, warns);
@@ -430,11 +431,11 @@ async function main() {
   if (STEPS.includes('3')) await stepThree();
 }
 
-// 真实 ~/.cac 被改时：列出开跑后改过的文件和修改时间，以及本机（不在本隔离实例里的）CodeAgent 进程和它们的启动时间，判断是不是驱动写的
-function realCacEvidence() {
-  const real = path.join(os.homedir(), '.cac'); const since = Date.parse(report.startedAt);
+// 原登录目录的设置文件被改时：列出被改的文件和修改时间（只看 finish 报出的那几个设置文件，不遍历目录），
+// 以及本机（不在本隔离实例里的）CodeAgent 进程和它们的启动时间，判断是不是驱动写的
+function realCacEvidence(changed) {
   const files = [];
-  try { for (const name of fs.readdirSync(real)) { try { const st = fs.statSync(path.join(real, name)); if (st.isFile() && st.mtimeMs >= since) files.push({ name, mtime: new Date(st.mtimeMs).toISOString() }); } catch {} } } catch {}
+  for (const f of changed) { try { files.push({ name: path.basename(f), mtime: new Date(fs.statSync(f).mtimeMs).toISOString() }); } catch { files.push({ name: path.basename(f), mtime: '?' }); } }
   let procs = [];
   try {
     const ps = "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'codeagent' } | Select-Object ProcessId,Name,CreationDate,CommandLine | ConvertTo-Json -Compress";
@@ -448,20 +449,25 @@ function realCacEvidence() {
 
 async function finalize() {
   try { if (c && hub && hub.pid) await shot('99-final'); } catch {}
-  report.realCacUnchanged = hash(path.join(os.homedir(), '.cac', 'settings.json')) === report.realCacSettingsHash
-    && hash(path.join(os.homedir(), '.cac', '.credentials.json')) === report.realCacCredHash;
-  if (!report.realCacUnchanged) {
-    const ev = realCacEvidence(); report.realCacChanged = ev;
-    const others = ev.procs.filter(p => !p.ours && p.created);
-    check(`真实账号目录未被改动（被改：${ev.files.map(f => f.name + '@' + f.mtime.slice(11, 19)).join('、') || '无'}；非本实例 CodeAgent 进程 ${others.length} 个，启动于 ${others.map(p => String(p.created).slice(11, 19)).join('、') || '无'}；本驱动只写隔离副本）`, false, ev);
-  }
   try { if (hub && hub.log) fs.writeFileSync(path.join(out, 'hub-main.log'), hub.log().join('\n')); } catch {}
   if (hub) {
-    try { report.teardown = await gracefulQuit(hub); }
-    catch (error) { report.teardownError = String(error.message || error); check('隔离 Hub 正常退出', false, report.teardownError); }
+    try { report.teardown = await gracefulQuit(hub); if (hub.isAlive && hub.isAlive()) throw Error('退出后进程还在'); }
+    catch (error) { quitFailed = true; report.teardownError = String(error.message || error); check('隔离 Hub 正常退出', false, report.teardownError); }
   }
+  // Hub 退出后：只删本次会话在原登录目录里的记录，核对设置文件没被改
+  try {
+    const done = codeAgentLogin.finish({ dataDir, quitOk: !quitFailed });
+    report.codeAgentRecordsRemoved = done.removed.length; report.codeAgentSettingsUnchanged = done.settingsUnchanged;
+    if (!done.settingsUnchanged) {
+      const ev = realCacEvidence(done.changed); report.realCacChanged = ev;
+      const others = ev.procs.filter(p => !p.ours && p.created);
+      check(`原登录目录的设置文件未被改动（被改：${ev.files.map(f => f.name + '@' + String(f.mtime).slice(11, 19)).join('、') || '无'}；非本实例 CodeAgent 进程 ${others.length} 个，启动于 ${others.map(p => String(p.created).slice(11, 19)).join('、') || '无'}；本驱动不写这个目录）`, false, ev);
+    }
+  } catch (e) { check('原登录目录收尾', false, String(e.message || e).slice(0, 200)); }
   report.w3CopyRemoved = dropW3Copy();
   report.passed = !report.error && report.checks.length > 0 && report.checks.every(x => x.ok);
+  report.counts = { passed: report.checks.filter(x => x.ok).length, failed: report.checks.filter(x => !x.ok).length, manual: report.manual.length };
+  console.log(`SUMMARY 通过 ${report.counts.passed} 项、失败 ${report.counts.failed} 项、需人工验 ${report.counts.manual} 项（不计入通过）${report.manual.length ? '：' + report.manual.map(m => m.name).join('；') : ''}`);
   report.finishedAt = new Date().toISOString(); save();
   // 证据另打一行到标准输出（e2e-isolated-hub 只回尾部 4 KB；检查名里已带关键证据）
   console.log('EVIDENCE ' + flat(j({ a: report.evidence.answerA, b: report.evidence.answerB }), 1500));

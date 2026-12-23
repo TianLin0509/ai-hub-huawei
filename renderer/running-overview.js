@@ -7,7 +7,7 @@
   const { ipcRenderer } = require('electron');
   const GROUPS = [
     ['waiting', '在等你回复', '停在确认、答完等你，或进展卡在等你拍板'],
-    ['resume', '续跑', 'Hub 退出时没做完，或活着却疑似停住；外壳或 Hub 自己断的会倒计时 60 秒后自动发「继续」（右下角可取消），其余点「续跑」才发'],
+    ['resume', '续跑', 'Hub 退出时没做完，或活着却疑似停住；外壳或 Hub 自己断的会倒计时 60 秒后自动发「继续」（倒计时条可取消），其余点「续跑」才发'],
     ['suspect', '卡住嫌疑', '运行异常、自报卡住、很久没输出，或进展卡与状态矛盾'],
     ['running', '运行中', '这一刻在跑'],
     ['done', '刚完成', '最近 3 小时答完'],
@@ -23,11 +23,13 @@
     const rs = r.resume || {};
     const busy = resuming.has(rs.key);
     const autoLeft = rs.autoAt ? Math.max(0, Math.ceil((rs.autoAt - Date.now()) / 1000)) : 0;
-    const hint = rs.claimedBy ? `已由${rs.claimedLabel || '另一条通道'}处理` : rs.autoAt ? `将在约 ${autoLeft} 秒后自动续跑，右下角可以取消` : rs.action === 'login' ? '停在登录失效上，先重新登录' : rs.action === 'quota' ? '停在额度用尽上，等额度恢复或换号' : '';
+    const countdown = rs.rateAttempt && rs.autoAt ? require('./auto-resume-countdown').rateCountdown(autoLeft, rs.rateAttempt, rs.autoAt) : `将在约 ${autoLeft} 秒后自动续跑，可在倒计时条取消`;
+    const hint = rs.claimedBy ? `已由${rs.claimedLabel || '另一条通道'}处理` : rs.autoAt ? countdown : rs.action === 'login' ? '停在登录失效上，先重新登录' : rs.action === 'quota' ? '停在额度用尽上，等额度恢复或换号' : '';
+    const line = rs.autoOffCode === 'rate-timeout' ? rs.reason : hint || r.line;
     return `<div class="ro-row ro-row-resume" data-resume-row="${esc(rs.key)}">
       <button type="button" class="ro-head ro-jump" data-session-id="${esc(r.id)}" title="${esc(rs.reason || '跳到这个会话')}"><strong>${esc(r.title)}</strong>${r.team ? `<span class="ro-team ro-team-${esc(r.team.role)}">${esc(r.team.text)}</span>` : ''}</button>
       <div class="ro-meta"><span>${esc(r.kind || 'AI')}</span><span>${esc(r.state)}</span><span>${esc(r.silent === '没有输出记录' ? r.silent : r.silent + '有输出')}</span></div>
-      <div class="ro-line${hint ? ' ro-none' : ''}" title="${esc(hint || r.line)}">${esc(hint || r.line)}</div>
+      <div class="ro-line${hint ? ' ro-none' : ''}" title="${esc(line)}">${esc(line)}</div>
       <div class="ro-resume-actions">
         <button type="button" class="ro-btn ro-btn-primary" data-resume-key="${esc(rs.key)}" ${busy || rs.claimedBy || (hint && !rs.autoAt) ? 'disabled' : ''}>${busy ? '正在续…' : '续跑'}</button>
         <button type="button" class="ro-btn" data-dismiss-key="${esc(rs.key)}" ${busy ? 'disabled' : ''}>忽略</button>

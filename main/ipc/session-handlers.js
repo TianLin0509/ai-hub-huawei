@@ -668,9 +668,10 @@ function registerSessionIpc(ipcMain, deps) {
     }
     // 恢复路径按会话元数据决定运行方式，所以先标成终端；终端没起来就按原样改回（界面、名册不报一个没起来的终端）。
     // 改回用的是「真改之前那一刻」现读的值，只有真改过（mutated）才改回；队列里的回落在轮到时才读、才改。
-    const restoreOf = info => ({ codeagentRunMode: info?.codeagentRunMode || 'serve', codeagentLiteFeature: info?.codeagentLiteFeature === true, codeagentMemberCard: info?.codeagentMemberCard === true, meetingLane: info?.meetingLane || null });
+    const restoreOf = info => ({ codeagentRunMode: info?.codeagentRunMode || 'serve', codeagentLiteFeature: info?.codeagentLiteFeature === true, codeagentMemberCard: info?.codeagentMemberCard === true, codeagentServeFallbackReason: info?.codeagentServeFallbackReason || null, meetingLane: info?.meetingLane || null });
     let restore = null, mutated = false;
-    const fallbackMeta = { codeagentRunMode: 'pty', codeagentLiteFeature: false, codeagentMemberCard: false, meetingLane: null, codeagentServeFallbackReason: require('../../core/card-fallback-log').sanitizeFallbackReason(reason) }; // 会落进会话文件：先脱敏（C30 审查 r1 P1-1）
+    // 用户主动切换不记「回落原因」：否则界面会说「卡片方式这次没起来，已自动改用终端」（R20 P2）。
+    const fallbackMeta = { codeagentRunMode: 'pty', codeagentLiteFeature: false, codeagentMemberCard: false, meetingLane: null, codeagentServeFallbackReason: event.userSwitch === true ? null : require('../../core/card-fallback-log').sanitizeFallbackReason(reason) }; // 会落进会话文件：先脱敏（C30 审查 r1 P1-1）
     // 留在 serve 待发队列里、等你确认的消息不自动重发，回执里如实报数。
     const pending = Array.isArray(event.pendingPrompts) ? event.pendingPrompts.length : 0;
     const head = sessionManager.sessions?.get?.(sessionId)?.info || sessionManager.getSession?.(sessionId);
@@ -720,17 +721,31 @@ function registerSessionIpc(ipcMain, deps) {
         } catch (error) { console.warn('[codeagent-serve] 改回落盘的运行方式失败：', error.message); }
       }
       const left = ok && pending > 0 ? `；有 ${pending} 条待发消息未自动发送，请重新发送` : '';
+      // 用户主动切换失败（旧卡片已休眠、终端没起来）：让界面退出「正在切换」，落到可重试的休眠说明（R20 P1-3）。
+      if (!ok && event.userSwitch === true) sendToRenderer('card-to-terminal-failed', { sessionId, message: result?.message || '终端没有起来' });
       sendToRenderer('session-notice', { sessionId: result?.id || sessionId, level: ok ? 'info' : 'error', persistent: !ok, reasonKey: serveFallbackNoticeKey,
-        noticeKind: ok ? (explicit || left || event.guardBypass === true ? 'user-action' : 'auto') : 'blocking',
+        noticeKind: ok ? (explicit || left || event.guardBypass === true || event.userSwitch === true ? 'user-action' : 'auto') : 'blocking',
         // 卡片成员守卫失效（core/member-card-gate.js 安全网）：照实说原因，不说成服务不可用。
         message: event.guardBypass === true
           ? assistantWords(head, ok ? (event.guardReason === 'deny-drift' ? '这一版 CodeAgent 的后台不认 Hub 的禁用规则，这个成员已改用终端方式继续（终端方式有守卫）' + left
             : /-mirror$/.test(String(event.guardReason || '')) ? String(event.reason || '镜像用户目录没建起来，已改用终端方式运行') + left
             : event.guardReason === 'guard-error' ? '这个成员的卡片方式守卫判定出错，已改用终端方式继续（终端方式有守卫）' + left
             : '这个成员的卡片方式守卫没有拦住一步操作，已改用终端方式继续（终端方式有守卫）' + left) : `卡片方式守卫失效，自动改用终端方式失败：${result?.message || '未知错误'}，请负责人重开该成员`)
-          : ok ? SERVE_FALLBACK_NOTICE + left : `卡片模式暂不可用，自动改用终端方式失败：${result?.message || '未知错误'}，可新建会话重试` });
+          : event.userSwitch === true
+            ? (ok ? '已改用终端模式，接着原对话继续' + left : `没能改用终端模式：${result?.message || '未知错误'}；会话保持卡片模式`)
+            : ok ? SERVE_FALLBACK_NOTICE + left : `卡片模式暂不可用，自动改用终端方式失败：${result?.message || '未知错误'}，可新建会话重试` });
     }).catch(error => console.warn('[codeagent-serve] 改回 PTY 收尾出错：', error?.message || error))
       .finally(() => { if (!queued) sessionManager.endServeFallback?.(sessionId, ok); });
+  });
+
+  // 右键菜单「改用终端模式继续」（#3050）：本机卡片模式会话原地改成终端，接着原对话（不新建会话、不重发）。
+  ipcMain.handle('codeagent:card-to-terminal', (_event, { sessionId } = {}) => {
+    const id = String(sessionId || '');
+    if (structuredPrimary(id)) return STRUCTURED_REFUSED;
+    const info = sessionManager.getSession?.(id);
+    if (!require('../../core/codeagent-lite-limits').isLocalCardSession(info)) return { ok: false, message: '这个会话不是本机卡片模式会话' };
+    if (typeof sessionManager.switchCardToTerminal !== 'function') return { ok: false, message: '这一版不支持原地改用终端模式' };
+    return sessionManager.switchCardToTerminal(id);
   });
 
   // 卡片成员改回终端被挡住（serve 没确认停下）时卡片上的「重试 / 强制切换」。
@@ -891,6 +906,7 @@ function registerSessionIpc(ipcMain, deps) {
       if (payload.action === 'reply') result = await native.reply(payload.requestId,payload.result,payload.epoch);
       else if (payload.action === 'choose-thread') result = await native.chooseThread(payload.threadId);
       else if (payload.action === 'reconnect') result = await native.reconnect();
+      else if (payload.action === 'rejoin-backstage' && typeof native.rejoinBackstage === 'function') result = await native.rejoinBackstage();
       else if (payload.action === 'restart-empty') result = await native.restartEmpty(payload);
       else if (payload.action === 'interrupt' && payload.queuedOnly) {
         result = await native.cancelQueuedPrompt?.(payload) || { ok: false, message: '排队已结束，未取消。' };

@@ -44,6 +44,29 @@ function cleanString(value) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+// Hub 设置里指定的个人目录 providers.codeagent.configDir 能不能用（2026-12-22）：v5.3.0 起这项一直没生效
+// （getConfig 不带 providers），修好后才真正采用。目录不存在、不是目录、或落在号池账号目录里一律不采用，
+// 当没写，回到原来的默认判定（继承值 / ~/.cac），并把原因交给调用方给人话提示。
+// 隔离 Hub（CLAUDE_HUB_DATA_DIR / CLAUDE_HUB_HOME_DIR）只采用落在隔离目录里的，指向真实目录的一律不用（problem 'isolated'），
+// 免得测试实例建会话时往用户真实的 CodeAgent 目录写信任记录等文件。
+// 返回 { dir }（可用）或 { dir: '', problem: 'missing' | 'isolated' | 'in-pool', wanted }；没写返回 { dir: '' }。
+function settingConfigDir(provider = {}, { fsModule = fs, dataDir, env = process.env } = {}) {
+  const raw = cleanString(provider && provider.configDir);
+  if (!raw) return { dir: '' };
+  const wanted = path.resolve(raw);
+  let st = null;
+  try { st = fsModule.statSync(wanted); } catch { st = null; }
+  if (!st || !st.isDirectory()) return { dir: '', problem: 'missing', wanted };
+  const isolatedRoots = [env && env.CLAUDE_HUB_DATA_DIR, env && env.CLAUDE_HUB_HOME_DIR].map(cleanString).filter(Boolean);
+  if (isolatedRoots.length && !isolatedRoots.some(root => sameDir(root, wanted) || isInside(root, wanted))) return { dir: '', problem: 'isolated', wanted };
+  let root = dataDir;
+  if (root === undefined) { try { root = require('./data-dir').getHubDataDir(); } catch { root = null; } }
+  let inPool = null;
+  try { inPool = root ? require('./codeagent-pool').poolDirMatch(root, wanted, { fsModule }) : null; } catch { inPool = null; }
+  if (inPool) return { dir: '', problem: 'in-pool', wanted };
+  return { dir: wanted };
+}
+
 function configDirEnvName(env = process.env, provider = hubProviderConfig()) {
   const name = cleanString(env.AI_HUB_CODEAGENT_CONFIG_ENV) || cleanString(provider.configDirEnv) || DEFAULT_CONFIG_ENV;
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error(`CodeAgent 配置目录变量名无效：${name}`);
@@ -70,8 +93,9 @@ function resolveCodeAgentConfig(env = process.env, provider = hubProviderConfig(
   // 指定的是完整路径但文件已经不在（被卸载 / 移动）：不再一直报错，回到自动发现的结果（2026-11-07）。
   const explicitUsable = explicitCommand && commandFile(explicitCommand, env);
   const selectedCommand = discoveredFor(discovered, onPath, env);
+  // 设置里的 command 路径失效时不压过 PATH 里能用的命令（环境变量指定的照旧，R13 复审）
   const command = envCommand && explicitCommand === envCommand && explicitUsable ? envCommand
-    : selectedCommand || explicitCommand || pathFallback(onPath, env);
+    : selectedCommand || (explicitCommand === envCommand || explicitUsable ? explicitCommand : '') || pathFallback(onPath, env);
   if (/[\r\n"`$;&|<>]/.test(command)) throw new Error('CodeAgent 命令包含不允许的字符');
   return { command, ...resolveCodeAgentConfigDir(env, provider, { decision }), stateFile: STATE_FILE };
 }
@@ -79,13 +103,16 @@ function resolveCodeAgentConfig(env = process.env, provider = hubProviderConfig(
 function resolveCodeAgentConfigDir(env = process.env, provider = hubProviderConfig(), { decision = inheritedDecision } = {}) {
   const configDirEnv = configDirEnvName(env, provider);
   const home = env.USERPROFILE || env.HOME || os.homedir();
-  const explicit = cleanString(env.AI_HUB_CODEAGENT_CONFIG_DIR) || cleanString(provider.configDir);
+  const envDir = cleanString(env.AI_HUB_CODEAGENT_CONFIG_DIR);
+  const setting = envDir ? { dir: '' } : settingConfigDir(provider, { env });
+  const explicit = envDir || setting.dir;
   let configDir = explicit ? path.resolve(explicit) : '';
   if (!configDir) {
     const adopted = adoptedInheritedDir(env, provider, decision);
     configDir = adopted || path.resolve(path.join(home, '.cac'));
   }
-  return { configDirEnv, configDir };
+  // 设置里指定了但用不了：带上原因，建会话时给提示（没写这一项的用户返回值逐字不变）
+  return setting.problem ? { configDirEnv, configDir, configDirIgnored: { reason: setting.problem, dir: setting.wanted } } : { configDirEnv, configDir };
 }
 
 // 缓存的判定只认当时那一份继承值（变量名与值都要一样）：不读注册表、不碰磁盘，纯字符串比较。
@@ -117,6 +144,11 @@ function canonicalDir(dir, { fsModule = fs, platform = process.platform } = {}) 
   while (abs.length > 1 && abs.endsWith(sep) && !/^[a-z]:\\$/i.test(abs)) abs = abs.slice(0, -1);
   return abs;
 }
+function isInside(root, dir, opts = {}) {
+  if (!root || !dir) return false;
+  const rel = path.relative(canonicalDir(root, opts), canonicalDir(dir, opts));
+  return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
 function sameDir(a, b, opts = {}) {
   if (!a || !b) return false;
   return canonicalDir(a, opts) === canonicalDir(b, opts);
@@ -133,6 +165,9 @@ function dirsOverlap(a, b, opts = {}) {
 
 // Hub 进程继承来的配置目录变量：没有返回 ''。
 function inheritedConfigDir(env = process.env, provider = hubProviderConfig()) {
+  // 隔离测试的启动快照即使还带着宿主机的值，也不查注册表、不采用缓存。
+  // 单独指定数据目录的正常启动不受影响；显式配置目录仍由 resolveCodeAgentConfigDir 处理。
+  if (env.CLAUDE_HUB_DATA_DIR && (env.CLAUDE_HUB_E2E_WINDOW_MODE || env.CLAUDE_HUB_E2E === '1')) return '';
   let name;
   try { name = configDirEnvName(env, provider); } catch { return ''; }
   const value = cleanString(env[name]);
@@ -177,7 +212,7 @@ function decideInherited({ env = process.env, provider = hubProviderConfig(), da
   let variable = DEFAULT_CONFIG_ENV;
   try { variable = configDirEnvName(env, provider); } catch { return null; }
   const home = env.USERPROFILE || env.HOME || os.homedir();
-  const explicit = cleanString(env.AI_HUB_CODEAGENT_CONFIG_DIR) || cleanString(provider.configDir);
+  const explicit = cleanString(env.AI_HUB_CODEAGENT_CONFIG_DIR) || settingConfigDir(provider, { env, ...(dataDir ? { dataDir } : {}) }).dir;
   const base = { variable, inherited, adopt: false, inPool: false, inPoolAccount: null };
   if (explicit && sameDir(inherited, explicit)) return null;
   if (!explicit && sameDir(inherited, path.join(home, '.cac'))) return null;
@@ -186,8 +221,10 @@ function decideInherited({ env = process.env, provider = hubProviderConfig(), da
   let match = null, poolError = false;
   if (dataDir) { try { match = require('./codeagent-pool').poolDirMatch(dataDir, inherited); } catch { poolError = true; } }
   const out = { ...base, origin, inPool: !!match, inPoolAccount: match && match.id ? match.id : null };
-  if (explicit) return { ...out, reason: 'explicit' };
+  // 继承值落在号池时，即使个人目录已显式指定也报 in-pool：Hub 自己的环境要把这个被污染的变量清掉（R13 复审）
   if (match) return { ...out, reason: 'in-pool' };
+  // 显式指定时不采用继承值，但记下「没指定的话会不会采用」：换目录提示、恢复旧会话要知道以前实际用的是哪个目录
+  if (explicit) return { ...out, reason: 'explicit', wouldAdopt: !poolError && !!dataDir && (origin === 'user-env' || origin === 'system-env') };
   if (origin === 'unknown' || poolError || !dataDir) return { ...out, reason: 'unverified' };
   if (origin === 'user-env' || origin === 'system-env') return { ...out, adopt: true, reason: 'adopted-' + origin };
   return { ...out, reason: 'process-only' };
@@ -209,13 +246,81 @@ async function loadInheritedDecision({ env = process.env, provider = hubProvider
 function setInheritedDecision(decision) { inheritedDecision = decision || null; }
 function getInheritedDecision() { return inheritedDecision; }
 
+// 建个人账号 CodeAgent 会话时给的人话提示（2026-12-22，providers.codeagent.configDir 修好后）：
+// - 设置里指定的目录用不了（不存在 / 落在号池里）：每次 Hub 运行期间同一原因同一目录只提示一次；
+// - 设置第一次真正生效、且和默认 ~/.cac 不同：这项以前没生效，原来的会话和登录还在 ~/.cac，只提示一次（记在数据目录）。
+// 返回 { level, message } 或 null。
+const ignoredNoticeShown = new Set();
+const SWITCH_NOTICE_FILE = 'codeagent-configdir-notice.json';
+function configDirNotice(cfg, { env = process.env, provider = hubProviderConfig(), dataDir = null, fsModule = fs } = {}) {
+  if (!cfg) return null;
+  const home = env.USERPROFILE || env.HOME || os.homedir();
+  const defaultDir = path.resolve(path.join(home, '.cac'));
+  if (cfg.configDirIgnored) {
+    const key = cfg.configDirIgnored.reason + '|' + cfg.configDirIgnored.dir;
+    if (ignoredNoticeShown.has(key)) return null;
+    ignoredNoticeShown.add(key);
+    // 'isolated'：手册教过用 CLAUDE_HUB_DATA_DIR 挪数据目录，真实用户也会命中，文案按用户能懂的说（已知限制：这种情况暂不支持另外指定目录）
+    if (cfg.configDirIgnored.reason === 'isolated') {
+      return { level: 'warning', message: `你用环境变量改过 Hub 的数据目录，这种情况下暂不支持另外指定 CodeAgent 目录（${cfg.configDirIgnored.dir}），`
+        + `这次改用 ${cfg.configDir}。想用指定的目录，请去掉改数据目录的环境变量，或删掉 config.json 里的 providers.codeagent.configDir。` };
+    }
+    const why = cfg.configDirIgnored.reason === 'in-pool' ? '落在号池账号的目录里，为免个人会话占用号池账号' : '不存在';
+    return { level: 'warning', message: `配置文件里指定的 CodeAgent 目录（${cfg.configDirIgnored.dir}）${why}，这次改用 ${cfg.configDir}。`
+      + '要用别的目录，请改 config.json 里的 providers.codeagent.configDir，或删掉这一项。' };
+  }
+  if (configDirSource(env, provider) !== 'hub-config' || !dataDir) return null;
+  const previousDir = previousConfigDir(env, provider);
+  if (sameDir(cfg.configDir, previousDir)) return null;
+  // 继承来的目录变量本来就指向这里（用户级 / 系统级环境变量设的同一个目录）：不算换目录，不提示
+  if (sameDir(cfg.configDir, inheritedConfigDir(env, provider))) return null;
+  const file = path.join(dataDir, SWITCH_NOTICE_FILE);
+  let seen = null;
+  try { seen = JSON.parse(fsModule.readFileSync(file, 'utf8')).dir || null; } catch { seen = null; }
+  if (seen && sameDir(seen, cfg.configDir)) return null;
+  try { fsModule.writeFileSync(file, JSON.stringify({ dir: cfg.configDir, at: new Date().toISOString() })); } catch { /* 记不下就下次再提示 */ }
+  return { level: 'info', message: `已按配置文件改用 CodeAgent 目录 ${cfg.configDir}。这项设置以前没有生效，一直用的是 ${previousDir}，`
+    + `所以原来的会话和登录还在那里；想回到原来的目录，删掉 config.json 里的 providers.codeagent.configDir 即可。` };
+}
+
+// 没有 providers.codeagent.configDir 时实际会用的目录（换目录前用的那个）：启动时的继承判定是带着这一项算的（reason explicit），
+// 没写这一项时会采用的继承目录记在 wouldAdopt 上；否则按原判定（继承值 / ~/.cac）重算。
+function previousConfigDir(env = process.env, provider = hubProviderConfig(), { decision = inheritedDecision } = {}) {
+  const home = env.USERPROFILE || env.HOME || os.homedir();
+  const defaultDir = path.resolve(path.join(home, '.cac'));
+  try {
+    if (decision && decision.reason === 'explicit' && decision.wouldAdopt && decision.variable === configDirEnvName(env, provider)
+      && decision.inherited === inheritedConfigDir(env, provider)) return decision.inherited;
+    return resolveCodeAgentConfigDir(env, { ...provider, configDir: '' }, { decision }).configDir || defaultDir;
+  } catch { return defaultDir; }
+}
+
+// 恢复 / 分支旧会话时用哪个目录（2026-12-22，负责人定）：只管 config.json 里写了 configDir 且已生效的人。
+// 新目录里有这条记录 → 照常；新目录没有、换目录前的目录里有 → 接着用原来的目录恢复，并给一句提示；两处都没有 → 明确报错，不静默新开。
+// 返回 null（不归这里管，行为不变）、{ dir }、{ dir, notice } 或 { error }。
+function resumeConfigDir(cfg, sessionId, { env = process.env, provider = hubProviderConfig(), cwd, decision = inheritedDecision, findHistory, dataDir } = {}) {
+  if (!cfg || !cfg.configDir || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(sessionId || ''))) return null;
+  if (configDirSource(env, provider, { decision }) !== 'hub-config') return null;
+  // 账号目录的原生记录，或 CodeAgent-Lite 卡片独立目录 / 归档里的记录（选定目录后由原有 ensureResumable 整理回账号目录，R17 核对）
+  const find = findHistory || ((id, dir) => require('./claude-native-history').findNativeClaudeHistory(id, { cwd, env: { ...env, CLAUDE_CONFIG_DIR: dir } })
+    || require('./codeagent-card-home').bestSessionCopy({ configDir: dir, dataDir: dataDir || require('./data-dir').getHubDataDir(), cwd, sessionId: id }));
+  const has = dir => { try { return !!find(sessionId, dir); } catch { return false; } };
+  if (has(cfg.configDir)) return { dir: cfg.configDir };
+  const previousDir = previousConfigDir(env, provider, { decision });
+  if (previousDir && !sameDir(previousDir, cfg.configDir) && has(previousDir)) {
+    return { dir: previousDir, notice: { level: 'info', message: `这条会话是换 CodeAgent 目录前建的，记录在 ${previousDir}，这次接着用原来的目录恢复（新目录 ${cfg.configDir} 里没有它）。` } };
+  }
+  return { error: `找不到这条 CodeAgent 会话的记录：配置文件指定的目录 ${cfg.configDir}`
+    + (previousDir && !sameDir(previousDir, cfg.configDir) ? ` 和原来的目录 ${previousDir}` : '') + ' 里都没有。为免丢掉上下文，没有新开；要新对话请直接新建会话。' };
+}
+
 // 个人账号配置目录从哪来（直查用，不带路径）：hub-env = AI_HUB_CODEAGENT_CONFIG_DIR；hub-config = config.json 的 providers.codeagent.configDir；
 // inherited-user-env / inherited-system-env = 采用了继承来的值（注册表里用户级 / 系统级设置的就是它）；
 // ignored-inherited-env = 默认 ~/.cac，Hub 进程继承了一个指向别处的值但没采用；default = ~/.cac。
 // 2.1.14 以前继承来的值一律当成个人目录（当时这里报 codeagent-env）。
 function configDirSource(env = process.env, provider = hubProviderConfig(), { decision = inheritedDecision } = {}) {
   if (cleanString(env.AI_HUB_CODEAGENT_CONFIG_DIR)) return 'hub-env';
-  if (cleanString(provider.configDir)) return 'hub-config';
+  if (settingConfigDir(provider, { env }).dir) return 'hub-config';
   if (adoptedInheritedDir(env, provider, decision)) return decision.origin === 'system-env' ? 'inherited-system-env' : 'inherited-user-env';
   const inherited = inheritedConfigDir(env, provider);
   if (inherited) {
@@ -383,6 +488,10 @@ function codeagentInstallDir(env = process.env, options) {
 
 module.exports = {
   resolveCodeAgentConfigDir,
+  settingConfigDir,
+  configDirNotice,
+  previousConfigDir,
+  resumeConfigDir,
   DEFAULT_COMMAND,
   DEFAULT_CONFIG_ENV,
   STATE_FILE,

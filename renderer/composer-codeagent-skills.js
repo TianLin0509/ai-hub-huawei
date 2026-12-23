@@ -233,7 +233,7 @@ function mountCodeAgentSkillPicker({ document, window, input, host, before, sess
   footer.append(add);
   popup.append(search, list, footer, keys); list.appendChild(note); document.body.appendChild(popup);
   let skills = [], commands = [], commandsProbe = null, choices = [], index = 0, composing = false, mode = 'button', query = '', disposed = false, request = 0, opened = false, warnings = '', error = '', loading = false;
-  let pollTimer = null, pollUntil = 0;
+  let pollTimer = null, pollUntil = 0, pendingSelect = null;
   function stopPolling() { if (pollTimer !== null) clearTimer(pollTimer); pollTimer = null; }
   function schedulePoll() {
     stopPolling();
@@ -270,13 +270,14 @@ function mountCodeAgentSkillPicker({ document, window, input, host, before, sess
     close(); changed();
   }
   function position() {
-    const rect = (mode === 'button' ? button : input).getBoundingClientRect();
+    // 清爽视图里「技能 ▾」可能收在「更多」里（不可见）：按钮看不见时贴着输入框弹出
+    const rect = (mode === 'button' && button.getClientRects?.().length !== 0 ? button : input).getBoundingClientRect();
     const box = popup.getBoundingClientRect();
     popup.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - box.width - 8)) + 'px';
     popup.style.top = Math.max(8, rect.top - box.height - 6) + 'px';
   }
   function paint({ preserveSelection = false } = {}) {
-    const selected = preserveSelection ? choices[index] : null;
+    const selected = preserveSelection ? choices[index] : pendingSelect;
     let recent = [];
     try { recent = readRecentSkills(storage, getSession()); } catch (reason) { error = `最近使用读取失败：${reason.message}`; }
     const rows = mode === 'slash' ? slashChoices(skills, commands, query, recent) : skillChoices(skills, query, recent);
@@ -287,6 +288,7 @@ function mountCodeAgentSkillPicker({ document, window, input, host, before, sess
       const match = choices.findIndex(row => row.type === selected.type && row.label === selected.label);
       if (match >= 0) index = match;
     }
+    if (!loading) pendingSelect = null;
     index = Math.max(0, Math.min(index, choices.length - 1));
     list.replaceChildren();
     if (mode === 'slash' && commandsProbe?.state !== 'ready' && (commandsProbe?.state === 'reading' || commandsProbe?.state === 'failed' || !commands.some(command => command.kind !== 'skill'))) {
@@ -374,8 +376,43 @@ function mountCodeAgentSkillPicker({ document, window, input, host, before, sess
   input.addEventListener('keyup', event => { if (!['Escape', 'Enter', 'ArrowDown', 'ArrowUp'].includes(event.key)) onInput(); });
   const outside = event => { if (!popup.contains(event.target) && event.target !== button && !input.contains(event.target)) close(); };
   document.addEventListener('mousedown', outside, true);
-  return { button, refresh, onKeyDown, close, open: () => open('button'), isCommand: text => commandName(text, commands), dispose() { disposed = true; close(); document.removeEventListener('mousedown', outside, true); popup.remove(); button.remove(); } };
+  return { button, refresh, onKeyDown, close, open: () => open('button'), isCommand: text => commandName(text, commands),
+    // 输入框重建（卡片改回终端等）前后交接：开着的列表和搜索词带到新输入框里（2026-12-22）。
+    state: () => (opened && !disposed ? { mode, query: search.value,
+      selected: choices[index] && choices[index].type !== 'add' ? { type: choices[index].type, label: choices[index].label } : null } : null),
+    reopen(state) {
+      if (!state || disposed) return;
+      pendingSelect = state.selected || null;
+      open(state.mode === 'slash' ? 'slash' : 'button', String(state.query || ''));
+      // 「/」模式靠输入框接键盘：旧输入框已拆，焦点落在页面上时放回新输入框末尾（用户正在别处输入就不抢）
+      const active = document.activeElement;
+      if (state.mode === 'slash' && (!active || active === document.body)) {
+        try {
+          input.focus();
+          const selection = window.getSelection(), range = document.createRange();
+          range.selectNodeContents(input); range.collapse?.(false); selection.removeAllRanges?.(); selection.addRange?.(range);
+        } catch { /* 光标放不回去不影响列表 */ }
+      }
+    },
+    dispose() { disposed = true; close(); document.removeEventListener('mousedown', outside, true); popup.remove(); button.remove(); } };
+}
+
+// 卡片方式没起来、原地改回终端时，整个输入框会拆掉重建（renderer.js session-suspended → session-created）。
+// 用户正开着技能列表（或「/」列表）的，拆之前记下来，新输入框挂好后原样打开，搜索词不丢；只认 1 分钟内、同一会话。
+const HANDOFF_TTL_MS = 60000;
+const pickerHandoffs = new Map();
+function rememberOpenPicker(sessionId, picker, now = Date.now()) {
+  for (const [key, hit] of pickerHandoffs) if (now - hit.at > HANDOFF_TTL_MS) pickerHandoffs.delete(key);
+  const state = picker && typeof picker.state === 'function' ? picker.state() : null;
+  if (sessionId && state) pickerHandoffs.set(String(sessionId), { ...state, at: now });
+  return !!state;
+}
+function takeOpenPicker(sessionId, now = Date.now()) {
+  const key = String(sessionId || ''), hit = pickerHandoffs.get(key);
+  pickerHandoffs.delete(key);
+  return hit && now - hit.at <= HANDOFF_TTL_MS ? { mode: hit.mode, query: hit.query, selected: hit.selected || null } : null;
 }
 
 module.exports = { selectedSkill, installationWarning, skillPrompt, insertSkillTag, removeSkillTag, saveSkillDraft, readSkillDraft, loadSkillDraft, clearSkillDraft,
-  slashQuery, skillChoices, slashChoices, commandChoices, commandName, commandProbeText, mergedSkills, readRecentSkills, recordSkillUse, isSkillsMenuCommand, openTerminalCommand, mountCodeAgentSkillPicker };
+  slashQuery, skillChoices, slashChoices, commandChoices, commandName, commandProbeText, mergedSkills, readRecentSkills, recordSkillUse, isSkillsMenuCommand, openTerminalCommand, mountCodeAgentSkillPicker,
+  rememberOpenPicker, takeOpenPicker };

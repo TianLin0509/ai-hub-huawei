@@ -483,7 +483,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       const asrQueue = asr.queueText || '';
       el('asr').textContent = asr.error || (asr.progress ? '正在安装本地转写组件，可以先录音，装好后自动补转写。' : asr.phase) || (asr.upgrade ? `本地转写可用（旧引擎，较慢）。升级到新引擎更快、中文更准，约 ${asr.sizeText}。` : asr.ready ? `本地转写已就绪 · ${asr.voiceprint ? '自动区分发言人 · ' : ''}CPU 模式${asrQueue ? ' · ' + asrQueue : ''}` : `首次使用需下载本地转写组件（约 ${asr.sizeText || '300 MB'}，断了可续）；未安装也可先录音，之后补转写。`);
       asrBar(asr.progress);
-      const speech = meetingAsrState(asr, m);
+      const speech = meetingAsrState(asr, m, state);
       el('setup-asr').textContent = speech.setupText;
       el('setup-asr-install').hidden = !speech.install;
       el('setup-asr-install').textContent = speech.installLabel;
@@ -498,7 +498,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       el('footer-dot').dataset.state = m?.state === 'interrupted' || capture?.saveError ? 'error' : el('record-dot').dataset.state;
       root.dataset.phase = capture?.running ? 'live' : m ? 'review' : 'idle';
       root.dataset.recording = String(!!capture?.running && !capture.paused);
-      root.dataset.thinking = String(!!m?.job && ['understand', 'question'].includes(m.job.kind) && m.job.state !== 'error');
+      root.dataset.thinking = String(!!m?.job && ['understand', 'question'].includes(m.job.kind) && m.job.state !== 'error' && !m.job.timedOut);
       const reviewing = root.dataset.phase === 'review', exportButton = root.querySelector('[data-act="export"]');
       const exportParent = root.querySelector(reviewing ? '.meeting-actions' : '.meeting-summary-heading');
       if (exportButton.parentElement !== exportParent) {
@@ -567,7 +567,9 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       // 一眼看出这一轮改了什么（模型写的「本轮小结」），不用逐条对比纪要。
       if (m?.lastChange && !m.job) el('understanding-status').textContent += ` · 刚更新：${m.lastChange.length > 40 ? m.lastChange.slice(0, 40) + '…' : m.lastChange}`;
       el('understanding-status').title = m?.lastChange ? '本轮变化：' + m.lastChange : '';
-      renderUnderstandingHealth(m);
+      const reviewNotice = reviewing && !!(speech.pending || speech.reviewFailed);
+      if (reviewNotice) el('understanding-status').textContent = m.summary ? `第 ${m.revision} 版 · 理解至 ${time(m.understoodMs)}` : '';
+      renderUnderstandingHealth(m, reviewNotice);
       // 会议专属 CodeAgent：状态、速度档、自动间隔、打开会话（2026-10-25）。
       const agent = m?.agent?.state || (m?.sessionId ? 'ready' : 'none');
       const agentBox = el('agent-state'); agentBox.dataset.state = m?.job && m.job.state !== 'error' && m.job.kind !== 'prime' ? 'busy' : agent;
@@ -594,14 +596,14 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       root.querySelectorAll('[data-qspeed]').forEach(b => { b.setAttribute('aria-checked', String(b.dataset.qspeed === qspeed)); b.disabled = !m; });
       el('qspeed-hint').textContent = QSPEED_HINT[qspeed] || '';
       // 新后端的理解出错已在「会议理解」tab 顶部带原因和按钮显示，提示条不再重复；问答异常在「助手对话」顶部。
-      const pollError = state.recordingError || (state.understandingStage ? '' : m?.error) || ('questionLaneError' in state ? '' : m?.questionError) || m?.asrError || rec?.full?.durationError;
+      const pollError = state.recordingError || (state.understandingStage || reviewNotice ? '' : m?.error) || ('questionLaneError' in state ? '' : m?.questionError) || m?.asrError || rec?.full?.durationError;
       if (pollError) message(pollError, { fromPoll: true });
       else if (!state.meetingError) dismissedMessage = '';
-      renderFlow(m); renderChat(m); renderNavigation(m); renderReviewHero(m);
+      renderFlow(m); renderChat(m); renderNavigation(m); renderReviewHero(m, speech);
       // 纪要文本没变就不重跑 Markdown 与消毒（长纪要每 2.5 秒一次很费）。
-      const nextSummaryKey = (m?.id || '') + '\u0000' + (m?.summary || '');
+      const nextSummaryKey = (m?.id || '') + '\u0000' + (m?.summary || '') + '\u0000' + reviewNotice;
       if (summaryKey !== nextSummaryKey) {
-        const summary = el('summary'), html = m?.summary ? markdown(plainMinutes(m.summary)) : EMPTY_SUMMARY;
+        const summary = el('summary'), html = m?.summary ? markdown(plainMinutes(m.summary)) : reviewNotice ? '' : EMPTY_SUMMARY;
         if (summary.dataset.html !== html) { summary.innerHTML = html; citations(summary); summary.dataset.html = html; }
         summaryKey = nextSummaryKey;
       }
@@ -915,10 +917,11 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     el('source-grid').innerHTML = sourceList.map(s => `<button type="button" class="meeting-source" role="radio" data-source-id="${esc(s.id)}" title="${esc(s.protected ? `${s.name}：开了防录屏，画面不能被录制` : s.name)}">${hasThumb(s.thumbnail) ? `<img src="${esc(s.thumbnail)}" alt="">` : '<span class="meeting-source-ph" aria-hidden="true"></span>'}<span>${s.recommended ? '<em class="meeting-source-tag">推荐</em>' : s.protected ? '<em class="meeting-source-tag is-protected">防录屏</em>' : ''}${esc(s.name)}</span></button>`).join('');
   }
   // 「会议理解」tab 顶部：卡在哪、为什么、能点什么；会议 AI 用的是谁、来自哪里。
-  function renderUnderstandingHealth(m) {
+  function renderUnderstandingHealth(m, reviewNotice) {
     const line = m ? understandingView.engineLine(state) : '', lineBox = el('engine-line');
     lineBox.hidden = !line; if (lineBox.textContent !== line) lineBox.textContent = line;
-    const alert = m ? understandingView.understandingAlert(state, { live: !!capture?.running }) : null, box = el('und-alert');
+    const alert = m ? understandingView.understandingAlert(reviewNotice ? { pendingClose: state.pendingClose, lifecycle: state.lifecycle } : state,
+      { live: !!capture?.running }) : null, box = el('und-alert');
     box.hidden = !alert; box.dataset.tone = alert?.tone || '';
     if (el('und-alert-text').textContent !== (alert?.text || '')) el('und-alert-text').textContent = alert?.text || '';
     el('und-alert-sub').hidden = !alert?.sub; if (el('und-alert-sub').textContent !== (alert?.sub || '')) el('und-alert-sub').textContent = alert?.sub || '';
@@ -932,18 +935,18 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     void openMeetingSettings({ window, focus: pick }).then(ok => { if (!ok) message('会议 AI 和快速档模型在「设置 › 模型与账号 › 会议功能」里换。'); }).catch(err => message(err.message));
   }
   // 会后大卡片的头部：会议名、版本与时长等真实读数（纯展示）。
-  function renderReviewHero(m) {
+  function renderReviewHero(m, speech) {
     const box = el('review-hero'); if (!box) return;
     if (!m) { if (box.dataset.html) { box.innerHTML = ''; box.dataset.html = ''; } return; }
     const slides = (m.events || []).filter(e => e.kind === 'slide').length, minutes = Math.round((m.capturedMs || 0) / 60000);
-    const speech = meetingAsrState(state?.asr, m);
-    // 纪要失败（原因 + 重新整理 / 换引擎）与「整理中」分开（契约 7.1）。
-    const failed = understandingView.reviewStage(state, speech.reviewReady);
-    if (failed) { speech.reviewText = failed.text + (failed.detail ? '：' + (failed.detail.length > 60 ? failed.detail.slice(0, 60) + '…' : failed.detail) : ''); speech.reviewFailed = failed; }
-    const speechAction = speech.reviewAction ? `<button class="ca-btn" data-act="${speech.reviewAction}"${speech.reviewAction === 'install' && speech.installing ? ' disabled' : ''}>${speech.reviewAction === 'install' ? esc(speech.installLabel) : '重试失败转写'}</button>` : '';
-    const failedActions = speech.reviewFailed?.tone === 'red' ? '<button class="ca-btn" data-und-op="understand">重新整理</button><button class="ca-btn" data-und-op="pick-engine">换引擎</button>' : '';
-    const html = `<div class="hw-row"><span class="hw-tag ${speech.reviewReady ? 'green' : speech.reviewFailed?.tone === 'red' ? 'red' : 'amber'}" title="${esc(speech.reviewFailed?.detail || '')}">${esc(speech.reviewText)}</span>${speechAction}${failedActions}<span class="hw-meta">${esc(shortDate(m.startedAt))} · 第 ${esc(m.revision ?? 0)} 版</span></div>`
-      + (speech.pending && (state?.asr?.phase || state?.asr?.error) ? `<p class="meeting-asr">${esc(speech.setupText)}</p>` : '')
+    const op = speech.reviewAction;
+    const attr = ['install', 'retry-asr'].includes(op) ? `data-act="${op}"` : `data-und-op="${esc(op)}"`;
+    const action = op ? `<button class="ca-btn" ${attr}${op === 'install' && speech.installing ? ' disabled' : ''}>${esc(speech.reviewLabel)}</button>` : '';
+    const extra = op === 'retry-asr' && state.understandingStage?.ops?.includes('skip-failed-asr')
+      ? '<button class="ca-btn" data-und-op="skip-failed-asr">跳过失败段出纪要</button>'
+      : op === 'install-codeagent' || op === 'pick-engine' ? '<button class="ca-btn" data-und-op="understand">重新整理</button>'
+      : op === 'understand' ? '<button class="ca-btn" data-und-op="pick-engine">换引擎</button>' : '';
+    const html = `<div class="hw-row"><span class="hw-tag ${speech.reviewReady ? 'green' : speech.reviewFailed?.tone === 'red' ? 'red' : 'amber'}" title="${esc(speech.reviewFailed?.detail || '')}">${esc(speech.reviewText)}</span>${action}${extra}<span class="hw-meta">${esc(shortDate(m.startedAt))} · 第 ${esc(m.revision ?? 0)} 版</span></div>`
       + `<h2>${esc(m.title || '本地会议记录')}</h2>`
       + `<div class="hw-facts"><div><b>${minutes}<span> 分钟</span></b><small>会议时长</small></div><div><b>${slides}</b><small>张画面</small></div><div><b>${(m.events || []).filter(e => e.kind === 'mark').length}</b><small>条重点</small></div><div><b>${m.answers?.length || 0}</b><small>条问答</small></div></div>`;
     if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
@@ -1033,13 +1036,16 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       root.addEventListener('click', onClick); settingsBlock.addEventListener('click', onClick);
       // 决策 6-A（Codex P1-3/P1-4；与 27084e13d 零冲突）：捕获阶段拦截 [data-m="install-codeagent"]，
       // 保留底部原默认绑定供无 IPC 单测退回；有 IPC 时先核 codeagent:available，明确 installed===false 且无报错才安装。
-      settingsBlock.addEventListener('click', e => {
-        const btn = e.target?.closest?.('[data-m="install-codeagent"]');
-        if (!btn || !ipcRenderer) return;
+      const installCodeAgent = e => {
+        const btn = e.target?.closest?.('[data-m="install-codeagent"],[data-und-op="install-codeagent"]');
+        if (!btn || btn.disabled) return;
+        const inPage = btn.hasAttribute('data-und-op');
+        if (!ipcRenderer && !inPage) return;
         e.stopImmediatePropagation?.();
         e.stopPropagation?.();
+        if (!ipcRenderer) { window.__hubAccountsOpenSetup?.(); return; }
         void runMeetingInstallCodeAgent({
-          btn, event: e, ipcRenderer, document, window, settingsNote,
+          btn, event: e, ipcRenderer, document, window, settingsNote: inPage ? text => message(text) : settingsNote,
           showRetry: () => { el('model-catalog-retry').hidden = false; },
           modelSync, refresh,
           setInstallRun: r => { installRun?.stop?.(); installRun = r; },
@@ -1049,7 +1055,9 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
             if (fn) window.addEventListener('focus', fn);
           },
         });
-      }, true);
+      };
+      settingsBlock.addEventListener('click', installCodeAgent, true);
+      root.addEventListener('click', installCodeAgent, true);
       root.querySelector('[data-m="source"]').addEventListener('change', e => { pickedSource = e.target.value; if (root.querySelector('[data-m="message"]').textContent === PROTECTED_WINDOW_TEXT) message(''); preview(); }); // 人手选过的窗口，刷新列表时不被推荐项覆盖
       // 「低开销」录制开关：打开页面时按上次选择、全局低开销模式和本机状态（显卡编码 / 可用物理内存 / 核数）定默认值；
       // 全局模式切换或探测完成时没在录就跟着刷新；用户手动改过就尊重（meeting-low-overhead.js）。

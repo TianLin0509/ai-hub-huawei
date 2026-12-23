@@ -172,7 +172,7 @@ class CompanyProxyService {
     if (!busy) { await this.stop(); return this.status(); }
     const deadline = Date.now() + maxMs;
     this.drainCancelled = false;
-    this.setState('draining', `已没有工具选「公司模型」：等正在进行的 ${busy} 个公司模型请求结束后再停下反代。之前用公司模型开的会话之后再发消息会失败，需要时请在「自有 API」里重新选回公司模型。`);
+    this.setState('draining', `已没有工具选「公司模型」：等正在进行的 ${busy} 个公司模型请求结束后再停下反代。之前用公司模型开的会话之后再发消息会失败，需要时请到 Token 页「部门 API」点该工具的「设置」，重新选回「公司模型」。`);
     try { this.onNotice({ type: 'proxy_draining', text: this.message, persistent: true }); } catch { /* UI only */ }
     this.draining = (async () => {
       while (!this.drainCancelled && busy && Date.now() < deadline) {
@@ -336,7 +336,7 @@ class CompanyProxyService {
       void this.ensureRunning().catch(() => {});
       return;
     }
-    this.setState('failed', '公司模型反代反复退出，已停止自动重启。请在「自有 API」里点「重新启动模型通道」；详情见日志：' + this.logPath());
+    this.setState('failed', '公司模型反代反复退出，已停止自动重启。请到 Token 页「部门 API」点任一工具的「设置」，选「公司模型」后点「重新启动模型通道」；详情见日志：' + this.logPath());
   }
 
   async request(pathname, { method = 'GET', timeoutMs = 3000, body } = {}) {

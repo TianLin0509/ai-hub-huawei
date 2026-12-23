@@ -1,4 +1,7 @@
 'use strict';
+// CodeAgent 用绿区电脑上原本登录着的账号目录（--codeagent-config <用户目录>\.cac 加 --on-test-machine 显式给出，不复制；tests/helpers/codeagent-login-dir.js）。
+require('./helpers/no-real-credentials').skipNeedsCompanyAssistant(module, "会议纪要走助理的会议页（company-assistant:meeting-*）");
+const codeAgentLogin = require('./helpers/codeagent-login-dir').codeAgentLoginDir(module);
 // 绿区真机验收（2026-12-21，会议「会议纪要」按钮）：真实 CodeAgent + 绿区已登录测试账号，隔离 Hub、隐藏窗口。
 // 两条路各跑一次：card —— 默认卡片会话（serve）；pty —— 设置里运行方式改终端，纪要走独立问答（main/ask-aside/service.js）。
 // 每条路：在隔离数据目录放一场已结束、带 152 句原话和纪要条目的模拟周会（tests/fixtures/20261221-formal-minutes-meeting.json，虚构内容）
@@ -30,19 +33,6 @@ const report = { startedAt: new Date().toISOString(), source: exe ? 'package' : 
 const save = () => { try { fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(path.join(out, 'report.json'), j(report, null, 1)); if (arg('--root-file')) { fs.mkdirSync(path.join(root, 'out'), { recursive: true }); fs.writeFileSync(path.join(root, 'out', 'report.json'), j({ ...report, passed: report.passed })); } } catch { /* 尽力 */ } };
 const check = (name, ok, detail) => { report.checks.push({ name, ok: !!ok, ...(detail !== undefined ? { detail } : {}) }); console.error((ok ? '通过 ' : '失败 ') + name + (detail !== undefined ? ' ' + j(detail).slice(0, 300) : '')); save(); return !!ok; };
 
-function copyCac(dest) {
-  // CodeAgent 配置副本（同 smoke-meeting-card-pkg.js）：目录里的小文件 + 同级 .cac.json，真实 ~/.cac 不动
-  const cac = path.join(dest, '.cac'); fs.mkdirSync(cac, { recursive: true });
-  try { fs.copyFileSync(path.join(realHome, '.cac.json'), path.join(dest, '.cac.json')); } catch { /* 没有就算了 */ }
-  const real = path.join(realHome, '.cac');
-  if (fs.existsSync(real)) for (const name of fs.readdirSync(real)) {
-    const src = path.join(real, name);
-    try { if (!fs.statSync(src).isFile() || /^history\.jsonl$|\.log$|\.bak|hub-backup|\.(cjs|html)$|^build-asar/i.test(name) || fs.statSync(src).size > 2 * 1024 * 1024) continue; fs.copyFileSync(src, path.join(cac, name)); } catch { /* 跳过 */ }
-  }
-  if (!fs.existsSync(path.join(cac, '.credentials.json'))) throw Error('测试账号没登录：~/.cac 下没有 .credentials.json');
-  return cac;
-}
-
 async function onePath(kind) {
   const r = report.paths[kind] = { kind };
   const base = path.join(root, kind), dataDir = path.join(base, 'data'); fs.mkdirSync(dataDir, { recursive: true });
@@ -50,7 +40,7 @@ async function onePath(kind) {
   if (kind === 'pty') fs.writeFileSync(path.join(dataDir, 'config.json'), j({ runtime: { codeagentRunMode: 'pty' } }));
   const welinkStub = path.join(base, 'welink-disabled.js');
   fs.writeFileSync(welinkStub, 'process.stdout.write(JSON.stringify({ authenticated: false, loggedIn: false }));');
-  const cac = copyCac(path.join(base, 'cac-home'));
+  const cac = codeAgentLogin.dir;
   let hub, c;
   const ipc = (action, data) => c.eval(`require('electron').ipcRenderer.invoke(${j('company-assistant:' + action)}, ${j(data || {})})`);
   const until = async (expr, label, ms = 60000) => { const end = Date.now() + ms; let last; while (Date.now() < end) { last = await c.eval(expr).catch(e => 'ERR ' + e.message); if (last === true) return; await sleep(500); } throw Error('超时：' + label + ' ' + String(last).slice(0, 120)); };
@@ -63,7 +53,7 @@ async function onePath(kind) {
     hub = await launchIsolatedHub({ dataDir, port: (kind === PATHS[0] && Number(arg('--port'))) || await freePort(), windowMode: 'hidden', label: 'formal-minutes-' + kind,
       ...(exe ? { executablePath: exe, entryPath: arg('--entry') || path.dirname(exe), cwd: path.dirname(exe) } : {}),
       extraEnv: { CLAUDE_HUB_COMPANY_ASSISTANT: '1', CLAUDE_HUB_WELINK_CLI: welinkStub, CLAUDE_HUB_HOME_DIR: path.join(base, 'home'),
-        AI_HUB_CODEAGENT_CONFIG_DIR: cac, AI_HUB_QUIET_UPDATE: '0', AI_HUB_UPDATE_STARTUP_DELAY_MS: String(24 * 3600 * 1000), DEEPSEEK_API_KEY: '', AI_HUB_ONBOARDING: '0', AI_HUB_FIRST_RUN_PREP: '0' } });
+        ...codeAgentLogin.hubEnv(dataDir), AI_HUB_QUIET_UPDATE: '0', AI_HUB_UPDATE_STARTUP_DELAY_MS: String(24 * 3600 * 1000), DEEPSEEK_API_KEY: '', AI_HUB_ONBOARDING: '0', AI_HUB_FIRST_RUN_PREP: '0' } });
     if (hub.pid) report.pids.push(hub.pid);
     for (let i = 0; !c; i++) { try { c = await connectFirstPage(hub, t => /index\.html/.test(t.url), { waitMainMs: 15000 }); } catch (e) { if (i >= 8) throw e; await sleep(3000); } }
     await c.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -120,7 +110,15 @@ async function onePath(kind) {
     r.error = String(e.stack || e.message || e).slice(0, 800); check(kind + '：跑完全程', false, { error: r.error.slice(0, 300) });
     try { r.bodyTail = String(await c.eval('document.body.innerText')).replace(/\s+/g, ' ').slice(-800); } catch { /* 拿不到就算了 */ }
   } finally {
-    try { if (hub) await gracefulQuit(hub); } catch (e) { r.quitError = String(e.message || e).slice(0, 200); }
+    // 隔离 Hub 没确认退出（抛错或进程还在）：判失败，原登录目录只核对不删（quitOk:false）；收尾出错也判失败。
+    let quitOk = true;
+    try { if (hub) { await gracefulQuit(hub); if (hub.isAlive && hub.isAlive()) throw Error('退出后进程还在'); } } catch (e) { quitOk = false; r.quitError = String(e.message || e).slice(0, 200); }
+    if (!quitOk) check(kind + '：隔离 Hub 正常退出', false, { error: r.quitError });
+    try {
+      const done = codeAgentLogin.finish({ dataDir, quitOk });
+      r.codeAgentRecordsRemoved = done.removed.length;
+      check(kind + '：原登录目录的设置文件没被改动', done.settingsUnchanged, done.fatal.length ? { fatal: done.fatal.map(f => path.basename(f)) } : undefined);
+    } catch (e) { check(kind + '：原登录目录收尾', false, { error: String(e.message || e).slice(0, 200) }); }
   }
 }
 

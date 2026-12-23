@@ -730,7 +730,7 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
       region('side').innerHTML = '';
       region('head').innerHTML = '<h2>团队</h2>';
       region('banners').innerHTML = '';
-      region('stream').innerHTML = '<div class="tmx-lock"><b>纯离线模式下，团队收发已暂停</b><span>可以继续写周报、开组会、复制正文。要恢复收发，请到「设置 › 高级 › 隐私」关闭纯离线模式，已排队的消息会保留。</span><button type="button" class="tmx-btn p" data-act="local-weekly">打开本机周报</button></div>';
+      region('stream').innerHTML = '<div class="tmx-lock"><b>纯离线模式下，团队收发已暂停</b><span>可以继续写周报、开组会、复制正文。要恢复收发，请到「设置 → 会话与文件 → 组队与隐私 → 隐私」关闭纯离线模式，已排队的消息会保留。</span><button type="button" class="tmx-btn p" data-act="local-weekly">打开本机周报</button></div>';
       region('composer').innerHTML = ''; composerKey = '';
       region('info').innerHTML = ''; lastInfo = '';
       const st = region('stream'); st.__html = ''; st.dataset.view = '';

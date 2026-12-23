@@ -351,10 +351,10 @@ function createClaudeAccountSwitch({ sessionManager, broker, profiles, scopeFor,
     return false;
   }
 
-  async function onFailure(event) {
+  async function onFailure(event, { skipAutoSwitch = false } = {}) {
     const rawEvent = event;
     event = { ...event, turnId: hookTurnKey(event) };
-    if (endTurn(event)) return;
+    if (endTurn(event) || skipAutoSwitch) return;
     const session = sessionManager.getSession(event.sessionId);
     if (!eligible(session) || pending.has(session.id)) return;
     const leases = admissions.get(session.id);

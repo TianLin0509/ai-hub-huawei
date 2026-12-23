@@ -26,13 +26,35 @@ const SETUP = Object.freeze({ auth: ['login', 'logout'], mail: ['autodiscover'] 
 // 唯一放行的写命令（2026-10-18 用户同意）：手机对话往他自己选定的那个群发文字（phone.js）。
 // 只有 Hub 主进程传 sendGroup（设置里选定的群号）时才放行，而且群号必须一字不差；助理会话用的 welink-ro 永远不传。
 // 第二处（2026-11-12）：本人在页面上点了「发送」的那一条私聊回复，收信账号必须和调用方给的一字不差（sendUser）。
-function sendAllowed(list, sendGroup, sendUser = '') {
+// 第五处（2026-12-22）：经主进程「先审后发」或手机助理自绑群回传校验后的图片/文件发送（sendMedia = { kind: 'image'|'file', path }）：
+//   目标账号/群号一字不差、媒体标志与路径一字不差、无换行/空字符、绝不与 --text / --atAll / --atuserList 混用；welink-ro 永远不传 sendMedia。
+function sendAllowed(list, sendGroup, sendUser = '', sendMedia = null) {
   if (list[0] !== 'im' || list.length !== 6) return false;
+  if (sendMedia && typeof sendMedia === 'object') {
+    const kind = sendMedia.kind === 'image' ? 'image' : sendMedia.kind === 'file' ? 'file' : '';
+    const flag = kind === 'image' ? '--image' : kind === 'file' ? '--file' : '';
+    const mediaPath = typeof sendMedia.path === 'string' ? sendMedia.path : '';
+    if (!flag || !mediaPath || !path.isAbsolute(mediaPath) || /[\r\n\0]/.test(mediaPath)) return false;
+    if (list.some(a => /[\r\n\0]/.test(a))) return false;
+    if (list.includes('--text') || list.includes('--atAll') || list.includes('--atuserList')) return false;
+    // 严格固定 6 元组顺序：im send-to-group --group-id <id> --image|--file <absPath> 或 im send-to-user --receiver <uid> --image|--file <absPath>
+    const groupPosOk = sendGroup && list[1] === 'send-to-group' && list[2] === '--group-id' && list[3] === String(sendGroup);
+    const userPosOk = sendUser && list[1] === 'send-to-user' && list[2] === '--receiver' && list[3] === String(sendUser);
+    return Boolean((groupPosOk || userPosOk) && list[4] === flag && list[5] === mediaPath);
+  }
   const opt = name => { const i = list.indexOf(name); return i >= 2 && i % 2 === 0 ? list[i + 1] : undefined; };
+  const targetOk = (sendGroup && list[1] === 'send-to-group' && opt('--group-id') === String(sendGroup))
+    || (sendUser && list[1] === 'send-to-user' && opt('--receiver') === String(sendUser));
+  if (!targetOk) return false;
   if (typeof opt('--text') !== 'string' || opt('--text').trim() === '') return false;
-  if (sendGroup && list[1] === 'send-to-group') return opt('--group-id') === String(sendGroup);
-  if (sendUser && list[1] === 'send-to-user') return opt('--receiver') === String(sendUser);
-  return false;
+  return true;
+}
+
+// 媒体上传的动态超时（60s–180s）：避免大文件经 OneBox 上传时沿用文字的 30s 超时误报失败。
+function mediaSendTimeoutMs(sizeBytes = 0) {
+  const bytes = Math.max(0, Number(sizeBytes) || 0);
+  const extra = Math.ceil((bytes / (10 * 1024 * 1024)) * 12000);
+  return Math.min(180000, Math.max(60000, 60000 + extra));
 }
 
 // 第三处（r47，2026-11-18）：反馈收件机替同事「一键入群」——只许把调用方给的那个账号加进调用方给的用户群
@@ -52,14 +74,16 @@ function recallAllowed(list, recall) {
   return (opt('--group-id') ?? opt('--user-account')) === String(recall.conv) && opt('--message-id') === String(recall.messageId);
 }
 
-function checkArgs(args, { allowSetup = false, sendGroup = '', sendUser = '', addMember = null, recall = null } = {}) {
+function checkArgs(args, { allowSetup = false, sendGroup = '', sendUser = '', sendMedia = null, addMember = null, recall = null } = {}) {
   const list = Array.isArray(args) ? args.map(String) : [];
   const [group, sub = ''] = list;
-  if (sendAllowed(list, sendGroup, sendUser)) return list; // 发出的文字可以有换行
+  if (sendAllowed(list, sendGroup, sendUser, sendMedia)) return list; // 发出的文字可以有换行；发媒体已在 sendAllowed 禁换行
   if (addMemberAllowed(list, addMember)) return list;
   if (recallAllowed(list, recall)) return list;
-  const ok = group === '--version' ? list.length === 1 : (READ_ONLY[group] || []).includes(group === 'version' ? '' : sub)
-    || (allowSetup && (SETUP[group] || []).includes(sub));
+  // 纯只读能力探测：仅放行严格 3 元组 im send-to-user --help / im send-to-group --help（不带任何其他参数）。
+  const helpProbe = list.length === 3 && group === 'im' && (sub === 'send-to-user' || sub === 'send-to-group') && list[2] === '--help';
+  const ok = helpProbe || (group === '--version' ? list.length === 1 : (READ_ONLY[group] || []).includes(group === 'version' ? '' : sub)
+    || (allowSetup && (SETUP[group] || []).includes(sub)));
   if (!ok) throw Object.assign(new Error(`助理只能用 welink-cli 的查询命令，拒绝执行：${[group, sub].filter(Boolean).join(' ') || '（空）'}`), { code: 'WELINK_NOT_ALLOWED' });
   if (list.some(a => /[\r\n]/.test(a))) throw Object.assign(new Error('welink-cli 参数里不能有换行'), { code: 'WELINK_BAD_ARG' });
   return list;
@@ -178,8 +202,8 @@ function run(args, options = {}) {
   const list = checkArgs(args, options);
   return options.cli ? require('./welink-home').runIsolated(list, options, spawnRun, authFailed) : spawnRun(list, options);
 }
-function spawnRun(args, { cli, timeoutMs = 30000, allowSetup = false, sendGroup = '', sendUser = '', addMember = null, recall = null, env = process.env, spawnFn = spawn, onData = null, signal = null } = {}) {
-  const list = checkArgs(args, { allowSetup, sendGroup, sendUser, addMember, recall });
+function spawnRun(args, { cli, timeoutMs = 30000, allowSetup = false, sendGroup = '', sendUser = '', sendMedia = null, addMember = null, recall = null, env = process.env, spawnFn = spawn, onData = null, signal = null } = {}) {
+  const list = checkArgs(args, { allowSetup, sendGroup, sendUser, sendMedia, addMember, recall });
   if (!cli) return Promise.reject(Object.assign(new Error('没找到 welink-cli：请在当前页面点「一键安装」或「查找或一键安装」'), { code: 'WELINK_MISSING' }));
   const isScript = /\.(?:c?js)$/i.test(cli);
   const cmd = isScript ? process.execPath : cli;
@@ -328,6 +352,76 @@ function groupMembers(text) {
   const pick = (m, keys) => { for (const k of keys) if (m[k] != null && m[k] !== '') return String(m[k]); return ''; };
   return list.map(m => ({ account: pick(m, ['account', 'userAccount', 'user_account', 'memberAccount', 'staffAccount', 'w3Account']),
     name: pick(m, ['chineseName', 'name', 'staffName', 'staff_name', 'nativeName', 'native_name', 'nickName', 'userName']) }));
+}
+// 递归检查回执对象（及所有嵌套层）是否携带明确的业务错误码、失败标记或非空 error 字段（默认 fail-closed）。
+function hasBizError(obj, depth = 0, seen = new WeakSet()) {
+  if (!obj || typeof obj !== 'object') return false;
+  if (depth > 12) return true; // 超深嵌套一律按异常 fail-closed
+  if (seen.has(obj)) return false;
+  seen.add(obj);
+  if (obj.ok === false || obj.success === false) return true;
+  for (const k of ['code', 'resultCode', 'retCode', 'errCode', 'errcode', 'errorCode', 'error_code', 'statusCode']) {
+    const v = obj[k];
+    if (v !== undefined && v !== null && v !== '' && !['0', '200'].includes(String(v).trim())) return true;
+  }
+  if ('error' in obj && obj.error !== null && obj.error !== undefined && obj.error !== false && obj.error !== '' && obj.error !== 0) {
+    if (typeof obj.error !== 'object') return true; // error: true / "msg" / 500
+    if (Array.isArray(obj.error)) {
+      if (obj.error.length > 0) return true;
+    } else {
+      const keys = Object.keys(obj.error);
+      if (keys.length > 0) {
+        if (hasBizError(obj.error, depth + 1, seen)) return true;
+        // 仅当 error 对象里全是值为 0/200/空的良性字段时才不视作错误（绝不把 ok:false/success:false 或任何 reason/message 当良性）。
+        const harmlessCode = k => ['code', 'resultCode', 'retCode', 'errCode', 'errcode', 'errorCode', 'error_code', 'statusCode'].includes(k);
+        const allBenign = keys.every(k => {
+          const v = obj.error[k];
+          if (v === null || v === undefined || v === '') return true;
+          return harmlessCode(k) && ['0', '200'].includes(String(v).trim());
+        });
+        if (!allBenign) return true;
+      }
+    }
+  }
+  for (const k of ['data', 'respData', 'result', 'body', 'payload']) {
+    const child = obj[k];
+    if (child && typeof child === 'object' && !Array.isArray(child) && hasBizError(child, depth + 1, seen)) return true;
+  }
+  return false;
+}
+// 严格版群成员解析（专供手机回传等安全校验，遇非 0/空退出码、嵌套业务错误码、异常/缺账号元素一律 fail-closed）。
+function groupMembersStrict(result) {
+  if (!result || typeof result.code !== 'number' || result.code !== 0) return { ok: false, members: [], reason: 'exit-code' };
+  const stdout = String(result.stdout || '');
+  if (!stdout.trim() && String(result.stderr || '').trim()) return { ok: false, members: [], reason: 'stderr-only' };
+  const data = parseJson(stdout);
+  if (!data || typeof data !== 'object') return { ok: false, members: [], reason: 'bad-json' };
+  if (hasBizError(data)) return { ok: false, members: [], reason: 'biz-error' };
+  const inner = data.data ?? data.respData ?? data;
+  let rawList = null;
+  if (Array.isArray(inner)) rawList = inner;
+  else if (inner && typeof inner === 'object') {
+    for (const k of ['members', 'list', 'items', 'memberList', 'records', 'users']) {
+      if (Array.isArray(inner[k])) { rawList = inner[k]; break; }
+    }
+  }
+  if (!Array.isArray(rawList) || !rawList.length) return { ok: false, members: [], reason: 'empty' };
+  // 名单带分页信息且没给全：不能当成完整成员表（否则漏看的同事会被当成不在群里）。
+  for (const o of [data, inner]) {
+    if (!o || typeof o !== 'object' || Array.isArray(o)) continue;
+    if ([o.hasMore, o.has_more, o.hasNext, o.has_next].some(v => v === true || v === 'true' || v === 1)
+      || [o.total, o.totalCount, o.total_count, o.memberCount, o.member_count].some(v => Number(v) > rawList.length)) return { ok: false, members: [], reason: 'paged' };
+  }
+  const pick = (m, keys) => { for (const k of keys) if (typeof m[k] === 'string' && m[k].trim()) return m[k].trim(); return ''; };
+  const members = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return { ok: false, members: [], reason: 'malformed-entry' };
+    const account = pick(item, ['account', 'userAccount', 'user_account', 'memberAccount', 'staffAccount', 'w3Account', 'userId', 'uid']);
+    if (!account) return { ok: false, members: [], reason: 'missing-account' };
+    const name = pick(item, ['chineseName', 'name', 'staffName', 'staff_name', 'nativeName', 'native_name', 'nickName', 'userName']);
+    members.push({ account, name });
+  }
+  return { ok: true, members, reason: '' };
 }
 const calendarNeedsSetup =text => /Exchange server domain not found|mail autodiscover/i.test(String(text || ''));
 
@@ -555,6 +649,7 @@ const FRIENDLY = [
   [e => e.syscall === 'spawn' || SPAWN_RETRY.has(e.code), () => 'welink-cli 暂时打不开（可能正在升级或被占用），Hub 稍后自动重试'],
   [e => e.code === 'WELINK_TIMEOUT', e => { const s = /(\d+)\s*秒/.exec(e.message || ''); return `WeLink 这次响应太慢${s ? `（超过 ${s[1]} 秒）` : ''}，已跳过，稍后自动重试`; }],
   [e => e.code === 'WELINK_CLEANUP_TIMEOUT', () => 'WeLink 上一条查询还没退出，稍后自动重试'],
+  [e => e.loginLost, e => e.message],
   [e => AUTH_FAILURE.test(e.message || ''), () => 'WeLink 登录已过期，Hub 正在自动续期；续上后再问一次即可'],
   // R32：网关拒绝。换过工号（命令行还登着旧账号）最常见，其次是桌面端没登录；助理页 WeLink 一行会写明是哪种并给按钮。
   [e => /proxy\s*failed/i.test(e.message || ''), () => 'WeLink 服务器拒绝了这次请求（proxy failed）：多半是 welink-cli 还登着旧账号、和电脑上的 WeLink 不是同一个账号。到助理页看 WeLink 一行，点「重新登录」'],
@@ -567,5 +662,5 @@ function friendlyError(error) {
   return String(e.message || '');
 }
 
-module.exports = { READ_ONLY, SETUP, checkArgs, isCliFile, resolveCli, findCliDeep, npmPrefixes, cliUnder, run, parseJson, parseJsonBig, groupMessages, checkHistoryResponse, groupMembers, loginState, calendarNeedsSetup,
+module.exports = { READ_ONLY, SETUP, checkArgs, mediaSendTimeoutMs, isCliFile, resolveCli, findCliDeep, npmPrefixes, cliUnder, run, parseJson, parseJsonBig, groupMessages, checkHistoryResponse, groupMembers, hasBizError, groupMembersStrict, loginState, calendarNeedsSetup,
   dropNoise, qrFromLoginOutput, qrMatrixFromBlocks, qrBlocksFromMatrix, qrSvgDataUri, loginOutputGarbled, loginUrlFromOutput, loginProgress, loginNeedsScan, loginDiagnosis, LOGIN_CAUSES, QR_SCAN_TIMEOUT_MS, QR_SCAN_TIMEOUT, qrSaveEnabled, qrPngBuffer, scrubLine, friendlyError, SPAWN_RETRY, AUTH_FAILURE, authFailed };

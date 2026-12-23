@@ -69,7 +69,9 @@ function isSensitiveArtifactPath(filePath) {
   const lower = normalized.toLowerCase();
   const segments = lower.split(/\\+/).filter(Boolean);
   if (segments.some(segment => SENSITIVE_SEGMENTS.has(segment))) return true;
-  if (lower.includes('\\.ai-hub-community\\') && !lower.includes('\\.ai-hub-community\\images\\')) return true;
+  const data = segments.indexOf('.ai-hub-community');
+  if (data >= 0 && segments[data + 1] !== 'images'
+      && !require('./data-dir').isUserWorkspaceRelative(segments.slice(data + 1).join('\\'))) return true;
   // 设了工作文件根目录后，聊天记录 md 与搜索索引在 <根>/transcripts、<根>/cache，同样不当产物外发（审查 P1）。
   if (insideRelocatedData(normalized)) return true;
   return SENSITIVE_BASENAME_RE.test(path.basename(normalized));

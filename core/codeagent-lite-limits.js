@@ -17,10 +17,11 @@ const LITE_LIMITS = Object.freeze([
   '不能分支（fork、/branch）；/exit 不可用；/new、/clear、/resume 请用 Hub 的会话菜单',
 ]);
 // 侧栏会话右键菜单里的一项（2026-12-06 起会话标题栏没有「⋯」了）；悬停说明先讲用途，再接差异清单。
-const MENU_LABEL = '改用终端模式新建';
-const MENU_TIP = '需要卡片模式不支持的功能时，用同一工作目录、账号和思考强度新建一个终端模式会话。';
-const MENU_FAIL = '没能用终端模式新建 CodeAgent 会话：{0}。可以在启动中心把运行方式选成「终端模式」再新建。';
-const MENU_BUSY = '正在用终端模式新建 CodeAgent 会话…';
+// #3050：以前是「改用终端模式新建」，新开一个空对话，用户以为会接上。现在原地改成终端，接着原对话继续，卡片会话让出对话号。
+const MENU_LABEL = '改用终端模式继续';
+const MENU_TIP = '需要卡片模式不支持的功能时，把这个会话原地改成终端模式，接着原来的对话继续（记录保留，不新建会话）。';
+const MENU_FAIL = '没能改用终端模式：{0}。会话保持卡片模式。';
+const MENU_BUSY = '正在改用终端模式…';
 const UNSUPPORTED_HEAD = '卡片模式不支持：';
 
 // 悬停清单：每一段都过一次界面语言词典（英文界面显示英文；中文原样）。

@@ -21,8 +21,31 @@ function service() {
   return new WorkspaceService({ getHubDataDir: () => path.join(tmp, 'data'), isIsolatedHub: () => false, os: { homedir: () => path.join(tmp, 'home') } });
 }
 
-test('没设置时行为不变：~/Workspaces，平铺', () => {
-  const s = service();
+test('首次使用时默认平铺在数据目录，换工作文件根后仍识别原工作区', () => {
+  const s = service(), root = path.join(tmp, 'data', 'workspaces', 'user');
+  assert.strictEqual(s.ensureDefaultWorkspace().path, root);
+  assert.strictEqual(s.isFlatWorkRoot(), true);
+  assert.ok(!fs.existsSync(path.join(tmp, 'home', 'Workspaces')));
+  const later = path.join(tmp, 'home', 'Workspaces');
+  fs.mkdirSync(later, { recursive: true });
+  assert.strictEqual(service().getWorkspaceRoot(), root, '后来出现的 Workspaces 不抢走已有工作区');
+  assert.strictEqual(s.isScratchWorkspace(path.join(root, '_scratch', 'draft')), true);
+  const workFiles = require('../core/work-file-root');
+  try {
+    workFiles.configure(path.join(tmp, 'custom'));
+    assert.strictEqual(s.getWorkspaceRoot(), path.join(tmp, 'custom', 'workspaces'));
+    assert.strictEqual(s.workspaceRootFor(root), root);
+  } finally { workFiles.configure(); }
+});
+
+test('老用户继续使用已有 ~/Workspaces，平铺，已有会话不换目录', () => {
+  const project = path.join(tmp, 'home', 'Workspaces', 'project');
+  fs.mkdirSync(project, { recursive: true });
+  fs.writeFileSync(path.join(project, 'README.md'), 'keep');
+  const s = new WorkspaceService({ getHubDataDir: () => path.join(tmp, 'legacy-data'), isIsolatedHub: () => false,
+    os: { homedir: () => path.join(tmp, 'home') } });
+  assert.strictEqual(s.resolveForSession(project).path, project);
+  assert.strictEqual(fs.readFileSync(path.join(project, 'README.md'), 'utf8'), 'keep');
   assert.strictEqual(s.getWorkspaceRoot(), path.join(tmp, 'home', 'Workspaces'));
   assert.strictEqual(s.isFlatWorkRoot(), true);
   assert.strictEqual(storageRoots.workspaceRootSource(), null);

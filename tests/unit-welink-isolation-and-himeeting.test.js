@@ -230,7 +230,7 @@ test('用户目录这次也失败（离线、退出码非 0）时不关掉隔离
   const spawnRun = async (args, o) => { calls += 1; return path.resolve(o.env.USERPROFILE) === path.resolve(t.iso) ? { code: 1, stdout: 'not authenticated', stderr: '' } : { code: 7, stdout: '', stderr: 'network unreachable' }; };
   const r = await H.runIsolated(['im', 'query-recent-conversation'], { cli: t.cli, env: t.env, home: t.iso }, spawnRun, W.authFailed);
   assert.equal(r.code, 7);
-  assert.equal(calls, 3);
+  assert.equal(calls, 2, '副本一次、直接用用户那份一次；不先覆盖副本再试');
   assert.equal(H.state().disabled, null, '离线不算隔离走不通');
   H.resetForTest();
 });

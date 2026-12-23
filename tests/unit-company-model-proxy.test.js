@@ -1479,7 +1479,9 @@ test('native stamp: CLI environment drops proxy key and a surrounding CodeAgent 
   assert.equal(quoteArg(''), '""'); assert.equal(quoteArg('a'), 'a'); assert.equal(quoteArg('C:\\a b\\'), '"C:\\a b\\\\"'); assert.equal(quoteArg('x"y'), '"x\\"y"');
   const args = cliArguments({ mcp: 'm', settings: 's' });
   assert.equal(args[0], '--print'); assert.equal(args[args.indexOf('--tools') + 1], ''); assert.ok(!args.includes('--model'));
-  assert.deepEqual(cliArguments({ mcp: 'm', settings: 's', model: 'x1' }).slice(-2), ['--model', 'x1']);
+  // 12-23：模型写进 --settings 文件，平时不带 --model（会改写用户账号的默认模型）；只有「模型被拒」后的重试才带。
+  assert.ok(!cliArguments({ mcp: 'm', settings: 's', model: 'x1' }).includes('--model'));
+  assert.deepEqual(cliArguments({ mcp: 'm', settings: 's', model: 'x1', modelFlag: true }).slice(-2), ['--model', 'x1']);
 });
 
 function fakeLauncher({ temp, writeLog = true, exitCode = 0, hang = false, pid = 777, stderrText = '', mode } = {}, calls) {

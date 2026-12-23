@@ -43,7 +43,7 @@ async function useFreeForWeclaw({ ipcRenderer, claimAvailable, step, claimUi }) 
   step('正在切换员工助手的线路…');
   let r = await switchTo('');
   if (r && r.code === 'no-key') {
-    if (!claimAvailable) return { ok: false, code: 'no-claim', error: '这个版本没有免费模型，请在「设置 → 自有 API」粘贴部门发的 API key。' };
+    if (!claimAvailable) return { ok: false, code: 'no-claim', error: '这个版本没有免费模型，请到 Token 页「部门 API」点「添加 API Key」，粘贴部门发的 API key。' };
     const ui = claimUi || require('./api-gateway-claim');
     const claimed = await ui.runClaim({ ipcRenderer, useFor: [], onTick: p => step(ui.busyLine(p)) });
     if (!claimed || !claimed.ok) return { ok: false, code: (claimed && claimed.code) || 'claim', error: (claimed && claimed.error) || '这次没领到免费模型。' };
@@ -97,14 +97,14 @@ async function useFreeModel({ ipcRenderer, where = 'session', claimAvailable = f
   let gateway = got && got.gateway;
   if (gateway && gateway.keySet && gateway.enabled === false) {
     // 默认 API 源被停用了：不悄悄切到一个用不了的源（领取也只会另存，切不过去），告诉用户去启用。
-    return { ok: false, code: 'gateway-disabled', error: '默认的 API 源被停用了：到「设置 → 自有 API」把它重新启用，再点「重试」。' };
+    return { ok: false, code: 'gateway-disabled', error: '默认的 API 源被停用了：到 Token 页「部门 API」点任一工具的「设置」，在「API 网关」里勾上它的「启用展示」，再点「重试」。' };
   }
   if (gateway && gateway.keySet) {
     // 已有 key（领过免费模型或部门发的）：让 Claude Code 走网关。
     const saved = await ipcRenderer.invoke('company-api:save', { kind: 'claude', backend: 'gateway', ...(gateway.model ? { model: gateway.model } : {}) }).catch(error => ({ ok: false, error: error.message }));
     if (!saved || saved.ok === false) return { ok: false, code: 'switch', error: '切到免费模型没成功：' + ((saved && saved.error) || '未知原因') };
   } else {
-    if (!claimAvailable) return { ok: false, code: 'no-claim', error: '这个版本没有免费模型，请在「设置 → 自有 API」粘贴部门发的 API key。' };
+    if (!claimAvailable) return { ok: false, code: 'no-claim', error: '这个版本没有免费模型，请到 Token 页「部门 API」点「添加 API Key」，粘贴部门发的 API key。' };
     const ui = claimUi || require('./api-gateway-claim');
     const claimed = await ui.runClaim({ ipcRenderer, useFor: GATEWAY_KINDS.slice(), onTick: p => step(ui.busyLine(p)) });
     if (!claimed || !claimed.ok) return { ok: false, code: (claimed && claimed.code) || 'claim', error: (claimed && claimed.error) || '这次没领到免费模型。' };
@@ -131,7 +131,7 @@ async function useFreeModelDsh({ ipcRenderer, claimAvailable, onStep, claimUi, t
   const got = await ipcRenderer.invoke('api-gateway:get').catch(() => null);
   let gateway = got && got.gateway;
   if (gateway && gateway.keySet && gateway.enabled === false) {
-    return { ok: false, code: 'gateway-disabled', error: '默认的 API 源被停用了：到「设置 → 自有 API」把它重新启用，再点「重试」。' };
+    return { ok: false, code: 'gateway-disabled', error: '默认的 API 源被停用了：到 Token 页「部门 API」点任一工具的「设置」，在「API 网关」里勾上它的「启用展示」，再点「重试」。' };
   }
   const shell = await shellChoice(ipcRenderer);
   const name = shell.id === 'dsh' ? 'DSH' : 'Claude Code';
@@ -139,7 +139,7 @@ async function useFreeModelDsh({ ipcRenderer, claimAvailable, onStep, claimUi, t
     const saved = await ipcRenderer.invoke('company-api:save', { kind: shell.kind, backend: 'gateway', ...(gateway.model ? { model: gateway.model } : {}) }).catch(error => ({ ok: false, error: error.message }));
     if (!saved || saved.ok === false) return { ok: false, code: 'switch', error: '切到免费模型没成功：' + ((saved && saved.error) || '未知原因') };
   } else {
-    if (!claimAvailable) return { ok: false, code: 'no-claim', error: '这个版本没有免费模型，请在「设置 → 自有 API」粘贴部门发的 API key。' };
+    if (!claimAvailable) return { ok: false, code: 'no-claim', error: '这个版本没有免费模型，请到 Token 页「部门 API」点「添加 API Key」，粘贴部门发的 API key。' };
     const ui = claimUi || require('./api-gateway-claim');
     const claimed = await ui.runClaim({ ipcRenderer, useFor: GATEWAY_KINDS.slice(), onTick: p => step(ui.busyLine(p)) });
     if (!claimed || !claimed.ok) return { ok: false, code: (claimed && claimed.code) || 'claim', error: (claimed && claimed.error) || '这次没领到免费模型。' };
@@ -160,7 +160,7 @@ function failureActions(code) {
   if (['no_sso', 'create_failed', 'key_failed', 'no_edge', 'failed', 'claim'].includes(code)) acts.push({ label: '打开网站', act: 'known:open-free-site' });
   if (code === 'install') acts.push({ label: '重试安装 Claude Code', act: 'known:install-claude' });
   if (code === 'install' || code === 'install-unavailable') acts.push({ label: '去安装运行组件', act: 'known:open-accounts' });
-  acts.push({ label: '打开自有 API', act: 'known:open-company-api' });
+  acts.push({ label: '打开连接管理', act: 'known:open-company-api' });
   return acts;
 }
 function failureHtml(result, esc = s => String(s)) {

@@ -1,4 +1,5 @@
 'use strict';
+require('./helpers/no-real-credentials').refuseRealCredentialRun(module, '复制的是 CodeAgent 账号目录与 W3 登录态（~/.cac、~/.ai-hub-community/w3-login、company-w3）；绿区改用已登录原目录前停用。');
 // 启动中心 F1 · 绿区真机实测（2026-12-09 测试线 m2）：三类模型来源各新建至少 2 种 harness 并收到真实回复。
 //   codeagent —— CodeAgent 账号（公司模型）：隔离数据目录 + 复制的 ~/.cac 账号文件 + 复制的 Hub 配置（providers 走反代）；
 //   free      —— 免费模型（W3 一键领取）：隔离数据目录 + 复制的 W3 登录态，在「连接管理」点一键领取；

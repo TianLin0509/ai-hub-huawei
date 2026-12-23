@@ -68,7 +68,7 @@ function prepare(timeoutMs = 10_000) {
 
 // 给这个接口地址一个 Codex 用的 base_url（调用方先 await prepare() / ensure()）。
 function baseUrlFor(baseURL) {
-  if (!origin) throw Object.assign(new Error(`Codex 的 chat 协议转换没能启动${lastError ? `（${lastError}）` : ''}，会话没有启动。请重开 Hub 后再试；接口支持 responses 协议的话，也可以到「设置 → 自有 API → Codex」把协议改回 responses。`), { code: 'CODEX_CHAT_BRIDGE_NOT_READY' });
+  if (!origin) throw Object.assign(new Error(`Codex 的 chat 协议转换没能启动${lastError ? `（${lastError}）` : ''}，会话没有启动。请重开 Hub 后再试；接口支持 responses 协议的话，也可以到 Token 页「部门 API」点 Codex 的「设置」，在「自有接口」里把「接口协议」改回 responses。`), { code: 'CODEX_CHAT_BRIDGE_NOT_READY' });
   const base = normalizeBase(baseURL);
   if (!/^https?:\/\//i.test(base)) throw new Error('接口地址必须是完整的 HTTP 或 HTTPS 地址');
   let id = idOf.get(base);

@@ -92,7 +92,8 @@ test('ask-aside follows the parenthesized current model and quotes it in the Win
       question: 'question', model, spawnFn, platform: 'win32', env: {} });
     assert.equal(call.opts.windowsHide, true);
     assert.equal(call.opts.windowsVerbatimArguments, true);
-    assert.ok(call.args.at(-1).includes(`--model "${model}"`));
+    // 12-23：模型经 --settings 文件指定（文件里是 JSON，括号不经命令行），命令行不带 --model。
+    assert.ok(call.args.at(-1).includes('--settings ') && !call.args.at(-1).includes('--model'));
     const argv = buildArgs(CC, { model });
     assert.equal(argv[argv.indexOf('--model') + 1], model);
   }
@@ -100,15 +101,16 @@ test('ask-aside follows the parenthesized current model and quotes it in the Win
 
 test('real hidden Windows cmd passes a parenthesized model as one CLI argument', { skip: process.platform !== 'win32' }, async t => {
   const dir = temp(t), cli = path.join(dir, 'fake-cli.cjs'), cmd = path.join(dir, 'fake-cli.cmd');
-  fs.writeFileSync(cli, "let text='';process.stdin.setEncoding('utf8');process.stdin.on('data',c=>text+=c);process.stdin.on('end',()=>console.log(JSON.stringify({args:process.argv.slice(2),input:text})));\n");
+  fs.writeFileSync(cli, "const fs=require('fs');const a=process.argv.slice(2);let m='';const i=a.indexOf('--settings');if(i>=0)try{m=JSON.parse(fs.readFileSync(a[i+1],'utf8')).model||''}catch{}let text='';process.stdin.setEncoding('utf8');process.stdin.on('data',c=>text+=c);process.stdin.on('end',()=>console.log(JSON.stringify({args:a,input:text,settingsModel:m})));\n");
   fs.writeFileSync(cmd, `@echo off\r\n"${process.execPath}" "${cli}" %*\r\n`);
   for (const model of [TARGET, SECOND]) {
     for (const input of ['stdin', 'arg']) {
       const result = await runAsk({ config: { command: cmd, configDir: dir }, cwd: dir, ccSessionId: CC,
         question: 'question (keep together)', model, mode: { input }, timeoutMs: 10000 });
       const captured = JSON.parse(result.answer);
-      assert.equal(captured.args[captured.args.indexOf('--model') + 1], model);
-      assert.equal(captured.args.filter(arg => arg === model).length, 1);
+      // 12-23：模型经 --settings 文件传到 CLI（整串原样），命令行不带 --model。
+      assert.equal(captured.settingsModel, model);
+      assert.equal(captured.args.includes('--model'), false);
       assert.equal(captured.args.includes('--no-session-persistence'), true);
       if (input === 'arg') assert.ok(captured.args.at(-1).includes('question (keep together)'));
       else assert.ok(captured.input.includes('question (keep together)'));

@@ -39,7 +39,7 @@ test('没存部门 key：照样列出但置灰，原因里写清去哪儿配', (
   const row = gatewayRow('x', { gateway: fakeGateway({ keySet: false, model: '', customModels: [] }, []), route: fakeRoute(false), routes: fakeRoutes(null) });
   assert.equal(row.usable, false);
   assert.match(row.reason, /还没保存部门 API key/);
-  assert.match(row.reason, /API 网关/);
+  assert.match(row.reason, /Token 页「部门 API」/);
 });
 
 test('选了部门 key 的分身：会话按网关线路起（Claude Code + 网关标记），不带 CodeAgent 号池字段', t => {

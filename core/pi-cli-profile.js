@@ -162,7 +162,7 @@ const routeLabel = route => route.gateway ? 'API 网关' : ROUTE_LABELS[route.id
 const HUB_PROVIDERS = {
   deepseek: { route: 'deepseek', need: 'DeepSeek API Key', billing: 'DeepSeek 官方 API 计费', keyField: 'deepseek', hubOnly: false },
   'hub-tokenplan': { route: 'tokenplan', need: '阿里云 Token Plan 套餐 Key', billing: '消耗 Token Plan 套餐额度', keyField: 'tokenplan', hubOnly: true },
-  'company-proxy': { route: 'company', need: '公司模型接入（设置 → 公司模型）', billing: '公司模型', keyField: null, hubOnly: true },
+  'company-proxy': { route: 'company', need: '公司模型接入（Token 页「部门 API」里点 DSH 的「设置」）', billing: '公司模型', keyField: null, hubOnly: true },
 };
 // 会话首次启动时的凭据来源：'pi:native' → native（pi 自己的配置或登录），'pi:deepseek' 等 → Hub 线路；老记录没有时返回 ''。
 function savedRouteSource(profileId) {

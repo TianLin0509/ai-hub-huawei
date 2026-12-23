@@ -28,6 +28,7 @@ const C = require('./corrections');
 const { AvatarService } = require('./service');
 const { AgentSessions, IDLE_MS, normalizeFailure } = require('./agent-session');
 const welink = require('../company-assistant/welink');
+const sendMedia = require('../company-assistant/welink-send-media');
 const D = require('../company-assistant/data');
 const Identity = require('../company-assistant/identity');
 const { WELINK_RATE_LIMITED } = require('../company-assistant/welink-gate');
@@ -60,7 +61,7 @@ class FleetService {
     this.sessions = new AgentSessions({ dataDir: deps.dataDir, createSession: deps.createSession, sendPrompt: deps.sendPrompt, lastFinal: deps.lastFinal, getSession: deps.getSession, closeSession: deps.closeSession, readTerminalScreen: deps.readTerminalScreen, screenError: deps.screenError, pollMs: deps.pollMs, now: this.now, pickAccount: model => this.pickAccount(model) });
     this.timer = null; this.ticking = false; this.closed = false; this.nameResolveJob = null; this.nameCooldown = new Map();
     this.archiveNamesMemo = null; this.nameMapMemo = null;
-    this.running = new Set(); this.sending = new Set(); this.live = new Map(); this.hotAt = 0; this.prep = null; this.readError = ''; this.lastError = ''; this.recovered = new Set();
+    this.running = new Set(); this.sending = new Set(); this.sendStep = new Map(); this.live = new Map(); this.hotAt = 0; this.prep = null; this.readError = ''; this.lastError = ''; this.recovered = new Set();
     this.groupAutoSentAt = new Map(); this.sendingGroupAuto = new Set();
     this.accountEpoch = 0; this.runtimeOwner = undefined; this.statusVersion = 0;
     this.authCheck = null; this.authCheckAt = -Infinity; this.authSignature = '';
@@ -71,7 +72,8 @@ class FleetService {
   // 当前进程核实的身份优先；快照仍走 R40b 缓存，不能用旧账号快照覆盖刚核实的新身份。
   owner() {
     const a = this.assistant(), auth = a?.auth?.status?.(); let owner = null;
-    if (auth?.state === 'online' && auth.login?.ok && auth.login.uid) owner = String(auth.login.uid);
+    // 掉线（查询被拒）时账号没变：仍认得本人，分身才会按低频去试、恢复后自己接上；助理关着时没有别人替它试。
+    if ((auth?.state === 'online' || auth?.state === 'unknown' && auth.queryBlocked) && auth.login?.ok && auth.login.uid) owner = String(auth.login.uid);
     if (!owner) try { owner = a?.archive?.owner?.() || null; } catch { /* 未建档 */ }
     if (!owner && (!auth || auth.state === 'online' && auth.login?.ok)) {
       const snap = this.snapshot(); if (snap?.login?.ok && snap.login.uid) owner = String(snap.login.uid);
@@ -750,6 +752,9 @@ class FleetService {
       for (const item of Object.values(st.items)) {
         if (item.conv !== conv.id || !OPEN.has(item.state)) continue;
         if (this.heal(st, fleet, av, conv, list, item)) dirty = true;
+        // 若草稿已进入部分发出（如文字或部分附件已发，还有剩余附件待续发），绝不因本人已发部分而被同步自动关闭为 answered。
+        const hasPartialSend = Boolean(item.sendProgress || (Array.isArray(item.attachments) && item.attachments.some(a => a.sent)));
+        if (hasPartialSend) continue;
         const done = F.answeredAfter(list, item, av);
         if (done) { item.state = 'answered'; item.maybeAnswered = null; this.note(st, item, 'answered', done.by === 'me' ? '你已回复' : `${done.by} 已回答`); dirty = true; }
         else {
@@ -796,8 +801,17 @@ class FleetService {
   upsert(st, c, roster) {
     const old = this.claim(st, c);
     if (old && D.sameMsgKey(old.lastKey, c.lastKey)) { if (old.id === c.id) Object.assign(old, contentOf(c, old)); return; }
+    // 对方追加消息导致重建事项时，保留既有附件、部分发送进度与人工确认标记，绝不丢附件或绕过禁自动回复规则。
+    const keepAtts = Array.isArray(old?.attachments) && old.attachments.length ? old.attachments.map(sendMedia.stripPreview) : null;
+    const keepProg = old?.sendProgress ? { ...old.sendProgress } : null;
+    const keepMsgIds = Array.isArray(old?.messageIds) && old.messageIds.length ? [...old.messageIds] : null;
     const g = F.gate(c, roster), item = { ...c, level: g.level, flags: g.flags, tries: 0, draft: '', why: '', createdAt: old?.createdAt || this.now(),
-      replyTarget: { account: c.account || '', sender: c.who, at: c.at || 0, snippet: short(c.text, 160) }, maybeAnswered: old?.maybeAnswered || null };
+      replyTarget: { account: c.account || '', sender: c.who, at: c.at || 0, snippet: short(c.text, 160) }, maybeAnswered: old?.maybeAnswered || null,
+      ...(keepAtts ? { attachments: keepAtts } : {}),
+      ...(keepProg ? { sendProgress: keepProg } : {}),
+      ...(keepMsgIds ? { messageIds: keepMsgIds, messageId: old?.messageId || keepMsgIds[0] || '' } : {}),
+      ...(keepAtts || keepProg ? { autoHeld: old?.autoHeld || '带图片或文件附件的草稿不会自动回复，留给你预览确认后再发' } : {}) };
+    if (keepProg) { item.state = old?.state && INBOX.has(old.state) ? old.state : 'ready'; item.draft = old?.draft || ''; st.items[c.id] = item; return; }
     if (g.level <= 1) { this.note(st, item, 'skip', '跳过', g.reason || '只看不处理'); return; }
     if (g.level === 2 && g.capped) { Object.assign(item, { state: 'remind', why: g.reason }); this.count(st, 'remind'); this.note(st, item, 'remind', '等你处理', g.reason); }
     else item.state = 'new';
@@ -1291,6 +1305,7 @@ class FleetService {
           const { item } = this.item(owner, avatarId, itemId);
           // 提醒类没有草稿：标 noDraft，页面不把它算进「重试没成功的」。
           if (item.state === 'remind') { results.push({ avatarId, itemId, ok: false, noDraft: true, error: '这条只是提醒，没有草稿可发；不用回就选「忽略」' }); continue; }
+          if (Array.isArray(item.attachments) && item.attachments.length > 0) { results.push({ avatarId, itemId, ok: false, hasAttachments: true, error: '这条草稿带图片或文件附件，请点开预览附件后单独确认发送' }); continue; }
           const r = await this.send(avatarId, itemId, text === undefined || text === null ? item.draft : String(text));
           results.push(r?.needAck ? { avatarId, itemId, ok: false, needAck: true, error: '回上级的这句话在应承一件事，请点开这条单独确认发送' } : { avatarId, itemId, ok: true, canRecall: !!r?.canRecall });
         } catch (e) { results.push({ avatarId, itemId, ok: false, error: e.message }); }
@@ -1332,16 +1347,17 @@ class FleetService {
   }
   repliedAlready(item) { return F.answeredAfter(this.messages(item.conv), item, { authorities: [] })?.by === 'me'; }
   // 发送前的检查：进队列时查一次，轮到真正执行时再查一次（排队期间可能暂停了、本人回了、对方被认出是上级）。
-  sendProblem(owner, avatarId, item, body, ackRisk) {
+  sendProblem(owner, avatarId, item, body, ackRisk, { skipRepliedCheck = false } = {}) {
     if (item.externalTwin) return { error: '群分身转交事项只在本机纠正，本页不代发群消息' };
     const fleet = this.fleet(owner), av = fleet.avatars.find(v => v.id === avatarId);
     if (fleet.paused) return { error: '分身已全部暂停，恢复后才能发送' };
     if (!av) return { error: '找不到这个分身' };
     if (!av.enabled) return { error: '这个分身已暂停，恢复后才能发送' };
     if (!INBOX.has(this.state(owner, avatarId).items[item.id]?.state)) return { error: '这条已经转给别的分身或处理过了' };
-    if (this.repliedAlready(item)) return { error: '你已经在 WeLink 里回过这条了，没有重复发送', replied: true };
+    const hasAlreadySentPart = Boolean(item.sendProgress || (Array.isArray(item.attachments) && item.attachments.some(a => a.sent)));
+    if (!skipRepliedCheck && !hasAlreadySentPart && this.repliedAlready(item)) return { error: '你已经在 WeLink 里回过这条了，没有重复发送', replied: true };
     const flags = R.decide(item, this.legacy.roster(owner)).flags;
-    if (R.commitRisk(body) && flags.some(f => f === 'leader' || f === 'leader-present') && !ackRisk) return { error: '这句话在向上级应承一件事。确认要这样发，请再点一次。', needAck: true };
+    if (body && R.commitRisk(body) && flags.some(f => f === 'leader' || f === 'leader-present') && !ackRisk) return { error: '这句话在向上级应承一件事。确认要这样发，请再点一次。', needAck: true };
     return null;
   }
   // 本人点了「发送」。收信方取自事项记录，页面传不进来。
@@ -1485,13 +1501,117 @@ class FleetService {
     }
     this.changed();
   }
+  // 写盘失败兜底进度补写：在修改附件、重试发送或撤回前先尝试落盘，避免磁盘恢复后旧状态覆盖新编辑或重复发送已发正文。
+  reconcileItemUnpersisted(owner, avatarId, itemId, { strict = true } = {}) {
+    if (!this.unpersistedProgress?.size) return true;
+    const upKey = `${owner}:${avatarId}:${itemId}`;
+    if (!this.unpersistedProgress.has(upKey)) return true;
+    const snap = this.unpersistedProgress.get(upKey);
+    try {
+      let missing = false;
+      this.mutate(owner, avatarId, st => {
+        const cur = st.items[itemId];
+        if (!cur) { missing = true; return; }
+        Object.assign(cur, snap);
+      });
+      if (missing) throw new Error('存储暂时不可读，未能补写上一次发送进度');
+      this.unpersistedProgress.delete(upKey);
+      return true;
+    } catch (saveErr) {
+      if (strict) {
+        throw new Error(`上一次发送进度尚未成功写入磁盘（${sendMedia.sanitizeMediaError(saveErr?.message || '写盘失败', 80)}），为防重复发送已禁止继续操作；请先检查磁盘空间并在 WeLink 中核对已发消息`);
+      }
+      return false;
+    }
+  }
+  // ---- 草稿附件（图片/文件，只允许本机选择或本会话生成；带附件草稿强制留待确认，禁走自动回复） ----
+  addAttachments(avatarId, itemId, filePaths, { origin = 'user-picked', kind = 'auto', sessionStartedAt = 0, allowedDirs = null } = {}) {
+    const owner = this.need(), { av } = this.find(owner, avatarId);
+    this.reconcileItemUnpersisted(owner, avatarId, itemId, { strict: true });
+    const { item } = this.item(owner, avatarId, itemId);
+    if (item.externalTwin) throw new Error('群分身转交事项不支持发送或添加附件');
+    if (item.state !== 'ready') throw new Error('这条是提醒、没有发送框；点「让分身起草一条」后再添加附件');
+    if (this.sending.has(itemId)) throw new Error('这条正在发送，稍后再操作');
+    const paths = (Array.isArray(filePaths) ? filePaths : [filePaths]).map(p => String(p || '').trim()).filter(Boolean);
+    if (!paths.length) return { ...this.status(), added: [], warnings: [] };
+    const existing = Array.isArray(item.attachments) ? item.attachments : [];
+    if (existing.length + paths.length > sendMedia.MAX_ATTACHMENTS_PER_DRAFT) {
+      throw new Error(`单条草稿最多添加 ${sendMedia.MAX_ATTACHMENTS_PER_DRAFT} 个附件（当前已有 ${existing.length} 个）`);
+    }
+    const norm = p => (process.platform === 'win32' ? String(p).toLowerCase() : String(p));
+    const seen = new Set(existing.map(x => norm(x.path)));
+    const added = [], warnings = [];
+    for (const p of paths) {
+      const att = sendMedia.inspectAttachment(p, { origin, kind, sessionStartedAt, allowedDirs: allowedDirs || [] });
+      if (seen.has(norm(att.path))) continue;
+      seen.add(norm(att.path));
+      added.push(att);
+      if (att.warning) warnings.push(att.warning);
+    }
+    if (!added.length) return { ...this.status(), added: [], warnings: ['所选文件已在附件列表里'] };
+    this.mutate(owner, avatarId, st => {
+      const cur = st.items[itemId];
+      if (!cur || cur.state !== 'ready') return;
+      cur.attachments = [...(Array.isArray(cur.attachments) ? cur.attachments.map(sendMedia.stripPreview) : []), ...added.map(sendMedia.stripPreview)].slice(0, sendMedia.MAX_ATTACHMENTS_PER_DRAFT);
+      if (F.autoSendOf(av).on) cur.autoHeld = '带图片或文件附件的草稿不会自动回复，留给你预览确认后再发';
+    });
+    this.changed();
+    return { ...this.status(), ok: true, added: added.map(a => sendMedia.toClientAttachment(a, { includePreview: true })), warnings };
+  }
+  removeAttachment(avatarId, itemId, attachmentId) {
+    const owner = this.need(); this.find(owner, avatarId);
+    this.reconcileItemUnpersisted(owner, avatarId, itemId, { strict: true });
+    const { item } = this.item(owner, avatarId, itemId);
+    if (this.sending.has(itemId)) throw new Error('这条正在发送，不能移除附件');
+    const att = (item.attachments || []).find(a => a.id === attachmentId);
+    if (!att) return this.status();
+    if (att.sent) throw new Error('这个附件已经发出，不能移除');
+    this.mutate(owner, avatarId, st => {
+      const cur = st.items[itemId];
+      if (!cur) return;
+      cur.attachments = (cur.attachments || []).filter(a => a.id !== attachmentId);
+    });
+    this.changed();
+    return this.status();
+  }
+  toggleAttachmentKind(avatarId, itemId, attachmentId, nextKind) {
+    const owner = this.need(); this.find(owner, avatarId);
+    this.reconcileItemUnpersisted(owner, avatarId, itemId, { strict: true });
+    const { item } = this.item(owner, avatarId, itemId);
+    if (this.sending.has(itemId)) throw new Error('这条正在发送，不能修改附件发送方式');
+    const att = (item.attachments || []).find(a => a.id === attachmentId);
+    if (!att) throw new Error('找不到这个附件');
+    if (att.sent) throw new Error('这个附件已经发出，不能修改发送方式');
+    const updated = sendMedia.toggleAttachmentKindValidated(att, nextKind);
+    this.mutate(owner, avatarId, st => {
+      const cur = st.items[itemId];
+      if (!cur) return;
+      cur.attachments = (cur.attachments || []).map(a => (a.id === attachmentId ? updated : a));
+    });
+    this.changed();
+    return { ...this.status(), ok: true, attachment: sendMedia.toClientAttachment(updated, { includePreview: true }) };
+  }
+  attachmentFilePath(avatarId, itemId, attachmentId) {
+    const owner = this.need(); this.find(owner, avatarId);
+    const { item } = this.item(owner, avatarId, itemId);
+    const att = (item.attachments || []).find(a => a.id === attachmentId);
+    if (!att || !att.path) throw new Error('找不到这个附件');
+    if (!fs.existsSync(att.path)) throw new Error(`文件「${att.name}」已不存在`);
+    return att.path;
+  }
   // auto：免确认自动回复走同一条发送路径（同样的发送前检查），只是由分身发起；消息一律带「🤖【前缀】」，同事看得出是分身，别的分身也不会接话对聊。
   async send(avatarId, itemId, text, { ackRisk = false, auto = false } = {}) {
-    const owner = this.need(), { av } = this.find(owner, avatarId), { item } = this.item(owner, avatarId, itemId), a = this.assistant();
+    const owner = this.need(), { av } = this.find(owner, avatarId), a = this.assistant();
+    // 必须在判定 hasMedia 之前先补写内存未落盘进度，防止移除全部未发附件后误走纯文字分支重发已发正文。
+    this.reconcileItemUnpersisted(owner, avatarId, itemId, { strict: true });
+    const { item } = this.item(owner, avatarId, itemId);
     const epoch = this.accountEpoch, sending = this.sending;
     if (!INBOX.has(item.state)) throw new Error('这条已经处理过了');
+    const attachments = Array.isArray(item.attachments) ? item.attachments : [];
+    const hasMedia = attachments.length > 0 || Boolean(item.sendProgress);
+    if (auto && hasMedia) throw new Error('自动回复没发出：带图片或文件附件的草稿不会自动回复，留给你预览确认后再发');
     const body = String(text ?? '').trim();
-    if (!body) throw new Error('草稿是空的');
+    if (!body && !hasMedia) throw new Error('草稿是空的');
     if (body.length > 2000) throw new Error('超过 2000 字，请在 WeLink 里直接发');
     // 优先于 autoSendBlock 的 maybeAnswered 拦截：在自动发群生效范围内，若缓存已见精确引用回答或本人 3 分钟内在该群发言，直接结案或转提醒。
     if (auto && item.group && this.groupAutoInScope(av, item.conv)) {
@@ -1521,7 +1641,185 @@ class FleetService {
     const lockedGroupAuto = !!(auto && item.group);
     if (lockedGroupAuto) this.sendingGroupAuto.add(item.conv);
     try {
-      const full = auto || F.TEMPLATES[av.tpl]?.prefixed ? `${F.MARK}【${av.prefix}】${body}` : body;
+      const full = body ? (auto || F.TEMPLATES[av.tpl]?.prefixed ? `${F.MARK}【${av.prefix}】${body}` : body) : '';
+      // 带图片/文件附件（永远是本人手动点发送）：走串行包发送，支持每步增量落盘、进度回报与部分失败后「仅重试未发附件」。
+      if (hasMedia) {
+        this.unpersistedProgress ||= new Map();
+        const upKey = `${owner}:${avatarId}:${itemId}`;
+        const liveItem = this.item(owner, avatarId, itemId).item;
+        if (!INBOX.has(liveItem.state)) {
+          throw new Error('这条之前已全部发出，刚才已恢复发送状态记录，无需重复发送');
+        }
+        const liveAtts = Array.isArray(liveItem.attachments) ? liveItem.attachments : [];
+        const prevProg = liveItem.sendProgress || {};
+        // 首次手动发送前立即落盘用户实际提交的正文（含空串），即使首个附件即失败、页面重载后重试也不会误把已删原稿发出去。
+        const effectiveBody = prevProg.textLocked === true ? String(prevProg.submittedText ?? '') : body;
+        if (prevProg.textLocked !== true && String(liveItem.draft ?? '') !== effectiveBody) {
+          this.mutate(owner, avatarId, st => {
+            const cur = st.items[itemId];
+            if (!cur) return;
+            if (cur.originalDraft === undefined) cur.originalDraft = cur.draft;
+            cur.draft = effectiveBody;
+          });
+          liveItem.draft = effectiveBody;
+        }
+        const effectiveFull = effectiveBody ? (auto || F.TEMPLATES[av.tpl]?.prefixed ? `${F.MARK}【${av.prefix}】${effectiveBody}` : effectiveBody) : '';
+        const effectiveTextSent = Boolean(prevProg.textSent || (prevProg.textLocked === true && !effectiveBody));
+        const mergeActiveIds = (cur, extraIds = []) => {
+          const recalled = new Set(Array.isArray(cur?.recalledMessageIds) ? cur.recalledMessageIds.filter(Boolean) : []);
+          return [...new Set([...(Array.isArray(cur?.messageIds) ? cur.messageIds : []), ...(extraIds || [])].filter(mid => mid && !recalled.has(mid)))];
+        };
+        const hadAnySent = Boolean(prevProg.textSent || liveAtts.some(x => x.sent));
+        const beforeRun = (ctx = {}) => {
+          if (!this.current(owner, epoch)) throw new Error('WeLink 账号已改变，这条没有发出，请重新确认');
+          const skipReplied = Boolean(hadAnySent || ctx.textSent || ctx.anySent);
+          const bad = this.sendProblem(owner, avatarId, liveItem, effectiveBody, ackRisk, { skipRepliedCheck: skipReplied });
+          if (bad) throw Object.assign(new Error(bad.needAck ? '对方刚被识别为上级，这句话在应承一件事，没有发出；确认要这样发，请再点一次发送' : bad.error), { needAck: !!bad.needAck });
+        };
+        let pkg;
+        try {
+          pkg = await sendMedia.sendWelinkPackage({
+            welinkRun: (args, opts) => a.welink(args, { ...opts, expectUid: owner }),
+            cli: typeof a.cli === 'function' ? a.cli() : '',
+            target: { group: !!liveItem.group, id: liveItem.conv },
+            text: effectiveFull ? R.cliText(effectiveFull) : '',
+            textSent: effectiveTextSent,
+            textMessageId: prevProg.textMessageId || '',
+            attachments: liveAtts,
+            priority: 'user',
+            beforeRun,
+            onProgress: prog => {
+              const lockedProg = {
+                textSent: Boolean(prog.textSent || !effectiveBody),
+                textMessageId: prog.textMessageId || '',
+                textLocked: true,
+                submittedText: effectiveBody,
+                lastError: '',
+              };
+              const strippedAtts = prog.attachments.map(sendMedia.stripPreview);
+              try {
+                this.mutate(owner, avatarId, st => {
+                  const cur = st.items[itemId] || liveItem;
+                  const mergedIds = mergeActiveIds(cur, prog.messageIds);
+                  if (cur.originalDraft === undefined) cur.originalDraft = cur.draft;
+                  cur.draft = effectiveBody;
+                  cur.attachments = strippedAtts;
+                  cur.messageIds = mergedIds;
+                  cur.messageId = mergedIds[0] || '';
+                  cur.sendProgress = lockedProg;
+                  st.items[itemId] = cur;
+                });
+                this.unpersistedProgress.delete(upKey);
+                this.changed();
+              } catch (saveErr) {
+                const mergedIds = mergeActiveIds(liveItem, prog.messageIds);
+                this.unpersistedProgress.set(upKey, {
+                  draft: effectiveBody,
+                  attachments: strippedAtts,
+                  messageIds: mergedIds,
+                  messageId: mergedIds[0] || '',
+                  sendProgress: {
+                    ...lockedProg,
+                    failedAt: this.now(),
+                    lastError: sendMedia.sanitizeMediaError(saveErr?.message || '进度落盘失败', 160),
+                  },
+                });
+                throw saveErr;
+              }
+            },
+            onStep: step => { this.sendStep.set(itemId, step); this.changed(); },
+          });
+        } catch (e) {
+          if (e.needAck) return { ok: false, needAck: true, error: e.message };
+          throw e;
+        }
+        if (!this.current(owner, epoch)) throw new Error('发送期间 WeLink 账号改变，结果需在原账号核实，请勿重复发送');
+        if (!pkg.ok) {
+          const cleanErr = sendMedia.sanitizeMediaError(pkg.error || '发送失败', 160);
+          if (pkg.partial) {
+            const strippedAtts = pkg.attachments.map(sendMedia.stripPreview);
+            const partialProg = {
+              textSent: Boolean(pkg.textSent || !effectiveBody),
+              textMessageId: pkg.textMessageId || '',
+              textLocked: true,
+              submittedText: effectiveBody,
+              failedAt: this.now(),
+              lastError: cleanErr,
+            };
+            try {
+              this.mutate(owner, avatarId, st => {
+                const cur = st.items[itemId] || liveItem;
+                const mergedIds = mergeActiveIds(cur, pkg.messageIds);
+                if (cur.originalDraft === undefined) cur.originalDraft = cur.draft;
+                cur.draft = effectiveBody;
+                cur.attachments = strippedAtts;
+                cur.messageIds = mergedIds;
+                cur.messageId = mergedIds[0] || '';
+                cur.sendProgress = partialProg;
+                st.items[itemId] = cur;
+              });
+              this.unpersistedProgress.delete(upKey);
+            } catch {
+              const mergedIds = mergeActiveIds(liveItem, pkg.messageIds);
+              this.unpersistedProgress.set(upKey, {
+                draft: effectiveBody,
+                attachments: strippedAtts,
+                messageIds: mergedIds,
+                messageId: mergedIds[0] || '',
+                sendProgress: partialProg,
+              });
+            }
+            this.changed();
+            return {
+              ...this.status(),
+              ok: false,
+              partial: true,
+              persistFailed: !!pkg.persistFailed,
+              error: pkg.persistFailed
+                ? cleanErr
+                : `部分内容已发出，附件发送失败：${cleanErr}（可点「仅重试未发附件」继续，不会重复发已发内容）`,
+            };
+          }
+          throw new Error('没发出去：' + short(cleanErr, 160));
+        }
+        const sentAt = this.now();
+        let done;
+        try {
+          done = this.mutate(owner, avatarId, st => {
+            const cur = st.items[itemId] || liveItem;
+            const origDraft = cur.originalDraft !== undefined ? cur.originalDraft : cur.draft;
+            const edited = !!origDraft && !!effectiveBody && R.clean(origDraft) !== R.clean(effectiveBody);
+            st.items[itemId] = cur;
+            const mergedIds = mergeActiveIds(cur, pkg.messageIds);
+            Object.assign(cur, { state: 'sent', sentAt, draft: effectiveBody, sentText: effectiveFull, attachments: pkg.attachments.map(sendMedia.stripPreview), messageId: mergedIds[0] || '', messageIds: mergedIds });
+            delete cur.sendProgress;
+            delete cur.originalDraft;
+            this.count(st, 'sent');
+            const attDesc = pkg.attachments.length ? `（含 ${pkg.attachments.length} 个附件）` : '';
+            this.note(st, cur, 'sent', `你已发送${attDesc}`, edited ? '你改过，已存为范例' : '原样发送');
+            st.log[0].canRecall = mergedIds.length > 0;
+            return { cur, edited, mergedIds, origDraft };
+          });
+          this.unpersistedProgress.delete(upKey);
+        } catch (saveErr) {
+          const cleanSaveErr = sendMedia.sanitizeMediaError(saveErr?.message || '写盘失败', 120);
+          const mergedIds = mergeActiveIds(liveItem, pkg.messageIds);
+          this.unpersistedProgress.set(upKey, {
+            state: 'sent',
+            sentAt,
+            draft: effectiveBody,
+            sentText: effectiveFull,
+            attachments: pkg.attachments.map(sendMedia.stripPreview),
+            messageId: mergedIds[0] || '',
+            messageIds: mergedIds,
+          });
+          this.changed();
+          return { ...this.status(), ok: false, partial: true, persistFailed: true, error: `内容已全部发出，但保存状态失败（${cleanSaveErr}），请到 WeLink 确认，切勿重复发送` };
+        }
+        if (done.edited) fs.appendFileSync(path.join(this.work(owner, avatarId), 'examples.md'), `- 收到：${short(R.clean(done.cur.text), 200)} ｜ 草稿：${short(R.clean(done.origDraft), 200)} ｜ 本人定稿：${short(R.clean(effectiveBody), 300)}\n`, 'utf8');
+        this.legacy.audit(owner, { op: 'avatar-send', len: effectiveFull.length, edited: done.edited, attachments: pkg.attachments.length, attachmentKinds: pkg.attachments.map(x => x.kind), attachmentBytes: pkg.attachments.reduce((s, x) => s + (x.size || 0), 0) });
+        return { ok: true, edited: done.edited, canRecall: done.mergedIds.length > 0, attachmentsSent: pkg.attachments.length, ...this.status() };
+      }
       const args = item.group ? ['im', 'send-to-group', '--group-id', item.conv, '--text', R.cliText(full)] : ['im', 'send-to-user', '--receiver', item.conv, '--text', R.cliText(full)];
       let r;
       for (let staleRound = 0; ; staleRound += 1) {
@@ -1577,7 +1875,7 @@ class FleetService {
           const bad = this.sendProblem(owner, avatarId, item, body, ackRisk); if (bad) throw Object.assign(new Error(bad.needAck ? '对方刚被识别为上级，这句话在应承一件事，没有发出；确认要这样发，请再点一次发送' : bad.error), { needAck: !!bad.needAck });
         };
         try {
-          r = await a.welink(args, { ...(item.group ? { sendGroup: item.conv } : { sendUser: item.conv }), timeoutMs: 30000, priority: 'user', beforeRun });
+          r = await a.welink(args, { ...(item.group ? { sendGroup: item.conv } : { sendUser: item.conv }), expectUid: owner, timeoutMs: 30000, priority: 'user', beforeRun });
           break;
         } catch (e) {
           if (e.needAck && !auto) return { ok: false, needAck: true, error: e.message };
@@ -1622,26 +1920,75 @@ class FleetService {
       this.legacy.audit(owner, { op: auto ? 'avatar-auto-send' : 'avatar-send', len: full.length, edited: done.edited, ...(auto ? { group: !!item.group } : {}) });
       if (auto) { this.changed(); return { ok: true, auto: true, canRecall: !!done.cur.messageId }; }
       return { ok: true, edited: done.edited, canRecall: !!done.cur.messageId, ...this.status() };
-    } finally { sending.delete(itemId); if (lockedGroupAuto) this.sendingGroupAuto.delete(item.conv); }
+    } finally { sending.delete(itemId); this.sendStep.delete(itemId); if (lockedGroupAuto) this.sendingGroupAuto.delete(item.conv); }
   }
   async recall(avatarId, itemId) {
-    const owner = this.need(), { item } = this.item(owner, avatarId, itemId), a = this.assistant();
-    if (item.state !== 'sent') throw new Error('这条没有发出去');
-    if (!item.messageId) throw new Error('WeLink 没返回消息编号，请到 WeLink 里手动撤回');
-    const args = ['im', 'recall-message', item.group ? '--group-id' : '--user-account', item.conv, '--message-id', item.messageId];
-    const r = await a.welink(args, { recall: { conv: item.conv, messageId: item.messageId }, timeoutMs: 30000, priority: 'user' }), receipt = welink.parseJsonBig(r.stdout), code = receipt?.code ?? receipt?.resultCode;
-    if (r.code !== 0 || receipt?.ok === false || code !== undefined && !['0', '200'].includes(String(code))) throw new Error('撤回失败：' + short(welink.friendlyError(receipt?.message || r.stderr || r.stdout || '可能已超过撤回时限'), 120));
+    const owner = this.need();
+    this.reconcileItemUnpersisted(owner, avatarId, itemId, { strict: false });
+    const { item } = this.item(owner, avatarId, itemId), a = this.assistant();
+    if (this.sending.has(itemId)) throw new Error('这条正在发送，请稍后再撤回');
+    const ids = [...new Set([...(Array.isArray(item.messageIds) ? item.messageIds : []), item.messageId].filter(Boolean))];
+    if (item.state !== 'sent' && !(item.sendProgress && ids.length)) throw new Error('这条没有发出去');
+    if (!ids.length) throw new Error('WeLink 没返回消息编号，请到 WeLink 里手动撤回');
+    const remainingIds = [];
+    const recalledIds = [];
+    const failedReasons = [];
+    for (const mid of ids) {
+      const args = ['im', 'recall-message', item.group ? '--group-id' : '--user-account', item.conv, '--message-id', mid];
+      try {
+        const r = await a.welink(args, { recall: { conv: item.conv, messageId: mid }, expectUid: owner, timeoutMs: 30000, priority: 'user' });
+        const chk = sendMedia.checkRecallReceipt(r);
+        if (!chk.ok) {
+          remainingIds.push(mid);
+          failedReasons.push(chk.reason);
+        } else {
+          recalledIds.push(mid);
+        }
+      } catch (e) {
+        remainingIds.push(mid);
+        failedReasons.push(sendMedia.sanitizeMediaError(e?.message || '撤回失败', 100));
+      }
+    }
+    const recalledCount = recalledIds.length;
+    if (recalledCount === 0) throw new Error('撤回失败：' + (failedReasons[0] || '请到 WeLink 里手动撤回'));
+    const recalledSet = new Set(recalledIds);
+    const allRecalled = remainingIds.length === 0;
     this.mutate(owner, avatarId, st => {
-      const cur = st.items[itemId]; if (cur) cur.state = 'recalled';
-      for (const row of st.log) if (row.itemId === itemId && (row.act === 'sent' || row.act === 'auto-sent')) { row.canRecall = false; row.result = '已撤回'; }
-      for (const row of st.autoLog || []) if (row.itemId === itemId) { row.canRecall = false; row.recalled = true; }
-      this.note(st, cur || item, 'recalled', '已撤回');
+      const cur = st.items[itemId];
+      if (cur) {
+        if (Array.isArray(cur.attachments)) {
+          cur.attachments = cur.attachments.map(att => (att && att.messageId && recalledSet.has(att.messageId) ? { ...att, messageId: '', recalled: true } : att));
+        }
+        if (cur.sendProgress && recalledSet.has(cur.sendProgress.textMessageId)) {
+          cur.sendProgress = { ...cur.sendProgress, textMessageId: '' };
+        }
+        cur.recalledMessageIds = [...new Set([...(Array.isArray(cur.recalledMessageIds) ? cur.recalledMessageIds : []), ...recalledIds])];
+        cur.messageIds = remainingIds;
+        cur.messageId = remainingIds[0] || '';
+        if (allRecalled) { cur.state = 'recalled'; delete cur.sendProgress; }
+      }
+      const label = allRecalled ? '已撤回' : `已撤回 ${recalledCount}/${ids.length} 条（余 ${remainingIds.length} 条未撤）`;
+      for (const row of st.log) if (row.itemId === itemId && (row.act === 'sent' || row.act === 'auto-sent')) { row.canRecall = !allRecalled; row.result = label; }
+      for (const row of st.autoLog || []) if (row.itemId === itemId) { row.canRecall = !allRecalled; row.recalled = allRecalled; }
+      this.note(st, cur || item, 'recalled', label);
     });
-    return this.status();
+    if (!allRecalled) {
+      return {
+        ...this.status(),
+        ok: false,
+        partialRecall: true,
+        recalledCount,
+        remainingCount: remainingIds.length,
+        warning: `已撤回 ${recalledCount}/${ids.length} 条，仍有 ${remainingIds.length} 条未撤回（${failedReasons[0]}），可再点「撤回」重试或到 WeLink 手动撤回`,
+      };
+    }
+    return { ...this.status(), ok: true, recalledCount, remainingCount: 0 };
   }
   async recheckLogin({ retryTick = false, avatarId = '', itemId = '' } = {}) {
+    this.assistant()?.welinkGate?.resetLoginLost?.(); // 本人点的：先解除等待，下面的核对才查得动
     await this.checkIdentity({ force: true });
-    if (retryTick) { this.readBackoffUntil = 0; this.wideAt = 0; }
+    this.readBackoffUntil = 0;
+    if (retryTick) this.wideAt = 0;
     const owner = this.owner();
     if (owner && retryTick && avatarId && !this.fleet(owner).paused) {
       const av = this.fleet(owner).avatars.find(row => row.id === avatarId);
@@ -1856,7 +2203,10 @@ class FleetService {
           const mf = Identity.formatContactName(maybeAnswered.by, { names, duplicates });
           maybeAnswered = { ...maybeAnswered, by: mf.text };
         }
-        items.push({ ...item, who: wf.text, ...(wf.duplicate ? { whoDuplicate: true } : {}), convName, maybeAnswered, ...this.replyTargets(item, snap, owner, names, duplicates), avatarId: av.id, avatarName: av.name, prefixed: !!F.TEMPLATES[av.tpl]?.prefixed, prefix: av.prefix, flags: [...new Set([...(item.flags || []), ...R.decide(item, roster).flags])] });
+        const clientAtts = Array.isArray(item.attachments) ? item.attachments.map(a => sendMedia.toClientAttachment(a, { includePreview: true })).filter(Boolean) : [];
+        const liveStep = this.sendStep.get(item.id) || null;
+        const partialIds = [...new Set([...(Array.isArray(item.messageIds) ? item.messageIds : []), item.messageId].filter(Boolean))];
+        items.push({ ...item, attachments: clientAtts, canRecallPartial: Boolean(item.sendProgress && partialIds.length), ...(liveStep ? { sendStep: liveStep } : {}), who: wf.text, ...(wf.duplicate ? { whoDuplicate: true } : {}), convName, maybeAnswered, ...this.replyTargets(item, snap, owner, names, duplicates), avatarId: av.id, avatarName: av.name, prefixed: !!F.TEMPLATES[av.tpl]?.prefixed, prefix: av.prefix, flags: [...new Set([...(item.flags || []), ...R.decide(item, roster).flags])] });
       }
       const working = Object.values(st.items).filter(i => ['new', 'drafting'].includes(i.state)).length;
       const code = fleet.paused ? 'paused' : !av.enabled ? 'off' : !login.ok ? 'waiting' : st.lastError ? 'error' : 'on';

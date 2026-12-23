@@ -14,6 +14,8 @@ const { execFileSync } = require('child_process');
 const { launchIsolatedHub, gracefulQuit } = require('./helpers/hub-launcher');
 const { connectFirstPage } = require('./helpers/cdp-client');
 const login = require('./helpers/codeagent-real-login');
+// 共用入口：三道检查（--codeagent-config 是用户目录下已登录的 .cac、--on-test-machine）不过就退出 2；hubEnv(dataDir) 为这个数据目录登记放行原登录目录并清空目录变量与按量 Key
+const entry = require('./helpers/codeagent-login-dir').codeAgentLoginDir(module);
 
 delete process.env.ELECTRON_RUN_AS_NODE;
 for (const key of Object.keys(process.env)) {
@@ -70,8 +72,8 @@ async function guard(pid, label) {
 }
 const freePort = () => new Promise((res, rej) => { const v = require('net').createServer(); v.on('error', rej); v.listen(0, '127.0.0.1', () => { const q = v.address().port; v.close(() => res(q)); }); });
 async function launch(label, usePort = port) {
-  hub = await launchIsolatedHub({ dataDir, port: usePort, windowMode: 'background', label: 'pcard-serve-green', executablePath: exe,
-    entryPath: arg('--entry') || path.resolve(__dirname, '..'), cwd: exe ? path.dirname(exe) : undefined, extraEnv: {
+  hub = await launchIsolatedHub({ dataDir, port: usePort, windowMode: 'background', label: 'pcard-serve-green', executablePath: exe || undefined,
+    entryPath: arg('--entry') || path.resolve(__dirname, '..'), cwd: exe ? path.dirname(exe) : undefined, extraEnv: { ...(entry ? entry.hubEnv(dataDir) : {}),
       AI_HUB_CODEAGENT_CONFIG_DIR: '', AI_HUB_CODEAGENT_POOL_SCAN_ROOT: path.join(root, 'empty-scan'),
       CLAUDE_HUB_HOME_DIR: path.join(root, 'home'), AI_HUB_WORKSPACE_ROOT: work, HUB_SESSION_SEARCH_DISABLE_NATIVE: '1',
       CLAUDE_CONFIG_DIR: path.join(root, 'unused-claude'), CODEX_HOME: path.join(root, 'unused-codex'), CLAUDE_HUB_PROGRESS_POLL_MS: '5000',

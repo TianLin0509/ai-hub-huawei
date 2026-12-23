@@ -71,7 +71,7 @@ test('自动放行没成功：第一个按钮是打开网页放行，旁边可�
   assert.equal(got.find(b => b.act === 'resend').inMenu, true, '重新发送不和放行抢位置');
   const ask = actionsFor({ status: 'preparing', gateBlocked: true, gateConsent: true }).slice(0, 2);
   assert.deepEqual(ask.map(b => [b.act, b.label]), [['gate-allow', '以后自动放行'], ['view', '自己去点']], '没同意过时先问，不替用户点');
-  for (const more of [{ tries: 3 }, { allow: false }, { gateManualOnly: true }]) assert.ok(!actionsFor({ status: 'preparing', gateBlocked: true, ...more }).some(b => b.act === 'gate-retry'), JSON.stringify(more));
+  for (const more of [{ tries: 3 }, { allow: false }, { gateManualOnly: true }, { gateReading: true }]) assert.ok(!actionsFor({ status: 'preparing', gateBlocked: true, ...more }).some(b => b.act === 'gate-retry'), JSON.stringify(more));
 });
 
 test('中文加粗在主界面的全局设置下显示为加粗，不露星号也不露标签', () => {
@@ -91,12 +91,15 @@ test('中文加粗在主界面的全局设置下显示为加粗，不露星号�
 });
 
 test('自动放行开关：没问过显示未勾，勾选立即保存，保存失败退回原值，老主进程不出这一行', async () => {
-  const src = cut("  const gateBox = document.getElementById('cfg-roundtable-gate');", '  const splitSurfaces = new Set();');
+  const src = cut("  let gateBox = null;", '  const splitSurfaces = new Set();');
   const box = { checked: false, disabled: false, addEventListener(_e, fn) { this.fire = fn; } }, field = { hidden: true };
-  const env = { document: { getElementById: id => (id === 'cfg-roundtable-gate' ? box : field) }, reports: [], sent: [], fail: false };
+  // 和真实页面一样：脚本执行时设置窗口还没进页面，加载完才有（12-23 绿区真机：开关行一直不出现）。
+  let parsed = false, loaded;
+  const env = { document: { getElementById: id => (!parsed ? null : id === 'cfg-roundtable-gate' ? box : field), addEventListener: (_e, fn) => { loaded = fn; } }, reports: [], sent: [], fail: false };
   const api = new Function('env', `let data = {}; const { document } = env; const report = e => env.reports.push(e.message);
     const call = async (ch, p) => { env.sent.push([ch, p]); if (env.fail) throw new Error('存不了'); return { autoPassGate: p.autoPassGate }; };
     const acceptData = next => { data = next; syncGateBox(); };\n${src}\nreturn { acceptData };`)(env);
+  api.acceptData({ autoPassGate: null }); parsed = true; loaded(); assert.equal(field.hidden, false, '状态先到、设置窗口后到也要显示');
   api.acceptData({}); assert.equal(field.hidden, true);
   api.acceptData({ autoPassGate: null }); assert.deepEqual([field.hidden, box.checked], [false, false]);
   box.checked = true; await box.fire();

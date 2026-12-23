@@ -1,4 +1,6 @@
 'use strict';
+// CodeAgent 用绿区电脑上原本登录着的账号目录（--codeagent-config <用户目录>\.cac 加 --on-test-machine 显式给出，不复制；tests/helpers/codeagent-login-dir.js）。
+const codeAgentLogin = require('./helpers/codeagent-login-dir').codeAgentLoginDir(module);
 // 工具按需网关（CodeAgent 精简/标准两档）安装包真机实测：在绿区或黄区用这次要发的安装包开 3 个真实 CodeAgent 会话各收发一轮，
 // 收告警行，并证明会话确实经过了网关（不是退回普通共享后台的假通过）。
 // 改自 qa327 的 tests/20261212-hubh-package-codeagent-codex.js（m1 现行三会话驱动），收发与判定逻辑不变，另加：
@@ -8,7 +10,8 @@
 // - 3 个会话都回复、静置后，Hub 进程树的进程数和私有内存（按映像名分桶）；
 // - 收尾只用产品自己的 clearMirror 摘联接，确认测试目录里一个联接都没有了才删（联接指向真实用户目录，递归删会删到真实文件）。
 // 只回判定、计数和进程映像名，不回传账号、工具名、提示原文、日志或路径。
-// 用法：node tests/20261213-hubh-package-lazymcp-claude.js --pkg-dir <解压后的安装包目录>（或 --zip / --exe）[--settle-ms 25000]
+// 用法：node tests/20261213-hubh-package-lazymcp-claude.js --codeagent-config <用户目录>\.cac --on-test-machine --pkg-dir <解压后的安装包目录>（或 --zip / --exe）[--settle-ms 25000]
+// 只在绿区跑：原登录目录不复制、隔离 Hub 不传目录变量（启动不往里写），收尾只删本次会话记录并核对设置文件没被改动。
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const net = require('node:net'), crypto = require('node:crypto'), childProcess = require('node:child_process');
 const { launchIsolatedHub, gracefulQuit } = require('./helpers/hub-launcher');
@@ -238,12 +241,10 @@ async function main() {
     report.lazySwitch = process.env.AI_HUB_CODEAGENT_LAZY_MCP === '0' ? 'off' : 'on';
     if (!report.eligible) throw Error('NO_STDIO_MCP'); // 这台机器没登记本机工具：测不出网关，换一台
     report.stage = 'test-profile';
-    const profile = process.env.AI_HUB_CODEAGENT_CONFIG_DIR || process.env.CODEAGENT3_CONFIG_DIR || path.join(os.homedir(), '.cac');
-    if (!fs.existsSync(profile)) throw Error('NO_TEST_PROFILE');
     if (/(?:fixtures|fake|standin|stub)/i.test(process.env.AI_HUB_CODEAGENT_COMMAND || '')) throw Error('NOT_REAL_CLI');
     report.stage = 'launch';
     hub = await launchIsolatedHub({ executablePath, dataDir, port: await port(), label: 'lazymcp-three-turns', cwd: path.dirname(executablePath), windowMode: 'hidden',
-      extraEnv: { AI_HUB_CODEAGENT_CONFIG_DIR: profile, CLAUDE_HUB_HOME_DIR: home, AI_HUB_WORKSPACE_ROOT: work, DEEPSEEK_API_KEY: '',
+      extraEnv: { ...codeAgentLogin.hubEnv(dataDir), CLAUDE_HUB_COMPANY_ASSISTANT: '0', CLAUDE_HUB_HOME_DIR: home, AI_HUB_WORKSPACE_ROOT: work, DEEPSEEK_API_KEY: '',
         AI_HUB_ONBOARDING: '0', AI_HUB_FIRST_RUN_PREP: '0',
         ...(process.env.AI_HUB_CODEAGENT_COMMAND ? { AI_HUB_CODEAGENT_COMMAND: process.env.AI_HUB_CODEAGENT_COMMAND } : {}) } });
     const collect = chunk => scanText(chunk.toString(), 'hub', hits);
@@ -269,8 +270,9 @@ async function main() {
       catch { report.error ||= 'FINAL_SCREEN'; }
       try { c.close(); } catch { report.error ||= 'CLOSE_CDP'; }
     }
+    let quitOk = true;
     if (hub) {
-      try { await gracefulQuit(hub, { captureDiagnostics: true }); } catch { report.error ||= 'HUB_EXIT'; }
+      try { await gracefulQuit(hub, { captureDiagnostics: true }); if (hub.isAlive && hub.isAlive()) throw Error('alive'); } catch { report.error ||= 'HUB_EXIT'; quitOk = false; }
       scanText(hub.log().join('\n'), 'hub', hits);
       hits.push(...scanPaths([dataDir]));
       report.scanned = true;
@@ -285,7 +287,13 @@ async function main() {
     report.onGateway = report.turns.filter(t => t.gateway).length;
     report.hostPids = new Set(report.turns.map(t => t.hostPid).filter(Boolean)).size;
     report.gatewayOk = gatewayVerdict(report);
-    report.ok = !report.error && report.scanned && !report.hits && report.distinct === 3 && report.sessions === 3 && report.submitted === 3 && report.replied === 3 && report.gatewayOk;
+    // 原登录目录：只删本次会话编号的记录再核对（隔离 Hub 没确认退出时只核对不删）。
+    if (dataDir) {
+      const done = codeAgentLogin.finish({ dataDir, quitOk });
+      report.codeAgentRecordsRemoved = done.removed.length;
+      report.codeAgentSettingsUnchanged = done.settingsUnchanged;
+    }
+    report.ok = report.codeAgentSettingsUnchanged !== false && quitOk && !report.error && report.scanned && !report.hits && report.distinct === 3 && report.sessions === 3 && report.submitted === 3 && report.replied === 3 && report.gatewayOk;
     if (report.ok) report.stage = 'complete';
     if (root && (!hub || !hub.isAlive())) report.cleaned = cleanup(root, dataDir || path.join(root, 'data'));
   }

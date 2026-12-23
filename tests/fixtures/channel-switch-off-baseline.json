@@ -53,6 +53,7 @@
     "cwd": "<TMP>\\work",
     "envKeys": [
      "CLAUDE_CODE_GIT_BASH_PATH",
+     "CLAUDE_CONFIG_DIR",
      "CLAUDE_HUB_DATA_DIR",
      "CLAUDE_HUB_HOME_DIR",
      "CLAUDE_HUB_SESSION_ID",
@@ -75,7 +76,8 @@
      "COLORTERM": "truecolor",
      "FORCE_COLOR": "3",
      "CLAUDE_HUB_SESSION_ID": "case-2",
-     "CLAUDE_HUB_SOFT_COMPACT": "1"
+     "CLAUDE_HUB_SOFT_COMPACT": "1",
+     "CLAUDE_CONFIG_DIR": "<TMP>\\home\\.claude"
     },
     "onData": 2,
     "writes": []
@@ -104,6 +106,7 @@
     "cwd": "<TMP>\\work",
     "envKeys": [
      "CLAUDE_CODE_GIT_BASH_PATH",
+     "CLAUDE_CONFIG_DIR",
      "CLAUDE_HUB_DATA_DIR",
      "CLAUDE_HUB_HOME_DIR",
      "CLAUDE_HUB_SESSION_ID",
@@ -126,7 +129,8 @@
      "COLORTERM": "truecolor",
      "FORCE_COLOR": "3",
      "CLAUDE_HUB_SESSION_ID": "case-3",
-     "CLAUDE_HUB_SOFT_COMPACT": "1"
+     "CLAUDE_HUB_SOFT_COMPACT": "1",
+     "CLAUDE_CONFIG_DIR": "<TMP>\\home\\.claude"
     },
     "onData": 2,
     "writes": []
@@ -155,6 +159,7 @@
     "cwd": "<TMP>\\work",
     "envKeys": [
      "CLAUDE_CODE_GIT_BASH_PATH",
+     "CLAUDE_CONFIG_DIR",
      "CLAUDE_HUB_DATA_DIR",
      "CLAUDE_HUB_HOME_DIR",
      "CLAUDE_HUB_SESSION_ID",
@@ -177,7 +182,8 @@
      "COLORTERM": "truecolor",
      "FORCE_COLOR": "3",
      "CLAUDE_HUB_SESSION_ID": "case-4",
-     "CLAUDE_HUB_SOFT_COMPACT": "1"
+     "CLAUDE_HUB_SOFT_COMPACT": "1",
+     "CLAUDE_CONFIG_DIR": "<TMP>\\home\\.claude"
     },
     "onData": 2,
     "writes": []
@@ -209,6 +215,7 @@
     "envKeys": [
      "ANTHROPIC_MODEL",
      "CLAUDE_CODE_GIT_BASH_PATH",
+     "CLAUDE_CONFIG_DIR",
      "CLAUDE_HUB_DATA_DIR",
      "CLAUDE_HUB_HOME_DIR",
      "CLAUDE_HUB_SESSION_ID",
@@ -232,7 +239,8 @@
      "FORCE_COLOR": "3",
      "ANTHROPIC_MODEL": "claude-opus-4-8",
      "CLAUDE_HUB_SESSION_ID": "case-5",
-     "CLAUDE_HUB_SOFT_COMPACT": "1"
+     "CLAUDE_HUB_SOFT_COMPACT": "1",
+     "CLAUDE_CONFIG_DIR": "<TMP>\\home\\.claude"
     },
     "onData": 2,
     "writes": []
@@ -262,6 +270,7 @@
     "cwd": "<TMP>\\work",
     "envKeys": [
      "CLAUDE_CODE_GIT_BASH_PATH",
+     "CLAUDE_CONFIG_DIR",
      "CLAUDE_HUB_DATA_DIR",
      "CLAUDE_HUB_HOME_DIR",
      "CLAUDE_HUB_SESSION_ID",
@@ -284,7 +293,8 @@
      "COLORTERM": "truecolor",
      "FORCE_COLOR": "3",
      "CLAUDE_HUB_SESSION_ID": "case-6",
-     "CLAUDE_HUB_SOFT_COMPACT": "1"
+     "CLAUDE_HUB_SOFT_COMPACT": "1",
+     "CLAUDE_CONFIG_DIR": "<TMP>\\home\\.claude"
     },
     "onData": 2,
     "writes": []

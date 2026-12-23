@@ -87,7 +87,7 @@ function createSidebarClassifier() {
   return (session, { now = Date.now(), sessionMap = new Map(), groupMemberIds = new Set() } = {}) => {
     // Meeting projections depend on other sessions. Keep their existing rule;
     // ordinary rows account for almost all of a large restored sidebar.
-    if (session._isMeeting) return sidebarItemClassification(session, { now, sessionMap, groupMemberIds });
+    if (session._isMeeting || (session.resumeCandidate?.source === 'rate' && session.resumeCandidate.auto)) return sidebarItemClassification(session, { now, sessionMap, groupMemberIds });
     if (session.status === 'dormant') {
       // Dormancy is a hard runtime override in every provider: runtime payload,
       // heartbeat and expiry cannot affect this classification. Only native
@@ -165,6 +165,7 @@ function sortByLatestActivityDesc(items) {
 function sidebarItemHasUnread(item, sessionMap, { now = Date.now(), truth } = {}) {
   if (!item) return false;
   if (!item._isMeeting) {
+    if (item?.resumeCandidate?.source === 'rate' && item.resumeCandidate.auto) return false;
     if (!sessionHasCompletedUnread(item)) return false;
     return replyAttention(item, { now, truth }) !== 'quiet';
   }
@@ -182,10 +183,16 @@ function sidebarItemClassification(s, {now=Date.now(),sessionMap=new Map(),group
   const truth=s._isMeeting?null:getSessionRuntimeTruth(s,{now});
   const meeting=s._isMeeting?_meetingRuntimeAggregate(s._meeting,sessionMap,now):null;
   const dormant=meeting?s.status==='dormant':truth.state===RUNTIME_DORMANT;
+  const rateWaiting=s.resumeCandidate?.source==='rate' && s.resumeCandidate.auto;
   const waiting=meeting?meeting.waiting:truth.state===RUNTIME_WAITING;
   const error=meeting?meeting.failed:!!sessionRuntimeIssue(s,truth,{now});
+  // 有倒计时才等限流，用户确认和新故障优先。沿用沙漏档，不计入「等你」。
+  if (rateWaiting && !meeting && !waiting && !error) {
+    return {state:'quota',dormant,waiting:false,error:false,working:false,unread:false,replyLevel:null,
+      activity:{kind:'rate',label:'限流后将自动继续'}};
+  }
   const working=s._resumePending||(meeting?meeting.running:(s.meetingId||groupMemberIds.has(s.id))?isSidebarMemberWorking(s,now):sessionRuntimeIsActive(s,{now}));
-  const rawUnread=!s._isMeeting&&sessionHasCompletedUnread(s);
+  const rawUnread=!s._isMeeting&&!rateWaiting&&sessionHasCompletedUnread(s);
   const replyLevel=rawUnread?replyAttention(s,{now,truth}):null;
   const unread=s._isMeeting?sidebarItemHasUnread(s,sessionMap):rawUnread&&replyLevel!=='quiet';
   const quota=!s._isMeeting&&!dormant&&!error&&!working&&!waiting?quotaOf(s,truth,now):null;

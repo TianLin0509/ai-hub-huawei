@@ -1,4 +1,5 @@
 'use strict';
+require('./helpers/no-real-credentials').refuseRealCredentialRun(module, '复制的是本机真实 ~/.cac.json；改成指向原目录或替身前停用。');
 // 卡片成员专用 serve「带用户 MCP」的内存探针（2026-12-05）：serve 照读用户目录 ~/.cac.json 顶层登记的 MCP，
 // 每个成员 serve 都会各起一份。这里用影子用户目录（真实 .cac.json 去掉 mcpServers 的副本，core/codeagent-serve.js prepareShadowHome）
 // 分别登记 0 个、3 个常见形态的 node stdio MCP（仓库里自带的 3 个，启动后挂着等请求，与常见用户 MCP 同形态），

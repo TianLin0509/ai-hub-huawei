@@ -1,4 +1,5 @@
 'use strict';
+require('./helpers/no-real-credentials').refuseRealCredentialRun(module, '复制的是本机 Claude 账号凭据（.credentials.json）；Claude 账号一律不用（12-22 定），改成替身回放（如 tests/fixtures/claude-stream.js、fake-claude.ps1、claude-print-replay）前停用。');
 // 真实验收：群聊「小队模式」（2026-11-19，反馈 1574aa0b）。
 // 隔离 Hub、全新数据目录、无头窗口；三位 CodeAgent 成员用替身（tests/fixtures/codeagent-standin，内部跑真 Claude Code；建群不指定模型时用本机 Claude 的默认模型，不是 haiku），
 // 会花少量真实 token。全程真实点击与键盘：建群 → 开小队模式 → 发一句话 → 负责人派工 → 成员 2、成员 3 依次做 → 自动交回 → 负责人收口。

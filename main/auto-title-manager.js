@@ -158,28 +158,45 @@ function createAutoTitleManager(deps) {
     // 起名是纯文字问答：--bare 等精简参数不起插件、不跑 hook、不开工具（core/codeagent-print-args.js，黄区实测子进程 36 → 3）。
     const printArgs = require('../core/codeagent-print-args');
     const mcpFile = printArgs.emptyMcpConfigFile(cwd);
+    // 模型经 --settings 文件指定，不带 --model：--model 会改写用户账号的默认模型（12-23 绿区实测，core/company-proxy/codeagent-model-pin.cjs）。
+    // 只有最旧的兜底参数（legacy）和写不出文件时才带 --model，跑完比对后写回账号默认模型。
+    const modelPin = require('../core/company-proxy/codeagent-model-pin.cjs');
+    let modelFile = '';
+    try {
+      const pin = modelPin.pinModelArgs(['--model', DEFAULT_MODEL], { dir: cwd });
+      if (pin.viaSettings) modelFile = pin.args[1];
+    } catch { modelFile = ''; }
+    const viaFile = mode => !!modelFile && mode !== 'legacy';
     const lineFor = mode => {
       const lean = mode === 'legacy'
         ? ''
         : printArgs.leanPrintArgs({ bare: mode === 'full', mcpConfigFile: mcpFile }).map(a => (a === '' ? '""' : /\s/.test(a) ? `"${a}"` : a)).join(' ');
-      return `${head} --print --output-format text --disable-update --skip-safe-check --no-session-persistence ${lean ? lean + ' ' : ''}--effort low --model ${DEFAULT_MODEL} "${ask}"`;
+      const model = viaFile(mode) ? `--settings "${modelFile}"` : `--model ${DEFAULT_MODEL}`;
+      return `${head} --print --output-format text --disable-update --skip-safe-check --no-session-persistence ${lean ? lean + ' ' : ''}--effort low ${model} "${ask}"`;
+    };
+    const runMode = mode => {
+      const guard = viaFile(mode) ? null : modelPin.guardAccountModel({ model: DEFAULT_MODEL, configDir: config.configDir, env, configDirEnv: config.configDirEnv });
+      return runTitleChild(lineFor(mode), { cwd, env, timeoutMs }).finally(() => { guard?.finish(); });
     };
     void commandHead;
-    return runTitleChild(lineFor('full'), { cwd, env, timeoutMs }).then(r => {
+    // 旧版不认精简参数或 --settings（模型文件）：都退回原参数。
+    const rejectsLeanOrSettings = text => printArgs.isUnknownLeanOptionError(text) || /(?:unknown option|unrecognized[^\n]{0,20})[^\n]{0,12}--settings\b/i.test(text);
+    return runMode('full').then(r => {
       // 旧版 CodeAgent 不认 --bare：先去掉 --bare 保留其余精简参数重试一次；若其它精简参数也不认，直接退回原参数。
       const diag = `${r.err || ''}\n${r.out || ''}`;
       if (r.code !== 0 && printArgs.isUnknownBareError(diag)) {
-        return runTitleChild(lineFor('no-bare'), { cwd, env, timeoutMs }).then(r2 => (
-          r2.code !== 0 && printArgs.isUnknownLeanOptionError(`${r2.err || ''}\n${r2.out || ''}`)
-            ? runTitleChild(lineFor('legacy'), { cwd, env, timeoutMs })
+        return runMode('no-bare').then(r2 => (
+          r2.code !== 0 && rejectsLeanOrSettings(`${r2.err || ''}\n${r2.out || ''}`)
+            ? runMode('legacy')
             : r2
         ));
       }
-      if (r.code !== 0 && printArgs.isUnknownLeanOptionError(diag)) {
-        return runTitleChild(lineFor('legacy'), { cwd, env, timeoutMs });
+      // 旧版不认 --settings（模型文件）或其它精简参数：退回原参数（带 --model，跑完比对后写回账号默认模型）。
+      if (r.code !== 0 && rejectsLeanOrSettings(diag)) {
+        return runMode('legacy');
       }
       return r;
-    }).then(({ code, out, err }) => {
+    }).finally(() => { if (modelFile) try { require('fs').unlinkSync(modelFile); } catch { /* 已删 */ } }).then(({ code, out, err }) => {
       if (code !== 0) console.warn('[auto-title] codeagent exited ' + code + ': ' + String(err || out).trim().slice(-300));
       return code === 0 ? cleanCodeAgentTitle(out) : '';
     });

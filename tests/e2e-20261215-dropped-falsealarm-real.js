@@ -1,8 +1,10 @@
 'use strict';
+// CodeAgent 用绿区电脑上原本登录着的账号目录（--codeagent-config <用户目录>\.cac 加 --on-test-machine 显式给出，不复制；tests/helpers/codeagent-login-dir.js）。
+const codeAgentLogin = require('./helpers/codeagent-login-dir').codeAgentLoginDir(module);
 // 绿区真机端到端（2026-12-15）：CodeAgent 卡片会话在跑长命令时用户连发消息，不应误挂
 // 「消息没发出去：dropped…」红条或「这句话可能没送到」卡；真断开时仍要给出用户看得懂的提示。
 // 真实 CodeAgent CLI + 绿区专用已登录测试账号（与 20261212-hubh-package-codeagent-codex 同口径），隔离 Hub、隐藏窗口。
-// 用法：node tests/e2e-20261215-dropped-falsealarm-real.js [--pkg-dir <解压后的安装包目录> | --exe <exe>] [--out <产物目录>]
+// 用法：node tests/e2e-20261215-dropped-falsealarm-real.js --codeagent-config <用户目录>\.cac --on-test-machine [--pkg-dir <解压后的安装包目录> | --exe <exe>] [--out <产物目录>]
 //   不传 --pkg-dir / --exe 时从本仓源码树启动（hub-launcher 默认 Electron + 仓根入口）。
 // 场景 A：长命令期间连发两条 → 全程零红条、零「可能没送到」卡、零 dropped，两条都送到且按序。退出码只看 A。
 // 场景 B：长命令期间按 PID 结束本 Hub 进程树下的 CodeAgent CLI，再发一条 → 记录 60 秒内的界面提示，人工判读。
@@ -109,7 +111,7 @@ async function main() {
   fs.mkdirSync(OUT, { recursive: true });
   const report = { ok: false, stage: 'init', source: '', A: { pass: false, samples: [] }, B: { pass: null, samples: [] }, shots: [], approvals: [],
     note: ['「后台」按钮：卡片里没有找到现成的「命令转后台」选择器，A 中未做「点后台再收回」这一步'] };
-  let hub = null, c = null, root = null, sid = '';
+  let hub = null, c = null, root = null, sid = '', dataDir = '';
   const shot = async name => {
     try {
       const img = await c.send('Page.captureScreenshot', { format: 'png' });
@@ -179,21 +181,20 @@ async function main() {
 
   try {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'hubh-dropfa-'));
-    const dataDir = path.join(root, 'data'), work = path.join(root, 'work'), home = path.join(root, 'home');
+    dataDir = path.join(root, 'data');
+    const work = path.join(root, 'work'), home = path.join(root, 'home');
     for (const p of [dataDir, work, home]) fs.mkdirSync(p);
     report.stage = 'package';
     const executablePath = resolvePackage({ pkg: arg('--pkg-dir'), exe: arg('--exe') });
     report.source = executablePath ? 'package:' + executablePath : 'source-tree';
     report.stage = 'test-profile';
-    // 绿区专用测试账号（与 acceptance-codeagent-real / 20261212-hubh-package-codeagent-codex 相同来源）；不复制账号文件。
-    const profile = process.env.AI_HUB_CODEAGENT_CONFIG_DIR || process.env.CODEAGENT3_CONFIG_DIR || path.join(os.homedir(), '.cac');
-    if (!fs.existsSync(profile)) throw Error('没有测试账号目录 ' + profile);
+    // 绿区已登录的原目录（共用入口已核过）；不复制账号文件、不传目录变量。
     if (/(?:fixtures|fake|standin|stub)/i.test(process.env.AI_HUB_CODEAGENT_COMMAND || '')) throw Error('AI_HUB_CODEAGENT_COMMAND 指向替身，不是真实 CLI');
     report.stage = 'launch';
     hub = await launchIsolatedHub({
       ...(executablePath ? { executablePath, cwd: path.dirname(executablePath) } : {}),
       dataDir, port: await freePort(), label: 'dropped-falsealarm-real', windowMode: 'hidden',
-      extraEnv: { AI_HUB_CODEAGENT_CONFIG_DIR: profile, CLAUDE_HUB_HOME_DIR: home, AI_HUB_WORKSPACE_ROOT: work, DEEPSEEK_API_KEY: '',
+      extraEnv: { ...codeAgentLogin.hubEnv(dataDir), CLAUDE_HUB_COMPANY_ASSISTANT: '0', CLAUDE_HUB_HOME_DIR: home, AI_HUB_WORKSPACE_ROOT: work, DEEPSEEK_API_KEY: '',
         AI_HUB_ONBOARDING: '0', AI_HUB_FIRST_RUN_PREP: '0',
         ...(process.env.AI_HUB_CODEAGENT_COMMAND ? { AI_HUB_CODEAGENT_COMMAND: process.env.AI_HUB_CODEAGENT_COMMAND } : {}) },
     });
@@ -328,8 +329,15 @@ async function main() {
     if (c) await shot('error');
   } finally {
     if (c) { try { c.close(); } catch {} }
-    if (hub) { try { await gracefulQuit(hub, { captureDiagnostics: true }); report.quit = 'ok'; } catch (e) { report.quit = 'failed: ' + String(e.message || e).slice(0, 100); } }
-    report.ok = !!report.A.pass;
+    // 隔离 Hub 没确认退出：原登录目录只核对不删（quitOk:false），判失败。
+    let quitOk = true;
+    if (hub) { try { await gracefulQuit(hub, { captureDiagnostics: true }); if (hub.isAlive && hub.isAlive()) throw Error('退出后进程还在'); report.quit = 'ok'; } catch (e) { quitOk = false; report.quit = 'failed: ' + String(e.message || e).slice(0, 100); } }
+    if (dataDir) {
+      const done = codeAgentLogin.finish({ dataDir, quitOk });
+      report.codeAgentRecordsRemoved = done.removed.length; report.codeAgentSettingsUnchanged = done.settingsUnchanged;
+      if (done.fatal.length) report.codeAgentFatal = done.fatal.map(f => path.basename(f));
+    }
+    report.ok = !!report.A.pass && quitOk && report.codeAgentSettingsUnchanged !== false;
     const file = path.join(OUT, `${TAG}-result.json`);
     fs.writeFileSync(file, JSON.stringify(report, null, 2));
     console.log(j({ ok: report.ok, stage: report.stage, error: report.error || null, A: { pass: report.A.pass, checks: report.A.checks, backstage: report.A.backstage && { open: report.A.backstage.open && { ok: report.A.backstage.open.ok, channel: report.A.backstage.open.channel, error: report.A.backstage.open.error }, chOpen: report.A.backstage.stateOpen && report.A.backstage.stateOpen.channel, uncertainOpen: (report.A.backstage.stateOpen && report.A.backstage.stateOpen.uncertainSends || []).length, inflightOpen: report.A.backstage.stateOpen && report.A.backstage.stateOpen.outboxInFlight, close: report.A.backstage.close && report.A.backstage.close.ok, uncertainAfter: (report.A.backstage.stateAfter && report.A.backstage.stateAfter.uncertainSends || []).length }, primary: report.A.channelBefore && report.A.channelBefore.channel },

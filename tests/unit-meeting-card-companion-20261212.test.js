@@ -179,7 +179,7 @@ test('同时挂几个会话：稳态 2 个（理解 + 问答）；问答第 4 �
   assert.notEqual(secondQ, firstQ, '3 轮后换新问答会话'); assert.ok(f.st.closed.includes(firstQ), '旧问答会话当场关');
   assert.equal(f.live().length, 2);
   // 理解线：3 轮后换会话，旧的交给后台关。
-  for (let i = 0; i < 4; i++) { f.say(1000 * (i + 1), `第 ${i} 段`); await f.understand(); await f.reply('job', '本轮无更新'); }
+  for (let i = 0; i < 4; i++) { f.say(1000 * (i + 1), `第 ${i} 段`); await f.understand(); await f.reply('job', i ? '本轮无更新' : '- [T1] 评审进展'); }
   await f.c.closing?.get(f.m.id);
   assert.equal(f.live().length, 2, '换会话后旧理解会话已关');
   assert.deepEqual(f.c.load(f.m.id).pendingClose || [], []);

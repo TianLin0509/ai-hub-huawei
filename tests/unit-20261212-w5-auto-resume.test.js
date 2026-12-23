@@ -32,7 +32,7 @@ function oldHub(dataDir, pid, sessions, writtenAt, extra = {}) {
   fs.writeFileSync(path.join(dataDir, 'auto-resume', `live-${pid}.json`), JSON.stringify({ pid, writtenAt, sessions, ...extra }));
 }
 
-test('报错归类：网络 / 服务端 5xx / 连接中途断 → transport；登录 → login；额度 / 限流 → quota；上下文超长、无模型权限、被拦 → fatal', () => {
+test('报错归类：网络 / 服务端 5xx / 连接中途断 → transport；登录 → login；额度与限流分开；上下文超长、无模型权限、被拦 → fatal', () => {
   const c = decide.classifyFailure;
   assert.equal(c('API Error: Connection lost mid-response.'), 'transport');
   assert.equal(c('stream disconnected before completion: error sending request'), 'transport');
@@ -43,7 +43,7 @@ test('报错归类：网络 / 服务端 5xx / 连接中途断 → transport；�
   assert.equal(c('OAuth token revoked · Please run /login'), 'login');
   assert.equal(c('401 Unauthorized'), 'login');
   assert.equal(c('x', 'err-auth'), 'login');
-  assert.equal(c('429 Too Many Requests'), 'quota');
+  assert.equal(c('429 Too Many Requests'), 'rate');
   assert.equal(c('You exceeded your current quota'), 'quota');
   assert.equal(c('Prompt is too long'), 'fatal');
   assert.equal(c('context_length_exceeded'), 'fatal');
@@ -89,7 +89,7 @@ test('Codex / DSH 结构化判停：网络失败 2 分钟后判停；登录 / �
   assert.equal(v.stalled, true); assert.equal(v.cause, 'api-error'); assert.equal(v.structured, true); assert.equal(v.failureClass, 'transport'); assert.equal(v.since, T);
   assert.equal(judge.judgeStructured(f('stream disconnected', { now: T + 1 * MIN })).code, 'below-threshold');
   assert.equal(judge.judgeStructured(f('401 Unauthorized')).action, 'login');
-  assert.equal(judge.judgeStructured(f('429 Too Many Requests')).action, 'quota');
+  assert.equal(judge.judgeStructured(f('429 Too Many Requests')).cause, 'rate');
   assert.equal(judge.judgeStructured(f('x', { turnStartedAt: T + MIN })).code, 'resolved');
   assert.equal(judge.judgeStructured(f('x', { turnCompletedAt: T + MIN })).code, 'resolved');
   assert.equal(judge.judgeStructured(f('x', { userInputAt: T + 30_000 })).code, 'user-active');

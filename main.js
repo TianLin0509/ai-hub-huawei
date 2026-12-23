@@ -1198,11 +1198,19 @@ async function observeCodeAgentModel(hubSessionId, ev, transcriptPath, source = 
 // meeting's timeline (if the sub-session belongs to a meeting).
 transcriptTap.on('turn-complete', (ev) => {
   const { hubSessionId, text, completedAt } = ev || {};
+  if (hubSessionId && resumeCandidates?.service.isRatePending(hubSessionId) &&
+      require('./main/resume-candidates-service').terminalErrorReply(ev)) {
+    transcriptTap.emit('turn-error', { ...ev, message: text, failedAt: completedAt || Date.now() });
+    return;
+  }
   try { turnOutcome().complete(hubSessionId, text); } catch { /* 计数失败不影响收尾 */ }
   try { assistantService?.onTurnComplete?.(hubSessionId, { ...(ev || {}), completedAt: normalizeEventTime(completedAt, Date.now()) }); } catch (error) { console.warn('[assistant] usage', error.message); }
   sessionManager.noteAgentTurnFinished(hubSessionId, ev || {});
   codexAccountSwitch.onCompleted(codexAccountTurnEvent(ev || {}));
   const completionAt = normalizeEventTime(completedAt, Date.now());
+  if (sessionManager.sessions.get(hubSessionId)?.agentTurnCompletedAt === completionAt) {
+    resumeCandidates?.noteCompleted(hubSessionId, completionAt);
+  }
   let session = sessionManager.getSession(hubSessionId);
   // Persist reply recency in main as well as renderer. This closes the gap where
   // a renderer reload/suspend between transcript completion and its IPC handler
@@ -1340,6 +1348,7 @@ require('./core/cli-exit-watch').createCliExitWatch({
   manager: sessionManager,
   onExited: ({ sessionId, failedAt, kind }) => {
     const session = sessionManager.getSession(sessionId);
+    global.__teamService?.memberTurnHooks?.failed(sessionId, null, failedAt, 'CLI 已退出到系统终端，本轮没有完成');
     // 退出前屏幕最后几行：界面「详情」里给出，同时记进 window-events.log，提示被关掉后仍能在诊断里查到。
     let tail = [];
     try { tail = require('./core/host-shell-detector').hostShellExitTail(sessionManager.sessions.get(sessionId)?.ringBuffer); } catch {}
@@ -1406,17 +1415,23 @@ require('./core/codeagent-screen-error').createScreenErrorWatch({
     codeagentScreenErrors.delete(sessionId);
     codeagentScreenErrors.set(sessionId, { at: Number(failedAt) || Date.now(), message: String(message || '').slice(0, 400), trustedRepo: !!trustedRepoRequired, modelRevoked: !!modelRevoked });
     if (codeagentScreenErrors.size > 64) codeagentScreenErrors.delete(codeagentScreenErrors.keys().next().value);
+    // 已由屏幕观察器按当前回合确认结束，部分终端错误不写入记录。
+    if (resumeCandidates?.service.isRatePending(sessionId) ||
+        (!trustedRepoRequired && !modelRevoked && require('./core/auto-resume/decide').classifyFailure(message) === 'rate')) {
+      resumeCandidates?.noteTurnFailed(sessionId, { at: failedAt, message });
+    }
     if (trustedRepoRequired) {
       // 屏幕报错不进入原生记录；显式结束群聊成员的等待，卡片持久化目录限制原因。
       try { groupChatDispatcher?.getActiveWatchers().get(sessionId)?.markErrored('trusted_repo_required'); }
       catch (error) { console.warn('[codeagent] 群聊可信仓错误结算失败：' + error.message); }
     } else if (modelRevoked) void recoverCodeAgentModelRevocation({ sessionId, modelRevoked, message });
+    // 终端本轮已经结束，始终通知界面收尾。只抑制重复的桌面失败提醒。
     sendToRenderer('turn-failed-event', {
       hubSessionId: sessionId, transcriptPath: session ? session.transcriptPath : null, failedAt,
       meetingId: session ? session.meetingId : null, kind, signalSource: 'codeagent-screen-error', turnId: null,
       message, trustedRepoRequired: !!trustedRepoRequired, occurrenceId: `codeagent-screen-error:${sessionId}:${failedAt}`,
     });
-    petTurnFailed(sessionId, failedAt, message);
+    if (!resumeCandidates?.service.isRatePending(sessionId)) petTurnFailed(sessionId, failedAt, message);
     // 屏幕报错不经 transcriptTap，单独记一次失败（审查 P1-1；5 秒内同会话只算一次）。
     try { turnOutcome().error(sessionId, message); } catch { /* 计数失败不影响 */ }
   },
@@ -1459,8 +1474,15 @@ transcriptTap.on('turn-error', (ev) => {
   const petCurrent = accepted || sessionManager.isCurrentAgentTurnEvent(ev.hubSessionId, { ...ev, failedAt });
   completionNotifier.noteTurnFailed(ev);
   // 自动续跑（W5）：Codex / DSH 不读记录，凭这条结构化失败事件判因（只记本回合的，迟到的旧失败不算）。
-  if (petCurrent) { try { resumeCandidates?.noteTurnFailed(ev.hubSessionId, { at: failedAt, message: ev.message || ev.reason || ev.error || '' }); } catch { /* 只影响自动续跑 */ } }
-  void codexAccountSwitch.onFailure(codexAccountTurnEvent(ev)).catch(error => console.error('[codex-account]',error.message));
+  if (petCurrent) {
+    try {
+      resumeCandidates?.noteTurnFailed(ev.hubSessionId, { ...ev, at: normalizeEventTime(failedAt, Date.now()) });
+    } catch { /* 只影响自动续跑 */ }
+  }
+  const rateWaiting = petCurrent && resumeCandidates?.service.isRatePending(ev.hubSessionId);
+  // 先让续跑处理本轮结果。仍在等限流才暂停自动换号，额度耗尽交回原换号流程。
+  void codexAccountSwitch.onFailure(codexAccountTurnEvent(ev), { skipAutoSwitch: !!rateWaiting })
+    .catch(error => console.error('[codex-account]', error.message));
   const session = sessionManager.getSession(ev.hubSessionId);
   try {
     sendToRenderer('turn-failed-event', {
@@ -1478,7 +1500,10 @@ transcriptTap.on('turn-error', (ev) => {
   } catch (error) {
     console.warn('[codex task] turn-failed-event broadcast failed:', error && error.message);
   }
-  if (petCurrent) petTurnFailed(ev.hubSessionId, failedAt, ev.message);
+  if (petCurrent && !rateWaiting) queueMicrotask(() => {
+    // 常驻服务在同步失败通知之后才清空 active，等续跑计划落定再决定是否提醒。
+    if (!resumeCandidates?.service.isRatePending(ev.hubSessionId)) petTurnFailed(ev.hubSessionId, failedAt, ev.message);
+  });
   if (petCurrent) { try { turnOutcome().error(ev.hubSessionId, ev.message || ev.reason || ev.error || ''); } catch { /* 计数失败不影响 */ } }
 });
 
@@ -3049,6 +3074,7 @@ sessionManager.on('native-groupchat-bound', () => syncDevChatHistoryTimer());
 syncDevChatHistoryTimer();
 
 transcriptTap.on('progress-update', event => {
+  if (event?.text && !/^API Error\b/i.test(event.text.trim())) resumeCandidates?.noteCompleted(event.hubSessionId, event.at);
   try {
     const session = event && sessionManager.getSession(event.hubSessionId);
     const meeting = session && session.meetingId && meetingManager.getMeeting(session.meetingId);
@@ -3302,7 +3328,7 @@ const resumeSession = createResumeSessionHandler({
       ...(meta.codexProfile ? { codexSubscriptionProfile: meta.codexProfile } : {}),
     }, {
       hubDataDir: getHubDataDir(),
-      homeDir: os.homedir(),
+      homeDir: process.env.CLAUDE_HUB_HOME_DIR || os.homedir(),
     }).sessionsRoot;
   },
   scenes,
@@ -4238,6 +4264,8 @@ try {
     WebContentsView: electron.WebContentsView, BrowserWindow, session: electron.session, shell, Menu, clipboard, app,
     createDock: require('./main/web-dock').createWebDock,
     getProxy: () => webSessionsProxyGetter(),
+    // 圆桌自动放行的点击额度：和其他放行入口共用一份，各版本都带；去掉这一行圆桌就只提示手动放行。
+    gateBudget: require('./core/click-budget').sharedBudget,
     onChanged: state => sendToRenderer('web-sessions:changed', state),
   });
   require('./main/web-sessions').registerWebSessionsIpc(ipcMain, { web: webSessions, getWindow: () => mainWindow });
@@ -4286,7 +4314,7 @@ try {
     const earlierAvatarPlan = sessionManager.extraMcpProvider;
     sessionManager.setExtraMcpProvider(request => (request?.opts?.purpose === 'avatar-agent' ? {} : earlierAvatarPlan ? earlierAvatarPlan(request) : null));
   }
-  require('./main/ipc/avatar-handlers').registerAvatarIpc(ipcMain, () => avatarService, { dialog: require('electron').dialog, getWindow: () => mainWindow });
+  require('./main/ipc/avatar-handlers').registerAvatarIpc(ipcMain, () => avatarService, { dialog: require('electron').dialog, getWindow: () => mainWindow, fromMainWindowFrame });
 } catch (error) { console.error('[avatar] 分身未启动：', error.message); }
 // 蒸馏自己（2026-11-28）：分身页一键把本人 WeLink 消息蒸馏成本机画像，本人勾选后供助理、分身、桌宠、社区、PPT 使用。
 let selfDistillService = null;
@@ -4660,7 +4688,11 @@ try {
 if (require('./core/distribution').featureEnabled('leadTeam')) try {
   const teamCommand = path.join(getHubDataDir(), 'team', process.platform === 'win32' ? 'hub-team.cmd' : 'hub-team.sh');
   global.__teamService = require('./main/team/service').createTeamService({
+    isRatePending: id => resumeCandidates?.service.isRatePending(id) === true,
+    rateWaitingIds: () => resumeCandidates?.service.rateWaitingIds(),
     getHubDataDir, sessionManager, sendToRenderer, logger: console,
+    transcriptTap, getPtyWait: id => hubPetPtyWait.get(id), getScreenError: id => codeagentScreenErrors.get(id),
+    isMemberViewed: id => sessionManager.focusedSessionId === id && hubWindowInForeground(),
     createSession: request => sessionOperations.createSession(request),
     submitPrompt: (sessionId, text, options = {}) => promptOperations.submitPrompt(null, { sessionId, text, ...options, waitForCliReady: true, preserveInput: true }),
     reconcileTurn: require('./main/team/turn-reconcile').createTeamTurnReconciler({ sessionManager, transcriptTap }),
@@ -4713,6 +4745,14 @@ try {
   resumeCandidates = require('./main/resume-candidates-service').createResumeCandidatesService({
     ipcMain, dataDir: getHubDataDir(), sessionManager, sendToRenderer,
     quotaWaiting: id => claudeQuotaResume.snapshot(id),
+    hasQueuedPrompt: (id, text) => promptOperations.hasQueuedPrompt(id, text),
+    onRateStop: (id, reason) => {
+      if (reason.includes('2 小时')) petTurnFailed(id, Date.now(), reason);
+      if (getHubConfig().team?.antiStall === false) return;
+      const teamService = global.__teamService;
+      const own = teamService?.teamOfMember(id);
+      if (own) teamService.notifyLead(own.team.leadSid, own.member.memberId + ' ' + reason + '。请核对该会话。');
+    },
     onForget: id => global.__hubCli?.stopSession(id),
     lowOverhead: () => optionalFeatures.lowOverhead() === true,
     autoEnabled: () => optionalFeatures.get('autoResume') === true,
@@ -5853,16 +5893,20 @@ const hookServer = http.createServer((req, res) => {
             .catch(error => console.warn('[soft-compact] stop failed:', error && error.message));
         }
         if (!isSubagentContext && event === 'stop-failure') {
+          global.__teamService?.memberTurnHooks?.failed(parsed.sessionId, parsed.turnId, eventAt,
+            parsed.error || parsed.message, parsed.errorDetails, parsed.lastAssistantMessage);
           transcriptTap.notifyClaudeError(parsed.sessionId, {
             message: parsed.error || parsed.message || 'Claude StopFailure',
             errorDetails: parsed.errorDetails || null,
+            lastAssistantMessage: parsed.lastAssistantMessage,
             turnId: parsed.turnId || null,
             completedAt: eventAt,
             signalSource: 'stop_failure',
           });
           void claudeAccountSwitch.onFailure({ sessionId: parsed.sessionId,
             nativeSessionId: incomingClaudeSessionId, promptId: parsed.promptId || null, turnId: parsed.turnId || null,
-            error: parsed.error || parsed.message || '', errorDetails: parsed.errorDetails, at: eventAt })
+            error: parsed.error || parsed.message || '', errorDetails: parsed.errorDetails, at: eventAt },
+            { skipAutoSwitch: !!resumeCandidates?.service.isRatePending(parsed.sessionId) })
             .catch(error => console.warn('[claude-account-switch]', error.code || 'failed'));
         }
         if (event === 'prompt' && !isSubagentContext) {
@@ -5887,6 +5931,7 @@ const hookServer = http.createServer((req, res) => {
             });
           }
         }
+        if (event === 'tool-start') global.__teamService?.memberTurnHooks?.tool(parsed.sessionId);
         try { hubPetPtyWait.note(parsed.sessionId, event, { at: eventAt, toolName: parsed.toolName, toolInput: parsed.toolInput, agentId: parsed.agentId }); } catch { /* 桌宠记账失败不影响钩子 */ }
         sendToRenderer('hook-event', {
           event,
@@ -6156,7 +6201,7 @@ function loadUsageCache() {
 function currentCodexUsageScope() {
   return resolveCodexUsageScope(getHubConfig(), {
     hubDataDir: getHubDataDir(),
-    homeDir: os.homedir(),
+    homeDir: process.env.CLAUDE_HUB_HOME_DIR || os.homedir(),
   });
 }
 
@@ -6185,7 +6230,7 @@ async function refreshCodexAccountUsageLive() {
 
 async function refreshKimiAccountUsageLive() {
   const raw = await readKimiAccountUsage({
-    home: process.env.KIMI_CODE_HOME || path.join(os.homedir(), '.kimi-code'),
+    home: process.env.KIMI_CODE_HOME || path.join(process.env.CLAUDE_HUB_HOME_DIR || os.homedir(), '.kimi-code'),
     timeoutMs: 8000,
   });
   const payload = { ...raw, _ts: raw.observedAt };
@@ -6226,7 +6271,7 @@ try {
 const codexOtherUsage = require('./main/usage/codex-other-profiles-usage.js').createCodexOtherProfilesUsage({
   getConfig: getHubConfig,
   currentScope: currentCodexUsageScope,
-  resolveScope: config => resolveCodexUsageScope(config, { hubDataDir: getHubDataDir(), homeDir: os.homedir() }),
+  resolveScope: config => resolveCodexUsageScope(config, { hubDataDir: getHubDataDir(), homeDir: process.env.CLAUDE_HUB_HOME_DIR || os.homedir() }),
   readUsage: opts => readCodexAccountUsage({ ...opts, cwd: os.homedir() }),
   file: path.join(getHubDataDir(), 'codex-other-usage.json'),
 });
@@ -7548,13 +7593,12 @@ app.whenReady().then(async () => {
   // 端到端测试可以在完全伪造的 home 里部署 hook（CLAUDE_HUB_HOME_DIR 必须就是当前 home）。
   const e2eFakeHome = process.env.CLAUDE_HUB_E2E_FAKE_HOME === '1' && !!process.env.CLAUDE_HUB_HOME_DIR
     && path.resolve(process.env.CLAUDE_HUB_HOME_DIR).toLowerCase() === path.resolve(_home).toLowerCase();
-  const claudeDirs = isIsolatedHub() && !e2eFakeHome
-    ? []
-    : ['.claude', '.claude-deepseek'].map(dir => path.join(_home, dir))
-      .filter((dir, index) => index === 0 || fs.existsSync(dir));
   const hookSourceScriptsDir = HUB_IS_PACKAGED
     ? path.join(process.resourcesPath, 'scripts')
     : path.join(__dirname, 'scripts');
+  const { dirs: claudeDirs, shouldAudit, deployForSession } = require('./core/claude-hook-integration').claudeHomeHooks({
+    home: _home, sourceScriptsDir: hookSourceScriptsDir, isolated: isIsolatedHub(), fakeHome: e2eFakeHome,
+  });
   traceStartup('deploy hooks start');
   // 2026-05-05 maintainer：所有 Claude family 隔离配置目录都必须部署 Stop hook，否则
   //   该家族 sub session 完成时 CC 不调 hook → notifyClaudeStop 永不触发 →
@@ -7564,7 +7608,10 @@ app.whenReady().then(async () => {
   //   candidateRoots 列表对齐，单一真理源应在 ai-kinds.js（后续可重构）。
   // 账号对齐（2026-10-24）：独立账号目录先按主账号同步设置/技能/插件/MCP，再装 hook。
   if (!isIsolatedHub()) for (const dir of claudeProfileHookDirs()) alignClaudeProfileDir(dir);
-  for (const claudeDir of claudeDirs) ensureHooksDeployed(claudeDir);
+  for (const claudeDir of claudeDirs.filter(shouldAudit)) ensureHooksDeployed(claudeDir);
+  // 首次会话不能等下一次看护，也不能沿用安装前的检测结果。只给实际使用的外壳写 hook，
+  // 不做账号对齐或项目授权，尤其不能把主账号的设置带到 DeepSeek。
+  sessionManager.deployClaudeSessionHooks = deployForSession;
   // 会话启动前再补一次：运行中新加的账号目录也能当场装上。隔离 Hub 不碰真实账号目录。
   sessionManager.deployClaudeProfileHooks = (dir, { managed = false } = {}) => {
     if (managed) {
@@ -7591,22 +7638,17 @@ app.whenReady().then(async () => {
         if (inherited) console.warn(`[codeagent-config] ${inherited.note}（变量 ${inherited.variable}，来源 ${inherited.origin}，${inherited.inPool ? '它落在号池目录里' : '它不在号池目录里'}）；个人账号目录来源：${require('./core/codeagent-config').configDirSource(startEnv)}`);
       } catch (error) { console.warn('[codeagent-config] 核对继承的配置目录失败：' + error.message); }
     });
-    const allowed = isIsolatedHub() ? !!process.env.AI_HUB_CODEAGENT_CONFIG_DIR : true;
-    require('./core/codeagent-bundled-skills').syncCompanyTeamSkills({
-      dataDir: getHubDataDir(), personalDir: allowed ? codeagentConfig.configDir : null,
-    });
-    if (allowed && fs.existsSync(codeagentConfig.configDir)) {
-      // choiceGateMatcher：自动派活会话拒绝提问工具的 hook（core/auto-dispatch-rules.js，可关）。
-      const settingsOptions = { events: require('./core/codeagent-config').HOOK_EVENTS,
-        manageStatusLine: false, managePermissionMode: false, choiceGateMatcher: require('./core/auto-dispatch-rules').gateMatcher() };
-      const result = ensureClaudeHookIntegration({ claudeDir: codeagentConfig.configDir,
-        sourceScriptsDir: hookSourceScriptsDir, logger: console, settingsOptions });
-      if (result.errors.length) console.warn(`[codeagent-hooks] ${codeagentConfig.configDir}: ${result.errors.join('；')}`);
-      codeagentHookTargets.push({ dir: codeagentConfig.configDir, settingsOptions });
+    // 隔离 Hub（隔离数据目录或 CLAUDE_HUB_HOME_DIR）只认测试显式给的目录，config.json 指定的目录一律不写（core/codeagent-startup-deploy.js）。
+    const deployed = require('./core/codeagent-startup-deploy').deployCodeAgentStartup({
+      cfg: codeagentConfig, env: process.env, dataDir: getHubDataDir(), sourceScriptsDir: hookSourceScriptsDir,
+      logger: console, ensureHooks: ensureClaudeHookIntegration });
+    if (deployed.dir) {
+      const settingsOptions = deployed.settingsOptions;
+      codeagentHookTargets.push({ dir: deployed.dir, settingsOptions });
       // 个人账号默认模型的留痕与失效模型防回写护栏（2026-10-19 留痕，2026-12-02 补非法失效模型自动回滚）：
       // settings.json 的 model 每变一次记一行来源；外部写成不在权威清单内的失效模型且改前模型合法时自动备份并回滚，
       // 合法切换一律不拦；AI_HUB_CODEAGENT_SETTINGS_WATCH=0 关看护，AI_HUB_CODEAGENT_MODEL_AUTO_ROLLBACK=0 关自动回滚。
-      if (process.env.AI_HUB_CODEAGENT_SETTINGS_WATCH !== '0') try { codeagentSettingsWatch = require('./core/codeagent-default-model-guard').watchPersonal({ dataDir: getHubDataDir(), dir: codeagentConfig.configDir }); }
+      if (process.env.AI_HUB_CODEAGENT_SETTINGS_WATCH !== '0') try { codeagentSettingsWatch = require('./core/codeagent-default-model-guard').watchPersonal({ dataDir: getHubDataDir(), dir: deployed.dir }); }
       catch (error) { console.warn('[codeagent-default-model] 看护没启动：' + error.message); }
     }
   } catch (error) { console.warn('[codeagent-hooks] skipped:', error.message); }
@@ -7624,6 +7666,7 @@ app.whenReady().then(async () => {
   if (claudeDirs.length || codeagentHookTargets.length) {
     claudeHookWatchdog = startClaudeHookIntegrationWatchdog({
       claudeDirs: [...claudeDirs, ...codeagentHookTargets],
+      shouldAudit,
       sourceScriptsDir: hookSourceScriptsDir,
       logger: console,
     });

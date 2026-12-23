@@ -359,7 +359,7 @@ class AvatarService {
     };
     let st;
     const args = item.group ? ['im', 'send-to-group', '--group-id', item.conv, '--text', R.cliText(body)] : ['im', 'send-to-user', '--receiver', item.conv, '--text', R.cliText(body)];
-    const r = await a.welink(args, { ...(item.group ? { sendGroup: item.conv } : { sendUser: item.conv }), timeoutMs: 30000, priority: 'user', beforeRun });
+    const r = await a.welink(args, { ...(item.group ? { sendGroup: item.conv } : { sendUser: item.conv }), expectUid: owner, timeoutMs: 30000, priority: 'user', beforeRun });
     const receipt = welink.parseJson(r.stdout), code = receipt?.code ?? receipt?.resultCode ?? receipt?.error?.error_code;
     if (r.code !== 0 || receipt?.ok === false || receipt?.success === false || code !== undefined && !['0', '200'].includes(String(code))) {
       const why = welink.friendlyError(receipt?.error?.error_msg || receipt?.message || r.stderr || r.stdout || '发送命令失败');

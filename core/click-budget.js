@@ -1,6 +1,7 @@
 'use strict';
-// 圆桌单测用的点击额度：公开版不带放行模块，单测在两版都要能跑。
-// 与成员版原件逐字一致，由 unit-net-pass-click-budget.test.js 核对；改了原件要同步这里。
+// 网络确认页代点的点击额度与互斥：所有代点入口共用 sharedBudget 这一份，同一时刻只处理一个确认页。
+// 只管「能不能点、点了几次」，不含网址、按钮文字和窗口，各版本都带。
+// 点击额度（滚动窗口）：用户 2026-11-08 定「1 分钟内 10 次，30 分钟内最多 15 次」。
 const CLICK_LIMITS = Object.freeze([{ windowMs: 60000, max: 10 }, { windowMs: 30 * 60000, max: 15 }]);
 class ClickBudget {
   constructor({ limits = CLICK_LIMITS, now } = {}) { this.limits = limits; this.now = now || (() => Date.now()); this.clicks = []; this.pending = new Map(); this.tail = null; }
@@ -35,4 +36,6 @@ class ClickBudget {
   }
 
 }
-module.exports = { ClickBudget, sharedBudget: new ClickBudget() };
+const sharedBudget = new ClickBudget();
+
+module.exports = { ClickBudget, sharedBudget, CLICK_LIMITS };

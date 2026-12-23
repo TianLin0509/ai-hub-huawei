@@ -117,7 +117,7 @@ function resolveSubscriptionProfile(config, homeDir) {
 }
 
 function resolveCodexUsageScope(config = {}, opts = {}) {
-  const homeDir = opts.homeDir || os.homedir();
+  const homeDir = opts.homeDir || process.env.CLAUDE_HUB_HOME_DIR || os.homedir();
   const hubDataDir = opts.hubDataDir || path.join(homeDir, '.ai-hub-community');
   const backend = config.codexBackend === 'api' && config.codexApiKey ? 'api' : 'subscription';
 

@@ -68,7 +68,7 @@ function oldAddress(gateway) {
 function hintHtml(hint, { busy = false, error = '', draft = '', collapsed = false, failed = false, claim = null, address = '' } = {}) {
   const esc = escapeText;
   if (collapsed && claim && (claim.busy || claim.error || (hint.mode === 'api-key' && claim.available))) {
-    const text = claim.busy ? (claim.line || '正在领取…') : claim.error ? claim.manualNote || claim.error : '可通过 W3 一键领取内网免费模型（约 8 秒）；已有部门 API Key 时可直接粘贴。';
+    const text = claim.busy ? (claim.line || '正在领取…') : claim.error ? claim.manualNote || claim.error : '可通过 W3 一键领取内网免费模型；已有部门 API Key 时可直接粘贴。';
     const failedNow = !!claim.error && !claim.busy;
     let html = '<span class="home-connect-dot" aria-hidden="true"></span>'
       + '<span class="home-connect-copy"><strong class="home-connect-title">尚未连接 AI 模型</strong>'

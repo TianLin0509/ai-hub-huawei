@@ -40,12 +40,25 @@ function getHubImageDir() {
   return require('./work-file-root').directory('images', path.join(getHubDataDir(), 'images'));
 }
 
+// 相对数据目录的路径。这里只识别用户自己的文件，不包含同级群聊目录和 Hub 私有数据。
+function isUserWorkspaceRelative(relative) {
+  const rel = path.win32.normalize(relative);
+  return /^workspaces\\user(?:\\|$)/i.test(rel);
+}
+
+// 公司启动脚本只改数据目录，沿用原 CLI 身份。测试启动器另给一个明确的 home。
+function isolatedCliHome(env = process.env) {
+  return env.CLAUDE_HUB_DATA_DIR && env.CLAUDE_HUB_HOME_DIR || null;
+}
+
 function getMeetingWorkspaceDir(meetingId) {
   return path.join(require('./work-file-root').directory('group-workspaces', path.join(getHubDataDir(), 'workspaces')), meetingId);
 }
 
 module.exports = {
   getHubDataDir,
+  isUserWorkspaceRelative,
+  isolatedCliHome,
   getHubTranscriptDir,
   getHubSearchCacheDir,
   getHubImageDir,

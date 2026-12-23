@@ -83,7 +83,9 @@ async function run() {
       const bar = `.floating-input-bar[data-session-id="${session.id}"]`;
       await click(bar + ' .composer-skills');
       await wait(() => cdp.eval("[...document.querySelectorAll('.fi-skill-picker:not([hidden]) .fi-skill-option')].some(e=>e.textContent.startsWith('/company-team'))"), 'company-team choice');
-      fs.writeFileSync(path.join(art, label + '-picker.png'), Buffer.from((await cdp.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+      // 截图只是留证据：机器满载时截图偶尔超时（2026-12-22 本机 CPU 99% 时实测一次），记下来但不当用例失败
+      try { fs.writeFileSync(path.join(art, label + '-picker.png'), Buffer.from((await cdp.send('Page.captureScreenshot', { format: 'png' })).data, 'base64')); }
+      catch (error) { (evidence.screenshotErrors ||= []).push(label + ': ' + error.message); }
       await click('.fi-skill-picker:not([hidden]) .fi-skill-option');
       check(label + ' real picker click inserts company-team', await cdp.eval(`!!document.querySelector(${JSON.stringify(bar + ' [data-codeagent-skill="company-team"]')})`));
       check(label + ' skill was installed before the session started', await cdp.eval(`document.querySelector(${JSON.stringify(bar + ' [data-codeagent-skill="company-team"]')}).dataset.late !== 'true'`));

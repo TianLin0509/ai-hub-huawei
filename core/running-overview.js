@@ -78,6 +78,7 @@ function warningsOf({ busy, card, outAt, now }) {
  */
 function resumeOf(c) {
   return { key: c.key, source: c.source, action: c.action || '', claimedBy: c.claimedBy || null, claimedLabel: c.claimedLabel || '',
+    ...(c.rateAttempt ? { rateAttempt: c.rateAttempt } : {}),
     reason: one(c.reason || '', 80), ...(c.autoAt && !c.claimedBy ? { autoAt: Number(c.autoAt) } : {}), ...(c.autoOffCode ? { autoOffCode: c.autoOffCode } : {}) };
 }
 function buildRunningOverview({ sessions = [], cards = [], teams = [], resume = [], now = Date.now(), facts = () => ({}) } = {}) {
@@ -100,7 +101,7 @@ function buildRunningOverview({ sessions = [], cards = [], teams = [], resume = 
     const fresh = busy || (outAt && now - outAt <= WAIT_KEEP_MS);
     if (f.needsInput && fresh && f.listed !== false) { group = 'waiting'; state = f.needsLabel || (busy ? '停在确认或选择上' : '答完了，在等你'); }
     // 续跑排在卡住嫌疑前面：同一会话只进一组，进了续跑就不再算卡住嫌疑。
-    else if (rc) { group = 'resume'; state = rc.source === 'hub' ? 'Hub 退出时没做完' : '疑似停住'; }
+    else if (rc) { group = 'resume'; state = rc.source === 'rate' ? (rc.autoAt ? '限流等待中' : '限流暂停') : rc.source === 'hub' ? 'Hub 退出时没做完' : '疑似停住'; }
     else if (pendingDecision(card) && (fresh || now - (card.mtimeMs || 0) <= WAIT_KEEP_MS)) { group = 'waiting'; state = '进展卡在等你拍板'; }
     else if (f.failed) { group = 'suspect'; state = '运行异常'; }
     else if (cardStuck) { group = 'suspect'; state = '进展卡自报卡住'; }
@@ -128,7 +129,7 @@ function buildRunningOverview({ sessions = [], cards = [], teams = [], resume = 
     try { kind = require('./ai-kinds').getKindLabel(kind.replace(/-resume$/, '')) || kind; } catch {}
     const at = Number(c.since) || 0;
     rows.push({ id: c.sessionId, title: one(c.title || '未命名会话', 40), kind, group: 'resume',
-      state: c.source === 'hub' ? 'Hub 退出时没做完' : '疑似停住', outAt: at || null, silent: ago(at, now),
+      state: c.source === 'rate' ? (c.autoAt ? '限流等待中' : '限流暂停') : c.source === 'hub' ? 'Hub 退出时没做完' : '疑似停住', outAt: at || null, silent: ago(at, now),
       line: one(`停在：${c.step || c.label || '一轮中间'}`, 60), resume: resumeOf(c), decision: null, team: teamTag(c.sessionId, teams), warnings: [] });
   }
   const order = Object.fromEntries(GROUPS.map(([k], i) => [k, i]));

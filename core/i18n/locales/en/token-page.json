@@ -4,7 +4,7 @@
   "下一步：到「Token」页确认登录，再点模型重新获取清单；恢复后重新{0}。": "Next: confirm sign-in on the Token page, then click the model to reload the list; {0} again after it recovers.",
   "去 Token 页": "Open Token page",
   "这个版本没有 Token 页": "This edition has no Token page",
-  "可通过 W3 一键领取内网免费模型（约 8 秒）；已有部门 API Key 时可直接粘贴。": "Claim free intranet models with W3 in one click (about 8 s), or paste a department API key.",
+  "可通过 W3 一键领取内网免费模型；已有部门 API Key 时可直接粘贴。": "Claim free intranet models with W3 in one click, or paste a department API key.",
   "尚未连接 AI 模型": "No AI model connected",
   "未检测到可用的模型来源。可粘贴部门 API Key，或在 Token 页一键配齐免费模型。": "No model source detected. Paste a department API key, or set up free models in one click on the Token page.",
   "点击「去连接」查看待完成的步骤。": "Click \"Connect\" to see the remaining steps.",

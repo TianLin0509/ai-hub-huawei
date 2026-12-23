@@ -137,6 +137,7 @@ const {
   selectionViewModeFor,
   writeCardViewSessions,
 } = require('../core/session-view-mode.js');
+const { hasPtyTakeoverInput } = require('../core/pty-user-input');
 const {
   createTerminalInputController,
   isTerminalProtocolReply,
@@ -1886,6 +1887,7 @@ async function selectMeeting(meetingId, opts = {}) {
   if (window.__writingHide) window.__writingHide(); // 2026-09-30 写作面板互斥
   window.__companyRoomsHide?.(); window.__profileHide?.();
   window.__rulesHide?.(); // 独立页面互斥
+  window.__codeagentAccountsHide?.(); // Token 页同样让位：打开启动窗口时不收它，真进了会话 / 群聊才收
   if (window.__ranHide) window.__ranHide(); // 2026-09-04 RAN 工作台面板互斥
   setShellNavActive(null);
   if (emptyStateEl) emptyStateEl.style.display = 'none';
@@ -2163,7 +2165,7 @@ function getOrCreateTerminal(sessionId) {
     if (!isTerminalProtocolReply(data)) {
       if (data) clearSessionWaitingState(sessionId);
       trackPtyPromptInput(sessionId, data);
-      if (data) cancelAutoResumeForTyping(sessionId);
+      if (hasPtyTakeoverInput(data)) cancelAutoResumeForTyping(sessionId);
     }
     ipcRenderer.send('terminal-input', { sessionId, data });
   });
@@ -2524,12 +2526,22 @@ for (const type of ['pointerdown', 'mousedown', 'click']) {
     if (type === 'click') window.__sessionHealth.open(btn.dataset.healthId);
   }, true);
 }
-// #157：本机 CodeAgent 卡片模式会话的右键菜单里给「改用终端模式新建」（renderer/context-menus.js 调这里）。
+// #157：本机 CodeAgent 卡片模式会话的右键菜单里给「改用终端模式继续」（#3050：原地改终端、接着原对话，不再新建）（renderer/context-menus.js 调这里）。
 // 沿用原会话的工作目录、账号（号池号或个人账号）和思考强度；启动中心记住了「只允许改工作目录内的文件」时带上守卫。
 // 防重入：进行中再右键看到的是禁用的「正在…」，连点只建一个；结束（成功或失败）恢复。
+// 原地改终端失败（旧卡片已休眠、终端没起来）：不留一直转圈的「正在切换」，落到可重试的休眠说明。
+ipcRenderer.on('card-to-terminal-failed', (_event, payload = {}) => {
+  try {
+    // 运行方式在主进程已改回卡片（磁盘那份）：界面这份也改回，再点开按卡片模式唤醒。
+    const local = sessions.get(payload.sessionId);
+    if (local) local.codeagentRunMode = 'serve';
+    restartInPlaceFailed(payload.sessionId, (payload.message || '终端没有起来') + '。原卡片会话已保留，点开可继续');
+  } catch { /* 会话已不在 */ }
+});
 let liteToTerminalBusy = false;
 window.__liteToTerminal = {
-  eligible: sessionId => require('../core/codeagent-lite-limits').isLocalCardSession(sessions.get(sessionId)),
+  // 休眠中的卡片不给这一项（主进程那边没有活会话可切，R20 Gemini P1-3）：点开唤醒后再切。
+  eligible: sessionId => { const s = sessions.get(sessionId); return !!s && s.status !== 'dormant' && require('../core/codeagent-lite-limits').isLocalCardSession(s); },
   busy: () => liteToTerminalBusy,
   run: async sessionId => {
     const limits = require('../core/codeagent-lite-limits');
@@ -2539,11 +2551,10 @@ window.__liteToTerminal = {
     showToast(limits.MENU_BUSY, 'info');
     const tr = require('../core/i18n').t;
     try {
-      let guardOn = false;
-      try { guardOn = localStorage.getItem('hub.launch.workspaceGuard.v1') === '1'; } catch { /* 读不到按未开 */ }
-      const created = await ipcRenderer.invoke('create-session', { kind: 'codeagent', opts: limits.terminalSessionOpts(s, { guardOn }) });
-      if (created && created.id) { if (typeof selectSession === 'function') selectSession(created.id); return created; }
-      showToast(tr(limits.MENU_FAIL, created?.message || created?.error || tr('原因未知')), 'error');
+      // #3050：原地改成终端、接着原对话（同一会话），不再新建一个空对话。
+      const switched = await ipcRenderer.invoke('codeagent:card-to-terminal', { sessionId });
+      if (switched && switched.ok !== false) { if (typeof selectSession === 'function' && (typeof activeSessionId === 'undefined' || activeSessionId !== sessionId)) selectSession(sessionId); return switched; }
+      showToast(tr(limits.MENU_FAIL, switched?.message || switched?.error || tr('原因未知')), 'error');
       return null;
     } catch (error) {
       showToast(tr(limits.MENU_FAIL, error?.message || String(error)), 'error');
@@ -6388,7 +6399,10 @@ function observeTerminalPanelChrome(panel, bar) {
     // offsetHeight 含 border，正是 overlay 需要让开的实际占位。
     // 输入栏 display:none（只读会话）时自然是 0，overlay 就能铺到底。
     panel.style.setProperty('--term-header-h', `${header ? header.offsetHeight : 0}px`);
-    panel.style.setProperty('--fi-bar-h', `${measureFloatingBarVisualHeight(bar)}px`);
+    const visualHeight = measureFloatingBarVisualHeight(bar);
+    // 输入框顶部的失败提示带会伸出输入栏。倒计时在布局里为它留空，消息层只让一次。
+    panel.style.setProperty('--fi-overhang-h', Math.max(0, visualHeight - (bar?.offsetHeight || 0)) + 'px');
+    panel.style.setProperty('--fi-bar-h', `calc(${visualHeight}px + var(--arc-h, 0px))`);
     // 右下角小提示 / 重启细条抬到输入栏上方用（ui-polish.css 的 --hub-input-lift）：按输入栏顶边实测，不写死高度。
     syncHubInputLift();
   };
@@ -7201,6 +7215,14 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       return;
     }
     if (kind === 'channel-takeover-now') { void channelTakeover(sessionId, statusAction.dataset.to || 'send-now'); return; }
+    if (kind === 'rejoin-backstage') {
+      statusAction.disabled = true;
+      void ipcRenderer.invoke('codex:native-action', { sessionId, action: 'rejoin-backstage' })
+        .then(result => { if (!result?.ok || result.result?.ok === false) showToast('重新接上失败：' + (result?.result?.message || result?.message || '未确认'), 'error'); })
+        .catch(error => showToast('重新接上失败：' + error.message, 'error'))
+        .finally(() => { statusAction.disabled = false; });
+      return;
+    }
     if (kind === 'quota-resume-now') {
       statusAction.disabled = true;
       void ipcRenderer.invoke('claude-native:quota-resume-now', { sessionId })
@@ -7591,6 +7613,18 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     openModel: () => modelUi.showModelPicker(modelChip, sessionId), storage: localStorage, notify: showToast,
   });
   bar._codeagentSkills = codeagentSkills;
+  // 卡片改回终端重建输入框前开着的技能 / 「/」列表：新输入框挂好后原样打开（composer-codeagent-skills.js rememberOpenPicker）。
+  const skillHandoff = codeagentSkills ? require('./composer-codeagent-skills').takeOpenPicker(sessionId) : null;
+  if (skillHandoff) {
+    let tries = 0;
+    const reopenSkills = () => {
+      if (activeSessionId !== sessionId) return;
+      // 清爽视图里技能按钮可能收在「更多」里：按钮或输入框可见即可（列表会贴着输入框弹出）
+      if (bar.isConnected && (codeagentSkills.button.getClientRects().length || inputBox.getClientRects().length)) codeagentSkills.reopen(skillHandoff);
+      else if (++tries < 40) setTimeout(reopenSkills, 50);
+    };
+    setTimeout(reopenSkills, 0);
+  }
   // Claude Code、Codex、DSH、pi 的「/」命令与技能选择框（CodeAgent 用上面那套，这里返回 null）。
   const slashPicker = require('./composer-slash-picker').mountSlashPicker({
     document, window, input: inputBox, anchor: composer, sessionId, getSession: () => sessions.get(sessionId), ipcRenderer,
@@ -9011,7 +9045,7 @@ const _autoResume = (() => {
   bar = mod.mountAutoResumeBar({ document, scheduler,
     onCancel: key => ipcRenderer.invoke('resume:cancel-auto', { key }),
     onSessionOff: sessionId => ipcRenderer.invoke('resume:set-session-auto', { sessionId, on: false }).then(r => {
-      if (r && r.ok) showToast('这个会话之后断了只提醒、不自动续跑（设置 › 可选功能 里可以整体开关）', 'info', { sessionId });
+      if (r && r.ok) showToast('这个会话断了只提醒；总开关在设置里搜「可选功能」', 'info', { sessionId });
     }) });
   return { scheduler, bar };
 })();
@@ -9170,6 +9204,7 @@ async function selectSession(id, opts = {}) {
   if (window.__writingHide) window.__writingHide(); // 2026-09-30 写作面板互斥
   window.__companyRoomsHide?.(); window.__profileHide?.();
   window.__rulesHide?.(); // 独立页面互斥
+  window.__codeagentAccountsHide?.(); // Token 页同样让位：打开启动窗口时不收它，真进了会话 / 群聊才收
   if (window.__ranHide) window.__ranHide(); // 2026-09-04 RAN 工作台面板互斥
   setShellNavActive(null);
   const mrp = document.getElementById('meeting-room-panel');
@@ -13505,6 +13540,7 @@ ipcRenderer.on('session-created', async (_e, { session }) => {
   if (window.__writingHide) window.__writingHide(); // 2026-09-30 写作面板互斥
   window.__companyRoomsHide?.(); window.__profileHide?.();
   window.__rulesHide?.(); // 独立页面互斥
+  window.__codeagentAccountsHide?.(); // Token 页同样让位：打开启动窗口时不收它，真进了会话 / 群聊才收
   if (window.__ranHide) window.__ranHide(); // 2026-09-04 RAN 工作台面板互斥
   if (terminalPanelEl) terminalPanelEl.style.display = '';
   ipcRenderer.send('focus-session', { sessionId: session.id });
@@ -13648,6 +13684,12 @@ ipcRenderer.on('session-suspended', (_e, { sessionId, session }) => {
   }, { mirrorLegacy: false });
   clearRuntimeTruthExpiryTimer(sessionId);
   clearTerminalActivitySession(sessionId);
+  // 卡片改回终端：输入框马上要拆掉重建，开着的技能列表先记下，新输入框挂好后原样打开。
+  if (session?.suspendReason === 'serve-fallback') {
+    for (const bar of document.querySelectorAll('.floating-input-bar')) {
+      if (bar.dataset.sessionId === String(sessionId)) require('./composer-codeagent-skills').rememberOpenPicker(sessionId, bar._codeagentSkills);
+    }
+  }
   disposeCachedTerminal(sessionId);
   nativeDraftControllers.delete(sessionId);
   // CodeAgent-Lite 改回终端（suspendReason=serve-fallback）：用户正看着它时同样原地保持，新终端建好后由 session-created 挂回；

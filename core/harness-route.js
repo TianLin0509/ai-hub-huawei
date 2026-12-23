@@ -17,7 +17,7 @@ function connectionFor(sel, raw = rawConfig()) {
   const tool = TOOLS[sel.kind] || sel.kind;
   if (sel.source === 'own') {
     const c = require('./company-api-config').ownConnection(raw, sel.kind);
-    if (!c) throw new Error(`${tool} 还没填自有接口：请到「设置 → 自有 API → ${tool} → 自有接口」填写地址、Key 和模型`);
+    if (!c) throw new Error(`${tool} 还没填自有接口：请到 Token 页「部门 API」点 ${tool} 的「设置」，选「自有接口」填写地址、Key 和模型`);
     if (c.apiKeyNeedsInput) throw new Error(require('./own-api-secrets').KEY_NEEDED);
     return { baseURL: c.baseURL, apiKey: c.apiKey || '', model: sel.model || c.model || '', wireApi: c.wireApi || 'responses' };
   }

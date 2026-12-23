@@ -69,7 +69,7 @@ function parseKimiUsagePayload(payload, observedAt = Date.now()) {
 }
 
 function resolveKimiHome(home, env = process.env) {
-  return path.resolve(home || env.KIMI_CODE_HOME || path.join(os.homedir(), '.kimi-code'));
+  return path.resolve(home || env.KIMI_CODE_HOME || path.join(env.CLAUDE_HUB_HOME_DIR || os.homedir(), '.kimi-code'));
 }
 
 async function readKimiAccountUsage(opts = {}) {
