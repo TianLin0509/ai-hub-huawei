@@ -356,7 +356,7 @@ test('MeetingCompanion.openSession 与 AvatarFleet.openSession 复用既有拉�
   assert.equal(avEnsured, 1);
 });
 
-test('主会话 #btn-backstage 新口径（替代设计 v2 §2.3）：结构化点「后台」触发真实终端；「⋯」保留「查看工作记录」；终端顶部条可互切工作记录', async () => {
+test('主会话 #btn-backstage 新口径（替代设计 v2 §2.3）：结构化点「后台」触发真实终端；右键菜单保留「查看工作记录」', async () => {
   const { createBackstageMenu } = require('../renderer/backstage-menu');
   const { createCodexBackstage } = require('../renderer/codex-backstage');
   const { doc, makeNode } = createFakeDom();
@@ -382,14 +382,12 @@ test('主会话 #btn-backstage 新口径（替代设计 v2 §2.3）：结构化�
     onWorklog: () => { worklogClicked += 1; },
   });
   api.sync(true);
-  assert.equal(worklogItem.hidden, false, '结构化会话「⋯」菜单显示「查看工作记录」');
-  assert.equal(root.dataset.realTerminal, '1');
+  assert.equal(worklogItem.hidden, false, '结构化会话右键菜单显示「查看工作记录」');
   await worklogItem.listeners.click();
   assert.equal(worklogClicked, 1, '点「查看工作记录」回调触发');
   isStruct = false;
   api.sync(true);
   assert.equal(worklogItem.hidden, true, '非结构化会话不显示「查看工作记录」');
-  assert.equal(root.dataset.realTerminal, '');
 
   // 真实终端打开时，顶部条暴露「真实终端」页签，可与「工作记录」一键互切
   global.localStorage = { getItem: () => null, setItem() {} };
@@ -892,6 +890,6 @@ test('Codex R2 全 8 项 P1 闭环回归：正常跳转隐藏来源页不误判�
   // R2-4 & R2-7 源码核对
   const rSrc = read('renderer/renderer.js');
   assert.match(rSrc, /async function openMainBackstage\(sessionId\)/);
-  assert.match(rSrc, /const result = await openRealTerminalFromMenu\(sessionId, 'pty'\)/);
+  assert.match(rSrc, /const result = await openRealTerminalFromMenu\(sessionId, plan\.to \|\| 'pty-now'\)/);
   assert.match(rSrc, /cached\?\._codexBackstage\?\.showTerminal\?\.\(\)/);
 });

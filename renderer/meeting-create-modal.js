@@ -269,6 +269,9 @@ function _normalizeSlotSpec(spec = {}) {
   const followDefault = sameRuntime ? (spec.followDefault ?? !spec.model) : true;
   const tuning = window.WorkspaceController.resolveSessionTuning(kind, followDefault ? undefined : spec.model,
     sameRuntime ? spec : {});
+  // 点名的 API 来源没了、或来源里没有那个模型了：保留原模型名，成员弹窗停在「不在清单里」等用户重选。
+  // 换成清单里的一项会让人以为已经选好，再选同一项又不算改动，开群一直被拦。
+  const sourceGone = !!(sameRuntime && !followDefault && spec.companyGatewayId && window.WorkspaceController.memberSourceProblem?.(spec));
   return {
     kind,
     ...(kind === 'deepseek-claude' ? { deepseekRoute: _deepseekRouteFor(spec) } : {}),
@@ -278,7 +281,7 @@ function _normalizeSlotSpec(spec = {}) {
     ...(kind === 'codeagent' && sameRuntime && typeof spec.codeagentModelPick === 'boolean' ? { codeagentModelPick: spec.codeagentModelPick } : {}),
     ...(kind === 'codeagent' && sameRuntime && spec.model && spec.model === tuning.model ? require('../core/codeagent-model-choice').routeFields(spec) : {}),
     followDefault,
-    model: tuning.model,
+    model: sourceGone ? spec.model : tuning.model,
     effort: tuning.effort,
     ...(sameRuntime && spec.effortExplicit === true && tuning.effortExplicit === true ? { effortExplicit: true } : {}),
     // 群聊 Claude 成员没显式选 MCP 时主进程按 full 启动（「None」只在显式选择时生效）：界面如实显示 full。
@@ -1207,8 +1210,14 @@ async function _onCreate() {
     // 记住的目录、场景还在恢复：等它们落定再读，免得误弹选目录框或把场景记成空。
     await Promise.all([_membersReady, window.WorkspaceController.loadSessionDefaults(), _workspaceReady, _sceneReady]);
     // 沿用上次成员且没动过：按真实模型目录重新归一化记住的值，不读清单到之前画在界面上的回落值。
-    if (_restoredMembers && !_membersEdited) _groupSlots = _cloneSlots(_restoredMembers);
-    else _syncGroupSlotsFromDom({ strict: true });
+    const untouched = _restoredMembers && !_membersEdited;
+    if (!untouched) _syncGroupSlotsFromDom({ strict: true });
+    // 上次点名的 API 来源没了：说清楚、停下，不按同名模型换到别的线路上开群。
+    (untouched ? _restoredMembers : _groupSlots).forEach((member, i) => {
+      const problem = window.WorkspaceController.memberSourceProblem?.(member);
+      if (problem) throw new Error(`成员 ${i + 1}：${problem}，请重新选择模型`);
+    });
+    if (untouched) _groupSlots = _cloneSlots(_restoredMembers);
     _renderSlots();
     // 读取 DOM 也必须在 try 内。历史状态或第三方样式脚本一旦留下残缺 slot / 未选
     // scene，旧代码会在 invoke 之前同步 throw，界面上就像按钮完全没反应。
@@ -1550,7 +1559,8 @@ async function _editMemberDetail(meeting, index) {
   let live = null;
   try { live = sid ? (await ipcRenderer.invoke('get-sessions') || []).find(session => session && session.id === sid) || null : null; } catch { live = null; }
   const current = live ? {
-    ...(live.currentModel?.id || live.fixedModel || live.model ? { model: live.currentModel?.id || live.fixedModel || live.model } : {}),
+    // 换过、还没重启生效的模型以它为准：弹窗里看到的是「下次启动用哪个」，想撤回就改选原来的那个再保存。
+    ...(live.pendingModel?.id || live.currentModel?.id || live.fixedModel || live.model ? { model: live.pendingModel?.id || live.currentModel?.id || live.fixedModel || live.model } : {}),
     ...(live.effort ? { effort: live.effort } : {}),
     // 会话记录里的档就是它下次启动会用的档：如实显示（None 记成显式，界面不再改成 full）。
     ...(live.mcpProfile ? { mcpProfile: live.mcpProfile, ...(live.mcpProfile === 'none' ? { mcpProfileExplicit: true } : {}) } : {}),
@@ -1578,6 +1588,8 @@ async function _editMemberDetail(meeting, index) {
   const hasLine = !!(line && Object.keys(line).length);
   const spec = { ..._normalizeSlotSpec({ ...merged, followDefault: !merged.model, ...(hasLine ? { sessionLine: line } : {}),
     ...require('./member-detail-modal').editEffortFlags(raw) }), ...(hasLine ? { sessionLine: line } : {}) };
+  // 它的模型已不在清单里：保留原名，由弹窗标明「不在当前清单里」，不替换成清单第一项（那样改选第一项存不下来）。
+  if (merged.model) spec.model = merged.model;
   const sw = meeting.serialWorkflow || null;
   let automated = !!meeting.orchestration?.enabled || meeting.mode === 'dev' || meeting.scene === 'dev'
     || !!(sw && (sw.enabled === true || sw.loop?.enabled === true || sw.fileFlowVersion === 2 || sw.deliveryVersion === 1 || sw.conversationVersion === 1));

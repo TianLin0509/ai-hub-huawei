@@ -76,6 +76,19 @@ function createResumeSessionHandler(deps) {
     if (sessionManager.isSessionDeleted?.(id)) throw Object.assign(new Error('会话已删除，不再启动'), { code: 'session-deleted' });
   };
 
+  // 新模型已经随这次启动生效：从会话文件里去掉「待生效」，并记成当前模型。写不成只记日志：下次启动会按同一个模型再来一遍，不影响对话。
+  function clearPendingModel(id, used) {
+    try {
+      const store = require('../../core/session-store');
+      const { pendingModel, ...rest } = store.loadSessionFile(id, { strict: true }) || {};
+      // 启动途中用户又存了另一个模型：那是下一次的，留着。
+      if (!pendingModel || !require('../../core/pending-member-model').same(pendingModel, used)) return;
+      const live = sessionManager.getSession?.(id) || {};
+      // 旧线路是跟旧模型配对的，换成新会话实际的线路。
+      store.saveSessionFile(id, { ...rest, ...require('../../core/pending-member-model').clearedRoute(rest.kind), ...require('../../core/codeagent-model-choice').routeFields({ ...live, currentModel: live.currentModel }), ...require('../../core/session-model-pin').modelPinFields(live), ...(live.currentModel ? { currentModel: live.currentModel } : {}) });
+    } catch (error) { logger.warn('[resume-session] 清除待生效的模型失败：', error && error.message); }
+  }
+
   async function openSession(meta, runtimeOptions = {}) {
     if (!meta || !meta.hubId) return null;
     stopIfDeleted(meta.hubId);
@@ -87,12 +100,17 @@ function createResumeSessionHandler(deps) {
       stopIfDeleted(meta.hubId);
     }
     // 只消费本次调用提供的覆盖，磁盘里的历史选型标记不代表新的操作意图。
-    const launchOverrides = meta.launchOverrides;
+    let launchOverrides = meta.launchOverrides;
     let codeagentModelPick = false;
     const reservedId=meta.hubId;
     // Login may wait on an official CLI/browser. Do this before taking the
     // writer reservation, so the dormant card remains editable during login.
     const savedAtAuth = require('../../core/session-store').loadSessionFile(reservedId,{strict:true});
+    const pendingMemberModel = require('../../core/pending-member-model');
+    const usesPendingModel = runtimeOptions.channelSwap !== true && !!pendingMemberModel.clean(savedAtAuth?.pendingModel);
+    const callerOverrides = launchOverrides;
+    let usedPendingModel = usesPendingModel ? savedAtAuth.pendingModel : null;
+    if (usesPendingModel) launchOverrides = pendingMemberModel.withPending(savedAtAuth, callerOverrides);
     // 部门 API key 的功能会话：恢复前就把权威网关字段交给登录检查，让它拉起本机反代（而不是去查全局 Claude / 公司上游）。
     const gatewayAtAuth = gatewayResumeAuthority(savedAtAuth, hubDataDir);
     if (ensureLaunchAuth && !runtimeOptions.skipLaunchAuth) {
@@ -114,6 +132,11 @@ function createResumeSessionHandler(deps) {
     const saved = require('../../core/session-store').loadSessionFile(meta.hubId,{strict:true});
     const identityAtOpen = Object.fromEntries(['kind', 'ccSessionId', 'codexSid', 'transcriptPath'].map(key => [key, (saved || meta)[key]]));
     if (saved) meta = {...meta, ...saved, hubId:meta.hubId};
+    // 等登录、等预约期间用户又改了待生效的模型：按最新存下的那个起。
+    if (usesPendingModel && pendingMemberModel.clean(saved?.pendingModel) && !pendingMemberModel.same(saved.pendingModel, usedPendingModel)) {
+      usedPendingModel = saved.pendingModel;
+      launchOverrides = pendingMemberModel.withPending(saved, callerOverrides);
+    }
     // 显式的启动覆盖（助理切换模型/深度）在磁盘记录之后生效，否则会被旧记录里的型号盖回去。
     if (launchOverrides) {
       // 身份与守卫字段只认磁盘记录：启动覆盖（换模型、换号、换权限档）不能借恢复改掉来访、组队成员、群聊、PPT 等约束。
@@ -388,6 +411,7 @@ function createResumeSessionHandler(deps) {
       meetingId: meta.meetingId || null,
       ...(meta.meetingId && meta.groupChatMember === true ? { groupChatMember: true } : {}),
       ...(meta.launchConfigPending === true ? { launchConfigPending: true } : {}),
+      ...(usesPendingModel ? {} : pendingMemberModel.field(saved)),
       completionNotificationEnabled: meta.completionNotificationEnabled === true,
       model: safeResumeModel || undefined,
       ...require('../../core/codeagent-model-choice').routeFields(meta),
@@ -566,6 +590,7 @@ function createResumeSessionHandler(deps) {
       // 部门 API key 的功能会话：权威字段最后写，none 档 MCP 与网关标记不被任何恢复配置盖掉。
       ...(gatewayResume || {}),
     } });
+    if (usesPendingModel) clearPendingModel(reservedId, usedPendingModel);
     registerSessionForTap(createdSession);
     // CodexTap can synchronously discover and publish a persisted rollout
     // while registerSessionForTap is still on the stack. Always send/return the

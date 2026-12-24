@@ -613,6 +613,10 @@
     for (const o of $$('.msg-overlay')) {
       const tight = widened && o.clientWidth > 0 && (parseFloat(getComputedStyle(o).paddingLeft) || 0) < 202;
       if (o.classList.contains('cp-tight') !== tight) o.classList.toggle('cp-tight', tight);
+      // 分屏窄栏：「工具 N 条」和悬停的「复制 / 引用 / 更多」一行放不下，操作条改放到这一行上方（398）。
+      const style = getComputedStyle(o), inner = o.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
+      const narrow = o.clientWidth > 0 && inner < 480;
+      if (o.classList.contains('cp-narrow') !== narrow) o.classList.toggle('cp-narrow', narrow);
     }
   }
   // 本会话目录：文字只在问题列表变了时重画；当前项随滚动节流更新（二分查找，只读不写）

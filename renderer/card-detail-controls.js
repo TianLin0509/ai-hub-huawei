@@ -196,6 +196,10 @@ function createCardDetailControls({ document: doc, window: win, clipboard, resol
     else if (button.dataset.action === 'tc-open-full-result') openResult(button);
     else void openImage(button);
   });
+  // toggle 不冒泡，用捕获；键盘和鼠标打开都会走到。
+  listen(root || doc, 'toggle', event => {
+    if (event.target?.matches?.('details.card-actions-menu, details.reply-copy-menu')) require('./reply-copy-menu').placeMenu(event.target);
+  }, true);
   listen(root || doc, 'keydown', event => {
     if (event.key !== 'Escape') return;
     require('./reply-copy-menu').closeMenusForEscape(doc);

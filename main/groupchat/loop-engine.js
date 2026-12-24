@@ -344,13 +344,20 @@ function createLoopEngine(deps) {
   // Dormant members must resume through the same provider-native path as a
   // normal Session.  Recreating with only {id,title} silently lost cwd/model/
   // tuning/MCP and was a major source of workflow-only failures.
-  async function ensureMemberReady(meeting, memberId) {
+  // restoreSaved：调用方明确要求按会话记录唤醒（小队派工，#3079）；小队开关不记在群对象上，这里认不出来。
+  // beforeRestore(meta)：真要唤醒前的资源闸门，返回原因码就不唤醒、抛出带 code 的错（小队按它写人话）。
+  async function ensureMemberReady(meeting, memberId, { restoreSaved = false, beforeRestore = null } = {}) {
+    const gate = meta => {
+      const code = typeof beforeRestore === 'function' ? beforeRestore(meta || {}) : null;
+      if (code) throw Object.assign(new Error(`workflow member ${memberId} was not woken: ${code}`), { code });
+    };
     const sid = sidOf(meeting, memberId);
     if (!sid || !sessionManager) throw new Error(`workflow member ${memberId} is missing`);
     let session = sessionManager.getSession(sid);
-    if (!session && (Conversation.enabled(meeting) || require('../../core/dev-file-workflow').enabled(meeting) || require('../../core/delivery-workflow').enabled(meeting)) && typeof deps.loadSessionMeta === 'function') {
+    if (!session && (restoreSaved === true || Conversation.enabled(meeting) || require('../../core/dev-file-workflow').enabled(meeting) || require('../../core/delivery-workflow').enabled(meeting)) && typeof deps.loadSessionMeta === 'function') {
       const meta = deps.loadSessionMeta(sid);
       if (meta && meta.hubId === sid && meta.meetingId === meeting.id) {
+        gate(meta);
         if (typeof resumeSession !== 'function' || !await resumeSession(meta)) throw new Error(`workflow member ${memberId} could not restore its saved session`);
         session = sessionManager.getSession(sid);
       }
@@ -364,6 +371,7 @@ function createLoopEngine(deps) {
     if (!session) throw new Error(`workflow session ${memberId} (${sid}) is missing after restore grace`);
     if (session.status !== 'dormant') return session;
     if (typeof resumeSession !== 'function') throw new Error(`workflow member ${memberId} cannot resume`);
+    gate(session);
     logger.log('[workflow-engine] resuming dormant member', sid);
     const resumed = await resumeSession({ ...session, hubId: session.id || sid, meetingId: meeting.id });
     if (!resumed) throw new Error(`workflow member ${memberId} resume failed`);

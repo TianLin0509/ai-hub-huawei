@@ -1,5 +1,6 @@
 'use strict';
 
+// 「后台」按钮的右键菜单：左右并排、工作记录、收起真实终端等低频项。左键点「后台」只有一个意思——立即打开真实终端，旁边不再放「⋯」。
 // 点了交给 onTerminal(to)。老接口 canForcePty / onForcePty（设计修订 6 K6）仍兼容：没给 terminalItems 时用它们。
 function createBackstageMenu({ document: doc, isSplit, onSingle, onSplit, onError, canForcePty = () => false, onForcePty = () => {},
   terminalItems = null, onTerminal = null, canWorklog = () => false, onWorklog = null }) {
@@ -59,7 +60,6 @@ function createBackstageMenu({ document: doc, isSplit, onSingle, onSplit, onErro
     paintItem(altItem, terminal[1] || null);
     const showWorklog = !!(visible && typeof canWorklog === 'function' && canWorklog());
     if (worklogItem) worklogItem.hidden = !showWorklog;
-    root.dataset.realTerminal = (terminal.length || showWorklog) ? '1' : '';
     if (!visible) close();
   }
   // 2026-12-06 起「后台」在输入框下方工具行里（renderer.js dockSessionControls）：那一行可横向滚动、会裁掉绝对定位的子元素，
@@ -71,7 +71,8 @@ function createBackstageMenu({ document: doc, isSplit, onSingle, onSplit, onErro
       for (const key of ['position', 'left', 'right', 'top', 'bottom']) menu.style?.removeProperty?.(key);
       return;
     }
-    const r = trigger.getBoundingClientRect();
+    let r = trigger.getBoundingClientRect();
+    if (!r.width && typeof button.getBoundingClientRect === 'function') r = button.getBoundingClientRect(); // 下拉按钮不显示：贴着「后台」弹出
     menu.style.position = 'fixed';
     menu.style.left = `${Math.max(8, Math.min(r.left - 40, win.innerWidth - 300))}px`;
     menu.style.right = 'auto';
@@ -82,6 +83,10 @@ function createBackstageMenu({ document: doc, isSplit, onSingle, onSplit, onErro
     sync(!root.hidden); place(); menu.hidden = false; trigger.setAttribute('aria-expanded', 'true');
     if (focus) items.find(item => item.getAttribute('aria-checked') === 'true')?.focus();
   }
+  button.addEventListener('contextmenu', event => {
+    event.preventDefault(); event.stopPropagation();
+    if (menu.hidden) open(); else close();
+  });
   trigger.addEventListener('click', () => { if (menu.hidden) open(); else close(); });
   trigger.addEventListener('keydown', event => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); open(true); }

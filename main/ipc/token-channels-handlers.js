@@ -66,7 +66,7 @@ function createAscendProvider({ dataDir, checkin: ckDep, isCompany = companyEdit
 }
 
 function registerTokenChannelsIpc(ipcMain, { dataDir = () => require('../../core/data-dir').getHubDataDir(), checkin = null, sendToRenderer = () => {},
-  safeStorage = () => require('electron').safeStorage, onSourcesChanged = async () => {}, providers: extra = [], isCompany = companyEdition } = {}) {
+  safeStorage = () => require('electron').safeStorage, onSourcesChanged = async () => {}, providers: extra = [], isCompany = companyEdition, freeClaimTestHook = () => null } = {}) {
   const ascend = createAscendProvider({ dataDir, checkin, isCompany });
   const ck = () => (typeof checkin === 'function' ? checkin() : checkin);
   const providers = [ascend, ...extra];
@@ -134,11 +134,13 @@ function registerTokenChannelsIpc(ipcMain, { dataDir = () => require('../../core
       ascend.setClaiming('default'); changed();
       try {
         const progress = p => sendToRenderer('token-channels:progress', { id: 'ascend', group: 'default', ...p });
-        const claimed = await freeKey().claimFreeKey({ group: 'default', onStage: progress });
+        // 隔离测试实例不去领真 key（与 api-gateway:claim-free 同一个钩子，生产恒为 null）。
+        const hook = freeClaimTestHook();
+        const claimed = hook ? await hook.claim() : await freeKey().claimFreeKey({ group: 'default', onStage: progress });
         if (!claimed.ok) return { ok: false, code: claimed.code, message: claimed.message, tookMs: claimed.tookMs };
         progress({ stage: 'saving', text: '已领到 key，正在验证并保存…', elapsedMs: claimed.tookMs });
         const dir = dataDir(), gw = gatewayLib(), lib = apiSourcesLib();
-        const baseURL = gw.DEFAULT_BASE_URL;
+        const baseURL = hook ? hook.baseURL : gw.DEFAULT_BASE_URL;
         const existing = lib.list(dir).find(s => s && s.label === DEFAULT_GROUP_LABEL);
         if (existing && existing.keySet && gw.decryptKey(gw.scope(dir, existing.id), safeStorage()) === claimed.key) {
           if (existing.origin !== ORIGIN_TAG) { try { lib.update(dir, existing.id, { origin: ORIGIN_TAG }); } catch { /* 同上 */ } }

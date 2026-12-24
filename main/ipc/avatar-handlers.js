@@ -37,7 +37,9 @@ function listAvatarBackends({ dataDir, sessionManager, env = process.env }) {
   const codeagentAvailable = !!require('../../core/community-setup').findCommand('codeagent', env);
   // 和后台会话同一份完整目录判定（11-27：没有可用 CodeAgent 时的自动默认可能是 Claude Code · 自有接口 / 公司模型，不只部门 key）。
   const featureChoice = choice.resolve(dataDir, 'avatar', { env });
-  return { rows, codeagentAvailable, featureChoice };
+  // 设置页给分身单独选过接口的来源和模型：分身页点回 CodeAgent 账号时要一起撤掉。
+  const ifacePick = require('../../core/codeagent-assistant-route').featureInterface(dataDir, 'avatar');
+  return { rows, codeagentAvailable, featureChoice: ifacePick ? { ...featureChoice, ifacePick } : featureChoice };
 }
 
 // 部门 API key（网关）这一行（R45，11-24 反馈「分身不能配自定义 API / 平台模型，只能用 CodeAgent」）：

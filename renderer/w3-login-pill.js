@@ -54,12 +54,13 @@
     if (!/[\u4e00-\u9fff]/.test(s) || CRASH_RE.test(s)) return { head: '登录没成功，请重试或改用命令行窗口登录', raw: s };
     return { head: s, raw: '' };
   }
+  const { verifyingText } = require('./company-assistant-connection');
   function welinkViewOf(d) {
     try { return require('../core/company-assistant/auth-keeper').welinkStatusView(d); } catch { return null; }
   }
   function welinkFlowBusy(d) {
     const st = d?.loginFlow?.state;
-    return st === 'waiting' || st === 'finished';
+    return st === 'waiting' || st === 'finished' || st === 'verifying'; // 等自动再查：查到就地变成已连接
   }
   function syncWelinkPoll() {
     const need = !!panel && (welinkFlowBusy(side.welink) || !!busy['fix-welink'] || !!busy['welink-retry'] || !!busy['welink-clean']);
@@ -393,7 +394,7 @@
       welinkLocalErr = '';
       return `<div class="w3-wl-box ok" data-wl-stage="ok"><div class="w3-wl-line"><b>✓ ${esc(t('WeLink 已连接'))}</b><button type="button" class="w3-btn ghost" data-w3="welink-collapse" style="margin-left:auto">${esc(t('收起'))}</button></div></div>`;
     }
-    const activeFlow = f && ['waiting', 'finished', 'failed', 'external'].includes(f.state) && !(f.state === 'external' && view?.kind === 'online');
+    const activeFlow = f && ['waiting', 'finished', 'failed', 'external', 'verifying'].includes(f.state) && !(f.state === 'external' && view?.kind === 'online');
     if (!activeFlow) {
       if (welinkLocalErr && view?.kind !== 'online') {
         const he = humanWelinkError(welinkLocalErr);
@@ -404,6 +405,10 @@
     }
     if (f.state === 'external') {
       return `<div class="w3-wl-box" data-wl-stage="external"><div class="w3-wl-sub">${esc(t('已在命令行窗口里启动 WeLink 登录，扫完后点「检查」。'))}</div><div class="w3-wl-acts"><button type="button" class="w3-btn pri" data-w3="check-welink">${esc(t('检查'))}</button>${btn('welink-cli', t('重新打开命令行窗口'), 'sec', t('正在打开'))}<button type="button" class="w3-btn ghost" data-w3="welink-collapse">${esc(t('收起'))}</button></div></div>`;
+    }
+    if (f.state === 'verifying') {
+      const v = verifyingText(f, { t });
+      return `<div class="w3-wl-box" data-wl-stage="verifying"><div class="w3-wl-qr-wrap"><div class="w3-wl-qr-info"><b>${esc(v.title)}</b><div class="w3-wl-sub">${esc(v.detail)}</div><div class="w3-wl-acts"><button type="button" class="w3-btn sec" data-w3="welink-retry">${esc(t('重新扫码'))}</button><button type="button" class="w3-btn ghost" data-w3="welink-collapse">${esc(t('收起'))}</button></div></div></div></div>`;
     }
     const p = f.progress || {};
     const failed = f.state === 'failed' || p.phase === 'failed';
@@ -419,7 +424,7 @@
       else if (f.qr?.kind === 'file') qrHtml = `<img class="w3-wl-qr" src="${esc('file:///' + String(f.qr.value).replace(/\\/g, '/'))}" alt="WeLink 登录二维码">`;
     }
     const cause = failed ? f.cause : null;
-    const he = failed ? humanWelinkError(cause ? cause.title : (p.phase === 'failed' ? p.reason : f.error)) : { head: '', raw: '' };
+    const he = failed ? humanWelinkError(cause ? cause.title : f.error || (p.phase === 'failed' ? t('登录工具报错了，正在查原因…') : '')) : { head: '', raw: '' };
     const elapsedSec = p.phase === 'waiting' ? (Number(p.elapsed) || 0) : secs(f.startedAt || Date.now());
     const left = qrHtml && Number(f.qrExpiresAt) ? Math.max(0, Math.round((Number(f.qrExpiresAt) - Date.now()) / 1000)) : null;
     const head = failed ? (cause?.id === 'qr-idle' ? cause.title : cause ? t('登录没成功：{0}', cause.title) : (he.head || t('登录没成功，请重新获取二维码')))
@@ -483,12 +488,14 @@
       return row('W', 'wl', 'WeLink', t('续期中'), 'run', t('正在自动续期，结果会显示在这里'), '', btn('fix-welink', t('登录 WeLink'), 'ghost', t('登录中')));
     }
     const running = busyLogin || (f && ['waiting', 'finished'].includes(f.state));
-    const stText = running ? t('登录中…') : t('要登录');
+    const verifying = !running && f?.state === 'verifying';
+    const stText = running ? t('登录中…') : verifying ? t('待核对') : t('要登录');
     const stCls = running ? 'run' : 'warn';
     const detail = running
       ? t('正在进行 WeLink 扫码登录 · 已用 {0} 秒', secs(f?.sessionStartedAt || f?.startedAt || busyStart || Date.now()))
       : d.auth?.state === 'account-mismatch' ? t('命令行账号与电脑 WeLink 不一致，需重新登录')
       : d.auth?.state === 'signed-out' ? t('已退出 WeLink 登录，需要时点此重新登录')
+      : verifying ? verifyingText(f, { t }).title
       : t('独立账号，不共用 w3 登录');
     const cleanAttr = d.auth?.state === 'account-mismatch' ? '1' : '';
     // 收起后还在扫码：给「查看二维码」，直接展开当前这张码，不重新要码（Codex 审查 P1-4）。
@@ -591,7 +598,7 @@
     welinkLocalErr = '';
     welinkSaved = null; welinkSaveErr = '';
     const prevFlow = side.welink?.loginFlow;
-    if (side.welink && (restart || clean || !prevFlow || prevFlow.state === 'failed' || prevFlow.state === 'ok' || prevFlow.progress?.phase === 'failed')) {
+    if (side.welink && (restart || clean || !prevFlow || ['failed', 'ok', 'verifying'].includes(prevFlow.state) || prevFlow.progress?.phase === 'failed')) {
       side.welink = { ...side.welink, loginFlow: null };
     }
     const key = clean ? 'welink-clean' : restart ? 'welink-retry' : 'fix-welink';

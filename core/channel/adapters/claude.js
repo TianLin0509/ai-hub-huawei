@@ -62,7 +62,7 @@ function pidOf(handle) {
 // ctx.screenText 是累积的终端字节流（去掉控制序列），早先出现过的信任框、登录提示文字会一直留在里面，
 // 所以按「最后出现的是谁」判：输入框底栏出现在所有阻断提示之后才算就绪。
 // 「bypass permissions on」要带 on：询问框选项「No, keep bypass permissions」里也有 bypass permissions，不能当底栏
-const READY_FOOTER_RE = /\? for shortcuts|bypass permissions on|auto mode on|shift\+tab to cycle|accept edits on|plan mode on/gi;
+const READY_FOOTER_RE = /\? for shortcuts|bypass permissions on|auto mode on|shift\+tab to cycle|accept edits on|plan mode on|manual\s*mode\s*on/gi;
 const BLOCKER_RE = /Do you trust the files|Yes, I trust this folder|Yes, I accept|No, exit|not logged in|Please run \/login|Invalid API key|Choose the text style|Syntax theme:|Select login method|Press Enter to continue|Make auto mode your default/gi;
 // 账号目录缺 .claude.json 时 Claude 走首次引导：先是主题选择页（回车=保留高亮的当前主题，安全），
 // 之后可能有安全须知「Press Enter to continue」（回车即过）；选登录方式页没法替人选，直接判失败。
@@ -87,7 +87,10 @@ function ptyScreenReady(text) {
   if (!screen) return false;
   const footer = lastIndex(screen, READY_FOOTER_RE);
   if (footer < 0 || lastIndex(screen, BLOCKER_RE) > footer) return false;
-  return /[>❯]\s/.test(screen.slice(Math.max(0, footer - 2000)));
+  const tail = screen.slice(Math.max(0, footer - 2000));
+  // 手动审批档的底栏在回合进行中也一直显示：同屏还有运行标记就不算就绪。
+  if (/^manual/i.test(screen.slice(footer)) && /esc to interrupt|\(running [^)\n]{0,40}hook|… \([^)\n]*\d+s ·/i.test(tail)) return false;
+  return /[>❯]\s/.test(tail);
 }
 
 function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }

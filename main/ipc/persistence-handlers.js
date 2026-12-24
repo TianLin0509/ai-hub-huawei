@@ -479,6 +479,8 @@ function handlePersistSessions(list, meetingList, deps, { deferStateSave = false
     if (authoritative) {
       if (authoritative.launchConfigPending === true) session.launchConfigPending = true;
       else delete session.launchConfigPending;
+      delete session.pendingModel;
+      Object.assign(session, require('../../core/pending-member-model').field(authoritative));
     }
     if (authoritative?.cardRunMode === 'card' && authoritative.channelPrimary !== 'structured') {
       session.cardRunMode = 'card';

@@ -19,7 +19,7 @@ function isAssistantBriefSession(session) {
 
 function isDesktopNotificationReady(session, { now = Date.now() } = {}) {
   if (!session || typeof session !== 'object' || !session.id) return false;
-  if (session.meetingId || session.hiddenFromSidebar || session.purpose === 'xresearch-research') return false;
+  if (session.meetingId || session.meetingLane || session.hiddenFromSidebar || session.purpose === 'xresearch-research') return false;
   if (isAssistantBriefSession(session)) return false;
   if (String(session.status || '').toLowerCase() === 'dormant') return false;
   if (attentionStateOf(session) !== ATTENTION_REPLY_READY) return false;

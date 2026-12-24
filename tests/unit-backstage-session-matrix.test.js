@@ -56,9 +56,9 @@ test('旧试点终端接线：Lite 看后台接 serve 终端、卡片接力看�
   assert.deepEqual(matrix.legacyTerminalTargets({ kind: 'codeagent', channelPrimary: 'structured', codeagentRunMode: 'serve' }, true), { cardRelay: false, serveTerminal: false });
 });
 
-test('「⋯」菜单项：纯 PTY 与旧试点没有真实终端条目；结构化有「打开真实终端」，开着时是「收起真实终端」', () => {
+test('右键菜单项：没开真实终端时都没有条目（点「后台」就是打开）；结构化开着时是「收起真实终端」', () => {
   for (const s of [...SESSIONS.pty, ...SESSIONS.pilot]) assert.deepEqual(matrix.terminalMenuItems(s, statusOf(s)), [], s.id);
-  for (const s of SESSIONS.structured) assert.deepEqual(matrix.terminalMenuItems(s, statusOf(s)).map(i => [i.to, i.label]), [['pty', '打开真实终端']], s.id);
+  for (const s of SESSIONS.structured) assert.deepEqual(matrix.terminalMenuItems(s, statusOf(s)).map(i => [i.to, i.label]), [], s.id);
   const st = createChannelStateStore();
   st.apply({ sessionId: 's2', channel: 'pty-attached', phase: 'active' });
   const opened = deriveChannelStatus(SESSIONS.structured[1], st.get('s2'), { now: NOW });

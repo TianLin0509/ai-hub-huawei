@@ -467,6 +467,11 @@ function registerPromptSubmitIpc(ipcMain, deps) {
     }
 
     pruneClosedSessions();
+    // 终端方式的千问（#3085）：自己的 TUI、没有原生会话对象，也没有「已提交」回报（prompt-submitted）。
+    // 不建消息回执（否则每条都等不到确认、报「可能没收到」），也不经 Hub 规则 / 工作区规则 / 梦境索引注入
+    // （它们靠同一个回报认「已送达」，等不到就每条重发整份规则）——和 397 时千问终端走直写的口径一致。
+    const qwenTerminal = /^qwen(?:-resume)?$/.test(String(kind)) && !sessionManager.getNativeSession?.(sessionId);
+    if (qwenTerminal) request = { ...request, memoryIndex: false };
     const clientSubmissionId = typeof request.clientSubmissionId === 'string'
       ? request.clientSubmissionId.slice(0, 160) : '';
     latestRequestBySid.set(sessionId, clientSubmissionId);
@@ -483,7 +488,7 @@ function registerPromptSubmitIpc(ipcMain, deps) {
         if (native && sessionManager.getNativeCodex(sessionId) !== native) throw new Error('会话已变化，未发送');
       }
       catch (error) { return { ok:false, notSent:true, error:error.code || 'native-recovery-failed', message:error.message }; }
-      const receipt = clientSubmissionId && supportsMessageReceipt(kind, text)
+      const receipt = clientSubmissionId && !qwenTerminal && supportsMessageReceipt(kind, text)
         ? receipts.begin(sessionId, clientSubmissionId, text, Date.now(), {nativeOnly:!!(sessionManager.getNativeSession?.(sessionId) || sessionManager.getNativeCodex?.(sessionId))}) : null;
       // PTY Claude 的 /clear、/compact：以各自的确认事件收尾，而不是等一个永远不会来的开工信号。
       const identitySwitch = require('../../core/claude-identity-switch');
@@ -500,6 +505,7 @@ function registerPromptSubmitIpc(ipcMain, deps) {
         //   再走一次 60s 冷启动 ready 轮询会把「打完字立刻发」变成有时干等几十秒。
         const result = await sendWithMemory(request, sessionId, text, kind, {
           requireReady: request.waitForCliReady === true || sessionManager.getSession(sessionId)?.purpose === 'hub-assistant', submissionReceipt: receipt,
+          ...(qwenTerminal ? { hubRulesPrepared: true, workspaceRulesPrepared: true } : {}),
           clientSubmissionId, attachments:request.attachments,
           originalPrompt, codeagentSkill: request.codeagentSkill,
           waitForModelConfirmation: request.waitForModelConfirmation,

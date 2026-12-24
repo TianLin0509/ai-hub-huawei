@@ -78,3 +78,20 @@ test('群聊面板接线：建成后才记，打开时恢复成员、目录、�
   assert.match(src, /_restoreWorkspace\(last\?\.workspace\)/);
   assert.match(src, /select\.value = lastScene/);
 });
+
+test('点名的 API 来源、API 账号记编号（不记密钥和其他详细配置），手选档位跟着来源一起沿用（398）', () => {
+  const storage = memoryStorage();
+  last.remember(storage, { members: [
+    { kind: 'claude', followDefault: false, model: 'claude-opus-4-6', companyGatewayId: 'src_b', effort: 'high', effortExplicit: true, apiKey: 'sk-secret' },
+    { kind: 'codex', followDefault: false, model: 'gpt-5.5', companyGatewayId: 'default' },
+    { kind: 'claude', followDefault: false, model: 'claude-sonnet-4-6', detail: { cliApiProfileId: 'p_1', permissionMode: 'plan' } },
+    { kind: 'claude', followDefault: false, model: 'x', companyGatewayId: '../坏' },
+  ] });
+  assert.deepStrictEqual(last.recall(storage).members, [
+    { kind: 'claude', followDefault: false, model: 'claude-opus-4-6', effort: 'high', companyGatewayId: 'src_b', effortExplicit: true },
+    { kind: 'codex', followDefault: false, model: 'gpt-5.5', companyGatewayId: 'default' },
+    { kind: 'claude', followDefault: false, model: 'claude-sonnet-4-6', detail: { cliApiProfileId: 'p_1' } },
+    { kind: 'claude', followDefault: false, model: 'x' },
+  ]);
+  assert.ok(![...storage.map.values()].join().includes('sk-secret'));
+});

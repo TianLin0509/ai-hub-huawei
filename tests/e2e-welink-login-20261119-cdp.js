@@ -74,9 +74,9 @@ const freePort = () => new Promise(resolve => { const s = net.createServer(); s.
       result.notes.push({ step: 'qr-fail', text: await panelText() });
       await shot('05-qr-request-failed');
     } else {
-      assert.match(t1, /WeLink 桌面端没开/); assert.match(t1, /打开这台电脑上的 WeLink 桌面端/); assert.match(t1, /原文：.*WeLink PC/);
+      assert.match(t1, /WeLink 桌面端没开/); assert.match(t1, /打开这台电脑上的 WeLink 桌面端/); assert.doesNotMatch(t1, /原文：|Cannot connect/);
       assert.equal(await vscroll(), false, '1440×900 无纵向滚动');
-      result.checks.push('扫码后桌面端没开：写明原因和下一步、附原文，按钮「重新获取二维码」');
+      result.checks.push('扫码后桌面端没开：写明原因和下一步、不贴命令原文，按钮「重新获取二维码」');
 
       // 2. 登录在另一台电脑（服务器不回 sign/nonce）
       fs.writeFileSync(modeFile, 'other-device scan=1500');

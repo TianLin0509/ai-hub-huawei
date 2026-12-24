@@ -146,7 +146,7 @@ class MeetingCapture {
           const reason = { NotAllowedError: '麦克风权限被拒绝', NotFoundError: '没找到麦克风', NotReadableError: '麦克风被占用或无法读取' }[e.name] || '麦克风暂时不可用';
           this.warning = reason + (audio.system ? '，本场只录电脑声音' : '，本场只录画面'); this.status(this.warning);
         }
-        if (mic) this.audio(mic, 'mic');
+        if (mic) { this.micStream = mic; if (this.micOff) this.setMic(false); this.audio(mic, 'mic'); }   // 先关好再接上，开头也不留一段本人的声音
       }
       this.recorder = new MeetingRecorder({ window: this.w, streams: this.streams, elapsed: () => this.elapsed(), save: this.save, waitMs: this.waitMs, segment: this.segment, videoBitsPerSecond: this.profile.videoBitsPerSecond, hwEncode: this.hwEncode, onError: message => { void this.pause('录屏保存异常').catch(() => {}); this.status('录像出错：' + message + '。已录的内容都在，请先点「重试保存」。'); } });
       // 录像编码器准备（AudioContext 启动）也限时：卡住时同样释放设备，不让设备一直被这次没开成的采集占着。
@@ -164,13 +164,24 @@ class MeetingCapture {
       throw e;
     }
   }
+  // 只关、开麦克风这一路（2026-12-24）：关掉后录像、转写、字幕里都没有本人的声音，会议里其他人的声音照录，时间轴不断。
+  // 会议软件里的静音管不到这里：我们是直接从麦克风取的，静音时本人说话照样会录到，所以要能单独关。
+  get micOn() { return !!this.micStream?.getAudioTracks().some(t => t.enabled && t.readyState !== 'ended'); }
+  setMic(on) {
+    if (!this.micStream) return false;
+    this.micOff = on !== true;
+    if (!on) for (const n of this.nodes) if (n.track === 'mic') { this.flush(n); this.levels.mic = 0; }
+    this.micStream.getAudioTracks().forEach(t => { t.enabled = on === true; });
+    return this.micOn;
+  }
   audio(stream, track) {
     const ctx = new this.w.AudioContext({ sampleRate: 16000 }), src = ctx.createMediaStreamSource(stream), proc = ctx.createScriptProcessor(4096, 1, 1), mute = ctx.createGain(); mute.gain.value = 0;
     const n = { ctx, src, proc, mute, track, samples: [], length: 0, at: null }; this.nodes.push(n); this.hearing = true;
     proc.onaudioprocess = e => {
       if (!this.running) return;
       // 音量暂停时也测（只测不录）：画面断开后采集会自动暂停，自动停止要靠它判断断开后还有没有人说话（#2253）。
-      const input = e.inputBuffer.getChannelData(0); let peak = 0; for (const v of input) peak = Math.max(peak, Math.abs(v)); this.hearLevel(peak);
+      const muted = track === 'mic' && this.micOff === true;   // 关掉的那一刻，已经在路上的那一小段也不留
+      const input = muted ? new Float32Array(e.inputBuffer.length) : e.inputBuffer.getChannelData(0); let peak = 0; for (const v of input) peak = Math.max(peak, Math.abs(v)); this.hearLevel(peak);
       if (this.paused) return;
       const copy = new Float32Array(input);
       if (n.at === null) n.at = this.elapsed();

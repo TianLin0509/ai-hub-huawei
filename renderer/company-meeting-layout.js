@@ -18,7 +18,7 @@ function createMeetingLayout({ document, window, ipcRenderer, closeOtherPanels, 
     if (r?.ok && host && !host.hidden) close();
     return r;
   };
-  const meeting = require('./company-meeting-page').createCompanyMeetingPage({ document, window, call, markdown, openSession: openAgent, openBackstage });
+  const meeting = require('./company-meeting-page').createCompanyMeetingPage({ document, window, call, markdown, openSession: openAgent, openBackstage, openPage: () => open() });
   // 设置页「会议」分组：理解间隔、模型、截图区域、本地转写（2026-12-12 从「…」面板挪出）。
   try { require('./company-meeting-settings').mountMeetingSettings({ document, window, ensure: target => meeting.ensureSettings(target) }); }
   catch (error) { console.warn('[meeting-settings] 设置页会议分组未挂上：', error.message); }

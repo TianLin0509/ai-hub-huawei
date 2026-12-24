@@ -64,7 +64,7 @@ async function runToolLoop(o = {}) {
     f = catalog.featureOf(o.feature);
     if (!Array.isArray(o.messages) || !o.messages.length) throw failure.fail('other', 'messages 不能为空');
     if (!Array.isArray(o.tools) || !o.tools.length) throw failure.fail('other', 'tools 不能为空（无工具请用 runInterface）');
-    if (!o.source) source = require('./resolve').resolveRuntime(f.id).source || 'company';
+    if (!o.source) { const plan = require('./resolve').resolveRuntime(f.id); source = plan.source || 'company'; if (!o.model && plan.model) o = { ...o, model: plan.model }; }
   } catch (e) { return failWith(e); }
 
   const tools = new Map();

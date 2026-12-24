@@ -25,12 +25,12 @@ const { rankSources, initialSource, meetingRank } = require('./meeting-source-pi
 // 低开销模式下显示时放慢到 5 秒。录音、录屏、转写、理解、问答都在主进程和采集模块里跑，不靠这条轮询。
 const POLL_MS = 2500, POLL_LOW_OVERHEAD_MS = 5000;
 const backstageJump = require('./backstage-jump');
-function createCompanyMeetingPage({ document, window, call, markdown, openSession, openBackstage }) {
+function createCompanyMeetingPage({ document, window, call, markdown, openSession, openBackstage, openPage = null }) {
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const time = ms => `${String(Math.floor((ms || 0) / 60000)).padStart(2, '0')}:${String(Math.floor((ms || 0) / 1000) % 60).padStart(2, '0')}`;
   let root, settingsBlock = null, id = null, capture, state, poll, sourceList = [], pickedSource = '', playback = null, playRequest = 0;
   let defaults = readDefaults(window);
-  let captionToggle = null, companionToggle = null;
+  let captionToggle = null, companionToggle = null, unmountPetSwitch = null;
   let busy = false, refreshing = false, evidenceRequest = 0, thumbsObserver, meterTimer, autoStopTimer, activeSeq = null, refreshAgain = false, lastPollAt = 0;
   const puller = createStatusPuller({ call, hidden: () => !root || (root.hidden && !settingsOpen()) }); // 隐藏不拉、切回全量的规则都在这里；设置弹窗开着「会议」分组时照常拉
   const EXCLUSIVE_ACTS = new Set(['start', 'start-without-asr', 'continue', 'release-retry', 'pause', 'stop', 'new', 'delete-meeting', 'delete-video', 'cancel-record-only', 'retry-save']);
@@ -655,7 +655,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
   function renderResume(li) {
     const box = el('resume'), show = !!li && !capture?.running;
     box.hidden = !show; if (!show) return;
-    const text = li.auto ? (li.kind === 'quiet' ? `《${li.title || '未命名会议'}》录制中长时间没有声音，已自动停止并保存到 ${time(li.savedMs)}。会还没开完可以接着录` : `《${li.title || '未命名会议'}》共享结束后一直没有声音，已自动停止并保存到 ${time(li.savedMs)}。会还没开完可以接着录`) : `上次录制《${li.title || '未命名会议'}》意外中断，已保存到 ${time(li.savedMs)}`;
+    const text = li.auto ? (li.kind === 'left' ? `《${li.title || '未命名会议'}》离会后没有回来，已自动停止并保存到 ${time(li.savedMs)}。会还没开完可以接着录` : li.kind === 'quiet' ? `《${li.title || '未命名会议'}》录制中长时间没有声音，已自动停止并保存到 ${time(li.savedMs)}。会还没开完可以接着录` : `《${li.title || '未命名会议'}》共享结束后一直没有声音，已自动停止并保存到 ${time(li.savedMs)}。会还没开完可以接着录`) : `上次录制《${li.title || '未命名会议'}》意外中断，已保存到 ${time(li.savedMs)}`;
     if (el('resume-text').textContent !== text) { el('resume-text').textContent = text; el('resume-text').title = li.reason ? `${li.auto ? '停止原因' : '中断原因'}：${li.reason}` : ''; }
   }
   // 「继续录制」：接着往中断的那一场里录。共享窗口优先用原来那个（按名字找），声音来源沿用原来的。
@@ -681,6 +681,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     const meetingId = li.id;
     // 先打开共享窗口和声音，再把会议改回「采集中」：设备打不开时这一场仍是「已中断」，什么都不动。
     const next = new MeetingCapture({ document, window, save: x => call('meeting-capture', { id: meetingId, ...x }), status: message, segment: true, lowOverhead: m.lowOverhead === true, hwEncode: m.hwEncode || hwProbeResult?.hwEncode || 'unknown', keep: [capture?.running && capture] });
+    next.micOff = micOffId === meetingId;   // 这场关过本人麦克风：断线重接、接着录都还关着
     // 打不开时记住「正在挑窗口」，「释放并重试」接着用这次选的窗口；打开成功才清掉。
     root.dataset.resumePick = li.id;
     await openDevices(next, selected, audio, 'continue');
@@ -742,7 +743,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     // 选屏幕、列表里也没有会议窗口时同样要查：打开会议页后才进的加密会议不在列表里，只能靠枚举全部窗口认出。
     const ids = [...new Set([...sourceList.filter(isMeetingWindow).map(s => s.id), ...(String(selected).startsWith('window:') ? [selected] : [])])];
     const key = ids.join('|') || '-';
-    if (gate.key === key && Date.now() - gate.at < 5000 && !ids.some(id => sourceList.find(s => s.id === id)?.protected)) return;
+    if (gate.key === key && Date.now() - gate.at < 5000 && !ids.some(id => sourceList.find(s => s.id === id)?.protected)) return gate.sure;
     if (ids.some(id => sourceList.find(s => s.id === id)?.protected)) message('正在确认会议是否开了加密…');
     let timer;
     const now = await Promise.race([Promise.resolve().then(() => call('meeting-protection-check', { ids })).catch(() => null), new Promise(r => { timer = setTimeout(() => r(null), 3000); })]).finally(() => clearTimeout(timer));
@@ -757,7 +758,9 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     if (encryptedSeen || encryptedMeeting()) throw protectedError();
     const chosen = sourceList.find(s => s.id === selected);
     if (chosen?.protected || (!chosen && now?.results?.[selected] === true)) throw protectedError(PROTECTED_WINDOW_TEXT);
-    gate = { key, at: Date.now() };
+    // sure：明确核出没有加密会议、所选窗口也没有防录屏；核不出来是 false（用户自己点开始时照旧放行，替用户开录时不放行）。
+    gate = { key, at: Date.now(), sure: now?.encrypted === false && (!String(selected).startsWith('window:') || now?.results?.[selected] === false) };
+    return gate.sure;
   }
   // 「释放并重试」：只停 Hub 自己还握着的采集（不在录的），再按上次的方式重新开始。
   async function releaseAndRetry() {
@@ -816,7 +819,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       message(r.named.length ? `已给 ${r.named.length} 场会议补上名字${r.left ? `；另有 ${r.left} 场没找到可用的名字，打开后点标题旁的笔可手动改` : ''}` : '没找到可用的名字（当天没有 WeLink 会议记录，纪要里也没有议题）；打开会议后点标题旁的笔可手动改');
       el('history').dataset.html = ''; return;
     }
-    if (op === 'cancel-record-only') { el('record-only-confirm').hidden = true; const start = root.querySelector('[data-act="start"]'); start.disabled = false; start.focus({ preventScroll: true }); return; }
+    if (op === 'cancel-record-only') { micOffNext = null; el('record-only-confirm').hidden = true; const start = root.querySelector('[data-act="start"]'); start.disabled = false; start.focus({ preventScroll: true }); return; }
     if (op === 'start' || op === 'start-without-asr') {
       const selected = root.querySelector('[data-m="source"]').value; if (!selected) throw new Error('先刷新并选择共享窗口');
       // 防录屏窗口在「只录不转写」确认之前就挡住，不先弹确认再报错。
@@ -843,9 +846,10 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       }
       let captureId;
       const next = new MeetingCapture({ document, window, save: r => call('meeting-capture', { id: captureId, ...r }), status: message, lowOverhead, hwEncode: hwInfo.hwEncode, keep: [capture?.running && capture] });
+      next.micOff = !!micOffNext && Date.now() < micOffNext.until && micOffNext.hwnds.includes((/^window:(\d+):/.exec(selected) || [])[1]);   // 桌宠上选过「不录我的麦克风」，只管那场会议的窗口
       await openDevices(next, selected, audio, op);
       root.querySelector('[data-m="mic"]').checked = audio.mic;
-      try { const r = await call('meeting-start', { defaults: preferences, title: root.querySelector('[data-m="title"]').value, sourceName: sourceList.find(s => s.id === selected)?.name, audio: Object.keys(audio).filter(k => audio[k]), hwEncode: hwInfo.hwEncode, ...(lowOverhead ? { lowOverhead: true } : {}) }); id = captureId = r.meeting.id; resetPlayer(); capture = next; capture.start(crop); await attachPreview(capture); view('live'); el('setup').open = false; message([next.warning, r.diskWarning].filter(Boolean).join('；') || (lowOverhead ? '已开始低开销录制（画面 720p、每秒 2 帧）。声音和转写照常；' : '已开始连续录屏。') + '原始画面和声音本地留底，CodeAgent 默认只读取提炼图文；截图区域不裁掉原始录像。'); }
+      try { const r = await call('meeting-start', { defaults: preferences, title: root.querySelector('[data-m="title"]').value, sourceName: sourceList.find(s => s.id === selected)?.name, audio: Object.keys(audio).filter(k => audio[k]), hwEncode: hwInfo.hwEncode, ...(lowOverhead ? { lowOverhead: true } : {}) }); id = captureId = r.meeting.id; micOffId = next.micOff ? id : ''; micOffNext = null; resetPlayer(); capture = next; capture.start(crop); await attachPreview(capture); view('live'); el('setup').open = false; message([next.warning, next.micOff && next.micStream ? '按你在桌宠上的选择，没录你的麦克风；想录就在桌宠上点「重新录我的麦克风」' : '', r.diskWarning].filter(Boolean).join('；') || (lowOverhead ? '已开始低开销录制（画面 720p、每秒 2 帧）。声音和转写照常；' : '已开始连续录屏。') + '原始画面和声音本地留底，CodeAgent 默认只读取提炼图文；截图区域不裁掉原始录像。'); }
       catch (e) {
         let cleanupError;
         try { await next.dispose(); } catch (error) { cleanupError = error; }
@@ -1090,6 +1094,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
           onOff: () => capture?.setCaption(null) });
       }
       // 全天伴侣：开关与列表各自问主进程，和这场会议录不录无关。
+      if (ipcRenderer && !unmountPetSwitch) unmountPetSwitch = require('./company-meeting-pet').mountPetSwitch({ root, ipcRenderer });
       if (ipcRenderer && !companionToggle) companionToggle = createCompanionToggle({ root, ipc: ipcRenderer });
       root.querySelector('[data-m="history"]').addEventListener('change', e => selectMeeting(e.target.value));
       void call('meeting-glossary', {}).then(r => { if (document.activeElement !== el('glossary')) el('glossary').value = r.text || ''; }).catch(() => {});
@@ -1334,8 +1339,43 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     saveLimitMs: () => window.__hubMeetingQuitLimitMs, // 只给隔离测试调短用；不设就是 60 秒
   });
   const unwireQuit = wireMeetingQuit({ ipcRenderer, window, guard: quitGuard, holdsUnload, message });
-  let installRun = null, loginFocusRetry = null;
-  return { open, close: () => { if (root) { if (!root.hidden) rememberScroll(); root.hidden = true; el('player').pause(); el('evidence').querySelector('audio')?.pause(); syncPreview(); stopHealth(); } }, dispose: () => { unwireQuit(); installRun?.stop?.(); installRun = null; if (loginFocusRetry) { window.removeEventListener('focus', loginFocusRetry); loginFocusRetry = null; } window.removeEventListener('focus', onWindowFocus); window.removeEventListener('blur', onWindowFocus); window.removeEventListener('pagehide', onPageHide); captionToggle?.dispose(); companionToggle?.dispose(); modelSync.dispose(); clearInterval(poll); clearInterval(chatTimer); stopHealth(); if (pushBound) { ipcRenderer?.removeListener('company-assistant:meeting-question', onQuestionPush); ipcRenderer?.removeListener('company-assistant:meeting-changed', onMeetingChanged); } clearInterval(meterTimer); clearInterval(autoStopTimer); thumbsObserver?.disconnect(); void capture?.dispose().catch(e => message(e.message)); releaseStale([capture?.running && capture]); }, ensureSettings, currentMeeting: () => state?.meeting || null, currentState: () => state || null };
+  let installRun = null, loginFocusRetry = null, micOffNext = null, micOffId = '';
+  // 桌宠上的「开始录制 / 结束录制 / 接着录」（2026-12-24）：走的就是这一页自己的步骤和互斥，见 company-meeting-pet.js。
+  const petBridge = {
+    // 只管接下来这一次、这场会议的窗口；要在页上多选一步的，5 分钟内有效。用户自己去录别的窗口不受影响。
+    startMicOff: (off, hwnds) => { micOffNext = off ? { until: Date.now() + 5 * 60 * 1000, hwnds } : null; },
+    open: async () => { if (openPage) await openPage(); else build(); },
+    refresh: () => (root ? refresh() : Promise.resolve()),
+    say: text => { if (root) message(text); }, lastMessage: () => root?.querySelector('[data-m="message"]')?.textContent || '',
+    capturing: () => !!capture?.running, disconnected: () => capture?.disconnected === true, captureState: () => (!capture?.running ? 'off' : capture.disconnected || capture.saveError || capture.recorder?.error ? 'lost' : capture.paused ? 'paused' : 'recording'), meetingId: () => id || '',
+    meetingLive: () => ['recording', 'paused'].includes(state?.meeting?.state),
+    exclusive: async (op, fn) => {
+      if (busy || running.has(op)) return null;
+      running.add(op); busy = true; if (root) el('history').disabled = true;
+      try { return await fn(); }
+      finally { running.delete(op); busy = false; if (root) { el('history').disabled = false; void refresh().catch(e => message(e.message)); } }
+    },
+    newMeeting: () => { selectMeeting(''); el('title').value = ''; pickedSource = ''; },
+    // 电脑忙时第一次核加密可能超时：清掉缓存真的再查一次。
+    loadSources: () => action('sources'), checkEncrypted: async selected => { if (await protectionGate(selected)) return true; gate.at = 0; return protectionGate(selected); },
+    sources: () => sourceList,
+    select: value => { const select = el('source'); select.value = value; pickedSource = value; renderSourceGrid(); preview(); },
+    start: () => action('start'), waitingAsrChoice: () => !el('record-only-confirm').hidden,
+    hasMic: () => !!capture?.micStream, micOn: () => capture?.micOn === true,
+    setMic: on => { const now = capture?.setMic?.(on) === true; micOffId = now ? '' : id; message(now ? '麦克风这一路已打开，你说的话会录进来。' : '麦克风这一路已关：你说的话不再录，会议里其他人的声音照录。'); return now; },
+    sourceId: () => root?.querySelector('[data-m="source"]')?.value || '',
+    stop: async opts => { await action('stop', opts); return { ok: true, meetingId: id }; }, 
+    // 会议页切走时 refresh() 不拉数据，这里直接问一次最新的「可以接着录的那场」；不是桌宠说的那一场就不接，免得录进别的会。
+    resume: async (want, micOff) => {
+      const li = (await call('meeting-status', { id: want || id }))?.lastInterrupted;
+      if (!li || (want && li.id !== want)) throw new Error('这场会议现在不能接着录，请到会议页看看');
+      delete root.dataset.resumePick;   // 上次没接上留下的「正在挑窗口」不算数：每次都重新找原来那个窗口，免得录到别的窗口
+      if (micOff) micOffId = li.id;   // 主窗口重载过也记得：这场关过麦克风
+      state = { ...(state || {}), lastInterrupted: li }; await continueInterrupted();
+    },
+  };
+  const unwirePet = require('./company-meeting-pet').wirePetMeeting({ ipcRenderer, page: petBridge });
+  return { open, close: () => { if (root) { if (!root.hidden) rememberScroll(); root.hidden = true; el('player').pause(); el('evidence').querySelector('audio')?.pause(); syncPreview(); stopHealth(); } }, dispose: () => { unwireQuit(); unwirePet(); unmountPetSwitch?.(); installRun?.stop?.(); installRun = null; if (loginFocusRetry) { window.removeEventListener('focus', loginFocusRetry); loginFocusRetry = null; } window.removeEventListener('focus', onWindowFocus); window.removeEventListener('blur', onWindowFocus); window.removeEventListener('pagehide', onPageHide); captionToggle?.dispose(); companionToggle?.dispose(); modelSync.dispose(); clearInterval(poll); clearInterval(chatTimer); stopHealth(); if (pushBound) { ipcRenderer?.removeListener('company-assistant:meeting-question', onQuestionPush); ipcRenderer?.removeListener('company-assistant:meeting-changed', onMeetingChanged); } clearInterval(meterTimer); clearInterval(autoStopTimer); thumbsObserver?.disconnect(); void capture?.dispose().catch(e => message(e.message)); releaseStale([capture?.running && capture]); }, ensureSettings, currentMeeting: () => state?.meeting || null, currentState: () => state || null };
 }
 // 会议右上角「⚙」入口的文字和悬停提示：同一个来源算出，两者永远一致。走接口时两者都写接口来源，
 // 不取 m.engineLabel——那是之前用 CLI 跑理解时落盘的旧值，切到接口后它还停在「CodeAgent」（审查发现的矛盾）。

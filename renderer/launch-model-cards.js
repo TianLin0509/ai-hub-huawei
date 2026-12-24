@@ -8,10 +8,20 @@
 
 const COMPANY_KINDS = new Set(['claude', 'codex', 'deepseek-acp']);
 
+// 按记录启动时那个模型用不了：写真实原因；没用过的不说「上次使用的」；缺区域时直说去选区域，不笼统指到连接管理（398）。
+function unavailableNote({ name = '', reason = '', alt = '', neverUsed = false } = {}) {
+  if (!alt && reason === ZONE_NEEDED) return neverUsed ? `「${name}」当前不可用：还没识别出你所在的区域，选好区域后再启动` : `上次使用的「${name}」当前不可用：还没识别出你所在的区域，选好区域后再启动`;
+  if (alt && neverUsed) return reason ? `「${name}」当前不可用（${reason}），本次改用「${alt}」` : `「${name}」当前不可用，本次改用「${alt}」`;
+  if (alt) return reason ? `上次使用的「${name}」当前不可用（${reason}），本次改用「${alt}」` : `上次使用的「${name}」当前不可用，本次改用「${alt}」`;
+  if (neverUsed) return reason ? `「${name}」当前不可用（${reason}），且没有其他可用模型，请在连接管理中检查` : `「${name}」当前不可用，且没有其他可用模型，请在连接管理中检查`;
+  return reason ? `上次使用的「${name}」当前不可用（${reason}），且没有其他可用模型，请在连接管理中检查` : `上次使用的「${name}」当前不可用，且没有其他可用模型，请在连接管理中检查`;
+}
+
+const ZONE_NEEDED = '需要选择区域';
 function shortReason(status) {
   const code = String(status?.code || '');
   if (code === 'INITIALIZING') return { state: 'busy', text: '公司模型准备中' };
-  if (code === 'ZONE_UNKNOWN') return { state: 'needs', text: '需要选择区域' };
+  if (code === 'ZONE_UNKNOWN') return { state: 'needs', text: ZONE_NEEDED };
   if (/^SIGNER_INIT/.test(code)) return { state: 'needs', text: '首次签名初始化未完成' };
   // 新版安装结构里没有能直接运行的命令行（Issue #850）：卡片上直说，详情（看过哪些、为什么不能用）在悬停说明里。
   if (code === 'CODEAGENT_CLI_MISSING') return { state: 'needs', text: '找不到 CodeAgent 命令行' };
@@ -22,6 +32,8 @@ function shortReason(status) {
   if (code === 'PROFILE_INCOMPLETE') return { state: 'needs', text: '公司上游信息不全' };
   return { state: 'needs', text: '公司上游还没准备好' };
 }
+
+const proxyReason = status => (!status?.shared && status?.state === 'not-ready' && status.code ? shortReason(status).text : '');
 
 // 反代状态 → 卡片状态点：ready 可用 / busy 准备中 / needs 要你处理 / error 出错 / idle 还没启动（选中后自动启动）。
 function proxyBadge(status, model = '') {
@@ -94,6 +106,18 @@ function sourceLaunchOpts(pick) {
   return { companyRoute: 'proxy', companyUpstream: 'gateway', companyGatewayId: SOURCE_ID.test(String(pick.gatewayId || '')) ? pick.gatewayId : 'default',
     ...(pick.model ? { model: pick.model } : {}) };
 }
+// 记住的群聊成员点名的 API 来源 / API 账号现在还能不能用；能用（或设置还没读到）返回空串。
+function sourceProblem(spec, provider) {
+  if (!provider) return '';
+  const id = String(spec?.companyGatewayId || '');
+  if (SOURCE_ID.test(id)) {
+    const models = id === 'default' ? gatewayModels(provider) : apiSources(provider).find(s => s.id === id)?.models || [];
+    if (!models.length) return '上次用的 API 来源已停用或删除';
+    return spec.model && !models.some(m => m.id === spec.model) ? `上次用的 API 来源里已没有模型 ${spec.model}` : '';
+  }
+  const profileId = spec?.detail?.cliApiProfileId;
+  return profileId && !(provider.apiProfiles || []).some(p => p.id === profileId) ? '上次用的 API 账号已删除' : '';
+}
 const onGateway = provider => provider?.backend === 'proxy' && provider.upstream === 'gateway';
 // 自有接口 / API 账号的模型表（R45：一个接口可配多个模型）：默认模型排第一；老配置只有默认模型这一个。
 const listOr = (list, model) => (Array.isArray(list) && list.length ? list : [model || '']);
@@ -132,8 +156,11 @@ function defaultPick(kind, provider, { codeagentInstalled = null, preferred = ''
   if (card.source === 'gateway') return { source: 'gateway', gatewayId: card.gatewayId || 'default', model: want };
   return { source: card.source, model: want };
 }
-// 来源自己的默认模型（接入时验证过能回答的那个）；不在勾选展示的清单里才退回第一项。
-const preferredModel = (models, id) => (models.some(m => m.id === id) ? id : models[0]?.id || '');
+// 来源自己的默认模型（接入时验证过能回答的那个）；它测速不通、或不在勾选展示的清单里，换第一个没测出问题的；全都不通（如断网时测的）仍用默认。
+function preferredModel(models, id) {
+  const own = models.find(m => m.id === id);
+  return ((own?.ok !== false && own) || models.find(m => m.ok !== false) || own || models[0])?.id || '';
+}
 function savedPick(kind, provider, { codeagentInstalled = null } = {}) {
   if (!provider) return null;
   const untouched = provider.companyDefault === true && provider.backend === 'local';
@@ -151,6 +178,14 @@ function savedPick(kind, provider, { codeagentInstalled = null } = {}) {
   }
   if (onGateway(provider)) {
     const models = gatewayModels(provider);
+    // 存的默认源已停用、或它的模型都不展示了：不再选中它。先找有同名模型的其他源，再依次是第一个可用的源、公司模型、自有来源。
+    if (!models.length) {
+      const sources = apiSources(provider), other = sources.find(s => s.models.some(m => m.id === provider.model && m.ok !== false)) || sources[0];
+      if (other) return { source: 'gateway', gatewayId: other.id, model: preferredModel(other.models, other.models.some(m => m.id === provider.model) ? provider.model : other.model) };
+      const company = codeagentInstalled === false ? [] : companyModels(provider);
+      if (company.length) return { source: 'company', model: company.some(m => m.id === provider.model) ? provider.model : company[0].id };
+      if (kind !== 'deepseek-acp' || provider.own?.backend === 'api') return { source: 'own', model: provider.own?.model || '' };
+    }
     return { source: 'gateway', gatewayId: 'default', model: models.some(m => m.id === provider.model) ? provider.model : preferredModel(models, provider.gatewayModel) || provider.model || '' };
   }
   // DSH 存的是自有接口（2026-11-20 起可用）：默认选自有卡，不再悄悄切到公司模型。
@@ -411,5 +446,5 @@ function renderCards(cards, escapeHtml) {
     + '</button>').join('');
 }
 
-module.exports = { COMPANY_KINDS, proxyBadge, companyModels, gatewayModels, apiSources, gatewayCardId, parseGatewayCardId, sourceLaunchOpts, ownModelList, profileModels, parseCardId, defaultPick, saveRequest, memberSaveRequests, cardsFor, renderCards, codeagentGatewayHint, codeagentCatalogFailure, createCatalogRetry, gatewayLaunchTarget, foldCards,
+module.exports = { COMPANY_KINDS, ZONE_NEEDED, unavailableNote, proxyReason, proxyBadge, companyModels, gatewayModels, preferredModel, apiSources, gatewayCardId, parseGatewayCardId, sourceLaunchOpts, sourceProblem, ownModelList, profileModels, parseCardId, defaultPick, saveRequest, memberSaveRequests, cardsFor, renderCards, codeagentGatewayHint, codeagentCatalogFailure, createCatalogRetry, gatewayLaunchTarget, foldCards,
   modelOptions, sessionRoute, sessionLine, optionsForSession };

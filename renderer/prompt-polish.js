@@ -8,7 +8,7 @@ const polishButtonLabel = route => (route ? `整理 Prompt · ${route.label}` : 
 const polishWait = route => ({ label: `${route?.label || 'AI'} 整理中`, hint: route?.via === 'interface' ? '通常几秒' : '可在会话列表查看进度' });
 // 一次整理完成后的实际路线：接口作答写接口名；本来首选接口、这次却没走接口（自动改用会话）写「已改用 CodeAgent」。
 function routeAfter(result, route) {
-  if (result?.via === 'interface') return { via: 'interface', label: result.source === 'gateway' ? '部门 API key 接口' : '公司模型接口' };
+  if (result?.via === 'interface') return { via: 'interface', label: result.routeLabel || (result.source === 'gateway' ? '部门 API key 接口' : '公司模型接口') };
   return route?.via === 'interface' ? { via: 'legacy', label: '已改用 CodeAgent' } : route;
 }
 

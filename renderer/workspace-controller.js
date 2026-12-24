@@ -1241,7 +1241,9 @@
   }
 
   // quiet：后台刷新（模型清单等）报的错不抢滚动位置，只有用户点出来的操作才滚到报错。
+  let createFailed = false; // 刚才那次创建没成功：启动窗口的状态行不再写「可用」；换配置、重试等清掉报错时一起清
   function setError(message = '', { quiet = false } = {}) {
+    createFailed = false;
     const errorEl = document.getElementById('new-session-error');
     if (!errorEl) return;
     const text = message.replace(/Error invoking remote method '[^']+': (?:Error: )?/, '');
@@ -1631,7 +1633,7 @@
     // 仅绑定当前工具的这次选择，保留其他工具的默认账号。
     companyPick[kind] = { source: 'company', model, personalOnly: true, ...(once ? { once: true } : {}) };
     selectedModel = companyPickModel(kind); modelTouchedByUser = true; tuningTouchedByUser = true;
-    paint();
+    setError(''); paint();
     return true;
   }
   // 「更多来源」只影响当前草稿。不复用普通模型卡的保存流程。
@@ -1695,7 +1697,7 @@
     return loadHubDefaultModels({ refreshAccount: true }).then(() => loadPrimaryModelCatalogs()).then(() => {
       if (kind !== selectedKind || !companyApiKind(kind)) return false;
       companyPick[kind] = { ...pick }; selectedModel = companyPickModel(kind); modelTouchedByUser = true; tuningTouchedByUser = true;
-      paint();
+      setError(''); paint();
       return true;
     }).catch(error => { setError(error.message); return false; });
   }
@@ -1723,7 +1725,7 @@
     selectedModel = companyPickModel(kind);
     modelTouchedByUser = true;
     tuningTouchedByUser = true;
-    paint();
+    setError(''); paint(); // 换了模型：上一次创建失败的提示不再挂着
     if (focus) document.querySelector(`#new-session-model-cards [data-model-card="${CSS.escape(id)}"]`)?.focus();
   }
 
@@ -1840,8 +1842,8 @@
   const STRUCTURED_RUN_NOTE = '运行方式：结构化主通道（实验）';
   function structuredRunNoteFull(kind) {
     const name = { claude: 'Claude Code', codeagent: 'CodeAgent', 'deepseek-acp': 'DSH' }[kind] || '这一家';
-    return `「设置 → 模型与账号 → 接入与默认模型」里开了「实验：结构化主通道」，之后新建的 ${name} 单独会话平时看卡片，点「后台」只切到工作记录，`
-      + '真实终端从「后台」旁的「⋯」打开；出问题自动回终端。组队、群聊等仍用终端。';
+    return `「设置 → 模型与账号 → 接入与默认模型」里开了「实验：结构化主通道」，之后新建的 ${name} 单独会话平时看卡片，点「后台」立即打开真实终端；`
+      + '出问题自动回终端。组队、群聊等仍用终端。';
   }
   function paintRunMode() {
     const field = document.getElementById('new-session-run-mode-field');
@@ -2210,7 +2212,7 @@
           const provider = companyProvider[target.kind] || companyProvider.claude;
           const models = modelCards.gatewayModels(provider);
           const saved = provider?.backend === 'proxy' && provider?.upstream === 'gateway' ? provider.model : '';
-          companyPick[target.kind] = { source: 'gateway', model: models.some(m => m.id === saved) ? saved : models[0]?.id || '' };
+          companyPick[target.kind] = { source: 'gateway', model: models.some(m => m.id === saved) ? saved : modelCards.preferredModel(models, provider?.gatewayModel) };
           menuEl?.querySelector(`.new-session-option[data-kind="${target.option}"]`)?.click();
         });
         line.appendChild(go);
@@ -2682,7 +2684,11 @@
       const cards = modelCards.cardsFor(kind, companyProvider[kind], companyProxyStatus, pick,
         { codeagentInstalled: require('./codeagent-preference').detectedInstalled() });
       const picked = cards.find(card => card.checked && !['gw-setup', 'more'].includes(card.id));
-      return picked ? { label: picked.name, source: pick?.once && pick.personalOnly ? 'CodeAgent · 本人' : picked.sourceText || '', state: picked.state || '', tip: picked.tip || '', text: picked.text || '', cards: true }
+      // 选的公司模型不在清单里、同时缺所在区域：照实报缺区域，状态行才给得出「去选所在区域」。
+      if (!picked && pick?.source === 'company' && modelCards.proxyReason(companyProxyStatus) === modelCards.ZONE_NEEDED) {
+        return { label: pick.model || '', source: '', state: 'needs', tip: companyProxyStatus.message || modelCards.ZONE_NEEDED, text: modelCards.ZONE_NEEDED, cards: true };
+      }
+      return picked ? { label: picked.name, source: pick?.once && pick.personalOnly ? 'CodeAgent · 本人' : picked.sourceText || '', state: picked.state || '', tip: picked.tip || '', text: picked.statusText || '', cards: true }
         : { label: '', source: '', state: cards.some(card => !['gw-setup', 'more'].includes(card.id) && ['ready', 'idle', 'busy'].includes(card.state)) ? 'loading'
           : cards[0]?.state === 'suggest' ? 'suggest' : '', tip: '', text: '', cards: true };
     }
@@ -2704,6 +2710,8 @@
       modelSource: model.source,
       modelState: model.state,
       modelTip: model.tip,
+      modelNeedsZone: model.text === modelCards.ZONE_NEEDED,
+      createFailed,
       modelCards: model.cards,
       modelTouched: modelTouchedByUser,
       companyPick: companyPick[selectedKind] ? { ...companyPick[selectedKind] } : null,
@@ -2804,10 +2812,11 @@
         const was = record.modelLabel || picked?.name || record.model || '上次的模型';
         if (alt) {
           pickModelCardById(alt.id);
-          notes.push(`上次使用的「${was}」当前不可用${picked?.text ? `（${picked.text}）` : ''}，本次改用「${alt.name}」`);
+          notes.push(modelCards.unavailableNote({ name: was, reason: picked?.statusText, alt: alt.name, neverUsed: record.neverUsed }));
         } else {
           paint();
-          return { ok: false, needConn: true, notes: [`上次使用的「${was}」当前不可用，且没有其他可用模型，请在连接管理中检查`] };
+          const reason = picked?.statusText || ((companyPick[kind]?.source || 'company') === 'company' ? modelCards.proxyReason(companyProxyStatus) : ''), needZone = reason === modelCards.ZONE_NEEDED;
+          return { ok: false, needConn: !needZone, needZone, notes: [modelCards.unavailableNote({ name: was, reason, neverUsed: record.neverUsed })] };
         }
       }
     }
@@ -3822,7 +3831,7 @@
     } catch (error) {
       const message = createOutcome.classifyCreateOutcome({ error }).message;
       // 窗口已换成新的一次：报错不写进新窗口（那里还没点创建），改用右下角提示说清是之前那次没建成。
-      if (ownWindow()) setError(message);
+      if (ownWindow()) { setError(message); createFailed = true; }
       else require('./ui-feedback').showHubAlert(`之前那次新建会话没有建成。${message}`, { document, title: '新建会话没有建成' });
       return null;
     } finally {
@@ -3873,8 +3882,13 @@
     });
     if (companyApi.isCompany()) {
       ipcRenderer.on('company-proxy:status', (_event, status) => {
+        const shown = () => { const { state, text, tip } = selectedModelView(); return [state, text, tip].join('\n'); };
+        const open = menuEl && menuEl.style.display !== 'none' && companyApiKind(selectedKind), before = open ? shown() : '';
         companyProxyStatus = status || null;
-        if (menuEl && menuEl.style.display !== 'none' && companyApiKind(selectedKind)) { paintModelCards(); paintCompanyAccount(); }
+        if (!open) return;
+        paintModelCards(); paintCompanyAccount();
+        // 选中模型的可用状态变了（例如刚选好所在区域）：启动窗口的状态行跟着刷新。
+        if (shown() !== before) { try { window.dispatchEvent(new CustomEvent('launch-center:painted')); } catch { /* 仅影响 F1 同步 */ } }
       });
     }
     ipcRenderer.on('company-api:changed', () => {
@@ -4278,6 +4292,7 @@
     return line === 'proxy' || line === 'api' ? line : '';
   }
   function memberLaunchFields(kind, selection = {}) {
+    const { MISSING_VALUE } = require('./member-detail-modal');
     const spec = selection || {};
     const detail = spec.detail && typeof spec.detail === 'object' ? spec.detail : {};
     const tuning = resolveSessionTuning(kind, spec.followDefault ? undefined : spec.model, spec);
@@ -4288,8 +4303,20 @@
     const { rawModels, wantGateway, currentModel } = resolveGroupMemberModelOption(tuning.modelOptions, tuning.model, spec);
     const modelValue = option => (option.route === 'gateway' ? modelCards.gatewayCardId(option.gatewayId || 'default', option.id) : option.id);
     const modelOptions = rawModels.map(option => ({ value: modelValue(option), label: option.label || option.id }));
+    // 原来选的模型、API 源或 API 账号已不在清单里：顶上放一个选不回去的占位项并停在它上面。
+    // 悄悄显示成第一项的话，用户想换成第一项时会被当成「没有改动」，旧的编号也清不掉。
+    const chosen = spec.followDefault ? '' : String(spec.model || '');
+    const onSource = option => !wantGateway || (option.route === 'gateway' && (option.gatewayId || 'default') === wantGateway);
+    const savedProfile = typeof detail.cliApiProfileId === 'string' ? detail.cliApiProfileId : '';
+    const apiProfiles = companyProvider[kind]?.apiProfiles || [];
+    const profileGone = !!(savedProfile && companyApiKind(kind) && companyProvider[kind] && !apiProfiles.some(p => p.id === savedProfile));
+    const missing = !modelOptions.length ? '' : profileGone && !spec.sessionLine ? '上次用的 API 账号已删除'
+      : wantGateway && companyProvider[kind] && !rawModels.some(onSource) ? '上次用的 API 来源已停用或删除'
+      : chosen && !rawModels.some(option => option.id === chosen && onSource(option)) ? `${chosen} · 不在当前清单里` : '';
+    if (missing) modelOptions.unshift({ value: MISSING_VALUE, label: missing, disabled: true });
     add({ key: 'model', scope: 'spec', group: 'model', type: 'select', label: '模型',
-      options: modelOptions.length ? modelOptions : [{ value: '', label: '沿用 CLI 当前模型' }], value: currentModel ? modelValue(currentModel) : '' });
+      options: modelOptions.length ? modelOptions : [{ value: '', label: '沿用 CLI 当前模型' }],
+      value: missing ? MISSING_VALUE : currentModel ? modelValue(currentModel) : '' });
     // 群聊 CodeAgent 成员的运行方式：显式选的为准，否则跟随成员开关（runtime.memberRunMode，默认卡片）；开关关成 pty 时一律终端。
     // 编辑已有成员：以会话实际的运行方式为准（退回终端、开关翻过的都按实际）。
     const actualRun = spec.sessionLine?.codeagentRunMode;
@@ -4420,10 +4447,11 @@
       add({ key: 'companyProxyPick', scope: 'detail', group: 'account', type: 'select', label: '账号', options,
         value: typeof detail.companyProxyPick === 'string' ? detail.companyProxyPick : '' });
     }
-    if (companyApiKind(kind) && companyProvider[kind]?.apiProfiles?.length) {
+    if (companyApiKind(kind) && (apiProfiles.length || profileGone)) {
       add({ key: 'cliApiProfileId', scope: 'detail', group: 'account', type: 'select', label: 'API 账号',
-        options: [{ value: '', label: '按「连接管理」里保存的来源' }, ...companyProvider[kind].apiProfiles.map(p => ({ value: p.id, label: p.label || p.name || p.id }))],
-        value: typeof detail.cliApiProfileId === 'string' ? detail.cliApiProfileId : '' });
+        options: [...(profileGone ? [{ value: MISSING_VALUE, label: '上次用的账号已删除', disabled: true }] : []),
+          { value: '', label: '按「连接管理」里保存的来源' }, ...apiProfiles.map(p => ({ value: p.id, label: p.label || p.name || p.id }))],
+        value: profileGone ? MISSING_VALUE : savedProfile });
     }
     const subscription = (key, accounts) => add({ key, scope: 'detail', group: 'account', type: 'select', label: '用量账号',
       options: [{ value: '', label: '默认账号（和普通群聊成员一样）' }, ...accounts.map(p => ({ value: p.id, label: memberAccountLabel(p) }))],
@@ -4499,6 +4527,7 @@
     memberLaunchFields,
     loadMemberLaunchState,
     prepareCompanyMembers,
+    memberSourceProblem: spec => (companyApiKind(spec?.kind) ? modelCards.sourceProblem(spec, companyProvider[spec.kind]) : ''),
     codexModelTuning,
     loadClaudeModelCatalog,
     loadCodexTuningCatalog,

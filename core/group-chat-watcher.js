@@ -22,6 +22,8 @@ const { isAcpCard, activeUnknownCardTurn } = require('./groupchat-native-member'
 // work start through its PreInvocation hook, like Claude/Codex.
 const isAntigravityKind = kind => /^gemini(?:-resume)?$/.test(String(kind || ''));
 const isKimiKind = kind => /^kimi(?:-resume)?$/.test(String(kind || ''));
+// Qwen Code 终端方式（#3085）：Ink 输入框把同一块到达的字符当粘贴，紧贴的回车算换行；和 Kimi 一样括号粘贴后单独回车。
+const isQwenKind = kind => /^qwen(?:-resume)?$/.test(String(kind || ''));
 const { stripAnsi } = require('./ansi-utils.js');
 // 选择菜单的按键提示底栏（与 core/choice-menu-screen.js 默认规则同一套），用于发消息前的快速预筛。
 const MENU_FOOTER_RE = new RegExp(require('./choice-menu-screen.js').DEFAULT_RULES.footer, 'i');
@@ -76,7 +78,7 @@ async function writePromptToSession(sessionManager, sid, prompt, kind) {
   const text = String(prompt || '');
   // Kimi Code 2.x：整段原样一次写进去，长提示词（群聊规则约 2 万字）时 Kimi 还在吃输入，随后的 \r 被当成换行，
   //   整段停在输入框里没提交（绿区 a8b07e39d 真机、本机 2.9.1 复现）。改用括号粘贴并分块写：Kimi 收成「[paste #1 +N lines]」，回车即提交。
-  if (isKimiKind(kind)) {
+  if (isKimiKind(kind) || isQwenKind(kind)) {
     await writeBracketedPaste(sessionManager, sid, text);
     return text;
   }
@@ -1187,13 +1189,13 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
   // 被当成已送达，首句没进 CodeAgent 的记录，240 秒没回答。没确认就按「没发出」退回输入框并提示，不能静默丢掉。
   let firstPromptUnready = false;
   if (!requireReady && freshlySpawned && !sessionManager.getGroupChatReady(sid)
-      && (isClaudeFamily(kind) || isCodexCliKind(kind) || isAntigravityKind(kind)) && _deps.cliReadyDetector) {
+      && (isClaudeFamily(kind) || isCodexCliKind(kind) || isAntigravityKind(kind) || isQwenKind(kind)) && _deps.cliReadyDetector) {
     const firstReady = await noticeWaitingReady(waitCliReady(sid, kind, Number(_deps.firstPromptReadyMs) || 20000, options), options);
     // 等的时候被停了：不发（就绪了也不再往终端里贴已停止的问题）。
     if (sendCancelled(options)) return { ...CANCELLED_BEFORE_SEND };
     if (firstReady) sessionManager.setGroupChatReady(sid, true);
     else {
-      const readyKind = isCodexCliKind(kind) ? 'codex' : isCodeAgentKind(kind) ? 'codeagent' : isAntigravityKind(kind) ? 'gemini' : 'claude';
+      const readyKind = isCodexCliKind(kind) ? 'codex' : isCodeAgentKind(kind) ? 'codeagent' : isAntigravityKind(kind) ? 'gemini' : isQwenKind(kind) ? 'qwen' : 'claude';
       // 选择框还挂着时粘贴会被吞掉，回车还会替用户选默认项：宁可不发，也不能替人做选择。
       if (_deps.cliReadyDetector.isChoiceDialogVisible?.(readyKind, sessionManager.getSessionBuffer(sid) || '')) {
         await logStartupBlock(sid, 'cli-choice-pending', sessionManager.getSessionBuffer(sid) || '');
@@ -1678,6 +1680,14 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
     }
   }
   // ===========================================================================
+
+  // 千问终端停在自己的目录信任 / 登录方式框上（#3085 第 2 轮审查）：不论会话开了多久、就绪缓存怎样，都不往里贴正文按回车，
+  // 免得回车替用户选了默认项；草稿退回输入框，提示先到终端里处理。
+  if (isQwenKind(kind) && _deps.cliReadyDetector?.isChoiceDialogVisible?.('qwen', sessionManager.getSessionBuffer(sid) || '')) {
+    await logStartupBlock(sid, 'cli-choice-pending', sessionManager.getSessionBuffer(sid) || '');
+    throw Object.assign(new Error('千问正在等你在终端里做选择（目录信任或登录方式），这条消息未发送；处理完后再发送'),
+      { notSent: true, code: 'cli-choice-pending' });
+  }
 
   // bug A 修复：发 prompt 前等 PTY 静默（不依赖 cold-start 路径）。
   //   语义层信号（stop_hook/stop_reason）触发 ≠ 设备层 PTY 静止；前者是

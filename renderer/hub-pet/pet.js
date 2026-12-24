@@ -791,6 +791,16 @@
       card.el.style.setProperty('--tail-x', clampNum(cx - left, 18, w - 18).toFixed(1) + 'px');
       card.el.style.setProperty('--to-dot-x', (dotLeft + 10 - (left + w / 2)).toFixed(1) + 'px');
     }
+    // 会议卡片和「正在录」胶囊（2026-12-24）：卡片和通知卡同一个位置；胶囊贴在脚下正中，和灯、等级牌都不抢位置。
+    const hasMeet = typeof meet !== 'undefined' && meet, mcard = hasMeet && meet.card(), mpill = hasMeet && meet.pill();
+    if (mcard) {
+      const w = Math.min(260, visR - visL);
+      mcard.style.width = w + 'px';
+      const left = clampNum(cx - w / 2, visL, visR - w);
+      mcard.style.left = left.toFixed(1) + 'px';
+      mcard.style.setProperty('--tail-x', clampNum(cx - left, 18, w - 18).toFixed(1) + 'px');
+    }
+    if (mpill) mpill.style.left = clampNum(cx - mpill.offsetWidth / 2, visL, Math.max(visL, visR - mpill.offsetWidth)).toFixed(1) + 'px';
     // 标签优先放到可见身体外侧；大形象或贴边时横向空间不足，就放到身体上方的外侧。
     // 不把标签钳回耳朵和头饰上；气泡/卡片的层级更高，说话时可以盖住这条次要状态。
     if (!busyEl.hidden) {
@@ -1180,19 +1190,24 @@
   }
 
   // ---------- 问助理（2026-11-09） ----------
+  const meet = window.HubPetMeet ? window.HubPetMeet.create({ api, layout: () => layoutOverlays(), setHit: v => setHit(v) }) : null;
+  let askMeeting = false;   // 这一问交给正在录的会议，不交给助理
   const askEl = $('ask'), askInput = $('ask-input'), askNote = $('ask-note'), askSend = $('ask-send');
   let askCloseTimer = 0, askSending = false;
   let enableAssistant = false, pendingQuestion = '';
   // 设置里的「回车键」：和主窗口同一份本机存储（renderer/composer-enter-key.js）
   const newlineMode = () => { try { return window.localStorage.getItem('hub.composerEnterKey') === 'newline'; } catch { return false; } };
-  function openAsk() {
+  function openAsk(opts) {
+    askMeeting = opts?.meeting === true;
+    $('ask-title').textContent = askMeeting ? '问这场会' : '问助理';
+    askInput.placeholder = askMeeting ? '比如：刚才定的时间是哪天？' : '比如：今天下午有什么会？';
     clearTimeout(askCloseTimer);
     hideQuick();
     hideLampPop(true);
     if (!panelEl.hidden) { panelEl.hidden = true; api.panelOpen?.(false); }
     askEl.hidden = false;
     askSend.disabled = false;
-    enableAssistant = false; pendingQuestion = ''; askSend.textContent = '交给助理';
+    enableAssistant = false; pendingQuestion = ''; askSend.textContent = askMeeting ? '问' : '交给助理';
     askNote.textContent = newlineMode() ? 'Ctrl+回车发送 · Esc 关闭' : '回车发送 · Esc 关闭';
     askNote.classList.remove('bad');
     layoutOverlays();
@@ -1213,9 +1228,9 @@
     if (askSending) return;   // 连按回车只交一次
     askSending = true;
     askSend.disabled = true;
-    askNote.textContent = '正在交给助理…';
+    askNote.textContent = askMeeting ? '正在问…' : '正在交给助理…';
     pendingQuestion = text;
-    api.ask?.(text, enableAssistant);
+    api.ask?.(text, enableAssistant, askMeeting);
   });
   askInput.addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.isComposing && (newlineMode() ? e.ctrlKey : !e.shiftKey)) { e.preventDefault(); askEl.requestSubmit(); }
@@ -1224,18 +1239,18 @@
   $('ask-cancel').addEventListener('click', closeAsk);
   // 点到别处（窗口失焦）：没写字就收起，写了字的留着。
   window.addEventListener('blur', () => { if (!askEl.hidden && !askInput.value.trim()) closeAsk(); });
-  api.onAskOpen?.(() => openAsk());
+  api.onAskOpen?.(opts => openAsk(opts));
   api.onAskResult?.(r => {
     askSending = false;
     if (r && r.ok) {
-      enableAssistant = false; pendingQuestion = ''; askSend.textContent = '交给助理';
+      enableAssistant = false; pendingQuestion = ''; askSend.textContent = askMeeting ? '问' : '交给助理';
       askInput.value = '';
-      askNote.textContent = '交给助理了，答好了我举牌告诉你';
+      askNote.textContent = askMeeting ? '问了，答好了我举牌告诉你' : '交给助理了，答好了我举牌告诉你';
       askCloseTimer = setTimeout(closeAsk, 1400);
     } else {
       askSend.disabled = false;
       enableAssistant = r?.enableAssistant === true;
-      askSend.textContent = enableAssistant ? '开启助理并发送' : '交给助理';
+      askSend.textContent = enableAssistant ? '开启助理并发送' : askMeeting ? '问' : '交给助理';
       askNote.textContent = (r && r.error) || '没交出去，再试一次';
       askNote.classList.add('bad');
     }
@@ -1666,7 +1681,7 @@
     if (target === 'mute') { hideQuick(); hideLampPop(true); api.menu(); return; }
     hideQuick();
     hideLampPop(true);
-    if (!target || target === 'panel' || target === 'ask' || target === 'close' || target === 'chip') return;
+    if (!target || target === 'panel' || target === 'ask' || target === 'close' || target === 'chip' || target === 'meet') return;
     flushWheel();   // v3 复审 P1-2：先把滚轮最后的大小落盘，再进入按住/拖动，主进程拖动中不会再收到改大小
     pressing = true; stroke.at = 0;
     try { document.documentElement.setPointerCapture(e.pointerId); } catch (_) {}
@@ -1861,6 +1876,7 @@
     showBusy(Number(state.running) || 0);
     showFocus(state.focus);
     showMute(state.mute);
+    if (meet) meet.show(state.peeking ? null : state.meet);
     document.body.classList.toggle('meeting', state.meeting === true && !state.peeking);
     document.body.classList.toggle('soft-gpu', M.decorStill({ softGpu: softGpu(), lowPower: lowPower() }));   // pet.css：软件渲染或低开销时停掉无限循环的装饰动画
     if (locked()) document.body.classList.add('soft-gpu');   // 锁屏时同样停掉装饰循环动画，解锁后下一条状态按上一行复原
@@ -1915,7 +1931,7 @@
   reducedMotion.addEventListener?.('change', () => wake());   // 关掉「减少动态效果」后恢复呼吸
   sendPrefs();
 
-  window.__hubPetDebug = () => ({ card: cardId ? { id: cardId, title: card.title.textContent, kind: card.kind.textContent, cta: card.cta.textContent, count: card.count.textContent, bad: card.el.classList.contains('bad') } : null,
+  window.__hubPetDebug = () => ({ meet: meet ? meet.debug() : null, card: cardId ? { id: cardId, title: card.title.textContent, kind: card.kind.textContent, cta: card.cta.textContent, count: card.count.textContent, bad: card.el.classList.contains('bad') } : null,
     evolution: { head: !headEl.hidden, wings: !wingsEl.hidden, aura: auraEl && !auraEl.hidden ? auraEl.dataset.evolve || '' : '', spirit: !!(spiritEl && !spiritEl.hidden), anchor: headAnchor, active: !!evolutionRun, geometry: visual && frameGeometry.get(visual.url)?.[visual.spec.sheet ? Math.max(0, visual.shown) : 0] },
     statusCloud: statusCloudEl && !statusCloudEl.hidden ? statusCloudText.textContent : '',
     busy: busyEl.hidden ? '' : $('busy-text').textContent,

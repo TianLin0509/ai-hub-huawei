@@ -261,6 +261,10 @@ html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) .cp-
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card:hover .turn-actions,
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card .turn-actions:focus-within { opacity: 1; }
 
+/* 分屏窄栏（cp-narrow，见 clean-paper-view.js）：操作条放到「工具 N 条」上方，不叠字、不挡点击 */
+:root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay).cp-narrow:not(#cp-none):not(b) > .turn-card.assistant .turn-actions { top: -22px !important; }
+:root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay).cp-narrow:not(#cp-none):not(b) > .turn-card.assistant { margin-top: 24px !important; }
+
 /* AI 回答 */
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant { margin-top: 12px !important; }
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .conversation-phase { display: none !important; }

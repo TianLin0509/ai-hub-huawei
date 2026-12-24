@@ -58,11 +58,13 @@ class MiniServe extends EventEmitter {
           this.aborts += 1;
           if (this.abortStatus) return json(this.abortStatus, { error: 'busy' });
           json(200, {});
+          if (this.abortSilent) return; // 停止换来的状态事件落在断流的空档里，卡片收不到
           setTimeout(() => { this.send('session.error', { error: { name: 'MessageAbortedError', message: 'aborted' }, result: 'aborted' }); this.idle(); }, this.abortIdleDelayMs);
           return;
         }
         if (req.method === 'POST' && /^\/api\/v1\/permission\/[^/]+\/reply$/.test(url.pathname)) { this.permissionReplies = [...(this.permissionReplies || []), body]; return json(200, {}); }
         if (url.pathname === '/api/v2/config/providers') return json(200, { providers: [] });
+        if (this.sessionStatus && url.pathname === '/api/v2/session/status') { this.statusAsks = (this.statusAsks || 0) + 1; return json(200, this.sessionStatus(this.statusAsks)); }
         json(404, {});
       });
     });
@@ -949,4 +951,58 @@ test('并入 main：CodeAgent 卡片启动中点停止（取消启动）不记 s
   assert.deepEqual(fallbacks, [], '不改回终端');
   assert.ok(!session.fellBack, '没有标成改道');
   assert.match(session.runtime.reason || '', /已取消启动/);
+});
+
+// ---------------------------------------------------------------- 398：守卫成员空闲时断流（真后台实测：第 10 秒停在「待切换」，要人点）
+for (const [name, status, want] of [
+  ['后台答空闲：自己改回终端，不停在待切换', () => ({ [SID]: { type: 'idle' } }), 'serve-fallback:disconnect'],
+  ['后台答还在忙：不切，照旧等用户「重试 / 强制切换」', () => ({ [SID]: { type: 'busy' } }), 'guard-switch-blocked:disconnect'],
+  ['后台忙闲来回跳：没有连着两次空闲不算停下', n => ({ [SID]: { type: n % 2 ? 'idle' : 'busy' } }), 'guard-switch-blocked:disconnect'],
+  ['后台没提这个会话：不当成空闲', () => ({}), 'guard-switch-blocked:disconnect'],
+  ['旧版后台没有查状态的接口：和以前一样', null, 'guard-switch-blocked:disconnect'],
+]) test(`398 守卫成员空闲时断流、停止后的空闲事件丢在空档里——${name}`, async t => {
+  quiet(t);
+  const f = await fixture(t, 'idle398', { ...gated, guardAbortWaitMs: 2500 });
+  const session = f.make(), events = trackGuardEvents(session);
+  await firstRound(f, session);
+  await wait(100);
+  Object.assign(f.serve, { abortSilent: true, sessionStatus: status });
+  f.serve.dropStreams();
+  await until(() => events.length >= 2, '有结论', 6000);
+  assert.deepEqual(events, ['guard-switch-start:disconnect', want]);
+  assert.equal(!!session.guardPendingSwitch, want.startsWith('guard-switch-blocked'));
+  assert.equal(f.serve.aborts, 1);
+});
+
+// 398 审查 P0：主对话空闲，不等于这名成员派出去的活都停了——只要还有一样没结束，就停下等人，不自动切走。
+for (const [name, arrange, status] of [
+  ['子任务还在忙', c => c.children.set('child-1', { title: '子任务', done: false }), () => ({ [SID]: { type: 'idle' }, 'child-1': { type: 'busy' } })],
+  ['子任务没结束、后台也没提它', c => c.children.set('child-1', { title: '子任务', done: false }), () => ({ [SID]: { type: 'idle' } })],
+  ['独占的后台上有个没见过的会话在忙', c => { c.guardChildren = true; c.guardTracked = false; }, () => ({ [SID]: { type: 'idle' }, unseen: { type: 'busy' } })],
+  ['后台任务没结束', c => c.backgroundTasks.set('call-1', { id: 'b1' }), () => ({ [SID]: { type: 'idle' } })],
+  ['终端里发起的命令还在跑', c => { c.busyWithoutPrompt = true; }, () => ({ [SID]: { type: 'idle' } })],
+]) test(`398 守卫成员空闲断流：主对话答空闲，但${name}——不自动切`, async t => {
+  quiet(t);
+  const f = await fixture(t, 'busy398', { ...gated, guardAbortWaitMs: 2500 });
+  const session = f.make(), events = trackGuardEvents(session);
+  await firstRound(f, session);
+  await wait(100);
+  arrange(session.client);
+  Object.assign(f.serve, { abortSilent: true, sessionStatus: status });
+  f.serve.dropStreams();
+  await until(() => events.length >= 2, '有结论', 6000);
+  assert.deepEqual(events, ['guard-switch-start:disconnect', 'guard-switch-blocked:disconnect']);
+});
+test('398 守卫成员空闲断流：子任务后台也答空闲、共用后台上别人的会话在忙——照常自动切', async t => {
+  quiet(t);
+  const f = await fixture(t, 'free398', { ...gated, guardAbortWaitMs: 2500 });
+  const session = f.make(), events = trackGuardEvents(session);
+  await firstRound(f, session);
+  await wait(100);
+  session.client.guardChildren = session.client.guardTracked = true;
+  session.client.children.set('child-1', { title: '子任务', done: false }); // 断流时没收到它结束的事件
+  Object.assign(f.serve, { abortSilent: true, sessionStatus: () => ({ [SID]: { type: 'idle' }, 'child-1': { type: 'idle' }, someone: { type: 'busy' } }) });
+  f.serve.dropStreams();
+  await until(() => events.length >= 2, '有结论', 6000);
+  assert.equal(events[1], 'serve-fallback:disconnect');
 });

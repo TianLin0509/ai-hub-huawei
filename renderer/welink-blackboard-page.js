@@ -144,7 +144,7 @@ function loginOf(snap, hideLogin) {
     const cause = f.cause && typeof f.cause === 'object' ? f.cause : null;
     return { qr, stage, status: '', startedAt: Number(f.startedAt) || 0, elapsed: f.elapsed == null ? null : Number(f.elapsed) || 0,
       loginUrl: /^https:\/\//i.test(String(f.loginUrl || '')) ? String(f.loginUrl) : '',
-      error: String(f.error || ''), cause: cause ? { title: String(cause.title || ''), next: String(cause.next || ''), clean: cause.action === 'relogin-clean', line: String(cause.line || '') } : null,
+      error: String(f.error || ''), cause: cause ? { title: String(cause.title || ''), next: String(cause.next || ''), clean: cause.action === 'relogin-clean' } : null, verify: f.verify || null,
       message: '', redZoneNote: RED_ZONE_NOTE };
   }
   const status = LOGIN_STATUS[raw] || (/[一-鿿]/.test(raw) ? raw : '');
@@ -274,17 +274,17 @@ function loginStageHtml(vm, l) {
   const waiting = l.stage === 'queued' || l.stage === 'requesting';
   const box = l.qr ? `<img src="${esc(l.qr)}" alt="WeLink 登录二维码" draggable="false">`
     : waiting || l.stage === 'scanned' || l.stage === 'checking' ? '<i class="wbb-spin" aria-hidden="true"></i>'
-      : `<span class="wbb-qr-wait">${l.stage === 'failed' ? '没拿到二维码' : l.stage === 'external' ? '在命令行窗口里扫码' : '二维码显示不了'}</span>`;
+      : `<span class="wbb-qr-wait">${l.stage === 'failed' ? '没拿到二维码' : l.stage === 'external' ? '在命令行窗口里扫码' : l.stage === 'verifying' ? '已扫码' : '二维码显示不了'}</span>`;
   const title = { qr: '用手机 WeLink 扫一扫', queued: '正在准备二维码', requesting: '正在准备二维码', 'no-image': l.loginUrl ? '二维码显示不了，请点「在浏览器打开」扫码' : '二维码显示不了，请点「在命令行窗口里登录」',
-    scanned: '已扫码，正在登录…', checking: '登录命令已结束，正在核对登录状态…', failed: '这次没登录上', external: '已在命令行窗口里启动 WeLink 登录' }[l.stage] || '扫码登录 WeLink';
+    scanned: '已扫码，正在登录…', checking: '登录命令已结束，正在核对登录状态…', failed: '这次没登录上', external: '已在命令行窗口里启动 WeLink 登录', verifying: '已扫码，暂时没核对上' }[l.stage] || '扫码登录 WeLink';
   const lines = [];
   if (waiting) lines.push(`<span data-slot="login-wait">${esc(LOGIN_WAIT_TEXT[l.stage](s))}</span>`);
   if (l.stage === 'qr') lines.push(`<span>等待扫码${l.elapsed != null ? ` · ${l.elapsed} 秒` : ''}；扫完这里会自动刷新</span>`);
   if (l.stage === 'external') lines.push('<span>在弹出的命令行窗口里用手机 WeLink 扫码；登录成功后回到这里点「扫完了，检测一下」。</span>');
+  if (l.stage === 'verifying') lines.push(`<span>${esc(require('./company-assistant-connection').verifyingText({ verify: l.verify }, { now: Number(vm.now) || Date.now() }).detail)}</span>`);
   if (l.stage === 'failed') {
     lines.push(`<span class="bad">${esc(l.cause ? l.cause.title : l.error || '原因没认出来')}</span>`);
     lines.push(`<span>${esc(l.cause && l.cause.next ? l.cause.next : '点「重新生成二维码」再试一次；仍不行，点「在命令行窗口里登录」。')}</span>`);
-    if (l.cause && l.cause.line) lines.push(`<span class="wbb-soft">原文：${esc(l.cause.line)}</span>`);
   }
   if (l.stage !== 'failed' && l.stage !== 'external') lines.push(`<span class="wbb-soft">${esc(l.redZoneNote)}</span>`);
   const retry = l.stage === 'failed' && l.cause && l.cause.clean ? btn('清除并重新扫码', 'act:clean-login', { cls: 's', disabled: busy })

@@ -612,7 +612,7 @@ function registerMeetingCreateIpc(ipcMain, deps) {
   });
 
   // 这位成员现在能不能「带新配置原地重启」（与 session-handlers restartAuthorizedSession 的判断一致）：
-  //   overrides = 带新参数冷重启；relaunch = ACP 共享后端，按会话记录（已同步新配置）重拉，模型不在其中；
+  //   overrides = 带新参数冷重启；relaunch = ACP 共享后端，按会话记录（已同步新配置，含待生效的模型）重拉；
   //   native = 原生后端（Codex app-server、Claude 结构化）原地重连不重读参数，只能等它休眠后恢复；dormant = 已休眠，恢复时即用新配置。
   function restartSupport(sid) {
     const sm = deps.sessionManager;
@@ -664,23 +664,30 @@ function registerMeetingCreateIpc(ipcMain, deps) {
     delete next.index;
     // 显示名等非启动字段原样保留。
     for (const key of ['displayName', 'title']) if (old[key] !== undefined) next[key] = old[key];
-    while (specs.length < index) specs.push(null);
-    specs[index] = next;
-    meetingManager.setSlotSpecs(meeting.id, specs);
     // 会话重启、休眠恢复读的是会话自己的记录，不读 slotSpecs：把这次改动的、能在恢复时生效的字段写进会话记录。
     // 正在运行的改内存记录（随后落盘）；已休眠的直接改会话文件，恢复时读到。
     const metaPatch = memberMetaPatch(next, changed);
     // 会话记录里真的写进了会影响启动的改动（强度、MCP、快速模式、速度档、DeepSeek 接入、权限、目录限制）：
     // 标记「启动配置待生效」，「立即重启」据此按当前配置原地重建。账号、运行方式这类不随重启生效的字段先滤掉，
-    // 免得直接调 IPC 时误带。只改模型不标记：模型不写进会话记录，靠「立即重启」的覆盖参数生效（弹窗里有提示）。
+    // 免得直接调 IPC 时误带。只改模型不标记：另记「待生效的模型」（pendingModel），下一次启动用掉。
     const launchOnly = opts => JSON.stringify(Object.fromEntries(Object.entries(opts || {})
       .filter(([key]) => !NON_RESTARTABLE_KEYS.includes(key))));
     const specChanged = changed.some(key => key !== 'model' && !NON_RESTARTABLE_KEYS.includes(key) && key in metaPatch);
     const detailChanged = launchOnly(memberDetailSessionOpts(sanitizeMemberDetail(kind, oldDetail)))
       !== launchOnly(memberDetailSessionOpts(next.detail));
     if (specChanged || detailChanged) metaPatch.launchConfigPending = true;
+    if (changed.includes('model')) metaPatch.pendingModel = require('../../core/pending-member-model').clean({ id: next.model, at: Date.now() }) || undefined;
+    // 先写会话文件，写成了再改内存记录和成员规格：写不成就如实报错、什么都不改，不出现「提示已保存、恢复后却是旧配置」。
+    // 整段排进这个会话的写入队列：已经在途的旧快照先写完，不会晚于这次保存把新配置盖回去。
+    let undoFile = null;
+    const store = require('../../core/session-store');
     try {
-      if (sid && Object.keys(metaPatch).length) {
+      if (sid && Object.keys(metaPatch).length) await store.withWriteLock(sid, () => { try {
+        const saved = store.loadSessionFile(sid, { strict: true });
+        if (saved) {
+          store.saveSessionFile(sid, { ...saved, ...metaPatch }); store.cancelDirty?.(sid); // 写成了才撤掉排队的旧快照
+          undoFile = () => store.saveSessionFile(sid, saved);
+        }
         // 运行中的成员：改内存记录，同时把会话文件当场写好——重启、恢复先读会话文件（resume-session-handlers），
         // 目录限制又不随重启覆盖参数生效（PROTECTED_OVERRIDE_KEYS），只靠内存记录异步落盘会被旧文件盖回。
         if (deps.sessionManager?.getSession?.(sid)) {
@@ -689,11 +696,22 @@ function registerMeetingCreateIpc(ipcMain, deps) {
           const updated = deps.sessionManager.getSession(sid);
           if (updated) sendToRenderer('session-updated', { session: updated });
         }
-        const store = require('../../core/session-store');
-        const saved = store.loadSessionFile(sid);
-        if (saved) { store.cancelDirty?.(sid); store.saveSessionFile(sid, { ...saved, ...metaPatch }); }
-      }
-    } catch (error) { logger.warn?.('[meeting-member] sync session meta failed:', error && error.message); }
+      } catch (error) {
+        try { undoFile?.(); } catch (undoError) { logger.warn?.('[meeting-member] 会话文件没能改回：', undoError && undoError.message); }
+        throw error;
+      } });
+    } catch (error) {
+      logger.warn?.('[meeting-member] sync session meta failed:', error && error.message);
+      return { ok: false, error: 'session-save-failed', message: `会话记录没有写成（${error?.code || error?.message || error}），成员配置没有改动` };
+    }
+    // 排队等写入期间群里可能加减过成员：按最新的成员表找回这位成员的位置，别人的规格用最新的。
+    const latest = meetingManager.getMeeting(meeting.id);
+    const at = !latest ? -1 : (latest.subSessions || [])[index] === sid ? index : (latest.subSessions || []).indexOf(sid);
+    if (at < 0) return { ok: false, message: '这位成员已经不在群里，配置没有保存' };
+    const latestSpecs = Array.isArray(latest.slotSpecs) ? latest.slotSpecs.slice() : [];
+    while (latestSpecs.length < at) latestSpecs.push(null);
+    latestSpecs[at] = next;
+    meetingManager.setSlotSpecs(meeting.id, latestSpecs);
     const fresh = meetingManager.getMeeting(meeting.id);
     sendToRenderer('meeting-updated', { meeting: fresh });
     return { ok: true, meeting: fresh, spec: next, changed, restart: restartSupport(sid) };
@@ -732,8 +750,7 @@ function registerMeetingCreateIpc(ipcMain, deps) {
         return { ok: false, unsupported: true, message: '这位成员的会话类型原地重启不会换配置；新配置已保存，等它下次休眠后恢复时生效。' };
       }
       if (result && result.ok === false) return { ok: false, message: result.message || '重启失败' };
-      const modelChanged = support.kind === 'relaunch' && changedSpecKeys(args.changed).includes('model');
-      return { ok: true, ...(modelChanged ? { note: '已按新配置重启；模型这类成员要在会话里切换，重启不改模型。' } : {}) };
+      return { ok: true };
     } catch (error) { return { ok: false, message: error && error.message || String(error) }; }
   });
 

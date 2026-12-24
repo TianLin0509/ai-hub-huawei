@@ -141,6 +141,7 @@ function createCardWidthControl({ document: doc, storage, onChange = () => {} })
     return mode;
   };
   for (const b of buttons) b.addEventListener('click', () => set(b.dataset.cardWidth));
+  group.addEventListener('click', event => event.stopPropagation()); // 在左栏「主题」浮层里：不冒泡，免得二级页面当成换页退出（#2987）
   anchor.after(group);
   paint();
   const quick = createQuickButton(doc, { get: () => mode, set: next => { const m = set(next); quick?.sync(); return m; } });

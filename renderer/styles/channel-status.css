@@ -76,8 +76,10 @@
 
 /* 结构化会话「后台」旁的下拉换成「⋯」：显示方式 + 打开 / 收起真实终端。纯终端会话保持原来的下拉箭头。 */
 .backstage-more-dots { display: none; font-size: 15px; line-height: 1; letter-spacing: 0; }
-#backstage-control[data-real-terminal='1'] #btn-backstage-menu > svg { display: none; }
-#backstage-control[data-real-terminal='1'] #btn-backstage-menu .backstage-more-dots { display: inline; }
+/* 「后台」旁不再放下拉：点一下就是真实终端，低频项在右键菜单里。终端画面上也不再给「工作记录 / 真实终端」二选一。 */
+#btn-backstage-menu { display: none !important; }
+.composer-session-actions #btn-backstage { border-radius: 6px; padding-right: 7px; }
+.codex-backstage-legacy .codex-backstage[data-channel='pty'] .cb-tabs { display: none; }
 .backstage-menu [data-backstage-action] small { white-space: normal; }
 /* toolbar.css 给菜单按钮写了 display:flex，会盖住 hidden：真实终端条目没给时必须真的藏起来。 */
 .backstage-menu button[data-backstage-action][hidden] { display: none; }
@@ -100,3 +102,5 @@
   background: transparent; color: var(--fg-faint, #8a8a8a); font: 15px/22px var(--font-sans, inherit); cursor: pointer;
 }
 .channel-decision > .channel-decision-x:hover { background: var(--surface-hover, #edf1f6); color: var(--fg-strong, #222a36); }
+.backstage-menu button[hidden] { display: none; }
+.backstage-menu svg { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex: none; }

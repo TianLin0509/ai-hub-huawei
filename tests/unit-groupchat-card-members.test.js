@@ -209,18 +209,20 @@ test('C 主进程闸门：回答进行中 takeover→pty 与强制终端被拦�
   assert.equal((await plain.invoke('channel:takeover', { sessionId: 's1', to: 'pty' })).ok, true);
 });
 
-test('C 界面：「⋯」里打开真实终端的条目置灰并给原因；空闲、普通会话不变', () => {
+test('C 界面：群聊成员答题中点「后台」被拦并给原因；空闲、普通会话立即打开', () => {
   const { terminalMenuItems } = require('../renderer/backstage-session-matrix');
   const ch = { channel: 'structured', family: 'claude' };
-  const busy = terminalMenuItems(member('running'), ch);
-  assert.equal(busy.length, 1);
-  assert.deepEqual([busy[0].to, busy[0].disabled, busy[0].info, busy[0].desc], ['pty', true, GROUP_TURN_TERMINAL_TEXT, GROUP_TURN_TERMINAL_TEXT]);
+  // 2026-12-24：点「后台」就是打开，菜单不再另给打开条目；答题中点「后台」被拦并说明原因。
+  const { backstagePlan } = require('../renderer/backstage-session-matrix');
+  const blocked = backstagePlan(member('running'), ch, { inBackstage: false });
+  assert.deepEqual([blocked.action, blocked.blocked], ['blocked', GROUP_TURN_TERMINAL_TEXT]);
+  assert.equal(backstagePlan(member('running'), { ...ch, channel: 'pty', openFailed: true }, { inBackstage: false }).action, 'blocked', '重新打开也一样拦');
+  assert.deepEqual(terminalMenuItems(member('running'), ch), []);
   const deferred = terminalMenuItems(member('running'), { ...ch, terminalDeferred: true });
   assert.deepEqual(deferred.map(i => [i.to, !!i.disabled]), [['cancel', false], ['pty-now', true]]);
-  const idle = terminalMenuItems(member('idle'), ch);
-  assert.equal(idle[0].disabled, undefined);
-  const plainBusy = terminalMenuItems(member('running', { meetingId: null }), ch);
-  assert.equal(plainBusy[0].disabled, undefined, '普通结构化会话照旧');
+  assert.equal(deferred[1].desc, GROUP_TURN_TERMINAL_TEXT);
+  assert.equal(backstagePlan(member('idle'), ch, { inBackstage: false }).action, 'open-pty');
+  assert.equal(backstagePlan(member('running', { meetingId: null }), ch, { inBackstage: false }).action, 'open-pty', '普通结构化会话立即打开');
   assert.deepEqual(terminalMenuItems({ kind: 'claude' }, ch), [], '纯终端会话没有条目');
 });
 
@@ -1217,6 +1219,19 @@ test('m12-3 / #189 未绑定的群聊 CodeAgent 成员在详细配置里保存�
       ['C5', 'bypassPermissions', 'm2', 'serve', 'pool-a']);
     assert.equal('launchConfigPending' in created[0].opts, false, '标记不带进新会话（等于清掉）');
     assert.equal(manager.sessions.get('C5').info.launchConfigPending, undefined);
+  }
+  // 只换了模型（待生效）再点「立即重启」：按新模型重建，旧模型的钉选和线路不跟过来（398）
+  {
+    const { manager, created } = realSm();
+    unboundCodeAgentMember(manager, 'C7', { fixedModel: 'm1', codeagentUserModel: 'm1', currentModel: { id: 'm1' }, codeagentModelProvider: 'old-line', pendingModel: { id: 'm2', at: 1 } },
+      { fixedModel: 'm1', codeagentUserModel: 'm1', codeagentModelProvider: 'old-line' });
+    manager.getNativeSession = () => ({ isCliProvider: false, reconnect: async () => { throw new Error('不该重连'); } });
+    const { api } = sessionIpc(manager);
+    const r = await api.restartSession('C7'); // 侧栏「重启」，不带原因：和详细配置里「立即重启」一样
+    assert.notEqual(r?.ok, false, JSON.stringify(r));
+    const opts = created[0].opts;
+    assert.deepEqual([opts.model, opts.fixedModel, opts.codeagentUserModel, opts.codeagentModelProvider || '', opts.codeagentRunMode], ['m2', 'm2', 'm2', '', 'serve']);
+    assert.equal(opts.pendingModel, undefined);
   }
   // 会话信息和启动快照不一样（例如快照拍得比默认模型早），但用户没保存过改动：仍是纯重连（复审 r4 P1-4）
   {

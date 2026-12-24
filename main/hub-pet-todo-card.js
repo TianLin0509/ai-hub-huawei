@@ -10,7 +10,7 @@ const CARD_W = 312;          // 卡片 284 + 左右各 14 给阴影
 const GAP = 8;               // 卡片和桌宠身体之间的空隙
 
 function createTodoCard({ BrowserWindow, ipcMain, themeState = () => ({}), rendererDir, noticeBus, ensureOwner = () => null, petBody = () => null, displayFor,
-  openAssistant = () => {}, onShown = () => {}, onHidden = () => {}, onDone = () => {}, onReopen = () => {}, logger = console, now = () => Date.now() }) {
+  openAssistant = () => {}, onShown = () => {}, onHidden = () => {}, onDone = () => {}, onReopen = () => {}, onCreate = () => {}, logger = console, now = () => Date.now() }) {
   let win = null, ready = false, size = { width: CARD_W, height: 360 }, pendingOpen = null, disposed = false;
   const alive = () => !!(win && !win.isDestroyed());
   const visible = () => alive() && win.isVisible();
@@ -37,6 +37,7 @@ function createTodoCard({ BrowserWindow, ipcMain, themeState = () => ({}), rende
       skipTaskbar: true, focusable: true, alwaysOnTop: true, hasShadow: false, title: 'AI Hub 桌宠待办',
       webPreferences: { preload: path.join(rendererDir, 'pet-todo-preload.js'), nodeIntegration: false, contextIsolation: true, sandbox: true },
     });
+    onCreate(win);
     try { win.setAlwaysOnTop(true, 'pop-up-menu'); } catch (_) {}
     win.setMenuBarVisibility?.(false);
     win.webContents.setWindowOpenHandler?.(() => ({ action: 'deny' }));
@@ -140,7 +141,7 @@ function createTodoCard({ BrowserWindow, ipcMain, themeState = () => ({}), rende
   }
   function todayCount() { try { return (noticeBus.todos()?.today || []).length; } catch (_) { return 0; } }
 
-  return { open, hide, toggle, close, dispose, updateTheme, available, visible, todayCount, add, act, preview, state, bounds, owns: w => !!w && w === win, debug: () => ({ alive: alive(), visible: visible(), ready, size }) };
+  return { open, hide, toggle, close, dispose, updateTheme, available, visible, todayCount, add, act, preview, state, bounds, owns: w => !!w && w === win, getWindow: () => (alive() ? win : null), debug: () => ({ alive: alive(), visible: visible(), ready, size }) };
 }
 
 module.exports = { CARD_W, createTodoCard };

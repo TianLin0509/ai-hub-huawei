@@ -328,7 +328,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     const connection = connectionState(d);
     const btn = (actionName, label, primary) => `<button type="button" class="ca-btn small${primary ? ' primary' : ''}" data-ca="${actionName}">${esc(label)}</button>`;
     if (connection.kind !== 'online' && !onboardingShown()) {
-      const isLogin = ['login', 'unknown'].includes(connection.kind);
+      const isLogin = !connection.verifying && ['login', 'unknown'].includes(connection.kind);
       const title = connection.kind === 'missing' ? 'WeLink 没装命令行工具' : connection.kind === 'renewing' ? 'WeLink 续期中' : isLogin ? 'WeLink 要登录' : connection.title;
       const actHtml = isLogin ? btn(connection.action === 'login-clean' ? 'login-clean' : 'login', '去登录', true)
         : (connection.action ? btn(connection.action, connection.label, true) : '') + (connection.alt ? btn(connection.alt, connection.altLabel) : '');
@@ -388,6 +388,10 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       if (data.login?.ok) return '';
       return `<div class="ca-login"><b>扫码登录 WeLink</b><p>已在命令行窗口里启动 WeLink 登录：在那个窗口用手机 WeLink 扫码，登录成功后点「重新检测」。</p><div class="ca-row"><button type="button" class="ca-btn" data-ca="close-panel">收起</button><button type="button" class="ca-btn primary" data-ca="refresh">重新检测</button>${cliBtn}</div>${loginSafetyNote()}</div>`;
     }
+    if (f.state === 'verifying') {
+      const v = require('./company-assistant-connection').verifyingText(f);
+      return `<div class="ca-login" data-login-state="verifying"><b>${esc(v.title)}</b><p>${esc(v.detail)}</p><div class="ca-row"><button type="button" class="ca-btn" data-ca="close-panel">收起</button><button type="button" class="ca-btn primary" data-ca="refresh">重新检测</button><button type="button" class="ca-btn" data-ca="login-retry">重新扫码</button></div>${loginSafetyNote()}</div>`;
+    }
     // 2026-10-22 v3.1.1：真机二维码是字符画，主进程转成 SVG（kind:'blocks'）按原尺寸显示，不缩放免得模块边缘发糊；
     // 登录网页（f.url）不是图片，只做下面那行「在浏览器打开」。
     const p = f.progress || {};
@@ -397,9 +401,9 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     if (failed || scanned) { /* 不显示 */ } else if (f.qr?.kind === 'blocks') qr = `<img class="ca-qr ca-qr-blocks" src="${esc(f.qr.value)}" width="${Number(f.qr.px) || ''}" height="${Number(f.qr.px) || ''}" alt="WeLink 登录二维码">`;
     else if (f.qr?.kind === 'data') qr = `<img class="ca-qr" src="${esc(f.qr.value)}" alt="WeLink 登录二维码">`;
     else if (f.qr?.kind === 'file') qr = `<img class="ca-qr" src="${esc('file:///' + f.qr.value.replace(/\\/g, '/'))}" alt="WeLink 登录二维码">`;
-    // 2026-11-19：失败时按原因说人话（welink.loginDiagnosis：桌面端没开、登录在另一台电脑、网络、授权失效……），CLI 原文放小字备查。
+    // 2026-11-19：失败时按原因说人话（welink.loginDiagnosis：桌面端没开、登录在另一台电脑、网络、授权失效……）。命令原文不上面板，点求助或一键反馈时带上。
     const cause = failed ? f.cause : null;
-    const reason = p.phase === 'failed' ? p.reason : f.error;
+    const reason = f.error || (p.phase === 'failed' ? '登录工具报错了，正在查原因…' : '');
     // 点了「扫码登录」、CLI 还没把二维码画出来：说明在要码，并给「重新获取」，不再显示一句「扫下面的二维码」而下面什么都没有。
     const noQrYet = f.state === 'waiting' && !failed && !scanned && !f.qr && !f.garbled && p.phase !== 'waiting';
     const state = failed ? (cause ? '<b>登录没成功：' + esc(cause.title) + '</b>' : '登录没成功：' + esc(reason || '原因没认出来')) : scanned ? '已扫码，正在登录…'
@@ -408,7 +412,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       : { waiting: f.garbled || (!f.qr && p.phase === 'waiting') ? '二维码显示失败，请用下方链接。' : '用手机 WeLink 扫下面的二维码；扫完这里会自动刷新。', finished: '登录命令已结束，正在核对登录状态…', ok: '' }[f.state] || '';
     // 连不上公司代理：下一步按钮就放在这行提示旁边（打开 Windows 的代理设置页）。
     const proxyBtn = cause?.proxySettings ? ' <button type="button" class="ca-link" data-ca="open-proxy-settings">打开代理设置</button>' : '';
-    const nextLine = cause ? `<p class="ca-login-next"><span>${esc(cause.next)}</span>${proxyBtn}</p><p class="ca-note">原文：${esc(cause.line)}</p>`
+    const nextLine = cause ? `<p class="ca-login-next"><span>${esc(cause.next)}</span>${proxyBtn}</p>`
       : failed ? '<p class="ca-login-next">点「重新获取二维码」再试一次。WeLink 同一时间只能登录在一台电脑上：如果你的 WeLink 正登录在另一台电脑，先在这台电脑的 WeLink 桌面端登录本人账号再扫码。</p>' : '';
     const tickLine = f.state === 'waiting' && !failed && p.phase === 'waiting' ? `<p class="ca-qr-status">等待扫码 · ${Number(p.elapsed) || 0} 秒</p>` : '';
     const link = !scanned && !failed && /^https:\/\//i.test(f.url || '') ? `<p class="ca-qr-link">二维码扫不出来？<button type="button" class="ca-link" data-ca="open-login-url">在浏览器打开</button></p>` : '';
@@ -419,7 +423,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
         : noQrYet ? '<button type="button" class="ca-btn" data-ca="login-retry">还没出来？重新获取</button>' : '';
     // 失败时写明用的是哪个 welink-cli、什么版本（2026-11-12：同事 cmd 里能登录、Hub 里不行，原因是 Hub 用着另一份旧版）。
     const which = failed && data.cliPath ? `<p class="ca-note" title="${esc(data.cliPath)}">Hub 用的是 welink-cli${data.cliVersion ? ' ' + esc(data.cliVersion) : ''}：${esc(data.cliPath)}；和命令行里不是同一个时，可在设置里切换。</p>` : '';
-    const help = failed && window.HubErrorCard ? window.HubErrorCard.assistHtml({ area: 'welink', title: 'WeLink 扫码登录没成功', symptom: cause ? cause.title : reason || '', details: [cause?.title, cause?.line || reason, data.cliVersion ? 'welink-cli ' + data.cliVersion : ''].filter(Boolean).join(' · ') }) : '';
+    const help = failed && window.HubErrorCard ? window.HubErrorCard.assistHtml({ area: 'welink', title: 'WeLink 扫码登录没成功', symptom: cause ? cause.title : reason || '', details: [cause?.title, cause?.line || (cause ? '' : reason), data.cliVersion ? 'welink-cli ' + data.cliVersion : ''].filter(Boolean).join(' · ') }) : '';
     return `<div class="ca-login" data-hub-err-hover><b>扫码登录 WeLink</b><p>${state}</p>${nextLine}${which}${qr}${tickLine}${link}${raw}<div class="ca-row"><button type="button" class="ca-btn" data-ca="close-panel">收起</button>${retry}${failed || noQrYet ? cliBtn : ''}${help}</div>${loginSafetyNote()}</div>`;
   }
 

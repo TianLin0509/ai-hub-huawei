@@ -213,7 +213,7 @@ test('8 桌宠提示开启后复用按钮，点确认才开启并发送原问题
   const nodes = new Map(), events = new Map(), sent = [];
   const node = id => { if (!nodes.has(id)) nodes.set(id, { value: '', hidden: false, classList: { remove() {}, add() {} }, addEventListener(name, fn) { events.set(id + ':' + name, fn); }, focus() {} }); return nodes.get(id); };
   let onResult;
-  const context = { $: node, api: { ask: (text, enable) => sent.push({ text, enable }), onAskOpen() {}, onAskResult: fn => { onResult = fn; } }, window: { addEventListener() {} }, setTimeout() {}, clearTimeout() {}, layoutOverlays() {}, setHit() {}, panelEl: {} };
+  const context = { $: node, api: { ask: (text, enable) => sent.push({ text, enable }), onAskOpen() {}, onAskResult: fn => { onResult = fn; } }, window: { addEventListener() {} }, setTimeout() {}, clearTimeout() {}, layoutOverlays() {}, setHit() {}, panelEl: {}, askMeeting: false /* 声明在截取段之前：问助理，不是问会议 */ };
   vm.runInNewContext(section('renderer/hub-pet/pet.js', "  const askEl = $('ask')", '  // ---------- 鼠标'), context);
   node('ask-input').value = '原问题'; events.get('ask:submit')({ preventDefault() {} });
   assert.deepEqual(sent, [{ text: '原问题', enable: false }]);

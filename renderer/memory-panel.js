@@ -264,8 +264,9 @@ function createMemoryPanel({
     } else if (e.target.closest("#scene-rail button") && page && !page.hidden && !page.classList.contains('hw-embedded'))
       close();
   });
+  const layerTookEscape = require('./escape-layer').watchEscapeLayers(document); // 关设置、主题浮层的那一下 Esc 不顺带关本页（#2987）
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") close();
+    if (e.key === "Escape" && !layerTookEscape()) close();
   });
   window.addEventListener("resize", position);
   ipcRenderer.on("memory:changed", () => {

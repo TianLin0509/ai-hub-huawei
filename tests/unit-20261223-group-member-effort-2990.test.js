@@ -533,11 +533,12 @@ test('编辑成员换到调不了思考强度的模型：手选的旧档一并�
   assert.equal(detailModal.dropUnsupportedEffort(picked, [note], detailModal.fieldValues([model, note])), picked);
 });
 
-test('一键开群不记 API 源，点名了命名源的成员也不带手选档位（异构审查）', () => {
+test('一键开群记住 API 源（398 起），手选档位跟着同一个源沿用，不会带到别的线路上', () => {
   const last = require('../renderer/launch-last-group');
   const box = new Map(), storage = { getItem: k => box.get(k) ?? null, setItem: (k, v) => box.set(k, v) };
   const m = { kind: 'claude', model: 'x', followDefault: false, effort: 'high', effortExplicit: true };
   last.remember(storage, { members: [m, { ...m, companyGatewayId: 'default' }, { ...m, companyGatewayId: 'src_b' }] });
-  assert.deepEqual(last.recall(storage).members.map(x => x.effortExplicit === true), [true, true, false]);
-  assert.deepEqual(last.recall(storage).members.map(x => x.effort), ['high', 'high', undefined], '悬停提示不显示用不上的档位');
+  assert.deepEqual(last.recall(storage).members.map(x => x.effortExplicit === true), [true, true, true]);
+  assert.deepEqual(last.recall(storage).members.map(x => x.companyGatewayId), [undefined, 'default', 'src_b']);
+  assert.deepEqual(last.recall(storage).members.map(x => x.effort), ['high', 'high', 'high']);
 });

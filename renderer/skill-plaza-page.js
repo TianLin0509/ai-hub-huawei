@@ -813,10 +813,11 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
         for (const r of records) if (shown(r.target) && !visibleAtOpen.has(r.target.id)) { close(); return; }
       });
     }
-    // 点左侧栏（含 Ctrl+K 代点的入口）别的按钮也收起；组展开按钮、固定按钮除外。
+    // 点左侧栏（含 Ctrl+K 代点的入口）别的按钮也收起；组展开按钮、固定按钮，以及只开浮层的「设置」「主题」除外（#2987）。
     document.addEventListener('click', event => {
       const b = event.target.closest?.('#scene-rail button, .btn-shell-nav');
-      if (!b || !isOpen() || b.id === 'btn-skill-plaza' || b.dataset.railGroupTrigger || ['rail-pin', 'rail-edge-trigger', 'nav-edit-done'].includes(b.id)) return;
+      if (!b || !isOpen() || b.id === 'btn-skill-plaza' || b.dataset.railGroupTrigger || b.closest('#options-menu, #theme-menu')
+        || ['rail-pin', 'rail-edge-trigger', 'nav-edit-done', 'btn-options', 'btn-theme'].includes(b.id)) return;
       close();
     }, true);
   }

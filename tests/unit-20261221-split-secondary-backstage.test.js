@@ -225,13 +225,13 @@ test('普通分屏副窗格后台逻辑：结构化点后台直开真实终端�
     };
   }
 
-  // 1) 结构化会话：点后台 → 调 openRealTerminalFromMenu('s-right', 'pty') → 进真实终端 + 上报 channel:view(true)
+  // 1) 结构化会话：点后台 → 调 openRealTerminalFromMenu('s-right', 'pty-now') → 进真实终端 + 上报 channel:view(true)
   {
     const h = makeHarness();
     assert.equal(h.api.focusedBackstageSessionId(), 's-right');
     const r = await h.api.openSecondaryBackstage(h.sec);
     assert.equal(r.ok, true);
-    assert.deepEqual(h.log.takeover, [['s-right', 'pty']]);
+    assert.deepEqual(h.log.takeover, [['s-right', 'pty-now']]);
     assert.equal(h.getMode(), 'pty');
     assert.equal(h.log.showTerminal, 1);
     assert.equal(h.log.loadGpu, 1);
@@ -464,6 +464,7 @@ test('副窗格 setMode 隐藏时释放旧试点终端、恢复显示时重新�
     backstageMatrix: require('../renderer/backstage-session-matrix'),
     channelUi: { statusFor: () => ({ channel: null }) },
     loadGpuRenderer: () => { gpuLoads.push('load'); },
+    setBehindCardsPaused: () => {}, BACKSTAGE_KEEPS_TERMINAL: true,
     unloadGpuRenderer: () => { gpuLoads.push('unload'); },
     scheduleFitAndResizeTerminal: () => {},
     window: {

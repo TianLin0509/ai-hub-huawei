@@ -45,6 +45,7 @@ const WELINK_STATUS = Object.freeze({
   ONLINE: '已连接',
   RENEWING: '续期中',
   LOGIN: '要登录',
+  VERIFYING: '待核对',
   MISSING_CLI: '没装命令行工具',
 });
 function welinkStatusView(data = {}) {
@@ -53,6 +54,7 @@ function welinkStatusView(data = {}) {
   const auth = data.auth || {};
   const login = auth.login || data.login || null;
   if (auth.state === 'online' && login?.ok !== false) return { kind: 'online', label: WELINK_STATUS.ONLINE, tone: 'ok' };
+  if (data.loginFlow?.state === 'verifying') return { kind: 'login', label: WELINK_STATUS.VERIFYING, tone: 'warn' };
   if (auth.state === 'renewing') return { kind: 'renewing', label: WELINK_STATUS.RENEWING, tone: 'run' };
   return { kind: 'login', label: WELINK_STATUS.LOGIN, tone: 'warn' };
 }
@@ -75,9 +77,12 @@ class AuthKeeper {
     if (auth?.state === 'signed_out') {
       this.controller?.abort();
       this.current = { ...this.current, state: 'signed-out', login: { ok: false, reason: 'expired', checkedAt: auth.updatedAt }, error: '', renewCause: null, lastOkUid: null, queryBlocked: 0, queryBlockedCause: null };
+      this.dropVerifying();
     }
     return auth;
   }
+  // 待核对期间别处退出了、换了账号：核对的那次登录已不作数，收起面板，自动再查也随之停下。
+  dropVerifying() { if (this.a.loginFlow?.state === 'verifying') this.a.loginFlow = null; }
   status() { this.sharedState(); return { ...this.current }; }
   set(patch, { manual = false } = {}) {
     if (this.closed) return;
@@ -97,7 +102,10 @@ class AuthKeeper {
   }
   online(login, renewed = false, manual = false) {
     // 本人在命令行窗口里登上了：不论是哪一页的刷新先发现，都收起「已在命令行窗口里启动」面板（审查 P2-3）。
-    if (this.a.loginFlow?.state === 'external') this.a.loginFlow = { ...this.a.loginFlow, state: 'ok' };
+    const flow = this.a.loginFlow;
+    if (flow?.state === 'external' && !this.current.queryBlocked) this.a.loginFlow = { ...flow, state: 'ok' };
+    // 扫码后在等核对（verify）的：标记还在就是真实查询还没成功过，光凭令牌有效不收起。
+    if (!this.current.queryBlocked && (flow?.state === 'verifying' || flow?.state === 'failed' && flow.verify)) this.a.loginFlow = { ...flow, state: 'ok', error: '', cause: null, verify: null };
     this.set({ state: 'online', login, error: '', renewCause: null, lastCheckAt: this.a.now(), scanAttempts: 0, refreshFails: 0, notified: false, noticeId: '', lastOkAt: this.a.now(), lastOkUid: login?.uid || this.current.lastOkUid || null,
       ...(renewed ? { lastRenewAt: this.a.now(), renewedVia: 'cli' } : {}) }, { manual });
   }
@@ -144,12 +152,23 @@ class AuthKeeper {
     this.a.welinkRecovered?.();
     return true;
   }
+  // 扫了码、真实查询还没成功：沿用「令牌有效也不算数」的标记，之后哪条真实查询先成功都会清掉。cause 明确没登上的原因，没查通时为空。
+  scanUnverified(login, cause = null) {
+    if (login?.ok && this.wrongAccount(login, this.a.now(), { manual: true })) return false;
+    const old = this.current.queryBlocked ? this.current.queryBlockedCause : null;
+    const hint = cause?.id === 'verify-sign' ? { id: 'other-device', title: KICKED_TITLE, text: KICKED_TEXT } : cause ? { id: cause.id, title: cause.title, text: cause.next }
+      : old || { id: 'verify-pending', title: '已扫码，暂时没核对上', text: '登录还没确认，Hub 会自动再查；急用可点「重新检查」。' };
+    this.set({ state: 'unknown', queryBlocked: this.a.now(), queryBlockedCause: hint, renewCause: hint, error: hint.text, ...(login ? { login } : {}) }, { manual: true });
+    return true;
+  }
+  // 返回 false：扫码的账号和电脑上的 WeLink 不是同一个，不算登上。
   manualSucceeded(login) {
     this.querySucceeded();
-    if (this.wrongAccount(login, this.a.now(), { manual: true })) return;
+    if (this.wrongAccount(login, this.a.now(), { manual: true })) return false;
     this.a.welinkGate?.resetLoginLost?.({ clear: true });
     this.current = { ...this.current, queryBlocked: 0, queryBlockedCause: null }; // 本人刚登录过：先放行，再碰到取不到签名会重新标记
     this.online(login, false, true);
+    return true;
   }
   // 换过工号（R32）：令牌有效但和 WeLink 桌面端当前账号不是同一个人，查询会被网关拒成「proxy failed」。
   // 这时不续期（续的还是旧账号），停下来请本人清除旧登录后扫码；同一对账号只提醒一次。
@@ -159,6 +178,7 @@ class AuthKeeper {
     const checkUid = login?.ok || (login?.reason === 'refreshable' && login.uid);
     try { wrong = checkUid ? this.a.accountMismatch?.(login.uid) : null; } catch { wrong = null; }
     if (!wrong) return false;
+    this.dropVerifying();
     const cause = { id: 'account-mismatch', title: wrong.text, text: `${wrong.text}。${wrong.next}`, client: wrong.client, cli: wrong.cli };
     const same = this.current.state === 'account-mismatch' && this.current.renewCause?.client === wrong.client && this.current.renewCause?.cli === wrong.cli;
     this.set({ state: 'account-mismatch', login: { ok: false, reason: 'account-mismatch', uid: login.uid, clientAccount: wrong.client, checkedAt: now }, error: '', renewCause: cause, lastCheckAt: now, lastOkUid: null,
@@ -187,7 +207,7 @@ class AuthKeeper {
   // yielded：这一轮核对已给本人让过路，之后本轮不再自己起 auth login（本人那次可能已失败收尾，但续期不该接着抢锁）。
   yieldToManual() { this.yielded = true; this.controller?.abort(); }
   // 本人正在扫码（waiting）或在命令行窗口里登录（external）：自动续期不起 auth login、不请员工助手代办（审查 P1-2）。
-  manualActive() { return !!this.yielded || ['waiting', 'external'].includes(this.a.loginFlow?.state); }
+  manualActive() { return !!this.yielded || ['waiting', 'external'].includes(this.a.loginFlow?.state) || this.a.loginFlow?.state === 'verifying' && this.a.loginFlow.verify?.nextAt > 0; } // 还在自动再查时不另起续期
   // 员工助手代办 welink-cli 免密登录（2026-11-27，公司真机 probe 31/32）：GET 本机 3008 /v1/welinkcli/login，约 1 秒，
   // 用员工助手自己的身份跑 agent_login，不出二维码（仍要本机 WeLink 桌面端开着）。只在员工助手在线且已登录时试，30 分钟最多一次；
   // 之后用 auth status 复核，确认在线才算续上。返回 true 表示已续上。
@@ -342,7 +362,8 @@ class AuthKeeper {
           }
         }
       }
-      if (login.reason === 'unknown' && result.code === 0 && this.current.lastOkUid && now - (this.current.lastOkAt || 0) < ONLINE_GRACE_MS) {
+      // 本人正在命令行窗口里登录（external）时不沿用上次的「在线」：要等认得出状态、真查过才算。
+      if (login.reason === 'unknown' && result.code === 0 && this.a.loginFlow?.state !== 'external' && this.current.lastOkUid && now - (this.current.lastOkAt || 0) < ONLINE_GRACE_MS) {
         this.set({ state: 'online', login: { ok: true, uid: this.current.lastOkUid, checkedAt: now, unverified: true }, error: '', lastCheckAt: now - CHECK_MS + 60000 });
         return this.status();
       }
@@ -354,7 +375,9 @@ class AuthKeeper {
       // 真实查询报过取不到签名：auth status 说有效不算数，跑一条最轻的只读查询验证；成功才清标记。
       // 失败不提前返回——后面的令牌维护（提前续期等）照基线走，状态由 set() 把关保持待处理。本轮自动续期已跑过同一条查询的，直接复用结果。
       // 令牌已过期、又不能自动登录时，也靠这条看是否恢复（不会抢登录）。
-      if (login.ok ? this.current.queryBlocked || this.signMissing && verified : login.reason === 'expired' && this.kicked()) {
+      // 本人在命令行窗口里登录的也一样：先真查一次，没过就按扫码后没核对上处理，不凭令牌有效说已连接。
+      const windowLogin = login.ok && this.a.loginFlow?.state === 'external' && !this.current.queryBlocked, seq = this.a.loginSeq;
+      if (login.ok ? windowLogin || this.current.queryBlocked || this.signMissing && verified : login.reason === 'expired' && this.kicked()) {
         let touch = verified;
         if (!touch) {
           try { touch = await this.a.rawWelink(TOUCH_ARGS, { timeoutMs: TOUCH_TIMEOUT_MS }); }
@@ -366,7 +389,18 @@ class AuthKeeper {
           const was = !!this.current.queryBlocked; this.querySucceeded();
           this.current = { ...this.current, queryBlocked: 0, queryBlockedCause: null }; if (was) this.a.welinkRecovered?.();
           if (!login.ok) { result = await this.a.rawWelink(['auth', 'status']); text = result.stdout + '\n' + result.stderr; login = { ...W.loginState(text), checkedAt: this.a.now(), exitCode: result.code }; if (this.closed || this.current.state === 'signed-out') return this.status(); }
+        } else if (windowLogin && this.a.loginFlow?.state === 'external' && this.a.loginSeq === seq) {
+          const cause = require('./welink-login-verify').queryCause(touch);
+          if (cause) this.a.verifyRejected({ cause, login }); else this.a.verifyLater(seq, 0, login);
+        } else if (login.ok && this.a.loginFlow?.state === 'verifying') {
+          // 本人点「检查」走的也是这里：查明没登上就把原因写到面板上，不一直停在「待核对」。
+          const cause = require('./welink-login-verify').queryCause(touch);
+          if (cause) this.a.verifyRejected({ cause, login });
         }
+      }
+      if (!login.ok && this.a.loginFlow?.state === 'verifying') {
+        const cause = require('./welink-login-verify').damagedCause(text);
+        if (cause || login.reason === 'expired') this.a.verifyRejected({ cause });
       }
       // A still-valid token renewed early must never turn into a scan request.
       const early = !!login.ok;

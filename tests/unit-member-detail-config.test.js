@@ -165,11 +165,12 @@ test('existing member: restart path follows the backend — native says when it 
   assert.equal(nativeRestart.unsupported, true);
   assert.doesNotMatch(nativeRestart.message, /移出|重新添加/);
   assert.equal(calls.length, 0);
-  // ACP（CodeAgent 卡片）：不带覆盖参数（会被拒），按已同步的会话记录 relaunch；改了模型要说清楚模型不跟着变。
+  // ACP（CodeAgent 卡片）：不带覆盖参数（会被拒），按已同步的会话记录 relaunch；改了的模型记成「待生效」，重启时一起用上（398）。
   await handles['meeting-member:update-spec'](null, { meetingId: 'b1', index: 1, changed: ['model'], spec: { kind: 'codeagent', model: 'GLM-5.2-WX', detail: { permissionMode: 'default' } } });
   const acp = await handles['meeting-member:restart'](null, { meetingId: 'b1', index: 1, changed: ['model'] });
   assert.deepEqual(calls[0], ['a1', null, { relaunch: true, reason: 'member-detail' }]);
-  assert.match(acp.note, /模型/);
+  assert.equal(acp.ok, true);
+  assert.equal(acp.note, undefined, '不再说「重启不改模型」');
   // 已休眠：改会话文件，恢复时读到。
   const os = require('node:os');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'member-dormant-'));
@@ -808,10 +809,11 @@ test('saving launch-relevant changes marks the session record launchConfigPendin
   const handles = registerWith({ meetingManager: fakeMeetingManager(meeting), sendToRenderer: () => {},
     sessionManager: { getSession: () => ({ id: 's1', kind: 'claude' }), updateSessionMeta: (sid, patch) => patches.push(patch) },
     restartSession: async () => ({ ok: true }) });
-  // 只改模型：不带标记（模型不写进会话记录，走「立即重启」的覆盖参数；弹窗提示要点立即重启）。
+  // 只改模型：不带标记，也不改当前模型，另记「待生效的模型」，下一次启动用掉（398）。
   await handles['meeting-member:update-spec'](null, { meetingId: 'lp', index: 0, changed: ['model'], spec: { kind: 'claude', model: 'sonnet', detail: { permissionMode: 'plan' } } });
   assert.equal('launchConfigPending' in (patches.at(-1) || {}), false);
   assert.equal('model' in (patches.at(-1) || {}), false);
+  assert.equal(patches.at(-1).pendingModel.id, 'sonnet');
   // 直接调 IPC 声称改了运行方式（编辑时锁住、不随重启生效）：不带。
   await handles['meeting-member:update-spec'](null, { meetingId: 'lp', index: 0, changed: ['cardRunMode'], spec: { kind: 'claude', cardRunMode: 'pty', detail: { permissionMode: 'plan', codeagentRunMode: 'pty', claudeProfile: 'p2' } } });
   assert.equal('launchConfigPending' in (patches.at(-1) || {}), false);
@@ -880,6 +882,41 @@ test('P1-1 multiple API sources: same-name models stay apart, picking one names 
   const modal = fs.readFileSync(path.join(ROOT, 'renderer/meeting-create-modal.js'), 'utf8');
   assert.match(modal, /prepareCompanyMembers\(\[\{ kind: spec\.kind, model: opts\.model, \.\.\.\(opts\.companyGatewayId \? \{ companyGatewayId: opts\.companyGatewayId \} : \{\}\) \}\]\)/);
   assert.deepEqual(require('../renderer/launch-model-cards').memberSaveRequests([{ kind: 'claude', model: 'only-b', companyGatewayId: 'src_b' }], { claude }), []);
+});
+
+test('398: a remembered model, API source or API account that is gone shows as gone, and re-picking the first model really clears it', async t => {
+  if (!require('../core/company-api-config').isCompany()) { t.skip('API sources are company-only'); return; }
+  const cards = require('../renderer/launch-model-cards');
+  const claude = { backend: 'proxy', gatewayModels: [{ id: 'm-first' }, { id: 'm-two' }], apiSources: [], apiProfiles: [] };
+  const { wc, restore } = loadController({ companyProviders: { claude }, pool: { ok: true, usable: 1, personal: { state: 'ready', accountLabel: 'p***1' }, accounts: [] } });
+  try {
+    await wc.loadSessionDefaults();
+    await wc.loadMemberLaunchState('claude');
+    const fieldsOf = spec => wc.memberLaunchFields('claude', { kind: 'claude', ...spec }).fields;
+    const modelOf = fields => fields.find(f => f.key === 'model');
+    for (const [spec, label] of [
+      [{ model: 'm-first', detail: { cliApiProfileId: 'gone' } }, /账号已删除/],
+      [{ model: 'm-first', companyGatewayId: 'src_gone' }, /来源已停用或删除/],
+      [{ model: 'm-old' }, /m-old · 不在当前清单里/],
+    ]) {
+      const full = { kind: 'claude', ...spec }, fields = fieldsOf(spec), model = modelOf(fields), initial = detailModal.fieldValues(fields);
+      assert.equal(model.value, detailModal.MISSING_VALUE);
+      assert.match(model.options[0].label, label);
+      assert.equal(model.options[0].disabled, true);
+      // 没重新选：原样保留，不算改动
+      const same = detailModal.applyFieldValues(full, fields, initial);
+      assert.deepEqual([same.model, same.companyGatewayId, same.detail], [full.model, full.companyGatewayId, full.detail]);
+      assert.deepEqual(detailModal.changedKeys(initial, same, fields), []);
+      // 改选清单第一项：旧编号清掉、算改动、开群不再被拦
+      const next = detailModal.applyFieldValues(full, fields, { ...initial, model: model.options[1].value });
+      const after = fieldsOf(next);
+      assert.notEqual(modelOf(after).value, detailModal.MISSING_VALUE);
+      assert.deepEqual(detailModal.changedKeys(initial, next, after), ['model']);
+      assert.equal(cards.sourceProblem(next, claude), '');
+      assert.equal(next.detail, undefined);
+    }
+    assert.notEqual(modelOf(fieldsOf({ model: 'm-two' })).value, detailModal.MISSING_VALUE, 'a listed model is untouched');
+  } finally { restore(); }
 });
 
 test('P1-2 CodeAgent member: an explicit terminal choice is kept; the global member switch still wins; the dialog follows the member switch', async () => {

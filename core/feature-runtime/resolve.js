@@ -23,12 +23,27 @@ const deps = {
     if (!isCompany) return { company: false, gateway: false };
     let company = true, gateway = false;
     try { company = !require('../assistant-gateway-route').codeagentMissing(dataDir); } catch { company = true; }
-    try { gateway = !!require('../api-gateway').configured(dataDir); } catch { gateway = false; }
+    // 有 key 还不够：停用了、或只支持原生 Messages 的默认来源不能再收到新请求。
+    gateway = deps.gatewayReady(dataDir, 'default');
     // 全新实例刚启动、定位中心还没读完注册表：「没找到 CodeAgent」还不算数，标成检测中（界面写「正在检测…」，不猜）。
     let pending = false;
     if (!company) { try { pending = !require('../harness-locator').settled('codeagent'); } catch { pending = false; } }
     return pending ? { company, gateway, pending } : { company, gateway };
   },
+};
+// 部门 API key 之外另加的 API 源（自有 API）：那个源自己的 key 在、没停用、支持 Chat 接口才能用。
+deps.gatewayReady = (dataDir, id) => {
+  try { const gw = require('../api-gateway'), src = require('../api-sources').get(dataDir, id); return require('../company-api-config').isCompany() && gw.configured(gw.scope(dataDir, id)) && !!src && src.enabled !== false && !src.anthropicOnly; } catch { return false; }
+};
+// 设置页选的那个来源和模型此刻真能用：来源配好了、模型还在它的清单里、没被取消勾选（和第三格列的同一份）。
+// 公司模型按名字精确认，不用 normalizeModel：它会把下架的旧版悄悄换成新版，界面却还写着旧的。
+deps.pickReady = (dataDir, pick, avail) => {
+  try {
+    if (pick.source === 'company') return !!avail.company && require('../company-model-proxy').companyModelIds(dataDir).some(id => id.toLowerCase() === String(pick.model || '').toLowerCase());
+    if (!(pick.gatewayId || avail.gateway) || !deps.gatewayReady(dataDir, pick.gatewayId || 'default')) return false;
+    const gw = require('../api-gateway'), scope = gw.scope(dataDir, pick.gatewayId || 'default');
+    return !gw.allModels(scope).length || gw.shownModels(scope).includes(pick.model);
+  } catch { return false; }
 };
 let detectCache = { at: 0, dataDir: null, value: null };
 function configure(next = {}) { Object.assign(deps, next); detectCache = { at: 0, dataDir: null, value: null }; }
@@ -78,8 +93,12 @@ function resolveRuntime(feature, opts = {}) {
   try { pref = f.settingId ? routes.featurePreference(dataDir, f.settingId) : null; } catch { pref = null; }
   try { userMode = f.settingId ? routes.featureMode(dataDir, f.settingId) : ''; } catch { userMode = ''; }
   const avail = opts.available || available(dataDir);
-  const source = sourceOf(pref, avail);
-  const model = source ? modelOf(pref, source) : '';
+  // 设置页第三格直接选的接口来源和模型优先；那个来源此刻用不了（key 删了、没有 CodeAgent）就按原来的规则走。
+  let pick = null;
+  try { pick = f.settingId && f.settingId !== 'meeting' ? routes.featureInterface?.(dataDir, f.settingId) || null : null; } catch { pick = null; }
+  const picked = pick && deps.pickReady(dataDir, pick, avail) ? pick : null;
+  const source = picked ? picked.source : sourceOf(pref, avail);
+  const model = picked ? picked.model : source ? modelOf(pref, source) : '';
   const reasons = [];
   let order = baseOrder(f, opts.prefer);
   let manual = false;
@@ -98,7 +117,7 @@ function resolveRuntime(feature, opts = {}) {
       reasons.push(`此前已改用${catalog.MODE_LABELS[s.mode]}（原因：${s.reason}）`);
     } else if (s) sticky.delete(f.id);
   }
-  return { feature: f.id, mode: order[0] || null, source, model, chain: order.slice(1), manual, reason: reasons.join('；'), ...(avail.pending && !source ? { detecting: true } : {}) };
+  return { feature: f.id, mode: order[0] || null, source, model, ...(picked?.gatewayId ? { gatewayId: picked.gatewayId } : {}), chain: order.slice(1), manual, reason: reasons.join('；'), ...(avail.pending && !source ? { detecting: true } : {}) };
 }
 
 // 兜底链降级后记住 30 分钟，免得每次都先撞一遍失败；「改回」清掉。
@@ -117,4 +136,4 @@ function setMode(dataDir, settingId, mode) {
   for (const f of catalog.featuresOfSetting(settingId)) sticky.delete(f.id);
 }
 
-module.exports = { USER_MODES, resolveRuntime, noteDowngrade, revert, downgraded, userModesOf, setMode, configure, mapUserMode };
+module.exports = { available, gatewayReady: (dataDir, id) => deps.gatewayReady(dataDir, id), pickReady: (dataDir, pick, avail) => deps.pickReady(dataDir, pick, avail || available(dataDir)), USER_MODES, resolveRuntime, noteDowngrade, revert, downgraded, userModesOf, setMode, configure, mapUserMode };

@@ -40,9 +40,18 @@ async function waitForCatalog(dataDir, signal) {
 function resetCatalogWait() { catalogWaited.clear(); }
 function configure(next = {}) { Object.assign(deps, next); }
 
+// 设置页第三格选了另加的 API 源时，这次请求用那个源的 key。各功能只传来源和模型，源编号在这里按设置取。
+function gatewayIdFor({ source, model, feature, dataDir }) {
+  if (source !== 'gateway' || !model) return '';
+  try {
+    // 按运行计划取，不直接读存盘的选择：那个来源删了、模型下架时计划已改走别处，同名模型不能再指回去。
+    const plan = require('./resolve').resolveRuntime(feature, { dataDir });
+    return plan.source === 'gateway' && plan.model === model ? plan.gatewayId || '' : '';
+  } catch { return ''; }
+}
 function defaultRoute({ source, model, feature, dataDir }) {
   const proxy = require('../company-model-proxy');
-  const r = proxy.dshRoute({ dataDir, sessionId: `feature-${feature}`, model: model || '', gateway: source === 'gateway' });
+  const r = proxy.dshRoute({ dataDir, sessionId: `feature-${feature}`, model: model || '', gateway: source === 'gateway', gatewayId: gatewayIdFor({ source, model, feature, dataDir }) });
   return { baseURL: r.baseURL, key: r.key, model: r.model };
 }
 // 反代保活：接口调用进行中或最近 10 分钟用过，主进程判断反代是否常驻时算「在用」（main.js companyProxyService isEnabled），
@@ -231,13 +240,14 @@ async function call(o) {
 // 纯接口：不抛异常。models 可给备选模型（如字幕的快模型），可降级的失败（非登录失效、非取消）时按序换下一个模型。
 async function runInterface(o = {}) {
   const started = Date.now();
-  let f, source = o.source || 'company';
+  let f, source = o.source || 'company', wanted = o.model || '';
   try {
     f = catalog.featureOf(o.feature);
     if (!Array.isArray(o.messages) || !o.messages.length) throw failure.fail('other', 'messages 不能为空');
-    if (!o.source) source = require('./resolve').resolveRuntime(f.id).source || 'company';
+    // 调用方没给来源：来源和模型都按设置走（只取来源的话，用户选的模型不生效）。
+    if (!o.source) { const plan = require('./resolve').resolveRuntime(f.id); source = plan.source || 'company'; wanted ||= plan.model || ''; }
   } catch (e) { return { ok: false, failure: failure.classify(e, { source }), ms: Date.now() - started }; }
-  const models = [o.model || '', ...(o.models || [])].filter((m, i, a) => i === 0 || (m && a.indexOf(m) === i));
+  const models = [wanted, ...(o.models || [])].filter((m, i, a) => i === 0 || (m && a.indexOf(m) === i));
   const messages = o.system ? [{ role: 'system', content: o.system }, ...o.messages] : o.messages;
   let last = null;
   for (const want of models) {

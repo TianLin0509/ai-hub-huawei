@@ -30,7 +30,7 @@ function beside(body, area, { width, height }) {
 }
 
 function createInboxCard({ BrowserWindow, ipcMain, themeState = () => ({}), rendererDir, ensureOwner, petBody, petWorkArea, screen,
-  getSavedBounds, saveBounds, getItems, act, onStatus, wantTop, canShow, logger }) {
+  getSavedBounds, saveBounds, getItems, act, onStatus, wantTop, canShow, onCreate = () => {}, logger }) {
   let win = null, shown = false, previousItems = null;
   let emptyTimer = null, boundsTimer = null, areaUsed = null, appliedBounds = null;
   const matchingDisplay = bounds => screen.getDisplayMatching?.(bounds);
@@ -118,6 +118,7 @@ function createInboxCard({ BrowserWindow, ipcMain, themeState = () => ({}), rend
       webPreferences: { preload: path.join(rendererDir, 'pet-inbox-preload.js'), nodeIntegration: false, contextIsolation: true, sandbox: true },
     });
     win = card;
+    onCreate(card);
     onStatus('opening');
     if (alwaysOnTop) setTop(true);
     card.setMenuBarVisibility?.(false);

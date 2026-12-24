@@ -118,4 +118,16 @@ function setFeatureMode(dataDir, settingId, mode) {
   if (mode) modes[settingId] = mode; else delete modes[settingId];
   write(dataDir, 'personal', { featureModes: modes });
 }
-module.exports = { choose, preference, setPreference, lastSuccessful, rememberSuccess, connection, modelOptions, matchesSession, routeKey, deferredModel, repairAction, featurePreference, setFeaturePreference, featureMode, setFeatureMode };
+// 走接口时用哪个来源、哪个模型（设置页第三格，内源 398）：单独存，不动上面的后端选择，失败时改用谁照旧；{ source:'gateway'|'company', model, gatewayId? }，空 = 自动选。
+function featureInterface(dataDir, settingId) {
+  const p = read(dataDir).featureInterfaces?.[settingId];
+  return p && ['gateway', 'company'].includes(p.source) && p.model
+    ? { source: p.source, model: String(p.model), ...(p.source === 'gateway' && p.gatewayId && p.gatewayId !== 'default' ? { gatewayId: String(p.gatewayId) } : {}) } : null;
+}
+function setFeatureInterface(dataDir, settingId, pick) {
+  const all = { ...read(dataDir).featureInterfaces };
+  if (!pick && !all[settingId]) return;
+  if (pick) all[settingId] = { source: pick.source, model: pick.model, ...(pick.gatewayId ? { gatewayId: pick.gatewayId } : {}) }; else delete all[settingId];
+  write(dataDir, 'personal', { featureInterfaces: all });
+}
+module.exports = { featureInterface, setFeatureInterface, choose, preference, setPreference, lastSuccessful, rememberSuccess, connection, modelOptions, matchesSession, routeKey, deferredModel, repairAction, featurePreference, setFeaturePreference, featureMode, setFeatureMode };

@@ -418,6 +418,33 @@ function closeMenusForEscape(doc) {
   return closed;
 }
 
+// 打开时按看得见的范围摆：下面放不下、上面更宽敞就朝上开；两边都不够高就在菜单里滚动；左边出界就往右挪（398：卡片靠底部时菜单被会话区切掉）。
+const MENU_POPOVER = ':scope > .card-actions-popover, :scope > .reply-copy-popover';
+function visibleArea(el, win) {
+  const area = { top: 0, left: 0, right: win.innerWidth, bottom: win.innerHeight };
+  for (let p = el.parentElement; p && p !== el.ownerDocument.body; p = p.parentElement) {
+    const style = win.getComputedStyle(p);
+    if (style.overflowY === 'visible' && style.overflowX === 'visible') continue;
+    const r = p.getBoundingClientRect();
+    area.top = Math.max(area.top, r.top); area.left = Math.max(area.left, r.left);
+    area.right = Math.min(area.right, r.right); area.bottom = Math.min(area.bottom, r.bottom);
+  }
+  return area;
+}
+function placeMenu(menu, win = menu?.ownerDocument?.defaultView) {
+  const pop = menu?.querySelector?.(MENU_POPOVER);
+  if (!pop || !win) return;
+  for (const key of ['top', 'bottom', 'right', 'maxHeight', 'overflowY']) pop.style[key] = '';
+  if (!menu.open) return;
+  const area = visibleArea(menu, win), box = menu.getBoundingClientRect(), size = pop.getBoundingClientRect(), pad = 6, gap = 3;
+  const below = area.bottom - box.bottom - gap - pad, above = box.top - area.top - gap - pad;
+  const up = size.height > below && above > below, room = Math.max(80, up ? above : below);
+  if (up) { pop.style.top = 'auto'; pop.style.bottom = `calc(100% + ${gap}px)`; }
+  if (size.height > room) { pop.style.maxHeight = Math.floor(room) + 'px'; pop.style.overflowY = 'auto'; }
+  const cut = area.left + pad - size.left;
+  if (cut > 0) pop.style.right = `${Math.round(box.right - size.right - cut)}px`;
+}
+
 // 事件委托入口：命中组件里的按钮返回 true（调用方据此 stopPropagation）。
 function handleClick(event, { copyText, notify, doc, win, save = defaultSave, getCwd = null }) {
   const button = event.target?.closest?.('[data-reply-copy]');
@@ -441,4 +468,4 @@ function handleClick(event, { copyText, notify, doc, win, save = defaultSave, ge
 }
 
 module.exports = { menuHtml, wrapBody, hostAttrs, rememberSource, sourceFor, sourceKey, contentOf, markdownOf, htmlOf, safeUrl,
-  stripSourceMarks, cardMarkdownSource, withFullStreamText, copyAs, exportReply, replyExportFileName, replyHtmlDocument, handleClick, showStatus, closeMenusForClick, closeMenusForEscape, _pools: { slotPool, contentPool } };
+  stripSourceMarks, cardMarkdownSource, withFullStreamText, copyAs, exportReply, replyExportFileName, replyHtmlDocument, handleClick, showStatus, closeMenusForClick, closeMenusForEscape, placeMenu, _pools: { slotPool, contentPool } };

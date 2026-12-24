@@ -84,6 +84,9 @@ const SETTLE_MS = 3000;
 const STEP_NAMES = ['', '冻结输入', '中断当前回合', '停止来源通道', '核对会话记录', '取得写权',
   '启动目标通道', '处理启动提示', '等待就绪', '核对待发消息', '恢复输入'];
 
+// 点「后台」真的中断了正在跑的一轮时，终端打开后状态行写这一句（挂接的 CodeAgent 不中断，不会出现）。
+const TURN_INTERRUPTED_REASON = '这一轮已中断，输入「继续」可接着做';
+const INTERRUPTED_NOTICE_MS = 60000;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // 修订 5 B8：只读工具停在半路不算「结果不明」——判断只在 ./tool-readonly.js 一处（三家共用）。
 const { isReadOnlyTool } = require('./tool-readonly');
@@ -455,7 +458,7 @@ class ChannelController extends EventEmitter {
     const st = this.states.get(sessionId);
     if (!st) return null;
     const uncertain = st.outbox.unsure().map(e => ({ id: e.id, text: String(e.text).slice(0, 120), source: e.source, ...(e.unsureWhy ? { why: e.unsureWhy } : {}) }));
-    return { sessionId, channel: st.channel, phase: st.phase, step: st.step, stepTotal: st.stepTotal,
+    return { sessionId, channel: st.channel, phase: st.phase, handoffTo: st.phase === 'handing-off' ? st.handoffTo || null : null, step: st.step, stepTotal: st.stepTotal,
       etaSec: st.etaSec, reason: st.reason, stepDetail: st.stepDetail, fence: st.fence, unknownTool: st.unknownTool,
       // 合同：outboxPending 只计真正等投递的条目（pending）；已发出在途待核对的单列 outboxInFlight，
       // 不进「待发 / 排队 N 条」（空闲发首句时在途 0.5 秒也不该显示排队）。「可能没送到」见 uncertainSends。
@@ -509,6 +512,7 @@ class ChannelController extends EventEmitter {
     const send = deliver || ((t, o) => this.host.deliver(sessionId, t, { source, options: o }));
     const st = this.states.get(sessionId);
     if (!st) return send(text, options);
+    if (source === 'user' && st.reason === TURN_INTERRUPTED_REASON) { st.reason = null; this._emit(st); }
     // W-A + W-B 闭环：破坏性 / 换线程斜杠命令（/logout /exit /resume 等）在控制器提交边界统一拦下——
     // 卡片、真实终端视图、代输入（openTerminalAndType）、组队投递都经这里。判定用 W-A 的 blockedForSession（宿主可选加载，W-A 未合入时不拦）。
     const blocked = this._slashBlocked(st, text);
@@ -1129,6 +1133,12 @@ class ChannelController extends EventEmitter {
     return this._serial(sessionId, () => this._takeover(sessionId, to, { reason, auto, cold, interrupt: now, keep }));
   }
 
+  // 「这一轮已中断」留一会儿就收起，不常驻状态行；用户接着发话时由 submit 立刻收起。
+  _expireInterruptedNotice(st) {
+    const epoch = st.epoch;
+    setTimeout(() => { if (this.states.get(st.sessionId) === st && st.epoch === epoch && st.reason === TURN_INTERRUPTED_REASON) { st.reason = null; this._emit(st); } }, INTERRUPTED_NOTICE_MS).unref?.();
+  }
+
   _sharedAttachRoute(st, to, { auto = false, cold = false } = {}) {
     if (!this._serverSerialized(st) || st.phase !== 'active') return false;
     if (to === 'structured') return st.channel === 'pty-attached';
@@ -1546,10 +1556,12 @@ class ChannelController extends EventEmitter {
     const step = (n, extra) => this._step(st, n, COLD_STEPS, ETA_SEC.cold, st.phase === 'active' && n > 8 ? undefined : reason, extra);
     let sourceStopped = false;
     let stopping = null;
+    let turnInterrupted = false;
     let coldLive = () => true;
     st.lastStopConfirmed = false;
     try {
       st.phase = 'handing-off';
+      st.handoffTo = to;
       st.epoch += 1;
       coldLive = this._token(st, ctx);
       bounded = this._budgeted(st, started + budgetMs, budgetMs);
@@ -1566,6 +1578,7 @@ class ChannelController extends EventEmitter {
         throw Object.assign(new Error('终端开始了新的一轮，这次不收起'), { code: 'KEEP_ABORT' });
       }
       if (!auto && !idleOnly && this.host.isTurnActive?.(st.sessionId)) {
+        turnInterrupted = to === 'pty';
         try { await bounded(this.host.interrupt?.(st.sessionId), 3000, 'interrupt 超时'); }
         catch (error) { if (error.code === 'HANDOFF_TIMEOUT' || error.code === 'SUPERSEDED') throw error; this._diag(st, 'interrupt-failed', { error: error.message }); }
         // 修订 3 B3：interrupt 之后有界等待来源落盘收尾（≤3 秒），再按进程树结束。
@@ -1620,7 +1633,8 @@ class ChannelController extends EventEmitter {
       st.carried = this._carried(ctx);
       if (to === 'pty') this._watchTerminalKeep(st); else { this._stopTerminalKeep(st); st.viewingTerminal = null; st.terminalLeftAt = null; }
       st.reason = userAction ? `${userAction.message}（就在下方终端）。完成后点「后台」交回卡片`
-        : auto && to === 'pty' ? `已转到终端继续 · 原因：${reason || '结构化通道失败'}` : null;
+        : auto && to === 'pty' ? `已转到终端继续 · 原因：${reason || '结构化通道失败'}` : turnInterrupted ? TURN_INTERRUPTED_REASON : null;
+      if (st.reason === TURN_INTERRUPTED_REASON) this._expireInterruptedNotice(st);
       this._setChannel(st);
       step(9);
       st.accepted?.clear(); // 冷交接换了写入方：旧连接收下的排队不再作为「已收下」的证据（复审 Antigravity P1-2）
@@ -1736,6 +1750,7 @@ class ChannelController extends EventEmitter {
     st.epoch += 1;
     let live = this._token(st, ctx);
     st.phase = 'handing-off';
+    st.handoffTo = 'pty';
     this._step(st, 1, 3, 3, '正在强制用终端打开');
     this._diag(st, 'force-terminal', { from });
     // 1. 停当前一切：交给适配器 forceStop（缺省 _defaultForceStop：只碰 killablePids 的进程树快照，共享宿主永不结束）。
@@ -1876,6 +1891,7 @@ class ChannelController extends EventEmitter {
     let live = () => true;
     try {
       st.phase = 'handing-off';
+      st.handoffTo = 'pty-attached';
       st.epoch += 1;
       live = this._token(st, ctx);
       const hotMs = this._timeouts(st).hotBudgetMs;
@@ -2014,6 +2030,7 @@ class ChannelController extends EventEmitter {
     let live = () => true;
     try {
       st.phase = 'handing-off';
+      st.handoffTo = 'structured';
       st.epoch += 1;
       live = this._token(st, ctx);
       this._persistHandoff(st, 'pty-attached', 'structured');
@@ -2499,6 +2516,7 @@ class ChannelController extends EventEmitter {
     let restarting = false;
     try {
       st.phase = 'handing-off';
+      st.handoffTo = 'structured';
       st.epoch += 1;
       live = this._token(st, ctx);
       const turnWasActive = !!(this.host.isTurnActive?.(st.sessionId) || this.host.wasTurnActive?.(st.sessionId));
@@ -2659,7 +2677,10 @@ class ChannelController extends EventEmitter {
     }
     if (!this.lease.check(st.key, this._leaseChannel(st), st.fence)) return { ok: false, reason: '写权已经交给另一个通道，这次操作没有发出' };
     // C08/C07：放行之后才记——真实终端（冷接）里按了回车（粘贴块里的换行不算）就记一次提交，直到 hook 按序号接上。
-    if (st.channel === 'pty' && channel == null && st.phase === 'active' && typeof data === 'string' && data && this._keysSubmit(st, data)) this._noteTerminalSubmit(st);
+    if (st.channel === 'pty' && channel == null && st.phase === 'active' && typeof data === 'string' && data && this._keysSubmit(st, data)) {
+      this._noteTerminalSubmit(st);
+      if (st.reason === TURN_INTERRUPTED_REASON) { st.reason = null; this._emit(st); } // 直接在终端里接着做了
+    }
     return { ok: true };
   }
 

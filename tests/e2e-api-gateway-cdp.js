@@ -228,7 +228,7 @@ async function main() {
     report.answerSeconds = Math.round((Date.now() - sentAt) / 1000);
     await shot('06-answer');
     check('界面上看到经网关回来的回答', answered);
-    if (!REAL) check('请求确实发到了网关、模型是用户选的 deepseek-v4.1-flash', report.gateway.chats > chatsBefore && report.gateway.models.includes('deepseek-v4.1-flash') && report.gateway.models.every(m => MODELS.includes(m)));
+    if (!REAL) check('请求确实发到了网关、模型是用户选的 deepseek-v4.1-flash', report.gateway.chats > chatsBefore && report.gateway.models.slice(chatsBefore).includes('deepseek-v4.1-flash') && report.gateway.models.slice(chatsBefore).every(m => MODELS.includes(m)));
     await sleep(6000);
     check('回答后排队提示消失', !(await cdp.eval(`[...document.querySelectorAll('.composer-status-text')].some(e=>e.checkVisibility()&&e.textContent.includes('网关排队中'))`).catch(() => true)));
 
@@ -261,7 +261,7 @@ async function main() {
     const fit = () => cdp.eval(`(()=>{const d=document.getElementById('company-api-dialog').closest('dialog'),r=d.getBoundingClientRect(),kids=[...d.querySelectorAll('*')].filter(e=>e.checkVisibility());
       const wide=kids.filter(e=>/^(BUTTON|INPUT|SELECT|TABLE|SECTION|FORM)$/.test(e.tagName)).filter(e=>{const b=e.getBoundingClientRect();return b.width>0&&(b.right>r.right+1||b.left<r.left-1)}).map(e=>e.tagName+' '+e.className).slice(0,5);
       const over=Math.max(0,...[d,...kids].filter(e=>/auto|scroll/.test(getComputedStyle(e).overflowY)).map(e=>e.scrollHeight-e.clientHeight));
-      return {inside:r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&!wide.length,wide,over}})()`);
+      return {inside:r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&d.scrollWidth<=d.clientWidth+1&&!wide.length,wide,over}})()`);
     const f1 = await fit(); report.dialogOverflow = { before: f1.over, wide: f1.wide };
     check('1440×900 下弹窗在窗口内、不横向溢出', f1.inside);
     check('标题旁显示网关地址（同事靠它认出是哪个网关），不再指向不存在的「模型线路」', await cdp.eval(`(() => {

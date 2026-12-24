@@ -17,6 +17,10 @@ test('简报会话（公司助理 · 简报）完成后不弹通知；普通会�
   assert.equal(isDesktopNotificationReady(ready({ title: TITLES.brief })), true, '只认公司助理的简报会话，别的会话同名不受影响');
 });
 
+test('会议自己的理解、问答会话每轮答完不弹提醒（开会时几分钟一次，会越攒越多）', () => {
+  assert.equal(isDesktopNotificationReady(ready({ purpose: 'company-assistant', title: '会议理解 · 周会', meetingLane: 'main' })), false);
+});
+
 test('服务端建会话用的标题与渲染端认的是同一份', () => {
   const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'core', 'company-assistant', 'service.js'), 'utf8');
   assert.match(src, /const \{ TITLES \} = require\('\.\/session-titles'\);/);

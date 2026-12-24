@@ -7,7 +7,7 @@ const path = require('path');
 const { ASSISTANT_ACTIONS, LIVE_MENU_STATUSES, LIVE_STATUS_LABELS, LIVE_WORK_STATUSES, MODES, ROLES, SpeechQueue, chatterFor, decidePose, localDateKey, petLiveView, speakGate, weeklyNudge } = require('../core/hub-pet/state');
 const { applyReply, cleanName, noteSpoken, normalizePrefs, pickLine } = require('../core/hub-pet/talk');
 const { allowedRange, clampRest, clampTo, restRange, cubicOut, dockOf, flingPlan, flyAt, isThrow, peekSide, releasePlan, walkIntervals, walkPlan } = require('../core/hub-pet/motion');
-const { CLICK_MODES, DBL_MODES, NOTIFY_MODES, SHOW_MODES, SOUND_VOLUMES, SCALE_MAX, SCALE_MIN, createSettingsStore, isQuietNotice, isUrgentNotice, parseBox, parseScale } = require('../core/hub-pet/settings');
+const { MEET_TALKS, CLICK_MODES, DBL_MODES, NOTIFY_MODES, SHOW_MODES, SOUND_VOLUMES, SCALE_MAX, SCALE_MIN, createSettingsStore, isQuietNotice, isUrgentNotice, parseBox, parseScale } = require('../core/hub-pet/settings');
 const { DEFAULT_ROLE, createRolePackStore } = require('../core/hub-pet/role-packs');
 const { MEETING_APPS, createFullscreenWatch } = require('../core/hub-pet/fullscreen-watch');
 const { createDiskWatch } = require('../core/hub-pet/disk-watch');
@@ -111,6 +111,8 @@ function createHubPetController({
   onRoleChange = null,
   // r27d：isQuotaLow() → 当前账号额度是否快用完（main.js 按账号用量读数判断，每次轮询都问，切号/重置后自动熄）。
   isQuotaLow = () => false,
+  // getMeetings() → 会议服务；getCompanion() → 全天伴侣（2026-12-24 会议前台，不给就整块不启用）。
+  getMeetings = null, getCompanion = () => null, listMeetingWindows = undefined, readMeetingRegistry = undefined,
   // softGpu() → 本次是否软件渲染：启动时关了硬件加速（core/gpu-mode.js 判定，main-bootstrap 记在 process 上），
   // 或 Chromium 自己退到了软件合成（显卡驱动被拉黑、远程桌面、虚拟机，见 softCompositing）。
   softGpu = () => !!process.__hubGpuDisabledReason || softCompositing(app),
@@ -191,6 +193,53 @@ function createHubPetController({
   const enabled = () => available && !disposed && settings.get().enabled;
   const alive = () => !!(win && !win.isDestroyed());
   const send = (channel, payload) => { if (alive()) win.webContents.send(channel, payload); };
+  // 会议前台（2026-12-24）：入会问一次要不要录、录制中的胶囊和操作、会上新定下的事。流程在 core/hub-pet/meeting-flow.js。
+  let meetTimer = null, shieldOn = false, shieldForced = null;   // shieldForced：只给隔离测试对照「不保护时看得到」用
+  const meetFlow = typeof getMeetings === 'function' ? require('../core/hub-pet/meeting-flow').createMeetingFlow({
+    micApps: () => (Array.isArray(overrides.mic) ? overrides.mic : fsWatch.micKnown() ? fsWatch.micApps() : null),
+    readMeeting: readMeetingRegistry || (async () => {
+      const d = require('../core/company-assistant/companion/detect'), r = await d.readOnce();
+      if (!r.ok) return null;
+      let unsure = false;
+      for (const c of d.meetingCandidates(r.entries)) { const a = await d.processAlive(c.exe); if (a) return true; if (a == null) unsure = true; }
+      return unsure ? null : false;
+    }),
+    meetings: getMeetings, companion: getCompanion, now,
+    raise: hwnd => require('../core/hub-pet/meeting-windows').raiseWindow(hwnd),
+    windows: listMeetingWindows || (() => require('../core/hub-pet/meeting-windows').listMeetingWindows()),
+    send: cmd => {
+      const m = getMainWindow?.();
+      if (!m || m.isDestroyed?.()) return false;
+      if (cmd.op === 'start' || cmd.op === 'continue') { try { focusPrimaryWindow?.(); } catch (_) {} }
+      m.webContents.send('hub-pet:meeting-command', cmd);
+      return true;
+    },
+    settings: () => settings.get(),
+    saveSettings: patch => { updateSettings(patch); try { sendToRenderer?.('hub-pet:settings-changed', publicSettings()); } catch (_) {} },
+    hush: () => { const s = settings.get(), t = clock(); return s.mode === 'quiet' || s.quietUntil > t || s.focusUntil > t || s.silentDate === localDateKey(t) || s.showMode === 'notice'; },
+    openPage: () => openItem({ page: 'meeting' }), openAsk: () => openAsk({ meeting: true }),
+    changed: () => { shield(); evaluate(); }, logger,
+  }) : null;
+  const MEET_FIXED = ['会上有新决定时', '少说', '正常', '不说', '录这场会', '录制暂停', '画面断开，没在录', '正在录 · 刚开始', '正在录会，点开可以结束、看纪要、提问', '在云会议里，点一下可以开始录制', '新待办', '待确认'];
+  function meetText(v) {
+    const i18n = require('../core/i18n');
+    if (!v || !i18n.isEnglish()) return v;
+    const tr = s => (s ? i18n.translate(s) : s), c = v.card;
+    return { ...v, en: Object.fromEntries(MEET_FIXED.map(s => [s, tr(s)])),
+      card: c && { ...c, title: tr(c.title), text: tr(c.text), ...(c.lines ? { lines: c.lines.map(l => ({ ...l, label: tr(l.tag) })) } : {}), ...(c.buttons ? { buttons: c.buttons.map(b => ({ ...b, label: tr(b.label) })) } : {}), ...(c.foot ? { foot: { ...c.foot, label: tr(c.foot.label) } } : {}), ...(c.mic ? { mic: { ...c.mic, label: tr(c.mic.label) } } : {}) } };
+  }
+  const meetTick = () => { void meetFlow.tick({ quiet: foregroundFullscreen || screenLocked }).then(() => shield()); };
+  // 从入会到收尾，桌宠的几个窗口都不进屏幕共享和录屏：自己看得见，对方看不见。
+  function shield() {
+    const want = shieldForced ?? !!meetFlow?.shielded();
+    if (!want && !shieldOn) return;
+    shieldOn = want;
+    for (const w of [win, menuWin, todoCard.getWindow?.(), inboxCard.getWindow()]) {
+      try { if (w && !w.isDestroyed?.()) w.setContentProtection?.(want); } catch (error) { logger.warn?.('[hub-pet] content protection:', error?.message); }
+    }
+  }
+  // 会中才新开的窗口：建好就设，不等下一次巡视。
+  const shieldNew = w => { if (!meetFlow?.shielded()) return; shieldOn = true; try { w.setContentProtection?.(true); } catch (error) { logger.warn?.('[hub-pet] content protection:', error?.message); } };
   let ignoring = null, hoverTimer = null, lastProbe = ''; // 点穿状态，见 setIgnore / hoverTick
   let idleAway = false, hoverMs = HOVER_TICK_MS, lastCursor = null, awayChecks = 0; // 人走开了：见 awayTick
 
@@ -422,6 +471,7 @@ function createHubPetController({
       skipTaskbar: true, focusable: true /* 右键菜单要能拿到焦点，点别处才会收起 */, alwaysOnTop: true, hasShadow: false, title: 'AI Hub 桌宠',
       webPreferences: { preload: preloadPath, nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: true },
     });
+    if (typeof shieldNew === 'function') shieldNew(win);
     win.setMenuBarVisibility?.(false);
     // 系统或别的程序把置顶摘掉了（极少见）：退避补回。显示出来时设好置顶并抬到最前（隐藏期间不碰层级）。
     win.on('always-on-top-changed', (_e, on) => onTopChanged(on));
@@ -493,7 +543,7 @@ function createHubPetController({
     // 「想看再看」的提醒（简报已生成、下班小结、发文上新…，2026-12-11 提醒定级）：不开口，只进小圆点；设置里选了「这类也弹出来」才说。
     // 正常情况下这类在 onNotice 里就直接进了小圆点；这里管的是已经举着、用户刚把「这类也弹出来」关掉的那一条。
     if (quietNow(item)) return { ok: false, reason: 'minor' };
-    return speakGate(settings.get(), { now: clock(), pose, fullscreen: fullscreen || screenFull, meeting: meetingNow() }, spokenAt, item);
+    return speakGate(settings.get(), { now: clock(), pose, fullscreen: fullscreen || screenFull, meeting: meetingNow() || !!meetFlow?.state()?.card }, spokenAt, item);
   }
 
   // 画像每 5 分钟取一次（读本机小文件），不在每次巡视时读；取不到或出错当作没应用。
@@ -570,7 +620,8 @@ function createHubPetController({
     pose = decidePose({ ...ctxBase, speaking: !!snap.bubble, speakingTone: snap.bubble && snap.bubble.tone, speakingKind: snap.bubble && snap.bubble.kind });
     // 贴边收起：没在说话、没开菜单卡片、鼠标没停在身上时缩进去，姿态用扒边（渲染端按 tuck 把身体往屏幕外平移半身）。
     const tSide = tuckSide();
-    const tuckIn = !!tSide && !tuckOut && !snap.bubble && !tuckUiOpen();
+    const meetView = meetText(meetFlow?.state() || null);   // 会议卡片、「正在录」胶囊
+    const tuckIn = !!tSide && !tuckOut && !snap.bubble && !meetView && !tuckUiOpen();
     if (tuckIn) pose = 'peek';
     const s = settings.get();
     const role = currentRole();
@@ -589,6 +640,7 @@ function createHubPetController({
       // 静音挂件（2026-12-05）：安静一小时、今天别说话、安静档任一开着时脚边挂个小月牙，悬停写清是哪种；都没开时不带这个键。
       ...(() => { const mute = muteInfo(s, t); return mute ? { mute } : {}; })(),
       bubble: snap.bubble ? bubbleView(snap.bubble) : null,
+      ...(meetView ? { meet: meetView } : {}),
       running: follow ? running : 0,
       // r27c：会话状态灯（在跑 / 答完 / 出错，点灯直达会话）、小圆点分色计数、开会与额度低时身上的道具。
       lamps: follow ? sessionLamps(snap.finished) : [], dotTones: snap.dotTones, meeting: meetingNow(), quotaLow,
@@ -667,7 +719,8 @@ function createHubPetController({
       else if (present) { speech.markDotsSeen(); outUntil = Math.max(outUntil, t + DOT_LINGER_MS); }
     }
     // 用户正在用（拖着、开着菜单或输入框、读着详情面板或待办卡片）算忙：忙完再从头倒数。
-    const busy = !!drag || askOpen || !!excursion || panelOpen || inboxCard.getWindow() || todoCardOpen() || (menuAlive() && menuWin.isVisible()) || noticeHintWanted;
+    const meetNow = meetFlow?.state();   // 会议卡片举着、正在录：一直看得见
+    const busy = !!drag || !!meetNow?.card || meetNow?.pill?.kind === 'rec' || askOpen || !!excursion || panelOpen || inboxCard.getWindow() || todoCardOpen() || (menuAlive() && menuWin.isVisible()) || noticeHintWanted;
     if (busy) outUntil = Math.max(outUntil, t + NOTICE_LINGER_MS);
     const want = busy || t < outUntil;
     if (want && hiddenByMode) { hiddenByMode = false; win.showInactive(); }
@@ -1646,6 +1699,8 @@ function createHubPetController({
         if (card === false) openAssistant({});
       } else {
         lastPetClick = t;
+        // 正在录会：点它就是要操作（结束、看纪要、问一句），不逗着玩；双击记待办照旧。
+        if (meetFlow?.recording()) { meetFlow.act('pill'); evaluate(); return; }
         // 2026-12-05：点在头上＝摸头（眯眼开心＋小爱心），点在肚子上＝戳一下（原来的三选一）。
         send('hub-pet:motion', { phase: 'poke', play: true, zone: zone === 'head' ? 'head' : 'belly' });
         // 摸头也算摸了一下（记亲密度，和摸摸共用 3 秒一次的限制），成功时头顶爱心旁飘「+1」。
@@ -1902,7 +1957,7 @@ function createHubPetController({
     return { x: w.x + (WIN_W - g.body) / 2, y: w.y + g.h - INSET.bottom - g.body, width: g.body, height: g.body };
   }
   // 待办卡片（2026-11-26）：贴着桌宠身体弹出；身体框按窗口位置和当前大小算（屏幕坐标）。
-  const todoCard = createTodoCard({ BrowserWindow, ipcMain, themeState, rendererDir: path.dirname(htmlPath || ''), noticeBus, ensureOwner, displayFor, logger, now,
+  const todoCard = createTodoCard({ BrowserWindow, ipcMain, themeState, rendererDir: path.dirname(htmlPath || ''), noticeBus, ensureOwner, displayFor, logger, now, onCreate: w => shieldNew(w),
     openAssistant: payload => openAssistant(payload),
     onShown: () => { hideMenu(); pettedAt = clock(); evaluate(); },
     onHidden: () => evaluate(),
@@ -1910,7 +1965,7 @@ function createHubPetController({
     onDone: () => { countRecap('todo'); if (alive()) send('hub-pet:motion', { phase: 'cheer' }); },
     onReopen: () => countRecap('todo', -1),
     petBody: () => alive() ? petBody() : null });
-  const inboxCard = createInboxCard({ BrowserWindow, ipcMain, themeState, rendererDir: path.dirname(htmlPath || ''), ensureOwner, petBody, screen,
+  const inboxCard = createInboxCard({ BrowserWindow, ipcMain, themeState, rendererDir: path.dirname(htmlPath || ''), ensureOwner, petBody, screen, onCreate: w => shieldNew(w),
     petWorkArea: () => areaAt(currentPos()), getSavedBounds: () => settings.get().inboxBounds,
     saveBounds: inboxBounds => settings.update({ inboxBounds }), getItems: inboxItems, act: inboxAction, wantTop, canShow: canShowInbox,
     onStatus: status => {
@@ -1978,6 +2033,7 @@ function createHubPetController({
       webPreferences: { preload: menuPreload, nodeIntegration: false, contextIsolation: true, sandbox: true },
     });
     try { menuWin.setAlwaysOnTop(true, 'pop-up-menu'); } catch (_) {}
+    shieldNew(menuWin);
     menuWin.setMenuBarVisibility?.(false);
     menuWin.webContents.setWindowOpenHandler?.(() => ({ action: 'deny' }));
     menuWin.webContents.on('will-navigate', event => event.preventDefault());
@@ -2030,12 +2086,12 @@ function createHubPetController({
   // 收起时告诉渲染端关掉二级菜单（2026-12-10 复审 P2-4），隐藏期间不再为它排版。
   function hideMenu() { if (menuAlive() && menuWin.isVisible()) { menuWin.hide(); try { menuWin.webContents.send('hub-pet-menu:hidden'); } catch (_) {} evaluate(); } }
   // 打开桌宠头顶的输入框：窗口要拿到焦点才能打字（平时 showInactive，不抢焦点）。
-  function openAsk() {
+  function openAsk(opts = {}) {
     if (!alive()) return;
     askOpen = true;
     setIgnore(false);
     try { win.focus(); } catch (_) {}
-    send('hub-pet:ask-open', {});
+    send('hub-pet:ask-open', opts.meeting === true ? { meeting: true } : {});
   }
   function menuAct(a = {}) {
     const t = clock();
@@ -2139,10 +2195,16 @@ function createHubPetController({
       const text = String(payload && payload.text || '').trim().slice(0, 2000);
       const reply = r => send('hub-pet:ask-result', r);
       if (!text) { reply({ ok: false, error: '先写一句要问的' }); return; }
+      if (payload.meeting === true) {
+        try { if (!meetFlow) throw new Error('现在没有在录的会议'); meetFlow.ask(text); reply({ ok: true }); } catch (error) { reply({ ok: false, error: String(error?.message || error).slice(0, 160) }); }
+        return;
+      }
       if (typeof askAssistant !== 'function') { reply({ ok: false, error: '这个版本没有接入助理，暂时不能从桌宠提问。' }); return; }
       Promise.resolve().then(() => askAssistant(text, { enableAssistant: payload?.enableAssistant === true })).then(() => { reply({ ok: true }); evaluate(); },
         error => reply({ ok: false, enableAssistant: error?.code === 'ASSISTANT_DISABLED', error: String(error && error.message || error).slice(0, 160) }));
     },
+    'hub-pet:meet': (event, p) => { if (fromPet(event) && p && meetFlow) { meetFlow.act(String(p.action || ''), String(p.value || '')); evaluate(); } },
+    'hub-pet:meeting-result': (event, r) => { if (fromMain(event) && r && meetFlow) meetFlow.result(r); },
     'hub-pet:ask-close': (event) => { if (fromPet(event)) { askOpen = false; setIgnore(true); evaluate(); } },
     // 详情面板开/关（Issue #32）：开着时「只在提醒时出现」不躲，关了再倒数。
     'hub-pet:panel-open': (event, on) => {
@@ -2222,6 +2284,8 @@ function createHubPetController({
       if (req.op === 'notify') return notify(req.payload || {});
       if (req.op === 'click') { handleClick(req.target || 'bubble', req.zone); return true; }
       if (req.op === 'menu-state') return menuState();
+      if (req.op === 'meet') { if (!meetFlow) return null;
+        if ('forceShield' in req) { shieldForced = typeof req.forceShield === 'boolean' ? req.forceShield : null; shieldOn = true; shield(); return true; } if (req.act) meetFlow.act(req.act, req.value); shield(); evaluate(); return { state: meetFlow.state(), debug: meetFlow._debug(), shield: shieldOn }; }
       if (req.op === 'menu-act') { menuAct(req.act || {}); return true; }
       if (req.op === 'ask-open') { openAsk(); return true; }
       if (req.op === 'signal') { setSignal(req.patch || {}); return true; }
@@ -2308,6 +2372,9 @@ function createHubPetController({
     if (typeof patch.soundTouch === 'boolean') clean.soundTouch = patch.soundTouch;
     if (typeof patch.soundAlert === 'boolean') clean.soundAlert = patch.soundAlert;
     if (SOUND_VOLUMES.includes(patch.soundVolume)) clean.soundVolume = patch.soundVolume;
+    if (typeof patch.meetAsk === 'boolean') clean.meetAsk = patch.meetAsk;
+    if (typeof patch.meetMic === 'boolean') clean.meetMic = patch.meetMic;
+    if (MEET_TALKS.includes(patch.meetTalk)) clean.meetTalk = patch.meetTalk;
     const t = clock();
     if (typeof patch.quietHour === 'boolean') clean.quietUntil = patch.quietHour ? t + 3600000 : 0;
     if (typeof patch.focus === 'boolean') clean.focusUntil = patch.focus ? t + FOCUS_MS : 0;
@@ -2469,6 +2536,7 @@ function createHubPetController({
     noticeBus?.on?.('reminders-changed', syncReminders);
     syncReminders();
     pollTimer = setInterval(evaluate, POLL_MS);
+    if (meetFlow) { meetTimer = setInterval(meetTick, require('../core/hub-pet/meeting-flow').TICK_MS); meetTimer.unref?.(); }
     if (!screenLocked) startHover();   // 开窗口时的第一次巡视可能已按系统状态进了锁屏态
     if (watchFullscreen && overrides.fullscreen == null) fsWatch.start();
     scheduleRoleRestore();
@@ -2505,6 +2573,8 @@ function createHubPetController({
     noticeBus?.removeListener?.('reminders-changed', syncReminders);
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = null;
+    if (meetTimer) clearInterval(meetTimer);
+    meetTimer = null; shieldOn = false; meetFlow?.reset();
     stopHover();
     if (deadlineTimer) clearTimeout(deadlineTimer);
     deadlineTimer = null;
@@ -2546,6 +2616,7 @@ function createHubPetController({
     if (flushTimer) clearTimeout(flushTimer);
     flushTimer = null;
     settings.flush();
+    meetFlow?.dispose();
     roles.cancel();
     disposed = true;
     for (const [channel, fn] of Object.entries(handlers)) ipcMain.removeListener?.(channel, fn);

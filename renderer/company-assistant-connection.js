@@ -1,5 +1,15 @@
 'use strict';
 
+// 扫码成功、真实查询还没查通（2026-12-24，#3089）：不算登录失败，写清什么时候自动再查。主页登录面板、助理页、公共黑板共用。
+const fill = (s, ...a) => s.replace(/\{(\d)\}/g, (_, i) => String(a[i] ?? ''));
+function verifyingText(flow, { t = fill, now = Date.now() } = {}) {
+  const v = flow?.verify || {}, d = new Date(Number(v.nextAt) || 0), at = [d.getHours(), d.getMinutes()].map(n => String(n).padStart(2, '0')).join(':');
+  const detail = !v.nextAt ? t('自动再查了 {0} 次还没查通，多半是网络或 WeLink 服务器一时不通。网络恢复后手动检查一次；一直不行再重新扫码。', v.max || 3)
+    : v.nextAt <= now ? t('正在自动再查，不用重新扫码。')
+      : t('不用重新扫码，{0} 自动再查（第 {1} 次，最多 {2} 次），查到就变成已连接。', at, (v.tries || 0) + 1, v.max || 3);
+  return { title: t('已扫码，暂时没核对上'), detail };
+}
+
 // Current auth is authoritative. A saved snapshot is not a fresh login check.
 function connectionState(data = {}) {
   if (!data.cliFound) {
@@ -18,6 +28,7 @@ function connectionState(data = {}) {
   }
   const auth = data.auth || {}, login = auth.login;
   if (auth.state === 'online' && login?.ok) return { kind: 'online', title: 'WeLink 已连接', detail: '可以查询当前账号可见的工作信息。', action: 'refresh', label: '刷新工作信息' };
+  if (data.loginFlow?.state === 'verifying' && auth.state !== 'account-mismatch') return { kind: 'login', verifying: true, ...verifyingText(data.loginFlow), action: 'refresh', label: '重新检查', alt: 'login', altLabel: '重新扫码' };
   if (auth.state === 'renewing') return { kind: 'renewing', title: '正在维护 WeLink 登录', detail: '正在尝试自动续期，结果会显示在这里。', action: '', label: '' };
   // R32 换过工号：命令行的账号和 WeLink 桌面端对不上。先清掉旧登录再扫码（login-clean），不能只扫码——旧令牌会被原样续上。
   if (auth.state === 'account-mismatch') return { kind: 'login', title: (auth.renewCause?.title || 'WeLink 命令行登着的账号和电脑上的 WeLink 不一致') + '，点这里重新登录', detail: auth.renewCause?.text || '先清掉命令行里旧账号的登录，再用手机 WeLink 扫码。', action: 'login-clean', label: '重新登录' };
@@ -53,4 +64,4 @@ function composerState(data = {}, { codeagentInstalled = null, freeModel = false
   return { text: '已就绪 · 只读，草稿你自己发', busy: false, tone: '', action: '', label: '' };
 }
 
-module.exports = { connectionState, composerState };
+module.exports = { connectionState, composerState, verifyingText };

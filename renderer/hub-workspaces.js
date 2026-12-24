@@ -135,12 +135,15 @@ function createHubWorkspaces({ document, window, memory, capabilities, memo, sea
       event.preventDefault(); event.stopImmediatePropagation();
       const targetArea = button.id === 'btn-rail-memo' ? 'review' : 'resources';
       open(targetArea, button.id === 'btn-rail-memory' ? 'memory' : undefined);
-    } else if (!button.dataset.railGroupTrigger && !['rail-pin', 'rail-edge-trigger', 'nav-edit-done'].includes(button.id)) close();
+    // 「设置」「主题」只是在当前页上开浮层，不算换页（#2987）；浮层里的按钮同理。
+    } else if (!button.dataset.railGroupTrigger && !button.closest('#options-menu, #theme-menu')
+      && !['rail-pin', 'rail-edge-trigger', 'nav-edit-done', 'btn-options', 'btn-theme'].includes(button.id)) close();
   }, true);
+  const layerTookEscape = require('./escape-layer').watchEscapeLayers(document);
   document.addEventListener('keydown', event => {
     // Search owns Escape while reading history; dialogs and editors keep their
     // native key handling. Context/library controllers notify panelClosed.
-    if (event.key === 'Escape' && !root.hidden && current === 'memo' && !document.querySelector('dialog[open], .hub-feedback-overlay')) close();
+    if (event.key === 'Escape' && !root.hidden && current === 'memo' && !layerTookEscape() && !document.querySelector('dialog[open], .hub-feedback-overlay')) close();
   });
   const position = () => {
     const top = document.getElementById('app-toolbar')?.getBoundingClientRect().bottom || 58;

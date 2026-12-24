@@ -55,7 +55,8 @@ async function steerTurn(m) {
   const tool = randomUUID();
   await frame({ type: 'assistant', uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null,
     message: { id: randomUUID(), role: 'assistant', content: [{ type: 'tool_use', id: tool, name: 'Bash', input: { command: 'sleep 1' } }] } });
-  await new Promise(resolve => setTimeout(resolve, Number(process.env.CLAUDE_HUB_FIXTURE_TOOL_MS || 400)));
+  // 真实 Claude 收到停止后马上收尾，不等工具跑完。
+  for (const end = Date.now() + Number(process.env.CLAUDE_HUB_FIXTURE_TOOL_MS || 400); Date.now() < end && !steer.aborted;) await new Promise(resolve => setTimeout(resolve, Math.min(50, Math.max(1, end - Date.now()))));
   if (steer.aborted) {
     await result({ subtype: 'error_during_execution', is_error: true, result: undefined, terminal_reason: 'aborted_tools' });
   } else {
@@ -193,6 +194,23 @@ rl.on('line', async line => {
         child.once('close', code => code === 0 ? resolve() : reject(new Error('Instruction hook exited: ' + code)));
         child.stdin.end(JSON.stringify({session_id:sessionId, file_path:require('node:path').join(process.cwd(),'AGENTS.md'), load_reason:'include', hook_event_name:'InstructionsLoaded'}));
       });
+    }
+    // squad-script（2026-12-24 #3079 真机）：收到的每条用户消息记进隔离数据目录的轨迹文件（数「恰好收到几次」）；
+    // 消息里点名的最后一个 .txt 文件原样当回答（负责人回派工块、成员回标记），没有就回「收到」。
+    if (mode === 'squad-script') {
+      const fs = require('node:fs'); const path = require('node:path');
+      if (!process.env.CLAUDE_HUB_DATA_DIR) throw new Error('Squad fixture requires isolated data');
+      const text = steerText(m.message);
+      const trace = path.join(process.env.CLAUDE_HUB_DATA_DIR, 'fixture-trace');
+      fs.mkdirSync(trace, { recursive: true });
+      fs.appendFileSync(path.join(trace, 'users.jsonl'), JSON.stringify({ at: Date.now(), pid: process.pid, sessionId, hub: process.env.CLAUDE_HUB_SESSION_ID || null, text }) + '\n');
+      const files = text.match(/[A-Za-z]:[\\/][^\s"'<>|*?]+?\.txt/g) || [];
+      let reply = '收到';
+      if (files.length) { try { reply = fs.readFileSync(files[files.length - 1], 'utf8'); } catch { reply = '读不到 ' + files[files.length - 1]; } }
+      await frame({ type: 'assistant', uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null,
+        message: { id: randomUUID(), role: 'assistant', content: [{ type: 'text', text: reply }] } });
+      await result({ result: reply });
+      return;
     }
     if (mode === 'crash-on-user') return process.exit(9);
     if (mode === 'crash-once') {

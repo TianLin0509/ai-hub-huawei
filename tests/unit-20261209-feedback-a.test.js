@@ -101,7 +101,7 @@ test('二维码已经出来、正在等扫：不会被 60 秒收尾误杀', asyn
 test('在命令行窗口里登录：先结束 Hub 自己这次登录，再按本人点击开窗口；检测到已登录后面板收起', async t => {
   const opened = [];
   let status = { code: 1, stdout: 'Error: Not logged in. Please run: welink-cli auth login', stderr: '' };
-  const a = assistant(t, (args, opts) => args[1] === 'login' ? hang(opts) : Promise.resolve(args[0] === '--version' ? { code: 0, stdout: '1.0.20', stderr: '' } : status), { openCliWindow: exe => opened.push(exe), loginQrGiveUpMs: 60000 });
+  const a = assistant(t, (args, opts) => args[1] === 'login' ? hang(opts) : Promise.resolve(args[0] === '--version' ? { code: 0, stdout: '1.0.20', stderr: '' } : args[0] === 'im' ? { code: 0, stdout: '{"code":"0"}', stderr: '' } : status), { openCliWindow: exe => opened.push(exe), loginQrGiveUpMs: 60000 });
   await a.startLogin();
   const flow = await a.openCliLogin();
   assert.deepEqual(opened, ['C:\\fixture\\welink-cli.exe']);

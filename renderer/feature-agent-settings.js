@@ -82,17 +82,18 @@
       const options = f.options || [];
       const backend = options.find(o => o.value === cur.backend);
       const models = backend?.models || [];
+      const iface = f.iface || null, viaIface = !!iface?.active, touched = !!selected || !!f.ifacePick;
       const backendOptions = options.filter(o => o.available || o.value === cur.backend || o.reason);
-      const defaultBackend = f.id === 'meeting' ? '默认·会议所选' : `默认（当前：${f.defaultText.split(' · ')[0]}）`;
+      const defaultBackend = f.id === 'meeting' ? '默认·会议所选' : viaIface && f.ifacePick && !selected ? '接口' : `默认（当前：${f.defaultText.split(' · ')[0]}）`;
       // 公司版里部门 key 经 Claude Code 外壳跑（下拉值是 claude）：选中项如实写「部门 API key」，不只写外壳名（全新用户验收第 3 项）。
-      const viaKey = !!selected && (selected.kind === 'api-gateway' || selected.source === 'gateway');
-      const backendTitle = selected ? (viaKey ? `部门 API key（${backend?.label || 'Claude Code'} 外壳）` : backend?.label || selected.kind) : `默认（当前：${f.defaultText}）`;
+      const viaKey = !viaIface && !!selected && (selected.kind === 'api-gateway' || selected.source === 'gateway');
+      const backendTitle = viaIface && touched ? iface.label : selected ? (viaKey ? `部门 API key（${backend?.label || 'Claude Code'} 外壳）` : backend?.label || selected.kind) : `默认（当前：${f.defaultText}）`;
       const stale = cur.model && !models.some(m => m.value === cur.model);
       const staleLabel = selected?.model ? `${selected.model}（${f.legacy ? '公司里用不了' : '不可用'}）` : '本机默认模型（公司里用不了）';
-      return `<div class="fa-row" data-fa-row="${f.id}"><label for="fa-backend-${host.id}-${f.id}">${esc(f.label)}${!selected && f.auto ? `<span class="fa-auto" data-fa-auto title="${esc(f.defaultText)}">默认：${esc(f.defaultText)}（未检测到可用的 CodeAgent）</span>` : ''}${selected && f.routeText ? `<span class="fa-auto" data-fa-actual title="${esc(f.routeText)}">实际：${esc(f.routeText)}</span>` : ''}</label>
-        ${modeSelect(f)}<select data-fa-backend id="fa-backend-${host.id}-${f.id}" aria-label="${esc(f.label)}后端" title="${esc(backendTitle)}"><option value="" title="${esc(f.defaultText)}">${esc(defaultBackend)}</option>${backendOptions.map(b => `<option value="${esc(b.value)}"${b.value === cur.backend ? ' selected' : ''}${b.available ? '' : ' disabled'} title="${esc(b.reason || b.label)}">${esc(viaKey && b.value === cur.backend ? `部门 API key（${b.label} 外壳）` : b.label)}${b.available ? '' : `（${esc(b.reason || '不可用')}）`}</option>`).join('')}</select>
-        ${cur.backend === 'stats-only' ? `<select data-fa-model aria-label="${esc(f.label)}模型" disabled><option value="">不调模型</option></select>` : `<select data-fa-model aria-label="${esc(f.label)}模型"${selected && backend?.available ? '' : ' disabled'}><option value="">默认（当前：${esc(backend?.defaultModel || f.defaultText)}）</option>${stale || (f.legacy && !cur.model) ? `<option selected value="${esc(cur.model)}">${esc(staleLabel)}</option>` : ''}${models.map(m => `<option value="${esc(m.value)}"${m.value === cur.model ? ' selected' : ''}${m.unavailable ? ' disabled' : ''}>${esc(m.label || m.id)}</option>`).join('')}${backend?.allowCustom ? '<option value="__custom__">手填模型名…</option>' : ''}</select>`}
-        ${selected ? '<button class="fa-reset" data-fa-reset type="button">恢复默认</button>' : ''}${f.warning ? `<span class="fa-warning" role="status">${esc(f.warning)}</span>` : ''}${gatewayExtras(f, backend, features.length)}${customBox(backend)}</div>`;
+      return `<div class="fa-row" data-fa-row="${f.id}"><label for="fa-backend-${host.id}-${f.id}">${esc(f.label)}${!selected && f.auto ? `<span class="fa-auto" data-fa-auto title="${esc(f.defaultText)}">默认：${esc(f.defaultText)}（未检测到可用的 CodeAgent）</span>` : ''}${touched && f.routeText ? `<span class="fa-auto" data-fa-actual title="${esc(f.routeText)}">实际：${esc(f.routeText)}</span>` : ''}</label>
+        ${modeSelect(f)}<select data-fa-backend id="fa-backend-${host.id}-${f.id}" aria-label="${esc(f.label)}后端" title="${esc(backendTitle)}"><option value="" title="${esc(f.defaultText)}">${esc(defaultBackend)}</option>${backendOptions.map(b => `<option value="${esc(b.value)}"${b.value === cur.backend ? ' selected' : ''}${b.available ? '' : ' disabled'} title="${esc(b.reason || b.label)}">${esc(b.value === cur.backend && viaIface ? iface.label : viaKey && b.value === cur.backend ? `部门 API key（${b.label} 外壳）` : b.label)}${b.available ? '' : `（${esc(b.reason || '不可用')}）`}</option>`).join('')}</select>
+        ${cur.backend === 'stats-only' ? `<select data-fa-model aria-label="${esc(f.label)}模型" disabled><option value="">不调模型</option></select>` : iface ? ifaceSelect(f, iface, selected) : f.id === 'meeting' ? `<select data-fa-model aria-label="${esc(f.label)}模型" disabled title="${esc((selected?.model ? `之前选的：${selected.model}。` : '') + MEETING_WHERE)}"><option value="">${MEETING_WHERE}</option></select>` : `<select data-fa-model aria-label="${esc(f.label)}模型"${selected && backend?.available ? '' : ' disabled'}><option value="">默认（当前：${esc(backend?.defaultModel || f.defaultText)}）</option>${stale || (f.legacy && !cur.model) ? `<option selected value="${esc(cur.model)}">${esc(staleLabel)}</option>` : ''}${models.map(m => `<option value="${esc(m.value)}"${m.value === cur.model ? ' selected' : ''}${m.unavailable ? ' disabled' : ''}>${esc(m.label || m.id)}</option>`).join('')}${backend?.allowCustom ? '<option value="__custom__">手填模型名…</option>' : ''}</select>`}
+        ${touched ? '<button class="fa-reset" data-fa-reset type="button">恢复默认</button>' : ''}${f.warning ? `<span class="fa-warning" role="status">${esc(f.warning)}</span>` : ''}${gatewayExtras(f, backend, features.length)}${customBox(iface || backend)}</div>`;
     }).join('') + footer(features, host);
     if (host.id === 'fa-assistant-settings') {
       const overridden = features.filter(f => f.selected).map(f => f.id === 'avatar' ? '分身' : '助理');
@@ -101,6 +102,17 @@
         note.textContent = `${overridden.join('、')}正在使用功能选型，下方供应商默认设置暂不生效。`; host.append(note);
       }
     }
+  }
+  const MEETING_WHERE = '在「设置 → 模型与账号 → 会议功能」里选会议 AI';
+  // 先走接口的行：第三格直接选接口的来源和模型，按来源分组；用不了的灰着写原因（core/feature-agent-choice.js interfaceRow）。
+  function ifaceSelect(f, iface, selected) {
+    const first = f.ifacePick ? '默认（Hub 自动选）' : `默认（当前：${f.defaultText}）`, now = iface.groups.flatMap(g => g.options).find(o => o.value && o.value === iface.value);
+    const title = f.routeText || (f.ifacePick ? now?.label : '') || f.defaultText;
+    // 外壳那格已经选了模型时没有「默认」可回，回默认用右边的「恢复默认」。
+    return `<select data-fa-model data-fa-iface aria-label="${esc(f.label)}模型" title="${esc(title)}">${selected && iface.value && !iface.picked ? '' : `<option value="">${esc(first)}</option>`}`
+      + (iface.stale ? `<option selected value="${esc(iface.value)}">${esc(iface.stale)}</option>` : '')
+      + iface.groups.map(g => `<optgroup label="${esc(g.label)}">${g.options.map(o => `<option value="${esc(o.value)}"${o.value && o.value === iface.value && !iface.stale ? ' selected' : ''}${o.unavailable ? ' disabled' : ''} title="${esc(o.reason || `${g.label} · ${o.label}`)}">${esc(o.label)}${o.unavailable && o.reason ? `（${esc(o.reason)}）` : ''}</option>`).join('')}</optgroup>`).join('')
+      + `${iface.allowCustom ? '<option value="__custom__">手填部门 API key 的模型名…</option>' : ''}</select>`;
   }
   // 「方式」：接口（不起 Agent，直接调模型）/ 卡片 / 终端 / 一问一答；自动 = 按功能默认顺序，失败自动改用下一种。没有可选项的行留空占位。
   const MODE_INFO = '接口：不起 Agent，直接把文字发给模型，最快最省；卡片：共享 CodeAgent 后台；终端：每次开 CodeAgent 终端；一问一答：起一次 CodeAgent 答完退出。'
@@ -196,6 +208,8 @@
   function customBox(backend) {
     return backend?.allowCustom ? `<div class="fa-custom" data-fa-custom hidden><input data-fa-custom-input maxlength="128" placeholder="模型名，例如 deepseek-v4.1-flash-1017" aria-label="手填模型名"><button type="button" class="fa-reset" data-fa-custom-check>检测并使用</button><span role="status" data-fa-custom-msg></span></div>` : '';
   }
+  // 第三格选的是接口模型时，保存和手填检测都按接口算，不动第二格的后端。
+  const uiBackend = row => (row.querySelector('[data-fa-iface]') ? 'interface' : row.querySelector('[data-fa-backend]')?.value || '');
   async function checkCustom(row) {
     const input = row.querySelector('[data-fa-custom-input]'), msg = row.querySelector('[data-fa-custom-msg]'), btn = row.querySelector('[data-fa-custom-check]');
     const model = input.value.trim();
@@ -203,7 +217,7 @@
     if (!model) { msg.textContent = '先填模型名'; input.focus(); return; }
     btn.disabled = true; msg.textContent = '正在试跑一句检测连通…';
     try {
-      const r = await ipcRenderer.invoke('feature-agents:custom-model', { feature: row.dataset.faRow, model, backend: row.querySelector('[data-fa-backend]')?.value || '' });
+      const r = await ipcRenderer.invoke('feature-agents:custom-model', { feature: row.dataset.faRow, model, backend: uiBackend(row) });
       if (!r?.ok) { msg.textContent = r?.error || '没有连通'; msg.title = r?.error || ''; return; }
       // 刷新会重画各处的行：按发起检测的那个容器（设置页或 ⚙ Agent 弹窗）找回状态栏，不落到别处同名行上。
       const host = row.parentElement, hostId = host?.id;
@@ -245,6 +259,11 @@
     document.querySelectorAll('[data-feature-agents]').forEach(host => rows(host, host.dataset.featureAgents.split(',')));
     mount();
   }
+  // 选了外壳、但「方式」仍先走接口：说清先走谁、怎样才直接用它，免得以为没换成。
+  function savedText(f, ui) {
+    const picked = f?.iface?.active && ui?.backend && ui.backend !== 'interface' && f.options?.find(o => o.value === ui.backend);
+    return picked ? `已保存：先走接口，不通时改用 ${picked.label}；想直接用它，把「方式」改成别的` : '已保存，下次任务生效';
+  }
   // ui = { backend, model }：下拉里的原值，由主进程换成要存的选择（公司版外壳 + 来源）；null = 恢复默认。
   async function save(row, ui) {
     presetNote = '';
@@ -254,7 +273,7 @@
       const result = await ipcRenderer.invoke('feature-agents:set', { feature: row.dataset.faRow, ui: ui || { backend: '', model: '' } });
       if (!result?.ok) throw new Error(result?.error || '保存失败');
       state = result; refresh();
-      (document.getElementById(host.id) || host).querySelector('[data-fa-message]').textContent = '已保存，下次任务生效';
+      (document.getElementById(host.id) || host).querySelector('[data-fa-message]').textContent = presetNote = savedText(state.features.find(f => f.id === row.dataset.faRow), ui); // 记下来：随后的重画不冲掉回执
     } catch (error) {
       message.textContent = error.message; message.title = error.message;
       row.querySelectorAll('select,button').forEach(el => { el.disabled = false; });
@@ -270,7 +289,7 @@
       const box = row.querySelector('[data-fa-custom]');
       if (box) { box.hidden = false; box.querySelector('input')?.focus(); }
     } else if (event.target.matches('[data-fa-model]')) {
-      void save(row, { backend: row.querySelector('[data-fa-backend]').value, model: event.target.value });
+      void save(row, { backend: uiBackend(row), model: event.target.value });
     }
   });
   let openedOnTick = false, openedAnchor = null;
@@ -330,7 +349,8 @@
     if (!popup.contains(event.target)) close();
   });
   document.addEventListener('keydown', event => { if (event.key === 'Escape' && popup && !document.querySelector('dialog[open]')) { event.stopPropagation(); close(); } }, true);
-  ipcRenderer.on('company-api:changed', () => { if (popup) { reloadedAt = 0; void load().then(refresh).catch(() => {}); } });
+  // 设置页或齿轮小窗开着时加了、停用了来源或改了勾选：清单当场跟上，不用关掉重开。
+  ipcRenderer.on('company-api:changed', () => { if (popup || (modal && !modal.classList.contains('hidden'))) { reloadedAt = 0; void load().then(refresh).catch(() => {}); } });
   // 功能页面按需加载、重绘后重挂入口；只监听结构变化，不轮询。
   const entries = [['#help-ask-panel .ha-tools', 'help'], ['.company-ppt-page .pptw-head-right', 'ppt,pptMap,pptMake,pptImgtext'],
     ['#company-assistant-page .ca-head-right', 'assistant'], ['.avx-head .avx-right', 'avatar'], ['.cf-head', 'forum'], ['.pg-head', 'progress'], ['.meeting-topbar .meeting-actions', 'meeting'], ['.mr-input-row > .prompt-polish-tools', 'text']];
@@ -419,9 +439,10 @@
   const relevant = records => window.__hubGcLite === false || records.some(record => (record.target.nodeType === 1 && record.target.matches(watched))
     || [...record.addedNodes].some(touches));
   new MutationObserver(records => { if (!scheduled && relevant(records)) { scheduled = true; queueMicrotask(() => { scheduled = false; mount(); }); } }).observe(document.body, { childList: true, subtree: true });
-  const modal = document.getElementById('config-modal');
+  // index.html 里这个脚本排在设置弹窗前面，执行时弹窗还没解析出来：等页面解析完再找，否则「打开设置就重读清单」一直没装上。
+  let modal = null;
   // 只在弹窗由隐藏变为打开的那一下清回执；打开期间其他 class 抖动不清。
-  let modalWasHidden = modal ? modal.classList.contains('hidden') : true;
+  let modalWasHidden = true;
   let cfgTabObserved = false;
   let loadFailed = false;
   const watchCfgTab = () => {
@@ -434,7 +455,10 @@
     });
     for (const tab of tabs) observer.observe(tab, { attributes: true, attributeFilter: ['aria-selected'] });
   };
-  if (modal) {
+  const watchModal = () => {
+    modal = document.getElementById('config-modal');
+    if (!modal) return;
+    modalWasHidden = modal.classList.contains('hidden');
     new MutationObserver(() => {
       const hidden = modal.classList.contains('hidden');
       const opened = modalWasHidden && !hidden;
@@ -456,7 +480,8 @@
       if (event.target?.closest?.('#cfg-tab-agents,#cfg-tab-ppt')) queueMicrotask(ensureLoadingTicker);
     });
     watchCfgTab();
-  }
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchModal, { once: true }); else watchModal();
   // 一键预设自己触发的变更保留回执；别处（单项修改、其他窗口）改了选型就清掉，免得旧回执误导。
   ipcRenderer.on('feature-agents:changed', (_event, detail = {}) => { if (!detail?.preset && !detail?.checked) presetNote = ''; void load().then(refresh).catch(() => {}); });
   // 接口方式自动降级提示：右下角一行「已改用 X，原因 Y」+「改回」，12 秒后自动收起；同一功能只留最新一条。

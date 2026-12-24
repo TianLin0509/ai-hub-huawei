@@ -398,8 +398,9 @@ function createCapabilityPanel({document,ipcRenderer,escapeHtml:esc,getActiveSes
     page.hidden=false;document.body.classList.add('capabilities-open');document.getElementById('btn-rail-capabilities')?.setAttribute('aria-expanded','true');
     await refresh();
   }
-  document.addEventListener('click',e=>{if(e.target.closest('[data-action="open-capabilities"]')){if(page&&!page.hidden)close();else void open();}else if(e.target.closest('#scene-rail button')&&page&&!page.hidden)close();});
-  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&page&&!page.hidden){close();document.getElementById('btn-rail-capabilities')?.focus();}});
+  document.addEventListener('click',e=>{if(e.target.closest('[data-action="open-capabilities"]')){if(page&&!page.hidden)close();else void open();}else if(e.target.closest('#scene-rail button')&&page&&!page.hidden&&!page.classList.contains('hw-embedded'))close();}); // 嵌在「资源」页里时换不换页由 hub-workspaces.js 决定（#2987）
+  const layerTookEscape=require('./escape-layer').watchEscapeLayers(document); // 关设置、主题浮层的那一下 Esc 不顺带关本页
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&page&&!page.hidden&&!layerTookEscape()){close();document.getElementById('btn-rail-capabilities')?.focus();}});
   window.addEventListener('resize',()=>{position();if(tab==='market'&&page&&!page.hidden)render();else fitListSoon();});
   ipcRenderer.on('session-closed',(_event,event)=>{if(page&&!page.hidden&&event?.sessionId===sessionId){runtime=null;epoch++;busy=false;error='会话已关闭，原生加载回执已失效。';render();}});
   ipcRenderer.on('session-updated',(_event,{session}={})=>{

@@ -90,8 +90,10 @@ const CLAUDE_FAMILY = ['claude', 'claude-resume', 'deepseek-legacy', 'deepseek-l
 //   把紧贴到达的字符当"粘贴"事件，紧贴的 \r 不会被识别为 Enter。
 //   AI CLI 都是 TUI alt-screen；powershell 等普通 shell 不是。
 //   普通模式发送 prompt 时这些 kind 需要 ≥400ms 延迟才能让 paste-detect 完成。
+//   qwen（#3085）：Qwen Code 终端方式是它自己的 Ink 输入框，和 gemini-cli 同一套粘贴检测；以前不在名单里，
+//   被当成普通命令窗口一次写入「正文+回车」，回车成了粘贴里的换行，消息停在输入框里要手按 Enter。
 // ---------------------------------------------------------------------------
-const PASTE_SENSITIVE_KINDS = ['claude', 'claude-resume', 'gemini', 'gemini-resume', 'codex', 'codex-resume', 'deepseek', 'deepseek-resume', 'kimi', 'kimi-resume', ...DEEPSEEK_CLAUDE_KINDS, ...CODEAGENT_KINDS];
+const PASTE_SENSITIVE_KINDS = ['claude', 'claude-resume', 'gemini', 'gemini-resume', 'codex', 'codex-resume', 'deepseek', 'deepseek-resume', 'kimi', 'kimi-resume', 'qwen', 'qwen-resume', ...DEEPSEEK_CLAUDE_KINDS, ...CODEAGENT_KINDS];
 
 // ---------------------------------------------------------------------------
 // 跑在 Claude CLI 上、复用 Stop hook + transcript JSONL 的 kind。

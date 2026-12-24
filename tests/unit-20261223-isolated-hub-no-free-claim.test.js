@@ -12,7 +12,7 @@ function rig(t, base = os.tmpdir()) {
 }
 // 按 Hub 进程看到的环境执行 main.js 原文里的钩子，再走真的 IPC 处理函数；真领取一被调用就记下来。
 async function claim(t, env) {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8'), m = /freeClaimTestHook: (\(\) => \{[\s\S]*?\n  \}),\n/.exec(src.replace(/\r\n/g, '\n')); assert.ok(m, 'main.js 里有领取钩子');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8'), m = /const freeClaimTestHook = (\(\) => \{[\s\S]*?\n\});\n/.exec(src.replace(/\r\n/g, '\n')); assert.ok(m, 'main.js 里有领取钩子');
   const iso = require('../core/w3-login/test-isolation');
   const hook = new Function('process', 'w3LoginCenter', 'require', 'getHubDataDir', 'return ' + m[1])({ env }, { status: () => ({ state: 'unknown' }) },
     () => ({ w3TestHooksEnabled: o => iso.w3TestHooksEnabled({ ...o, env, tempDir: env.TEMP || env.TMP || os.tmpdir(), home: env.USERPROFILE }) }), () => env.CLAUDE_HUB_DATA_DIR);
@@ -20,6 +20,9 @@ async function claim(t, env) {
   const prev = process.env.CLAUDE_HUB_DATA_DIR; process.env.CLAUDE_HUB_DATA_DIR = env.CLAUDE_HUB_DATA_DIR; const handlers = new Map();
   try {
     require('../main/ipc/config-handlers').registerConfigIpc({ handle: (n, f) => handlers.set(n, f), on() {} }, { freeClaimTestHook: hook, companyProxyService: { applyGatewayChange: async () => ({}), status: () => ({}) }, clearSessionManagerConfigCache() {}, sendToRenderer() {} });
+    // Token 页「default 分组」是另一条领取入口，用同一个钩子（2026-12-24 补）。
+    require('../main/ipc/token-channels-handlers').registerTokenChannelsIpc({ handle: (n, f) => handlers.set(n, f) }, { dataDir: () => env.CLAUDE_HUB_DATA_DIR, isCompany: () => true, freeClaimTestHook: hook });
+    const d = await handlers.get('token-channels:claim-default')({}); assert.equal(d.ok, false);
     const r = await handlers.get('api-gateway:claim-free')({}, { useFor: ['claude'] });
     return { r, real: real.mock.callCount(), net: net.mock.callCount() };
   } finally { if (prev == null) delete process.env.CLAUDE_HUB_DATA_DIR; else process.env.CLAUDE_HUB_DATA_DIR = prev; real.mock.restore(); net.mock.restore(); }
@@ -31,7 +34,8 @@ for (const windowMode of ['hidden', 'background', 'visible']) test(`默认启动
   const x = await claim(t, env);
   assert.deepEqual([x.r.ok, x.r.code, x.real, x.net], [false, 'needs_login', 0, 0]); assert.equal(fs.existsSync(path.join(data, 'api-gateway', 'gateway.json')), false);
   const bare = { ...env }; delete bare.AI_HUB_TEST_FREE_CLAIM_GATEWAY;
-  assert.equal((await claim(t, bare)).real, 1, '反例：没有这层保护就会走真领取');
+  assert.equal((await claim(t, bare)).real, 2, '反例：没有这层保护，两个入口都会走真领取');
+  assert.match(fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8'), /checkin: getAscendCheckin, sendToRenderer, freeClaimTestHook,/, '两处接线用同一个钩子');
 });
 
 test('用例自己给了假网关或关掉钩子：照它的来', t => {

@@ -215,6 +215,7 @@ function createFullscreenWatch({ onChange, onSample, platform = process.platform
   return { start, stop, isFullscreen: () => fullscreen, isRunning: () => !!child,
     // 正在用麦克风的进程名（小写）；读不到（没在跑、接口调不通）为空数组。
     micApps: () => (mic ? mic.slice() : []),
+    micKnown: () => mic !== null,
     // 有会议软件在用麦克风：当在开会。
     micMeeting: () => !!mic && mic.some(n => MEETING_APPS.has(n)), foreground: () => (fg ? { ...fg, ...(fg.rect ? { rect: { ...fg.rect } } : {}) } : null), _handleLine: handleLine };
 }

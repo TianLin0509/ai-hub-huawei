@@ -29,6 +29,7 @@ const SHOW_MODES = Object.freeze(['always', 'notice']);
 const DBL_MODES = Object.freeze(['todo', 'assistant']);
 // 轻音效（内源 #162，2026-12-05）：音量三档，默认中（35%）。
 const SOUND_VOLUMES = Object.freeze(['low', 'mid', 'high']);
+const MEET_TALKS = Object.freeze(['less', 'normal', 'off']);
 const OPT_IN_V = 1;
 // 2026-12-11 清爽默认（用户按推荐拍板）：散步默认关；老用户升级时统一关一次（calmV 记已关过），之后以用户自己的选择为准。
 const CALM_V = 1;
@@ -45,7 +46,9 @@ function defaults() {
     // 2026-12-05 今日小结（G10）：今天自动举过的日期；在桌宠上批准、勾掉待办的当天计数 { date, approve, todo }（日期变了按 0 算）。
     recapDate: '', recapCounts: null,
     // 2026-12-11 贴边收起：拖到整块桌面左右外侧边松手时记下哪一边（left / right），拖离边缘清空。
-    tuck: null };
+    tuck: null,
+    // 2026-12-24 会议前台：入会后问一次要不要录；会中理解说多少（less 少说 / normal 正常 / off 不说）。
+    meetAsk: true, meetTalk: 'normal', meetMic: true };
 }
 
 // 大小（2026-10-18）：身体是原大小的 0.6–1.6 倍，按 0.01 取整。认数字和「数字样子的字符串」（手改文件时常见），
@@ -89,6 +92,9 @@ function normalize(raw, base, roleOk = builtinRole) {
   if (SHOW_MODES.includes(raw.showMode)) out.showMode = raw.showMode;
   if (typeof raw.alwaysTop === 'boolean') out.alwaysTop = raw.alwaysTop;
   if (raw.tuck === null || raw.tuck === 'left' || raw.tuck === 'right') out.tuck = raw.tuck;
+  if (typeof raw.meetAsk === 'boolean') out.meetAsk = raw.meetAsk;
+  if (typeof raw.meetMic === 'boolean') out.meetMic = raw.meetMic;
+  if (MEET_TALKS.includes(raw.meetTalk)) out.meetTalk = raw.meetTalk;
   if (typeof raw.soundTouch === 'boolean') out.soundTouch = raw.soundTouch;
   if (typeof raw.soundAlert === 'boolean') out.soundAlert = raw.soundAlert;
   if (SOUND_VOLUMES.includes(raw.soundVolume)) out.soundVolume = raw.soundVolume;
@@ -172,4 +178,4 @@ function createSettingsStore({ dataDir, company = false, logger = console, roleO
   };
 }
 
-module.exports = { FULLSCREEN_STYLES, CLICK_MODES, DBL_MODES, FILE, NOTIFY_MODES, SHOW_MODES, SOUND_VOLUMES, SCALE_MAX, SCALE_MIN, createSettingsStore, defaults, isQuietNotice, isUrgentNotice, normalize, noticeLevel, parseBox, parseScale };
+module.exports = { MEET_TALKS, FULLSCREEN_STYLES, CLICK_MODES, DBL_MODES, FILE, NOTIFY_MODES, SHOW_MODES, SOUND_VOLUMES, SCALE_MAX, SCALE_MIN, createSettingsStore, defaults, isQuietNotice, isUrgentNotice, normalize, noticeLevel, parseBox, parseScale };

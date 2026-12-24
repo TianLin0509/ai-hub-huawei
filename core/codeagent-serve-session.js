@@ -755,7 +755,7 @@ class CodeAgentServeSession extends AcpSession {
   // 只有停止前的旧空闲状态都算确认不了（终审）。确认不了时卡片给「重试 / 强制切换」。
   // 还没建出服务端会话（启动竞态：自检结论先到）= 没有回合可停，直接算停下；之后 _start 见到 guardReleased 不再建会话。
   // 停止前本就空闲（卡片没有在途轮次、事件流一直连着、状态是 idle、没接过后台终端）：serve 对空闲会话的停止请求可能不再报新状态，
-  // 停止请求被接受后静候 1 秒仍无忙碌迹象即算停下（终审 4）；其余情况照旧要等停止之后的新空闲。
+  // 停止请求被接受后静候 1 秒仍无忙碌迹象即算停下（终审 4）；其余情况要等停止之后的新空闲，或直接问后台连着两次都答空闲（398）。
   async stopServeTurn() {
     const client = this.client;
     if (!client || !client.sessionId) return true;
@@ -788,8 +788,28 @@ class CodeAgentServeSession extends AcpSession {
       if (idleBefore()) return true;
     }
     const settled = () => !this.active && !client.pending && (client.statusSeq || 0) > seqBefore && client.serveStatus === 'idle';
+    // 事件流断着时，停止换来的那条「空闲」会落在空档里再也等不到（真后台实测，空闲成员断流后必停在「待切换」）：
+    // 停止被接受之后直接问后台，隔半秒以上连着两次答复都空闲才算停下。答别的、没有这个会话、接口不在，都不算。
+    // 主对话空闲不等于都停了：派出去的子任务、后台任务、终端里发起的命令，只要还有一样没结束或说不清，就不自动切（398 审查 P0）。
+    let idleSince = 0, askable = true, askedAt = 0;
+    const nothingElse = states => !this.active && !client.pending && !client.busyWithoutPrompt && !this.terminal && !this.terminalCommandBusy && !client.backgroundTasks?.size
+      && [...(client.children || new Map())].every(([sid, child]) => (states[sid]?.type ? states[sid].type === 'idle' : child?.done === true))
+      // 这台后台只给这一名成员用时，上面任何一个会话在忙都是它的；多人共用时别人的会话不算。
+      && !(client.guardChildren && !client.guardTracked && Object.values(states).some(s => s?.type && s.type !== 'idle'));
+    const askIdle = async () => {
+      if (!askable || Date.now() - askedAt < 500) return false;
+      askedAt = Date.now();
+      const res = await client.call('GET', '/api/v2/session/status' + client.query, undefined, Math.max(500, Math.min(3000, end - Date.now())));
+      if (res?.status === 404) askable = false;
+      const states = res?.status === 200 ? res.json?.data || res.json : null;
+      if (states?.[client.sessionId]?.type !== 'idle' || !nothingElse(states)) { idleSince = 0; return false; }
+      // 间隔按收到答复的时刻算：问得慢时，两次答复可能紧挨着。
+      if (!idleSince) { idleSince = Date.now(); return false; }
+      return Date.now() - idleSince >= 500;
+    };
     while (!settled() && Date.now() < end && !this.closed) {
       resubscribe(); // 等的过程中事件流断了：后台重订，接着等新的空闲
+      if (await askIdle()) return true;
       await new Promise(resolve => setTimeout(resolve, 200));
     }
     return settled();

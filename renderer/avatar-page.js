@@ -1528,7 +1528,7 @@ ${data?.reason || ''}`);
 // 返回 null 表示不用改。
 // 正走部门 key 或 Claude Code 外壳线路（选过的或自动默认）时点回 CodeAgent 账号卡：存明确的 CodeAgent，不被自动默认盖回。
 function accountSwitchChoice(rows, featureChoice = null) {
-  const onHarness = featureChoice?.selected?.kind === 'claude' || featureChoice?.choice?.kind === 'claude';
+  const onHarness = !!featureChoice?.ifacePick || featureChoice?.selected?.kind === 'claude' || featureChoice?.choice?.kind === 'claude';
   return onHarness || (Array.isArray(rows) ? rows : []).some(r => r && r.gateway && (r.selected || r.configured)) ? { kind: 'codeagent', model: '' } : null;
 }
 

@@ -166,6 +166,8 @@ function createDisplayPresets({document,storage,fontSize,zoomLevel,zoomPercent,a
     panel.style.bottom = Math.max(8, win.innerHeight - r.bottom) + 'px';
   };
   settings.addEventListener('click',()=>{panel.hidden=!panel.hidden;settings.setAttribute('aria-expanded',String(!panel.hidden));paint();placePanel();});
+  // 这组按钮在左栏的「主题」浮层里：不冒泡，否则各二级页面会当成点了导航而退出（#2987，和浮层里别的按钮同一做法）。
+  switcher.addEventListener('click',event=>event.stopPropagation());
   document.addEventListener('click',event=>{if(!panel.hidden&&!switcher.contains(event.target)&&!panel.contains(event.target))close();});
   document.addEventListener('keydown',event=>{if(event.key==='Escape')close();});
   // 窗口缩放、左侧导航变宽变窄时重新套一次会话栏宽度（每帧最多一次）。

@@ -489,6 +489,14 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     } else if (snap.modelCards && snap.modelState === 'suggest') {
       tone = ''; text = '暂无可用模型。可一键获取免费模型（W3 身份认证），或在连接管理中添加部门 Key / 自建服务。';
       actions = '<button type="button" class="lc-f1-btn primary" data-f1-act="claim">一键获取免费模型</button><button type="button" class="lc-f1-btn" data-f1-act="conn">连接管理</button>';
+    } else if (snap.modelNeedsZone) {
+      // 选的就是公司模型、缺的是所在区域（选别的来源时 modelNeedsZone 为假，不拿区域当原因）。新用户的免费模型自动领取往往同时失败：先说区域和下一步，领取失败接在后面。
+      const claimBad = claim?.phase === 'bad';
+      tone = 'bad'; text = claimBad
+        ? `还没识别出你所在的区域，公司模型暂时用不了。选好区域会自动重新连接；也可以在连接管理里改用部门 Key。免费模型也没领到：${String(claim.error || '原因未知').replace(/^免费模型获取失败：/, '').replace(/。+$/, '')}。`
+        : '还没识别出你所在的区域，公司模型暂时用不了。选好区域会自动重新连接；也可以在连接管理里改用部门 Key 或免费模型。';
+      actions = '<button type="button" class="lc-f1-btn primary" data-f1-act="zone">去选所在区域</button>'
+        + `${claimBad ? '<button type="button" class="lc-f1-btn" data-f1-act="claim">重试领取</button>' : ''}<button type="button" class="lc-f1-btn" data-f1-act="conn">连接管理</button>`;
     } else if (claim?.phase === 'bad' && snap.modelCards && snap.modelState !== 'ready') {
       tone = 'bad'; text = `免费模型配置失败：${claim.error || '原因未知'}`;
       actions = '<button type="button" class="lc-f1-btn primary" data-f1-act="claim">重试</button><button type="button" class="lc-f1-btn" data-f1-act="conn">连接管理</button>';
@@ -497,6 +505,8 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
       actions = '<button type="button" class="lc-f1-btn" data-f1-act="conn">连接管理</button>';
     } else if (snap.modelCards && ['busy', 'idle'].includes(snap.modelState)) {
       tone = 'run'; text = `${snap.modelSource ? snap.modelSource + ' · ' : ''}${snap.modelLabel}：${snap.modelTip || '准备中，启动时自动就绪'}`;
+    } else if (snap.modelCards && snap.modelState === 'ready' && snap.createFailed) {
+      tone = 'bad'; text = '刚才没有创建成功，原因见下方提示。';
     } else if (snap.modelCards && snap.modelState === 'ready') {
       tone = 'ok'; text = `${snap.modelSource ? snap.modelSource + ' · ' : ''}${snap.modelLabel} 可用`;
     } else {
@@ -512,6 +522,15 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     const html = `<span class="lc-f1-dot ${tone}"></span><span class="lc-f1-status-text">${esc(text)}</span>${actions ? `<span class="lc-f1-status-acts">${actions}</span>` : ''}`;
     if (status.dataset.html !== html) { status.innerHTML = html; status.dataset.html = html; }
     status.dataset.tone = tone;
+  }
+  // 打开这个 Agent 的「公司模型」设置，直接停在「所在区域」下拉框。
+  async function openZone() {
+    await window.__companyApiOpen?.(wc().launchSnapshot().kind, undefined, { mode: 'proxy' });
+    for (let i = 0; i < 40; i += 1) {
+      const select = document.querySelector('[data-proxy-zone-select]');
+      if (select) { select.scrollIntoView?.({ block: 'center' }); select.focus?.(); return; }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
   }
   function dirProblem(snap) {
     const invalid = $('new-session-root-invalid');
@@ -981,7 +1000,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   function recordFor(kind) {
     if (!kind) return history.last(storage);
     const launchKind = kind === 'deepseek' ? 'deepseek-acp' : kind; // 图标和按钮叫 deepseek，建会话、存默认配置都用 deepseek-acp
-    return history.list(storage).find(r => sameKind(r.kind, kind)) || { ...(defaultRecord(launchKind) || {}), kind: launchKind };
+    return history.list(storage).find(r => sameKind(r.kind, kind)) || { ...(defaultRecord(launchKind) || {}), kind: launchKind, neverUsed: true };
   }
   // waitMs：会话栏快捷图标用，等到会话真的建好（或确定停下来要用户处理）才返回。
   async function quickStart(kind = '', { waitMs = 0 } = {}) {
@@ -1025,6 +1044,8 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
       }
       if (result.stale || stale()) return null; // 窗口已关或重开：这次快速启动作废，不在新窗口里报错
       if (!result.ok) {
+        // 缺区域：状态行一直写着原因和「去选所在区域」，不再叠一条 6 秒就消失的提示。
+        if (result.needZone) { if (state.view === 'conn') showView('start'); schedulePaint(); return null; }
         if (result.needConn) showView('conn');
         setNotice(result.notes?.join('；') || '上次配置当前不可用，请检查后再启动', 'error');
         return null;
@@ -1123,6 +1144,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     if (act) {
       const a = act.dataset.f1Act;
       if (a === 'conn') { closePops(); showView('conn'); return; }
+      if (a === 'zone') { closePops(); void openZone(); return; }
       if (a === 'token') {
         closePops();
         launchCenter?.close?.();

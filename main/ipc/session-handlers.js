@@ -770,6 +770,10 @@ function registerSessionIpc(ipcMain, deps) {
     });
   }
   function relaunchInPlace(old, options = {}) {
+    // 待生效的模型：用户重启时用掉；自动回落、或这次另外指定了模型时不用（回落的带进新会话，留给下一次）。
+    const pendingMember = require('../../core/pending-member-model');
+    const keepPending = options.serveFallback === true ? pendingMember.field(old) : {};
+    if (options.serveFallback !== true && !options.overrides?.model) old = pendingMember.applied(old);
     const launch = sessionManager.getServeLaunchOptions?.(old.id) || null;
     const base = launch || {
       cwd: old.cwd, title: old.title, model: sessionModelId(old), effort: old.effort, permissionMode: old.permissionMode, workspaceGuard: old.workspaceGuard === true,
@@ -822,6 +826,7 @@ function registerSessionIpc(ipcMain, deps) {
       if (options.overrides.model) for (const key of ['fixedModel', 'codeagentUserModel', 'modelPinSource', 'codeagentModelProvider', 'codeagentModelProviderLabel', 'codeagentModelMenuLabel', 'codeagentRouteModel']) delete opts[key];
       Object.assign(opts, options.overrides);
     }
+    delete opts.pendingModel; Object.assign(opts, keepPending);
     opts.openInBackground = true;
     for (const key of Object.keys(opts)) if (opts[key] === undefined) delete opts[key];
     const kind = String(old.kind || '').replace(/-resume$/, '');
@@ -874,7 +879,7 @@ function registerSessionIpc(ipcMain, deps) {
       ...(old.memberMcpScope === 'full' ? { memberMcpScope: 'full' } : {}), ...(Array.isArray(old.memberMcpRoots) && old.memberMcpRoots.length ? { memberMcpRoots: old.memberMcpRoots.slice(0, 8).map(String) } : {}),
       ...require('../../core/codeagent-model-choice').routeFields(old),
     };
-    const opts = { ...base, codeagentRunMode: 'pty' };
+    const opts = { ...base, ...require('../../core/pending-member-model').field(old), codeagentRunMode: 'pty' };
     // 启动等待期间用户可能切过档，以当前会话为准。
     if (require('../../core/task-mode').modeFor(old)) opts.taskMode = old.taskMode;
     if (Array.isArray(old.hubTools)) opts.hubTools = old.hubTools.slice();
@@ -2810,9 +2815,11 @@ function registerSessionIpc(ipcMain, deps) {
     }
     // Claude 卡片切到完全放行（引擎只认启动参数，core/session-permission-switch.js launchAllowsBypass）同样按新档冷重启。
     // DSH 卡片换权限档（Issue #1094）：档位是 DSH 宿主进程的启动参数，原地 reconnect 沿用旧宿主、换不了档；
+    // 详细配置里换过、还没生效的模型：用户从哪里点重启都按它起（弹窗「立即重启」、侧栏「重启」一样）；自动改回终端不是重启，留给下一次。
+    const pendingModel = options.serveFallback === true ? null : require('../../core/pending-member-model').clean(old.pendingModel);
     const dshPermissionCold = options.reason === 'permission-switch' && !!overrides && old.runtimeBackend === 'acp'
       && /^deepseek-acp(?:-resume)?$/.test(String(old.kind || ''));
-    const channelCold = (!!sessionManager.isChannelManaged?.(sessionId) && (options.reason === 'account-switch' || !!overrides || old.launchConfigPending === true))
+    const channelCold = (!!sessionManager.isChannelManaged?.(sessionId) && (options.reason === 'account-switch' || !!overrides || old.launchConfigPending === true || !!pendingModel))
       || (options.reason === 'permission-switch' && !!overrides && old.runtimeBackend === 'claude-stream-json') || dshPermissionCold;
     // PTY 跑的 Codex 与 Claude 一样按原生会话 id 恢复；只有 App Server 会话在这里重连。
     if (!channelCold && overrides && (old.runtimeBackend === 'codex-app-server' || old.runtimeBackend === 'claude-stream-json' || (nativeCodex && !nativeCodex.isCliProvider) || sessionManager.getNativeClaude?.(sessionId))) {
@@ -2821,11 +2828,12 @@ function registerSessionIpc(ipcMain, deps) {
     // 远程会话（SSH 试点）的「核对连接」/重启：不复用旧连接对象（旧远程主机已判定断开、会拒绝再拨），
     // 一律按原远程目标重建（有原生会话就休眠后恢复，没有就关旧建新），新会话起一台新远程主机。
     // 带「启动配置待生效」的 ACP 会话（DSH 卡片、CodeAgent serve）：侧栏「重启」也按当前配置冷重启，不沿用旧参数重连。
-    const relaunchAcp = (options.relaunch === true || !!old.codeagentRemote || old.launchConfigPending === true) && old.runtimeBackend === 'acp';
+    const relaunchAcp = (options.relaunch === true || !!old.codeagentRemote || old.launchConfigPending === true || !!pendingModel) && old.runtimeBackend === 'acp';
     // 还没绑定原生会话的群聊 / 会议成员，在成员详细配置里保存过改动（显式标记 launchConfigPending）再点「立即重启」：
     // 重连会沿用旧启动参数，改按当前配置同一 ID 原地重建（新会话不带这个标记，等于清掉）；没有标记的仍走原来的重连。
     // 回落请求（serveFallback）一律走回落，不在这里被改道回原运行方式。
-    if (!overrides && options.serveFallback !== true && keepsSessionIdentity(old) && !nativeSessionIdentity(old) && old.launchConfigPending === true) {
+    // 只换了模型的（pendingModel）也走这里，按新模型重建（relaunchInPlace 里换）。
+    if (!overrides && options.serveFallback !== true && keepsSessionIdentity(old) && !nativeSessionIdentity(old) && (old.launchConfigPending === true || pendingModel)) {
       return relaunchInPlace(old, options).catch(error => ({ ok: false, error: 'relaunch-in-place-failed', message: `会话重启失败：${error?.message || error}` }));
     }
     if (old.purpose !== 'xresearch-research' && !relaunchAcp && !dshPermissionCold && (old.runtimeBackend === 'codex-app-server' || (nativeCodex && !nativeCodex.isCliProvider))) {

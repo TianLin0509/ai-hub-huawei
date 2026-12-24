@@ -8,14 +8,15 @@ const SAFE_QR = /^data:image\/(png|svg\+xml|jpeg)[;,]/i;
 function loginFlowView(flow, authState = '') {
   const p = flow.progress || {}, failed = flow.state === 'failed' || p.phase === 'failed';
   const qr = !failed && p.phase !== 'scanned' && typeof flow.qr?.value === 'string' && SAFE_QR.test(flow.qr.value) ? flow.qr.value : null;
-  const stage = failed ? 'failed' : flow.state === 'external' ? 'external' : p.phase === 'scanned' ? 'scanned' : flow.state === 'finished' ? 'checking'
+  const stage = failed ? 'failed' : flow.state === 'external' ? 'external' : flow.state === 'verifying' ? 'verifying' : p.phase === 'scanned' ? 'scanned' : flow.state === 'finished' ? 'checking'
     : qr ? 'qr' : flow.garbled || flow.qr || (p.phase === 'waiting' && !qr) ? 'no-image' : flow.queued ? 'queued' : 'requesting';
-  const cause = failed && flow.cause ? { id: String(flow.cause.id || ''), title: String(flow.cause.title || ''), next: String(flow.cause.next || ''), action: String(flow.cause.action || 'login'), line: String(flow.cause.line || '') } : null;
+  const cause = failed && flow.cause ? { id: String(flow.cause.id || ''), title: String(flow.cause.title || ''), next: String(flow.cause.next || ''), action: String(flow.cause.action || 'login') } : null; // 命令原文只进日志，不上面板
   return {
     active: flow.state !== 'ok' && !(flow.state === 'external' && authState === 'online'),
     qrSvg: qr, loginUrl: /^https:\/\//i.test(flow.url || '') ? flow.url : null, status: stage, stage,
     startedAt: Number(flow.startedAt) || 0, elapsed: p.phase === 'waiting' ? Number(p.elapsed) || 0 : null,
-    error: failed ? String((cause && cause.title) || p.reason || flow.error || '') : '', cause,
+    error: failed ? String((cause && cause.title) || flow.error || '登录工具报错了，正在查原因…') : '', cause,
+    verify: stage === 'verifying' ? { tries: Number(flow.verify?.tries) || 0, max: Number(flow.verify?.max) || 0, nextAt: Number(flow.verify?.nextAt) || 0 } : null,
   };
 }
 

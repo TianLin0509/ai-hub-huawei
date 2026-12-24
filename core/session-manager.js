@@ -4180,6 +4180,7 @@ class SessionManager extends EventEmitter {
       ...(opts.meetingId && opts.groupChatMember === true ? { groupChatMember: true } : {}),
       // 「启动配置待生效」标记随恢复带回（休眠中保存的配置）；按当前配置重启后不再带。
       ...(opts.launchConfigPending === true ? { launchConfigPending: true } : {}),
+      ...require('./pending-member-model').field(opts),
       // Delivery is opt-in per conversation. Never inherit the former global
       // switch into a newly-created session.
       completionNotificationEnabled: opts.completionNotificationEnabled === true,
@@ -5835,6 +5836,8 @@ ${treeKill}
     if (fields.modelPinSource === 'user' && fields.fixedModel) {
       candidateInfo.modelSwitchConfirmedAt = Date.now();
     }
+    // 详细配置里存过、还没生效的模型：之后在会话里又换了模型，以后换的为准。
+    if (originalInfo.pendingModel && !('pendingModel' in fields) && fields.fixedModel && fields.fixedModel !== originalInfo.fixedModel) candidateInfo.pendingModel = undefined;
     session.info = candidateInfo;
     try { this._refreshOpenIdentity(sessionId); }
     finally { session.info = originalInfo; }
@@ -7179,6 +7182,7 @@ ${treeKill}
       ...(info.meetingId && info.groupChatMember === true ? { groupChatMember: true } : {}),
       // 用户在成员详细配置里保存过、还没重启生效的启动配置（下次「立即重启」按当前配置原地重建，之后清掉）。
       ...(info.launchConfigPending === true ? { launchConfigPending: true } : {}),
+      ...require('./pending-member-model').field(info),
       title: info.title,
       titleRevision: Number(info.titleRevision) || 0,
       kind: info.kind,

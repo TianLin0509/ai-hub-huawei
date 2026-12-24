@@ -119,7 +119,7 @@ test('常驻提示里的登录和后台按钮可操作，重复提示不重复�
   const context = { document, sessions: new Map([['sid', { title: '会话' }]]),
     ipcRenderer: { on: (name, fn) => listeners.set(name, fn), invoke: async channel => { calls.push(channel); return { ok: true }; } },
     require: name => require('../renderer/' + name.replace(/^\.\//, '')), selectSession: async (sid, opts) => calls.push([sid, opts.splitBypass]),
-    applyViewMode: mode => calls.push(mode), showToast: () => assert.fail('应为常驻提示'),
+    openMainBackstage: async sid => calls.push('open:' + sid), showToast: () => assert.fail('应为常驻提示'),
     noticeGateAllows: (() => { const g = require('../core/notice-gate').createNoticeGate(); return n => g.decide(n).show; })() };
   const handler = read('renderer/renderer.js').match(/ipcRenderer.on\('session-notice',[\s\S]*?\n\/\/ ---- session-notice 处理结束/)[0];
   vm.runInNewContext(handler, context);
@@ -137,7 +137,7 @@ test('常驻提示里的登录和后台按钮可操作，重复提示不重复�
   const button = stack.children[1].children[0].children[1];
   assert.equal(button.textContent, '打开后台');
   await button.listeners.click();
-  assert.deepEqual(calls.slice(1), [['sid', true], 'pty']);
+  assert.deepEqual(calls.slice(1), [['sid', true], 'open:sid']);
 });
 
 test('登录窗口打开失败时保留可重试按钮', async () => {

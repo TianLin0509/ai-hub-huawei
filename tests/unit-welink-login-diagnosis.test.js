@@ -70,7 +70,7 @@ test('扫码通过但本机 WeLink 桌面端没开：面板失败原因写桌面
   assert.match(a.loginFlow.error, /WeLink 桌面端没开/);
 });
 
-test('认不出原因时附上 CLI 最后一行', async t => {
+test('认不出原因时用中文说明，CLI 最后一行只留给日志和一键反馈（2026-12-24 #3089 起不上面板）', async t => {
   const { a } = assistant(t, async args => {
     if (args[1] === 'login') return reply('Obtaining QR code...\nsomething odd happened here\n', 1);
     if (args[1] === 'status') return reply('Error: Not logged in. Please run: welink-cli auth login', 1);
@@ -80,7 +80,8 @@ test('认不出原因时附上 CLI 最后一行', async t => {
   await a.loginDone;
   await new Promise(r => setTimeout(r, 20));
   assert.equal(a.loginFlow.state, 'failed');
-  assert.match(a.loginFlow.error, /没查到已登录.*something odd happened here/);
+  assert.match(a.loginFlow.error, /原因没认出来/); assert.doesNotMatch(a.loginFlow.error + a.loginFlow.cause.next, /something odd/);
+  assert.match(a.loginFlow.cause.line, /something odd happened here/);
 });
 
 test('二维码 20 秒还没出来、或本人点「重新获取」：结束旧登录命令重开一个', async t => {
@@ -173,6 +174,7 @@ test('退出没跑完时点了扫码：等退出完再开登录，退出不会�
     if (args[1] === 'logout') { await new Promise(r => { releaseLogout = r; }); return reply('cleared'); }
     if (args[1] === 'login') return reply('Login successful. Credentials cached.');
     if (args[1] === 'status') return reply('UID: owner\nUser Token: valid (expires in 2h)');
+    if (args[0] === 'im') return reply('{"code":"0"}'); // 扫完码要真查通一次才算登上（#3089）
     throw new Error('unexpected');
   });
   const out = a.logout();

@@ -63,7 +63,7 @@ test('点图标用这个 Agent 自己的上次配置；Ctrl+Shift+N 仍是不分
     { last: () => rows[0], list: () => rows }, null, (a, b) => rank.normalizeKind(a) === rank.normalizeKind(b), kind => ({ kind, model: '默认' }));
   assert.equal(recordFor('').model, 'c1');
   assert.equal(recordFor('deepseek').model, 'd1');
-  assert.deepEqual(recordFor('claude'), { kind: 'claude', model: '默认' });
+  assert.deepEqual(recordFor('claude'), { kind: 'claude', model: '默认', neverUsed: true }, '没用过的要标出来，提示里不说「上次使用的」');
   rows.splice(1, 1); assert.equal(recordFor('deepseek').kind, 'deepseek-acp', '没用过 DSH 也要用建会话认的名字');
   assert.doesNotMatch(src, /lc-f1-quick/);
 });

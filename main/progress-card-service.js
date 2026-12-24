@@ -145,7 +145,7 @@ function explicitlyEnabled() {
   try {
     const dataDir = require('../core/data-dir').getHubDataDir();
     const routes = require('../core/codeagent-assistant-route');
-    return !!(routes.featurePreference(dataDir, 'progress') || routes.featureMode(dataDir, 'progress'));
+    return !!(routes.featurePreference(dataDir, 'progress') || routes.featureMode(dataDir, 'progress') || routes.featureInterface(dataDir, 'progress'));
   } catch { return false; }
 }
 function legacySummarizer({ model, timeoutMs, spawnImpl }) {
@@ -198,7 +198,7 @@ function defaultHasHistory(dataDir) {
 function defaultCompanyProgressConfigured(dataDir) {
   try {
     const routes = require('../core/codeagent-assistant-route');
-    return !!(routes.featurePreference(dataDir, 'progress') || routes.featureMode(dataDir, 'progress'));
+    return !!(routes.featurePreference(dataDir, 'progress') || routes.featureMode(dataDir, 'progress') || routes.featureInterface(dataDir, 'progress'));
   } catch { return false; }
 }
 

@@ -38,7 +38,9 @@ contextBridge.exposeInMainWorld('hubPet', {
   onCardResult: (fn) => on('hub-pet:card-result', fn),
   // 2026-11-17：闲聊气泡下的回应按钮（up 喜欢 / down 少说 / snooze 久坐提醒晚 20 分钟）。
   reply: (id, choice) => ipcRenderer.send('hub-pet:reply', { id: String(id || '').slice(0, 160), choice: String(choice || '').slice(0, 12) }),
-  ask: (text, enableAssistant = false) => ipcRenderer.send('hub-pet:ask', { text: String(text || '').slice(0, 2000), enableAssistant: enableAssistant === true }),
+  ask: (text, enableAssistant = false, meeting = false) => ipcRenderer.send('hub-pet:ask', { text: String(text || '').slice(0, 2000), enableAssistant: enableAssistant === true, ...(meeting === true ? { meeting: true } : {}) }),
+  // 2026-12-24：会议前台卡片和小胶囊上的按钮。
+  meet: (action, value) => ipcRenderer.send('hub-pet:meet', { action: String(action || '').slice(0, 16), value: String(value || '').slice(0, 16) }),
   askClose: () => ipcRenderer.send('hub-pet:ask-close'),
   // Issue #32：详情面板开着时「只在提醒时出现」不躲。
   panelOpen: (on) => ipcRenderer.send('hub-pet:panel-open', on === true),

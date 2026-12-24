@@ -162,6 +162,8 @@ class WelinkGate {
         const authBlocked = Boolean(state?.authBusy && (!job.options.authBusyId || state.authBusy.id !== job.options.authBusyId));
         const coolUntil = bypassCooldown ? 0 : Cooldown.pausedUntil(state?.cooldown, background);
         if (coolUntil > this.now() || authBlocked) return { deferred: true, requeue: queued && background && coolUntil > this.now(), until: Math.max(coolUntil, authBlocked ? this.now() + 75 : 0) };
+        const probeGap = queued && this.loginProbeAt ? this.loginProbeAt + WELINK_INTERVAL_MS : 0; // 等锁期间扫码那边刚查过一条：也隔够 3 秒
+        if (probeGap > this.now()) return { deferred: true, until: probeGap };
         if (pausedByLost(job) && this.lostPaused()) throw lostError();
         this.check(job);
         if (job.options.signal?.aborted) throw Object.assign(new Error('操作已取消'), { code: 'ABORT_ERR' });
@@ -217,6 +219,25 @@ class WelinkGate {
       if (queued && background || attempt === WELINK_RATE_RETRIES)
         throw Object.assign(new Error('WeLink 限流，请稍后重试'), { code: WELINK_RATE_LIMITED });
     }
+  }
+  // 本人扫码期间，登录命令占着本机的锁最长 5 分钟，排队的查询轮不到：只放一条轻查询直接走。
+  // 照样隔 3 秒、限流冷却中就不发（返回 null，等登录命令结束再核对），撞到限流也照记。
+  async runDuringLogin(args, execute) {
+    const cooling = () => { this.syncPausedUntil(this.blackboard?.read()); return this.now() < Math.min(this.pausedUntil, this.urgentUntil); };
+    if (this.loginProbe || cooling()) return null;
+    this.loginProbe = true;
+    try {
+      const gap = this.lastStart + WELINK_INTERVAL_MS - this.now();
+      if (gap > 0) await this.sleep(gap);
+      if (cooling()) return null;
+      this.lastStart = this.loginProbeAt = this.now(); this.record(args, false);
+      const result = await execute();
+      if (!rateLimited(result)) return result;
+      this.record(args, true);
+      this.cool = Cooldown.onLimited(this.cool, this.now()); this.localPausedUntil = this.cool.until; this.syncPausedUntil(this.blackboard?.read());
+      this.blackboard?.record({ caller: 'assistant', args, durationMs: 0, status: 'rate_limited' });
+      return null;
+    } finally { this.loginProbe = false; }
   }
   async drain() {
     if (this.running) return;

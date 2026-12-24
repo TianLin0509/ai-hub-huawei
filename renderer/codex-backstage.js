@@ -30,7 +30,7 @@ function createCodexBackstage({ document:doc, ipcRenderer, sessionId, getSession
   // 真实终端开着（pty / pty-attached）时切到终端画面，顶部一行写状态；收起后回到原来的记录视图。
   const channelLabel = make('span','cb-channel-label');channelLabel.hidden=true;channelLabel.setAttribute('role','status');
   let channelSession=false,channelForcedLegacy=false,channelPriorMode='readable',channelWasPty=false;
-  const channelMessage=text=>String(text||'后台记录读取失败').replace(/[；;]\s*可切换[“"]?原终端[”"]?.*$/,'')+'；可以在「后台」旁的「⋯」里选「打开真实终端」看真实终端。';
+  const channelMessage=text=>String(text||'后台记录读取失败').replace(/[；;]\s*可切换[“"]?原终端[”"]?.*$/,'')+'；可以点「后台」直接看真实终端。';
   toolbar.append(heading,channelLabel,tabs,appearance,size,compatibility,exportButton);
   const area = make('div','cb-area');
   const viewport = make('div','cb-viewport'); viewport.tabIndex=0;viewport.setAttribute('aria-label','后台记录，可上下滚动');

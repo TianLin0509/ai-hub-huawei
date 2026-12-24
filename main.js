@@ -2203,6 +2203,8 @@ function createWindow() {
             ? { label: '会议室', hint: companyAssistantService.rooms.settings().enabled ? '自动抢订开着' : '' } : null,
         }),
         // 硬盘快满时桌宠提醒：系统盘和 Hub 数据所在的盘。
+        getMeetings: () => companyAssistantService?.meetings || null,
+        getCompanion: () => companyAssistantService?.companion || null,
         inMeeting: () => !!(companyAssistantService && companyAssistantService.meetings && companyAssistantService.meetings.live && companyAssistantService.meetings.live.size > 0),
         diskRoots: () => [path.parse(process.env.SystemRoot || process.cwd()).root, require('./core/hub-pet/disk-watch').driveRoot(getHubDataDir())],
         canShow: () => !keepIsolatedE2EWindowHidden() || process.env.CLAUDE_HUB_E2E_SHOW_PET === '1',
@@ -2799,14 +2801,21 @@ try {
   global.__squadEngine = require('./main/groupchat/squad-engine').createSquadEngine({
     getHubDataDir, meetingManager, sendToRenderer, logger: console,
     getDispatcher: () => groupChatDispatcher,
-    getMembers: meeting => groupChatDispatcher.groupMembersForMeeting(meeting, { includeDormant: true }),
-    ensureMemberReady: (meeting, memberId) => global.__loopEngine.ensureMemberReady(meeting, memberId),
+    // #3079：闲置被休眠的成员已从内存里移除，只按内存列成员会把它们漏掉（负责人看不到、派工被当成「没对上群成员」跳过）。
+    // 和普通群聊派发同一份名单：醒着的 + 按会话记录补进来的休眠成员；派工前按会话记录唤醒。
+    getMembers: meeting => groupChatDispatcher.groupRosterWithDormant(meeting),
+    ensureMemberReady: (meeting, memberId) => global.__loopEngine.ensureMemberReady(meeting, memberId, { restoreSaved: true,
+      // 唤醒前守内存下限（负责人 #4821）：到下限不唤醒，原因退回负责人。
+      beforeRestore: meta => require('./core/squad-wake-gate').wakeBlocked({ policy: currentTierPolicy(),
+        memory: require('./core/physical-memory').readPhysicalMemory(), kind: meta && meta.kind,
+        runMode: meta && meta.codeagentRunMode === 'serve' ? 'serve' : '' }) }),
     interruptMeetingTurn: (meetingId, options) => groupChatDispatcher.interruptMeetingTurn(meetingId, options),
     getOrchestrator: meetingId => groupchat.getOrchestrator(getHubDataDir(), meetingId),
     // R46：首轮前掉线时原地重拉 CLI；按 CLI 真实状态判断要不要重启（main/groupchat/squad-leader-health.js）。
     // R46: relaunch in place when no native id yet; decide restarts from the real CLI state.
     restartSession: sid => require('./main/groupchat/squad-leader-health').restartLeader(sessionManager, id => sessionOperations.restartSession(id), sid),
     leaderNeedsRestart: (sid, options) => require('./main/groupchat/squad-leader-health').leaderNeedsRestart(sessionManager, sid, options),
+    isSessionLive: sid => !!sessionManager.getSession(sid),
   });
   require('./main/groupchat/squad-engine').registerSquadIpc(ipcMain, () => global.__squadEngine);
 } catch (e) { console.warn('[squad] engine init failed:', e && e.message); }
@@ -6367,21 +6376,22 @@ require('./main/ipc/mailbox-handlers').registerMailboxIpc(ipcMain, {
   openInLoginEnv: payload => vpsLogin.enabled() ? vpsLogin.open(payload) : Promise.reject(new Error('本机没有接入 VPS 登录环境，无法在账号自己的出口打开邮箱')),
 });
 let toolMoveService = null;
+// 隔离 E2E 才有：AI_HUB_TEST_FREE_CLAIM_GATEWAY 指向本机假网关时，领 key 改为「w3 已登录就发假 key，否则 needs_login」；
+// 判定与 w3 测试钩子同一套（隔离临时数据目录 + 显式测试实例），生产实例恒为 null。
+const freeClaimTestHook = () => {
+  const url = process.env.AI_HUB_TEST_FREE_CLAIM_GATEWAY;
+  if (!url || !/^http:\/\/127\.0\.0\.1:\d+\//.test(url) || !w3LoginCenter) return null;
+  if (!require('./core/w3-login/test-isolation').w3TestHooksEnabled({ dataDir: getHubDataDir() })) return null;
+  return { baseURL: url, claim: async () => (w3LoginCenter.status().state === 'ok'
+    ? { ok: true, key: 'sk-' + 'e2e0fake0free0key', tookMs: 5 }
+    : { ok: false, code: 'needs_login', message: '还没登录 w3：点「登录 w3 并继续领取」', tookMs: 5 }) };
+};
 registerConfigIpc(ipcMain, {
   toolMove: () => toolMoveService,
   lanPoolService,
   getW3LoginCenter: () => w3LoginCenter,
-  // 隔离 E2E 才有：AI_HUB_TEST_FREE_CLAIM_GATEWAY 指向本机假网关时，领 key 改为「w3 已登录就发假 key，否则 needs_login」；
-  // 判定与 w3 测试钩子同一套（隔离临时数据目录 + 显式测试实例），生产实例恒为 null。
   recordDiag: (from, word) => communityServiceRef?.diag?.record(from, word),
-  freeClaimTestHook: () => {
-    const url = process.env.AI_HUB_TEST_FREE_CLAIM_GATEWAY;
-    if (!url || !/^http:\/\/127\.0\.0\.1:\d+\//.test(url) || !w3LoginCenter) return null;
-    if (!require('./core/w3-login/test-isolation').w3TestHooksEnabled({ dataDir: getHubDataDir() })) return null;
-    return { baseURL: url, claim: async () => (w3LoginCenter.status().state === 'ok'
-      ? { ok: true, key: 'sk-' + 'e2e0fake0free0key', tookMs: 5 }
-      : { ok: false, code: 'needs_login', message: '还没登录 w3：点「登录 w3 并继续领取」', tookMs: 5 }) };
-  },
+  freeClaimTestHook,
   companyProxyService,
   prepareNewClaudeAccount: payload => vpsLogin.enabled() ? vpsLogin.prepareNew(payload) : Promise.resolve({}),
   requireClaudeExit: () => vpsLogin.enabled(),
@@ -6421,7 +6431,7 @@ try {
 } catch (error) { console.warn('[token-channels] 自动签到没起来（不影响其他功能）：' + error.message); }
 app.once('will-quit', () => { try { ascendCheckinRef?.stop(); } catch { /* 退出时停不了也无妨，定时器不拖住进程 */ } });
 const tokenChannelsIpc = require('./main/ipc/token-channels-handlers').registerTokenChannelsIpc(ipcMain, {
-  dataDir: getHubDataDir, checkin: getAscendCheckin, sendToRenderer,
+  dataDir: getHubDataDir, checkin: getAscendCheckin, sendToRenderer, freeClaimTestHook,
   onSourcesChanged: async () => {
     await companyProxyService.applyGatewayChange().catch(() => {});
     require('./core/feature-agent-choice').bumpBackends();

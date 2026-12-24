@@ -27,7 +27,11 @@ function openOwnershipDatabase(filename) {
       db.exec('CREATE TABLE IF NOT EXISTS open_owners (key TEXT PRIMARY KEY, session TEXT NOT NULL, pid INTEGER NOT NULL, version TEXT, nonce TEXT NOT NULL, server_pid INTEGER, observed_at INTEGER)');
       if (!db.prepare('PRAGMA table_info(open_owners)').all().some(c=>c.name==='observed_at')) db.exec('ALTER TABLE open_owners ADD COLUMN observed_at INTEGER');
       db.exec('COMMIT');
-      db.exec('PRAGMA busy_timeout=1000');
+      // 登记只对活着的进程有意义：断电或系统崩溃后进程都没了，最后几条丢了或回到旧值不会让两个 Hub 同时拿到同一会话。
+      // 已知限制：断电恰好丢掉一次释放、旧进程号又被别的进程占用时，只按进程号判断的入口（改名、删除等）会误报占用；打开会话会再核对启动时间。
+      // 所以提交不等硬盘；进程被强杀时内容仍在系统缓存里，别的 Hub 照样看得到，互斥不变。WAL 下这一档断电也不会损坏库文件。
+      // 默认的 FULL 每登记、绑定、释放一次就强制落盘，慢盘上打开有休眠成员的群、建会话会卡主进程。
+      db.exec('PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=1000');
       return db;
     }
     catch (error) {

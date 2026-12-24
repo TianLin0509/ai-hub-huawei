@@ -24,6 +24,8 @@ function prepareBackgroundChromium(app) {
 
 function keepWindowInBackground(win) {
   if (!win || win.__hubBackgroundE2E) return win;
+  // 只核对「桌宠进不进共享画面」的那一项要它真的摆在屏幕上（CLAUDE_HUB_E2E_SHOW_PET=1）；主窗口照旧停在屏幕外。
+  if (process.env.CLAUDE_HUB_E2E_SHOW_PET === '1' && /桌宠$/.test(String(win.getTitle?.() || ''))) return win;
   win.__hubBackgroundE2E = true;
   const setBounds = win.setBounds.bind(win);
   const showInactive = win.showInactive.bind(win);

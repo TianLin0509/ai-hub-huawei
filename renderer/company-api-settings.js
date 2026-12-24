@@ -1012,7 +1012,7 @@
     // 统一窗口里每次进面板都按调用意图定模式：「管理某个来源」借道 Claude 网关页后，再点 Claude「设置」不停在网关页。
     if (connPanel() && profileId === undefined && !options?.mode) delete viewMode[kind];
     if (profileId !== undefined) { viewProfile[kind] = profileId; viewMode[kind] = 'own'; }
-    if (options?.mode === 'gateway' || options?.mode === 'own') viewMode[kind] = options.mode;
+    if (['gateway', 'own', 'proxy'].includes(options?.mode)) viewMode[kind] = options.mode;
     // Token 页「部门 API」：「管理」定位到那一条源，「添加 API Key」直达新增表单（审查 P1-4）。
     if (typeof options?.sourceId === 'string' && options.sourceId) Object.assign(gwSrc, { id: options.sourceId, adding: false, tab: 'connect', page: 0, query: '', showHidden: false, detail: null, removeArmed: '' });
     // 「添加 API Key」才进新增表单；其他入口一律复位，免得停在上次没关的新增表单（复审 P1-A）。

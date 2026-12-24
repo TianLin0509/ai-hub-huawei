@@ -36,6 +36,16 @@
   user-select: none;
 }
 
+/* 顶栏以外、却可能盖到顶栏上的弹出层：右键菜单放不下时会夹紧到窗口顶（离顶 8px，顶栏有 58px 高），头几项就落进拖动区，
+   Windows 把它们判成标题栏，真鼠标点下去是拖窗口（内源 #3012：「重命名会话」在页面顶端时点不到）。对话框高、窗口矮时同理。
+   和 z-index 无关，必须声明 no-drag；用 CDP 点击测不出来，见 tests/e2e-20261224-rename-under-titlebar-cdp.js。 */
+.context-menu,
+.hub-name-overlay,
+.sidebar-inline-rename,
+dialog {
+  -webkit-app-region: no-drag;
+}
+
 /* 右上角「⋯」等工具栏弹出菜单在助理、会议、帖子、PPT、账号等整页面板上被盖住（反馈 02b01a32）：
    这些面板是 body 下 position:fixed、z-index:880 的一层，工具栏只有 120，菜单跟着工具栏排在它们下面。
    只在工具栏自己的弹出层打开时把整条工具栏抬到面板之上（仍低于 1000 起的对话框），平时层级不变。 */

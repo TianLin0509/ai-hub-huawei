@@ -335,3 +335,15 @@ test('复核r3：net use 出错（哪怕已输出半截列表）一律当「查�
   for (let i = 0; i < 4; i++) await h.advance(61000);
   assert.match(h.rec.status().message, /不再自动重试/); assert.equal(h.windows.length, 0);
 });
+
+test('录音器：会议页开始录同一场就停下并保存；会议页一停就接着录；离会后不再录（2026-12-24）', async t => {
+  const h = harness(t); let page = true;
+  await h.rec.setEnabled(true); await h.meeting(M()); assert.equal(h.rec.status().recording, true);
+  await h.rec.hold(() => page); await h.settle();
+  assert.equal(h.rec.status().recording, false); assert.equal(h.rec.list().count, 1, '已录的一段保存');
+  await h.advance(60000); assert.equal(h.windows.length, 1, '会议页在录时不另录一份');
+  page = false; await h.advance(5000); assert.equal(h.windows.length, 2, '没人通知也会自己恢复'); assert.equal(h.rec.status().recording, true);
+  page = true; await h.rec.hold(() => page); await h.rec.hold(null); await h.settle();
+  assert.equal(h.windows.length, 3, '主动交还时马上接上'); assert.equal(h.rec.status().recording, true);
+  await h.meeting(null); await h.rec.hold(null); await h.settle(); assert.equal(h.windows.length, 3, '人已离会，不再开录');
+});

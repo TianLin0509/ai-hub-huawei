@@ -401,7 +401,9 @@ function isChoiceDialogVisible(kind, buf) {
   const text = terminalText(buf);
   const dialogAt = _lastMatchIndex(text, kind === 'codeagent'
     ? [...CODEAGENT_DIALOG_BLOCKERS, ...CHOICE_DIALOG_BLOCKERS]
-    : kind === 'gemini' ? [/Do you trust the contents of this project/i, ...AGY_DIALOG_BLOCKERS, ...CHOICE_DIALOG_BLOCKERS] : CHOICE_DIALOG_BLOCKERS);
+    : kind === 'gemini' ? [/Do you trust the contents of this project/i, ...AGY_DIALOG_BLOCKERS, ...CHOICE_DIALOG_BLOCKERS]
+    // 千问自己的目录信任 / 登录方式框（#3085 审查 P1-8）：首条等就绪超时后照发前要认得出，免得回车替用户选了默认项。
+    : kind === 'qwen' ? BLOCKERS.qwen : CHOICE_DIALOG_BLOCKERS);
   if (dialogAt < 0) return false;
   const need = MARKERS[kind] || [];
   return !(_lastIncludesIndex(text, need) > dialogAt);

@@ -30,6 +30,7 @@ function makeAssistant(t, { onAuthLogin = null, weclaw = null, loggedIn = false 
     spawnRetryMs: 0,
     welinkRun: (args, opts) => {
       calls.push({ args, at: Date.now() });
+      if (args[0] === 'im') return { code: 0, stdout: '{"code":"0"}', stderr: '' }; // 扫完码要真查通一次才算登上（#3089）
       if (args[1] === 'status') {
         return Promise.resolve(authed
           ? { code: 0, stdout: 'UID: user001\nUser Token: VALID (expires in 20h)\n', stderr: '' }

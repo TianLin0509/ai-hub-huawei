@@ -54,6 +54,7 @@ function normalizeEvent(event) {
     etaSec: Number(event.etaSec) || 0,
     reason: String(event.reason || '').trim(),
     stepDetail: String(event.stepDetail || '').trim(),
+    handoffTo: ['structured', 'pty', 'pty-attached'].includes(event.handoffTo) ? event.handoffTo : null,
     fence: Number(event.fence) || 0,
     epoch: event.epoch != null && Number.isFinite(Number(event.epoch)) ? Number(event.epoch) : null,
     unknownTool: tool,
@@ -206,10 +207,11 @@ function toolRunning(session, state) {
 const HANDOFF_ETA_SEC = Object.freeze({ claude: { pty: 8, structured: 1 }, codeagent: { pty: 10, structured: 1 }, dsh: { pty: 6, structured: 1 }, opencode: { pty: 12, structured: 9 }, kimi: { pty: 8, structured: 5 }, pi: { pty: 6, structured: 5 }, qwen: { pty: 6, structured: 4 }, glm: { pty: 6, structured: 5 } });
 function measuredHandoffEta(session, state) {
   const family = channelFamilyOf(session);
-  // 交接中事件里的 channel 是来源：从结构化出发就是去终端。
-  const to = state?.channel === 'structured' ? 'pty' : 'structured';
+  // 交接中 channel 可能已先换成目标，方向以主进程给的 handoffTo 为准。已用时超过预计就不再写预计。
+  const elapsed = /已(?:等待)?\s*(\d+)\s*秒/.exec(state?.stepDetail || '');
+  const to = state?.handoffTo ? (state.handoffTo === 'structured' ? 'structured' : 'pty') : state?.channel === 'structured' ? 'pty' : 'structured';
   const sec = family && HANDOFF_ETA_SEC[family]?.[to];
-  return sec ? ` · 约 ${sec} 秒` : '';
+  return sec && !(Number(elapsed?.[1]) > sec) ? ` · 约 ${sec} 秒` : '';
 }
 
 function deriveChannelStatus(session, state, { now = Date.now(), runtime = null } = {}) {
@@ -220,6 +222,8 @@ function deriveChannelStatus(session, state, { now = Date.now(), runtime = null 
   if (!channel) return empty;
   const phase = state && state.phase || 'active';
   const result = { ...empty, channel, family: channelFamilyOf(session) };
+  // 打开真实终端会不会中断正在跑的一轮：CodeAgent、Codex 是挂接上去，不中断（Codex 退回普通连接后要重启进程，会中断）。
+  result.openInterrupts = result.family !== 'codeagent' && (session?.runtimeBackend !== 'codex-app-server' || !!session.nativeRuntime?.transportFallback);
 
   if (phase === 'handing-off') {
     // 设计修订 6 K9：显示步骤名（core 的 stepDetail），不显示「第 3/10 步」。
@@ -238,7 +242,7 @@ function deriveChannelStatus(session, state, { now = Date.now(), runtime = null 
     result.override = true;
     result.composerHint = '正在交接，消息会在交接完成后发送';
     // 修订 5 B1：交接卡住时随时可以强制用终端打开，不排队、不禁用。
-    // 入口只放「⋯」菜单，状态行不出现这个按钮。
+    // 入口只放「后台」右键菜单，状态行不出现这个按钮。
     result.forceAvailable = true;
     result.takeoverLabel = '强制用终端打开';
     result.takeoverTo = 'force';
@@ -246,13 +250,14 @@ function deriveChannelStatus(session, state, { now = Date.now(), runtime = null 
   }
   if (phase === 'fencePersistFailed') {
     result.text = `写权没能保存，暂停发送${state.reason ? ' · 原因：' + shortReason(state.reason) : ''}`;
-    result.title = `写权没能保存到磁盘，为免两边同时写，这个会话暂停发送${state.reason ? ' · 原因：' + state.reason : ''}；可在「⋯」里强制用终端打开`;
+    result.title = `写权没能保存到磁盘，为免两边同时写，这个会话暂停发送${state.reason ? ' · 原因：' + state.reason : ''}；可右键「后台」强制用终端打开`;
     result.tone = 'warn';
     result.override = true;
     result.forceAvailable = true;
-    result.composerHint = '写权没能保存，这个会话暂停发送；可在「⋯」里强制用终端打开';
+    result.composerHint = '写权没能保存，这个会话暂停发送；可右键「后台」强制用终端打开';
   }
   if (phase === 'failed') {
+    result.openFailed = true;
     result.text = `交接没有完成${state.reason ? ' · 原因：' + shortReason(state.reason) : ''}`;
     if (state.reason) result.title = `交接没有完成 · 原因：${state.reason}`;
     result.tone = 'warn';
@@ -295,7 +300,7 @@ function deriveChannelStatus(session, state, { now = Date.now(), runtime = null 
     }
     // 在哪发走哪。卡片里发：终端空闲先回到卡片再发（约 1 秒）；这一轮在跑时排到本轮结束。
     if (result.working) result.composerHint = PENDING_HINT;
-    // 收起真实终端只在「⋯」菜单里（离开终端 3 分钟也会自动收起），状态行不常驻这个按钮。
+    // 收起真实终端只在「后台」右键菜单里（离开终端 3 分钟也会自动收起），状态行不常驻这个按钮。
     result.takeoverLabel = '收起真实终端';
     result.takeoverTo = 'structured';
     if (state && state.deferredTo === 'structured' && !result.busy) {
@@ -339,14 +344,14 @@ function deriveChannelStatus(session, state, { now = Date.now(), runtime = null 
     return withCarried(result, state, now);
   }
 
-  // 「后台」只是视图开关；真实终端只从「⋯」菜单进。
-  // 回合进行中从菜单点了「在真实终端打开」会登记为本轮结束后打开（K2），
-  // 这条延后只在「⋯」菜单里显示（可取消或立即打开），状态行不出现延后字样。
+  // 点「后台」立即打开真实终端。
+  // 业务页「查看后台」等路径在回合进行中会登记为本轮结束后打开（K2），
+  // 这条延后只在「后台」右键菜单里显示（可取消或立即打开），状态行不出现延后字样。
   result.takeoverLabel = '在真实终端打开';
   result.takeoverTo = 'pty';
   if (state && state.deferredTo === 'pty') result.terminalDeferred = true;
   // 状态行只留一项真正要知道的（少打扰）：有原因写原因；在跑写正在做什么；空闲不写，交给原有的运行结论。
-  // 用时、最近输出时间在卡片实况条和静默行里已经有，这里不重复；90 秒没输出时仍给「点这里看后台」。
+  // 用时、最近输出时间在卡片实况条和静默行里已经有，这里不重复；90 秒没输出时仍给「点这里打开真实终端」。
   let line = '';
   if (working) {
     // 结构化事件里有正在跑的工具时写出工具名（PTY 时代只能从屏幕猜）。
@@ -361,7 +366,7 @@ function deriveChannelStatus(session, state, { now = Date.now(), runtime = null 
       result.stale = true;
       result.backstageDot = true;
       result.staleAge = `最近输出 ${formatAge(now - outAt)}前`;
-      result.staleText = `${result.staleAge} · 点这里看后台`;
+      result.staleText = result.openInterrupts ? `${result.staleAge} · 点这里打开真实终端（会中断这一轮）` : `${result.staleAge} · 点这里打开真实终端`;
     }
   }
   if (state && state.reason) { line = shortReason(state.reason); result.title = state.reason; }
@@ -412,14 +417,14 @@ function composeStatusText(ch, baseText, { inBackstage = false } = {}) {
 }
 
 // 状态行的一个动作：90 秒无输出时「点这里看后台」（已经在看后台就不再指路）；终端接管中「回到卡片」。
-// 结构化会话的状态行不再给「强制用终端打开」「立即接管」（都收进「⋯」菜单）；
+// 结构化会话的状态行不再给「强制用终端打开」「立即接管」（都收进「后台」右键菜单）；
 // 终端接管中（真实终端路径内部）的「立即交回 / 交回结构化」保留。
 function channelStatusAction(ch, { inBackstage = false } = {}) {
   if (!ch || !ch.channel) return null;
   if (ch.deferred) return { kind: 'channel-takeover-now', label: ch.takeoverLabel, to: ch.takeoverTo };
   if (ch.terminalExited) return { kind: 'channel-takeover-now', label: '回到卡片', to: 'structured' };
   if (ch.stale && ch.staleText && !inBackstage) return { kind: 'channel-open-backstage', label: ch.staleText };
-  // 真实终端开着时状态行不再给「交回」按钮（视图随便切，3 分钟不看自动收起；要立刻收起在「⋯」里）。
+  // 真实终端开着时状态行不再给「交回」按钮（视图随便切，3 分钟不看自动收起；要立刻收起就右键「后台」）。
   return null;
 }
 
@@ -427,7 +432,7 @@ function channelStatusAction(ch, { inBackstage = false } = {}) {
 function channelSecondaryAction(ch) {
   if (!ch) return null;
   if (ch.cancelDeferred) return { kind: 'channel-cancel-deferred', label: '取消' };
-  // 状态行不常驻「用终端打开」，真实终端入口只在「⋯」菜单。
+  // 状态行不常驻「用终端打开」，真实终端入口就是「后台」按钮。
   return null;
 }
 
@@ -561,35 +566,27 @@ function deriveChannelDecisions(state) {
 // 后台按钮（2026-12-21 新口径，替代设计 v2 §2.3 约束）：
 // 所有「后台」按钮点击默认立即打开对应真实终端；按钮文案始终保持「后台」不变（label 为空）。
 // 结构化会话在卡片里点「后台」→ 触发打开真实终端（open-pty）；真实终端已开着时点 = 切视图（卡片 ⇄ 真实终端），永不收终端、不打断回合；
-// 结构化会话的「工作记录」保留在「⋯」菜单（「查看工作记录」）与终端顶部切换条。
+// 2026-12-24：旁边不再放「⋯」，终端顶部也不再有「工作记录 / 真实终端」切换；低频项（左右并排、工作记录、收起真实终端）在「后台」右键菜单里。
 function backstageClickAction(ch, { inBackstage = false } = {}) {
   const plain = { action: 'toggle', title: inBackstage ? '返回卡片视图' : '查看后台输出', pressed: inBackstage, label: '' };
   if (!ch || !ch.channel) return plain;
+  if (!inBackstage && ch.openFailed && ch.channel !== 'structured') return { action: 'open-pty', to: 'force', pressed: false, label: '', title: '上次没打开成，点这里重新打开真实终端' };
   if (ch.channel === 'structured') {
     if (inBackstage) return { action: 'toggle', pressed: true, label: '', title: '回到卡片视图' };
-    if (ch.busy) return { action: 'toggle', pressed: false, label: '', title: '正在打开真实终端…' };
-    return { action: 'open-pty', pressed: false, label: '', title: '立即打开真实终端' };
+    // 正在打开（或正在收起）时再点不重复发起，也不翻进工作记录。
+    if (ch.busy) return { action: 'opening', pressed: false, label: '', title: '正在打开真实终端…' };
+    return { action: 'open-pty', pressed: false, label: '', title: ch.working && ch.openInterrupts ? '立即打开真实终端（会中断正在进行的这一轮）' : '立即打开真实终端' };
   }
   if (!inBackstage) return { action: 'toggle', title: '回到真实终端（一直开着，切换不等待）', pressed: false, label: '' };
   return { action: 'toggle', title: '回到卡片（真实终端保持开着，不打断）', pressed: true, label: '' };
 }
 
-// 「⋯」菜单里的真实终端入口：结构化时「打开真实终端」；登记了本轮结束后打开时给「取消」和「立即打开」；
+// 「后台」右键菜单里的真实终端管理项：结构化时没有（点「后台」就是打开）；登记了本轮结束后打开时给「取消」和「立即打开」；
 // 交接中 / 交接失败时给「强制用终端打开」。真实终端开着时给「收起真实终端」（离开 3 分钟也会自动收起）；
 // 登记了本轮结束后收起时给「不收起了」和「立即收起」。
 // 返回 [{ to, label, desc, info }]，to 交给 openRealTerminalFromMenu（'cancel' 撤掉延后）；info 进条目旁的 ⓘ 悬停说明。
 // CodeAgent 终端里发的话按终端自身的权限档（v2.1 R1：TUI 每回合固定完全放开），卡片里发的按卡片所选档。
 const CODEAGENT_PERMISSION_INFO = '卡片里发的话按卡片里选的权限档；在真实终端里发的话按终端自身的权限档（完全放行）。';
-const OPEN_DESC = Object.freeze({
-  claude: '约 8 秒；/命令、登录等少数场景用。回合进行中会等本轮结束',
-  codeagent: '约 10 秒（第一次约 20 秒）；卡片照常可用，不打断这一轮',
-  dsh: '约 6 秒；回合进行中会等本轮结束',
-  opencode: '约 12 秒；回合进行中会等本轮结束',
-  kimi: '约 8 秒；回合进行中会先停下这一轮再打开',
-  pi: '约 6 秒；回合进行中会先停下这一轮再打开',
-  qwen: '约 6 秒；回合进行中会先停下这一轮再打开',
-  glm: '约 6 秒；回合进行中会先停下这一轮再打开',
-});
 function realTerminalMenuItems(ch) {
   if (!ch || !ch.channel) return [];
   const info = ch.family === 'codeagent' ? CODEAGENT_PERMISSION_INFO : '';
@@ -607,7 +604,7 @@ function realTerminalMenuItems(ch) {
     { to: 'cancel', label: '取消「本轮结束后打开真实终端」', desc: '已登记：这一轮答完会自动打开真实终端', info: '' },
     { to: 'pty-now', label: '立即打开真实终端', desc: '会打断正在进行的这一轮', info },
   ];
-  return [{ to: 'pty', label: '打开真实终端', desc: OPEN_DESC[ch.family] || OPEN_DESC.claude, info }];
+  return [];
 }
 
 // 终端按键被主进程拦下（channel-input-dropped）：主进程给的原因是整句中文（交接中、写权没存盘、登记失败等），直接展示；

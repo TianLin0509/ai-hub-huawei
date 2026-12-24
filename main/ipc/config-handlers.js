@@ -552,14 +552,17 @@ function registerConfigIpc(ipcMain, deps) {
         deps.sendToRenderer?.('feature-agents:changed', { feature, checked: true });
         return { ...featureAgents.state(dir), checked: { model: r.model, firstMs: r.firstMs || null, already: !!r.already } };
       }
+      // 走接口的行手填部门 key 的模型：试跑通过就记成这一行的接口模型，不动后端选择。
+      const iface = request.backend === 'interface';
       // 先挡住：功能不支持部门 key、或还没存 key 时不试跑、不往网关配置里记手填模型。
-      if (!featureAgents.FEATURES.find(f => f.id === feature)?.kinds.includes(featureAgents.GATEWAY)) return { ok: false, error: '这个功能不支持部门 API key（网关）' };
-      const available = require('../../core/assistant-gateway-route').availability(dir);
+      if (!iface && !featureAgents.FEATURES.find(f => f.id === feature)?.kinds.includes(featureAgents.GATEWAY)) return { ok: false, error: '这个功能不支持部门 API key（网关）' };
+      const available = iface ? { available: require('../../core/api-gateway').configured(dir), reason: '还没添加部门 API key' } : require('../../core/assistant-gateway-route').availability(dir);
       if (!available.available) return { ok: false, error: available.reason, actions: ['gateway-settings'] };
       const r = await require('../../core/api-gateway').addCustomModel(dir, request.model, { safeStorage: require('electron').safeStorage });
       if (!r.ok) return { ok: false, code: r.code, error: r.message, actions: r.actions || [] };
       // 先记下选型（反代据此决定要不要常驻），再把新模型表交给本机反代；反代没收到时不吞：照样选用（已测通），但告诉用户要重启 Hub 才生效。
-      featureAgents.set(dir, feature, { kind: featureAgents.GATEWAY, model: r.model });
+      if (iface) featureAgents.setInterface(dir, feature, `src:gateway:${r.model}`);
+      else featureAgents.set(dir, feature, { kind: featureAgents.GATEWAY, model: r.model });
       const applied = await Promise.resolve(deps.companyProxyService?.applyGatewayChange?.()).catch(() => ({ gatewayStale: true }));
       deps.sendToRenderer?.('feature-agents:changed', { feature, checked: true });
       return { ...featureAgents.state(dir), checked: { model: r.model, firstMs: r.firstMs || null, already: !!r.already },

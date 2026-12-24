@@ -49,7 +49,7 @@ function createCompanionRecorder({ settingsFile, lockFile = settingsFile + '.loc
   let enabled = false, owner = false, phase = 'off', message = '', warn = '';
   let meeting = null, rec = null, recKey = '', win = null, timer = null;
   let attempts = 0, attemptsKey = '', stableSince = 0, lastDisk = 0, lastRetry = 0, settingsMtime = 0, seq = 0;
-  let queue = Promise.resolve(), lockless = false;
+  let queue = Promise.resolve(), lockless = false, heldBy = null;
   const serial = fn => (queue = queue.then(fn).catch(error => { logger.warn?.('[全天伴侣] 处理失败：', error?.message); }));
   const detector = createDetector({ onChange: m => { serial(() => onMeeting(m)); } });
 
@@ -97,6 +97,7 @@ function createCompanionRecorder({ settingsFile, lockFile = settingsFile + '.loc
     const m = mtime();
     if (m !== settingsMtime) { settingsMtime = m; if (!readOn()) { await turnOff('另一个 HUB-H 关闭了全天伴侣'); return; } }
     if (!owner) { if (tryOwn()) await becomeOwner(); return; }
+    if (heldBy && !heldBy()) { heldBy = null; if (meeting && !rec) await startRecording(); }
     if (rec && phase === 'recording') {
       if (stableSince && now() - stableSince >= STABLE_MS) attempts = 0; // 稳定录满 5 分钟，之前的失败清零
       if (now() - lastDisk >= DISK_EVERY_MS) {
@@ -126,7 +127,7 @@ function createCompanionRecorder({ settingsFile, lockFile = settingsFile + '.loc
   }
 
   async function startRecording() {
-    if (!enabled || !owner || !meeting || rec) return;
+    if (!enabled || !owner || !meeting || rec || heldBy?.()) return;
     lastRetry = now();
     const k = keyOf(meeting);
     if (attemptsKey !== k) { attemptsKey = k; attempts = 0; }
@@ -198,6 +199,13 @@ function createCompanionRecorder({ settingsFile, lockFile = settingsFile + '.loc
     phase = 'off'; message = ''; warn = '';
   }
 
+  // 会议页正在录同一场（用户在桌宠上点了「开始录制」）：这边先停、已录的照常保存，只留一份；那边停了、人还在会里就接着录。
+  // check：会议页此刻还在不在录；它一停，下一次巡视（5 秒内）自动恢复，不靠谁来通知。
+  function hold(check) {
+    heldBy = typeof check === 'function' ? check : null;
+    return serial(async () => { if (heldBy?.()) await stopRecording('改由会议页录制'); else if (!heldBy && meeting && !rec) await startRecording(); });
+  }
+
   // ---------- 对外 ----------
   function setEnabled(on) {
     on = on === true;
@@ -237,7 +245,7 @@ function createCompanionRecorder({ settingsFile, lockFile = settingsFile + '.loc
       await serial(async () => { if (tryOwn()) await becomeOwner(); else { phase = 'remote'; message = '另一个 HUB-H 窗口在负责录音'; } });
       return status();
     },
-    setEnabled, status,
+    setEnabled, status, hold,
     list: opts => st.list(opts),
     root: () => st.root,
     // 退出流程不要把录音窗口当普通窗口关掉（main.js closeWindowsForShutdown 排除它），由 shutdown() 收尾。

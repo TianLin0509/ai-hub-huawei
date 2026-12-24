@@ -34,6 +34,8 @@ function decodeModelValue(value) {
   const m = GATEWAY_VALUE.exec(String(value ?? ''));
   return m ? { model: m[2], gatewayId: m[1] || 'default' } : { model: String(value ?? ''), gatewayId: '' };
 }
+// 原来选的模型、来源或账号已不在清单里时，下拉停在这个占位值上：用户没重新选就什么都不改。
+const MISSING_VALUE = '__missing__';
 // 与键顺序无关的比较（取消再勾回同一项不算改动）。
 function sameDetail(a, b) {
   const norm = value => JSON.stringify(Object.keys(value || {}).sort().map(key => [key, value[key]]));
@@ -57,6 +59,7 @@ function applyFieldValues(spec, fields, values) {
     if (!Object.prototype.hasOwnProperty.call(values || {}, field.key)) continue;
     const raw = values[field.key];
     const value = field.type === 'check' ? raw === true : String(raw ?? '');
+    if (value === MISSING_VALUE) continue;
     if (field.scope === FIELD_SCOPES.detail) {
       if (value === '' || value === false) delete detail[field.key];
       else detail[field.key] = value;
@@ -70,6 +73,8 @@ function applyFieldValues(spec, fields, values) {
         if (picked.gatewayId) next.companyGatewayId = picked.gatewayId;
         else delete next.companyGatewayId;
       }
+      // 记着的 API 账号已删除：重新选了模型就按新选的走，旧编号一并去掉，否则开群一直被拦。
+      if (fields.some(other => other.key === 'cliApiProfileId' && other.value === MISSING_VALUE)) delete detail.cliApiProfileId;
       if (picked.model !== String(next.model ?? '')) next.followDefault = false;
       next.model = picked.model;
       continue;
@@ -106,6 +111,8 @@ function changedKeys(initial, spec, fields) {
       // 编辑已有成员时原先落在不支持思考强度的模型（打开时是纯说明，不在 initial 里），换到支持模型并手动选了新档位时要一并保存（#2990）。
       if (!(field.key in initial)) return field.key === 'effort' && spec?.effortExplicit === true;
       if (field.key === 'model') {
+        // 打开时停在「不在清单里」：重新选过才算改动，选的是清单第一项也算。
+        if (initial.model === MISSING_VALUE) return String(field.value) !== MISSING_VALUE;
         const before = decodeModelValue(initial.model);
         return String(spec.model ?? '') !== before.model || (!!spec.companyGatewayId && spec.companyGatewayId !== before.gatewayId);
       }
@@ -288,7 +295,6 @@ function createMemberDetailModal({ document, ipcRenderer, controller, host }) {
       if (restart === 'dormant') state.restartDone = true;
       setStatus(restart === 'native' ? '已保存。这位成员是原生后端会话，原地重启不会换配置，新配置在它下次休眠后恢复时生效。'
         : restart === 'dormant' ? '已保存。这位成员已休眠，下次恢复时直接用新配置。'
-        : changed.includes('model') ? '已保存。改模型要点「立即重启」才生效（对话记录保留）；运行方式和账号只对新加入的成员生效。'
         : '已保存，重启该成员后生效（对话记录保留）。运行方式和账号只对新加入的成员生效。', 'ok');
     } catch (error) {
       setStatus(`保存失败：${error && error.message || String(error)}。可以再点一次「保存」。`, 'error');
@@ -373,4 +379,4 @@ function liveCardRunMode(live) {
 // 会话身上带的 effort 可能只是旧的默认档，不能因为它有值就当成用户选过——否则成员原在不支持的线路上、用户只换了模型，
 // 这个旧值会被当成手动选的写进启动参数。本次在弹窗里改过的，由 applyFieldValues 另行标上。
 function editEffortFlags(raw) { return raw && raw.effortExplicit === true ? { effortExplicit: true } : {}; }
-module.exports = { editEffortFlags, dropUnsupportedEffort, liveCardRunMode, applyFieldValues, detailCount, changedKeys, fieldValues, fieldHtml, lockFields, EDIT_LOCKED_KEYS, createMemberDetailModal, FIELD_SCOPES, decodeModelValue, sameDetail };
+module.exports = { editEffortFlags, dropUnsupportedEffort, liveCardRunMode, applyFieldValues, detailCount, changedKeys, fieldValues, fieldHtml, lockFields, EDIT_LOCKED_KEYS, createMemberDetailModal, FIELD_SCOPES, MISSING_VALUE, decodeModelValue, sameDetail };

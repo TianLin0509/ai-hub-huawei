@@ -2699,7 +2699,8 @@ function createGroupChatDispatcher(deps) {
       const fileProtocolKey = DevFile.enabled(meeting) ? DevFile.protocolKey(meeting, fileMembers) : null;
       // 群成员名单按群聊成员身份算（含暂时 dormant 的），只给名字 + CLI/模型。
       // 用「本轮是否在线」算会让成员一休眠就被报成「已离开」。
-      const roster = groupMembersForMeeting(meeting, { includeDormant: true })
+      // 已休眠的成员不在内存里，要按会话记录补进来（#3079 审查：否则休眠成员被报「已离开」，和小队名单矛盾）。
+      const roster = groupRosterWithDormant(meeting)
         .map(m => ({ sid: m.sid, name: m.displayName, kind: m.kind, model: m.model }));
       const targets = targetMembers.map(member => {
         const systemPromptText = groupchat.buildSystemPromptText(member.displayName, meeting.scene, {
@@ -3638,6 +3639,7 @@ function createGroupChatDispatcher(deps) {
     handoffMeetingTurn,
     interruptMeetingTurn,
     groupMembersForMeeting,
+    groupRosterWithDormant,
     getActiveWatchers,
     getActiveWatchersByAttempt: () => activeWatchersByAttempt,
     getGroupChatWatcher: () => groupChatWatcher,

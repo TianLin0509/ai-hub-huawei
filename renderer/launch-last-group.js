@@ -17,11 +17,10 @@ function cleanMember(spec) {
   const member = { kind: spec.kind, followDefault: spec.followDefault === true || (spec.followDefault !== false && !spec.model) };
   if (!member.followDefault) member.model = typeof spec.model === 'string' ? spec.model : '';
   for (const key of MEMBER_FIELDS) if (typeof spec[key] === 'string' && spec[key]) member[key] = spec[key];
-  // 这里不记 API 源：点名了命名源的成员，下次按全局来源开，手选的档位不带过去（#2990）。
-  if (spec.effortExplicit === true) {
-    if (!spec.companyGatewayId || spec.companyGatewayId === 'default') member.effortExplicit = true;
-    else delete member.effort; // 提示里也不显示用不上的档位
-  }
+  // 点名的 API 来源 / 账号只记编号，不记密钥。不记的话，再开时会按同名模型落到别的线路上（398）。
+  if (/^[a-z0-9_]{1,24}$/.test(String(spec.companyGatewayId || ''))) member.companyGatewayId = String(spec.companyGatewayId);
+  else if (/^[A-Za-z0-9_-]{1,64}$/.test(String(spec.detail?.cliApiProfileId || ''))) member.detail = { cliApiProfileId: String(spec.detail.cliApiProfileId) };
+  if (spec.effortExplicit === true) member.effortExplicit = true;
   if (typeof spec.fastMode === 'boolean') member.fastMode = spec.fastMode;
   return member;
 }

@@ -38,7 +38,7 @@ function setup(t, extra = {}) {
       calls.build.push({ kind, opts: o, config, dir });
       const home = path.join(dir, 'acp', 'h' + calls.build.length, 'home');
       fs.mkdirSync(home, { recursive: true });
-      return { home, defaultMode: 'read-only', launch: { command: 'node', args: ['dsh'], cwd: o.cwd, env: {}, secrets: [] } };
+      return { home, defaultMode: 'read-only', launch: { command: 'node', args: ['dsh'], cwd: o.cwd, env: { DSH_PERMISSION_MODE: 'read-only' }, secrets: [] } };
     },
     ...extra,
   };
@@ -55,7 +55,7 @@ test('部门 key：先拉起反代，按 proxy + gateway 建卡片只读会话�
   const b = calls.build[0];
   assert.equal(b.kind, 'deepseek-acp');
   assert.equal(b.config.companyCli, true); assert.equal(b.config.dshBackend, 'proxy'); assert.equal(b.config.dshUpstream, 'gateway'); assert.equal(b.config.dshApiModel, 'deepseek-v4.1-flash');
-  assert.equal(b.opts.dshCardAcp, true); assert.equal(b.opts.permissionMode, 'plan'); assert.equal(b.opts.model, 'deepseek-v4.1-flash');
+  assert.equal(b.opts.dshCardAcp, true); assert.equal(b.opts.permissionMode, 'default'); assert.equal(b.opts.model, 'deepseek-v4.1-flash');
   assert.match(b.opts.id, /^feature-[0-9a-f]{8}$/); assert.equal(b.opts.dshCardKeyTag, b.opts.id); assert.equal(b.opts.dshCardScope, undefined);
   assert.equal(b.opts.cwd, cwd); assert.ok(fs.existsSync(cwd));
   const c = made[0];
@@ -136,4 +136,34 @@ test('没答完或没内容：报「所选模型未能回答」', async t => {
   const empty = fakeClient();
   const s = setup(t, { AcpClient: empty.FakeAcp });
   await assert.rejects(run({ kind: 'deepseek-acp', source: 'gateway', model: 'm' }, 'q', s.opts), /所选模型未能回答：没有返回内容/);
+});
+
+test('真实的启动参数落在只读沙箱：传的权限档是 DSH 支持的，不会退成完全放开', async t => {
+  const { FakeAcp, made } = fakeClient({ prompt: async c => { c.chunk('agent_message_chunk', 'ok'); return { stopReason: 'end_turn' }; } });
+  const { opts, dataDir } = setup(t, { AcpClient: FakeAcp });
+  const entryPath = path.join(dataDir, 'dsh', 'lib', 'bin.js');
+  fs.mkdirSync(path.dirname(entryPath), { recursive: true }); fs.writeFileSync(entryPath, '');
+  let built;
+  // 只把「找本机 DSH」换成固定入口，权限档到沙箱这一段走正式组装代码。
+  opts.buildOptions = (kind, o, config, dir, env) => (built = require('../core/acp-profiles').buildAcpOptions(kind,
+    { ...o, dshCliRuntime: { root: null, modules: null, entryPath, tuiPackage: null } },
+    { ...config, acp: { providers: { 'deepseek-acp': { entryPath } } } }, dir, env));
+  assert.equal(await run({ kind: 'deepseek-acp', source: 'own', model: '' }, 'q', opts), 'ok');
+  assert.equal(made[0].options.env.DSH_PERMISSION_MODE, 'read-only');
+  assert.equal(made[0].options.env.AI_HUB_DSH_HOST_PRESET, 'read-only');
+  assert.equal(built.permissionPolicy, 'ask');
+});
+
+test('拿到的不是只读沙箱：报错、不起进程；外壳停在别的档又切不到只读：报错、不发问题', async t => {
+  for (const [defaultMode, sandbox] of [['danger-full-access', 'danger-full-access'], ['read-only', 'workspace-write'], ['read-only', undefined]]) {
+    const { FakeAcp, made } = fakeClient();
+    const { opts, dataDir } = setup(t, { AcpClient: FakeAcp });
+    opts.buildOptions = (_k, o) => ({ home: path.join(dataDir, 'acp', 'h', 'home'), defaultMode, launch: { command: 'node', args: [], cwd: o.cwd, env: { DSH_PERMISSION_MODE: sandbox }, secrets: [] } });
+    await assert.rejects(run({ kind: 'deepseek-acp', source: 'gateway', model: 'm' }, 'q', opts), /没有进入只读方式/);
+    assert.equal(made.length, 0);
+  }
+  const { FakeAcp, made } = fakeClient({ configOptions: [{ id: 'mode', category: 'mode', currentValue: 'danger-full-access', options: [{ value: 'danger-full-access' }] }] });
+  const { opts } = setup(t, { AcpClient: FakeAcp });
+  await assert.rejects(run({ kind: 'deepseek-acp', source: 'gateway', model: 'm' }, 'q', opts), /没有进入只读方式/);
+  assert.ok(!made[0].sent.some(s => s.method === 'session/prompt')); assert.equal(made[0].closed, true);
 });

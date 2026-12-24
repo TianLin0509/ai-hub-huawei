@@ -23,9 +23,19 @@
       <i id="ncard-art" class="ncard-art" hidden></i>
       <i id="ncard-bar" class="ncard-bar"></i>
     </div>
+    <!-- 会议前台（2026-12-24）：入会问一次要不要录；录制中的操作、会上新定下的事、停录结果都在这张卡上 -->
+    <div id="mcard" class="ncard mcard" data-hit="meet" hidden>
+      <button type="button" id="mcard-close" class="ncard-close" data-hit="meet" aria-label="收起" title="收起">×</button>
+      <b id="mcard-title"></b>
+      <p id="mcard-text"></p>
+      <ul id="mcard-lines" class="mcard-lines" hidden></ul>
+      <div id="mcard-buttons" class="mcard-buttons" hidden></div>
+      <div id="mcard-talk" class="mcard-talk" hidden></div>
+      <div id="mcard-foot" class="mcard-foot" hidden></div>
+    </div>
     <!-- 问助理（2026-11-09）：右键「问助理一句…」打开 -->
     <form id="ask" class="ask" data-hit="ask" hidden>
-      <div class="ask-head"><b>问助理</b><span id="ask-note">回车发送 · Esc 关闭</span></div>
+      <div class="ask-head"><b id="ask-title">问助理</b><span id="ask-note">回车发送 · Esc 关闭</span></div>
       <textarea id="ask-input" rows="2" maxlength="2000" placeholder="比如：今天下午有什么会？"></textarea>
       <div class="ask-foot"><button type="button" id="ask-cancel" class="ask-btn">取消</button><button type="submit" id="ask-send" class="ask-btn primary">交给助理</button></div>
     </form>
@@ -80,6 +90,8 @@
     <button type="button" id="mute" class="mute" data-hit="mute" hidden aria-label="静音中"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M9.6 1.2A6 6 0 1 0 12.8 9.4 4.8 4.8 0 0 1 9.6 1.2Z" fill="currentColor"/><path d="M10.6 3.2h2.2l-2.2 2.4h2.2" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <!-- 专注 25 分钟（2026-12-05）：专注中脚边挂小胶囊代替静音月牙，每分钟刷新剩余分钟；点它打开右键菜单 -->
     <button type="button" id="focus-pill" class="focus-pill" data-hit="mute" hidden><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.5 1.5h5M3.5 10.5h5M4 1.5c0 2 4 2.3 4 4.5S4 8.5 4 10.5M8 1.5c0 2-4 2.3-4 4.5s4 2.5 4 4.5"/></svg><span id="focus-left"></span></button>
+    <!-- 正在录会（2026-12-24）：脚边常驻的小胶囊，每分钟刷新；点它打开操作卡 -->
+    <button type="button" id="meet-pill" class="meet-pill" data-hit="meet" hidden><i aria-hidden="true"></i><span id="meet-pill-text"></span></button>
     <!-- Ctrl+滚轮调大小（2026-12-05）：身边浮出当前百分比，停手 1 秒淡出 -->
     <div id="size-tag" class="size-tag" hidden></div>
     <div id="fx"></div>
@@ -89,6 +101,7 @@
   <script src="pet-notices.js"></script>
   <script src="pet-props.js"></script>
   <script src="pet-sound.js"></script>
+  <script src="pet-meet.js"></script>
   <script src="pet-feel.js"></script>
   <script src="pet.js"></script>
 </body>

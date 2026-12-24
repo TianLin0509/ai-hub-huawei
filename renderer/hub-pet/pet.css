@@ -655,3 +655,45 @@ body.peeking .mute { display: none; }
 .focus-pill[hidden] { display: none; }
 .focus-pill svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linecap: round; }
 body.peeking .focus-pill { display: none; }
+
+/* Meeting front desk (2026-12-24): one card for ask / controls / new decisions / result, plus an always-visible recording pill */
+.mcard { cursor: default; z-index: 4; padding-bottom: 11px; }
+.mcard:hover { box-shadow: var(--pet-card-shadow); }
+.mcard .ncard-close { position: absolute; top: 7px; right: 8px; }
+.mcard b { margin: 0; padding-right: 20px; white-space: normal; font-size: 13.5px; }
+.mcard p { -webkit-line-clamp: 5; }
+.mcard-lines { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 5px; }
+.mcard-lines[hidden], .mcard-buttons[hidden], .mcard-talk[hidden], .mcard-foot[hidden] { display: none; }
+.mcard-lines li { display: flex; gap: 6px; align-items: baseline; font-size: 12.5px; line-height: 1.45; color: var(--pet-text); word-break: break-word; }
+/* New decisions: the tags already say what each line is, so the title stays for screen readers only and three two-line items fit above the pet */
+.mcard.kind-brief b { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); }
+.mcard.kind-brief p { display: none; }
+.mcard.kind-brief .mcard-lines { margin-top: 0; }
+.mcard.kind-brief .mcard-lines li:first-child { padding-right: 16px; }
+.mcard-lines span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.mcard.kind-answer b { white-space: nowrap; }
+.mcard-lines i { flex: 0 0 auto; font-style: normal; font-size: 11px; font-weight: 600; color: var(--pet-blue-text); }
+.mcard-lines i.todo { color: var(--pet-done-text); }
+.mcard-lines i.ask { color: var(--pet-err-text); }
+.mcard-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+.mbtn { height: 26px; padding: 0 11px; border-radius: 7px; border: 1px solid var(--pet-input-line); background: var(--pet-paper); color: var(--pet-text); font: 12.5px "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; cursor: pointer; }
+.mbtn:hover { background: var(--pet-hover); }
+.mbtn.primary { background: var(--pet-action-bg); border-color: var(--pet-action-bg); color: var(--pet-action-fg); font-weight: 600; }
+.mbtn:disabled { opacity: .55; cursor: default; }
+.mcard-talk { display: flex; align-items: center; gap: 4px; margin-top: 9px; font-size: 11.5px; color: var(--pet-muted); }
+.mtalk { border: 0; background: none; padding: 2px 6px; border-radius: 6px; font: inherit; color: var(--pet-muted2); cursor: pointer; }
+.mtalk:hover { background: var(--pet-hover); }
+.mtalk.on { background: var(--pet-blue-soft); color: var(--pet-blue-text); font-weight: 600; }
+.mlink { border: 0; background: none; padding: 0 0 0 4px; font: inherit; color: var(--pet-blue-text); cursor: pointer; }
+.mlink:hover { text-decoration: underline; }
+.mcard.kind-controls .mcard-buttons { gap: 5px; }
+.mcard-foot { margin-top: 6px; }
+.mfoot { border: 0; background: none; padding: 0; font: inherit; font-size: 11.5px; color: var(--pet-muted); cursor: pointer; }
+.mfoot:hover { color: var(--pet-blue-text); text-decoration: underline; }
+.meet-pill { position: absolute; z-index: 3; bottom: 1px; height: 19px; padding: 0 8px 0 7px; margin: 0; border: 0; border-radius: 10px; box-sizing: border-box; display: inline-flex; align-items: center; gap: 5px;
+  background: var(--pet-raised-bg); color: var(--pet-ink); box-shadow: var(--pet-small-shadow), 0 0 0 1px var(--pet-edge-strong); font: 600 11px/19px "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; white-space: nowrap; cursor: pointer; }
+.meet-pill[hidden] { display: none; }
+.meet-pill i { width: 7px; height: 7px; border-radius: 50%; background: var(--pet-input-error); }
+.meet-pill.paused i, .meet-pill.offer i { background: var(--pet-muted); }
+.meet-pill:hover { color: var(--pet-blue-text); }
+body.peeking .meet-pill, body.peeking .mcard { display: none; }

@@ -54,30 +54,28 @@ function menuDom() {
   return { doc, root, menu };
 }
 
-test('「⋯」菜单：非结构化会话（terminalItems 返回空）只有显示方式，和原来一样', () => {
+test('右键菜单：非结构化会话（terminalItems 返回空）只有显示方式，和原来一样', () => {
   const { createBackstageMenu } = require('../renderer/backstage-menu.js');
-  const { doc, root, menu } = menuDom();
+  const { doc, menu } = menuDom();
   const api = createBackstageMenu({ document: doc, isSplit: () => false, onSingle() {}, onSplit() {}, onError() {}, terminalItems: () => [], onTerminal() {} });
   api.sync(true);
-  assert.equal(root.dataset.realTerminal, '');
   assert.equal(menu.querySelector('[data-backstage-action="force-pty"]').hidden, true);
   assert.equal(menu.querySelector('[data-backstage-action="terminal-alt"]').hidden, true);
 });
 
-test('「⋯」菜单：结构化会话显示「打开真实终端」与说明；CodeAgent 条目旁有 ⓘ，点了交给 onTerminal', async () => {
+test('右键菜单：真实终端开着时显示「收起真实终端」与说明；CodeAgent 条目旁有 ⓘ，点了交给 onTerminal', async () => {
   const { createBackstageMenu } = require('../renderer/backstage-menu.js');
   const { realTerminalMenuItems, CODEAGENT_PERMISSION_INFO } = require('../renderer/channel-status.js');
-  const { doc, root, menu } = menuDom();
+  const { doc, menu } = menuDom();
   const asked = [];
-  let items = realTerminalMenuItems({ channel: 'structured', family: 'codeagent' });
+  let items = realTerminalMenuItems({ channel: 'pty-attached', family: 'codeagent' });
   const api = createBackstageMenu({ document: doc, isSplit: () => false, onSingle() {}, onSplit() {}, onError() {}, terminalItems: () => items, onTerminal: to => asked.push(to) });
   api.sync(true);
   const first = menu.querySelector('[data-backstage-action="force-pty"]');
-  assert.equal(root.dataset.realTerminal, '1');
   assert.equal(first.hidden, false);
-  assert.equal(first.dataset.to, 'pty');
-  assert.equal(first.querySelector('strong').firstChild.nodeValue, '打开真实终端');
-  assert.match(first.querySelector('small').textContent, /约 10 秒/);
+  assert.equal(first.dataset.to, 'structured');
+  assert.equal(first.querySelector('strong').firstChild.nodeValue, '收起真实终端');
+  assert.match(first.querySelector('small').textContent, /3 分钟/);
   const info = first.querySelector('.backstage-menu-info');
   assert.ok(info, 'CodeAgent 条目带 ⓘ');
   assert.equal(info.title, CODEAGENT_PERMISSION_INFO);
@@ -85,8 +83,8 @@ test('「⋯」菜单：结构化会话显示「打开真实终端」与说明�
   api.sync(true);
   assert.equal(first.querySelectorAll('.backstage-menu-info').length, 1, '重复 sync 不重复加 ⓘ');
   for (const fn of first.listeners.click) await fn({});
-  assert.deepEqual(asked, ['pty']);
-  items = realTerminalMenuItems({ channel: 'structured', family: 'claude' });
+  assert.deepEqual(asked, ['structured']);
+  items = realTerminalMenuItems({ channel: 'pty', family: 'claude' });
   api.sync(true);
   assert.equal(first.querySelector('.backstage-menu-info').hidden, true, 'Claude 没有权限档说明，ⓘ 收起');
   assert.equal(first.title, '');

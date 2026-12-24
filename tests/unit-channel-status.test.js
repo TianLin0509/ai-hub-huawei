@@ -42,7 +42,7 @@ test('90 秒没有真实输出：提示点后台并给后台按钮小圆点，�
   const stale = deriveChannelStatus(session, store.get('s1'), { now: NOW, runtime: working('03:00') });
   assert.equal(stale.stale, true);
   assert.equal(stale.backstageDot, true);
-  assert.equal(stale.staleText, '最近输出 1 分 32 秒前 · 点这里看后台');
+  assert.equal(stale.staleText, '最近输出 1 分 32 秒前 · 点这里打开真实终端（会中断这一轮）');
   assert.equal(stale.tone, 'warn');
   assert.equal(stale.text, '正在工作');
   // 89 秒还不算
@@ -264,7 +264,7 @@ test('状态行拼接：通道在前，原结论在后；已在后台时不再�
   assert.equal(composeStatusText({ channel: 'pty', text: '真实终端已打开' }, '在等你回答'), '真实终端已打开 · 在等你回答');
   const stale = deriveChannelStatus({ channelPrimary: 'structured' }, { channel: 'structured', phase: 'active', lastOutputAt: NOW - 100_000 },
     { now: NOW, runtime: working('02:00') });
-  assert.deepEqual(channelStatusAction(stale), { kind: 'channel-open-backstage', label: '最近输出 1 分 40 秒前 · 点这里看后台' });
+  assert.deepEqual(channelStatusAction(stale), { kind: 'channel-open-backstage', label: '最近输出 1 分 40 秒前 · 点这里打开真实终端（会中断这一轮）' });
   assert.equal(channelStatusAction(stale, { inBackstage: true }), null);
   assert.equal(composeStatusText(stale, '', { inBackstage: true }), '正在工作 · 最近输出 1 分 40 秒前');
   const pty = deriveChannelStatus(S, { channel: 'pty', phase: 'active' }, { now: NOW });
@@ -428,7 +428,7 @@ test('「后台」新口径（2026-12-21）：结构化卡片点「后台」立�
   assert.equal(pick({ channel: 'pty', deferredTo: null }, true), 'toggle', '真实终端里点 = 回卡片，终端保持开着');
   assert.equal(pick({ channel: 'pty-attached', deferredTo: null }, false), 'toggle', '真实终端已开着，在卡片里点 = 回到真实终端');
   assert.equal(pick({ channel: 'pty', deferredTo: 'structured' }, true), 'toggle', '排队 / 延后中也只切视图');
-  assert.equal(pick({ channel: 'structured', phase: 'handing-off' }, false), 'toggle', '交接中不重复发起交接，只切视图看进度');
+  assert.equal(pick({ channel: 'structured', phase: 'handing-off' }, false), 'opening', '正在打开时再点：不重复发起，也不翻进工作记录');
   const label = (ev, inBackstage) => { store.apply({ sessionId: 's', phase: 'active', deferredTo: null, ...ev }); return backstageClickAction(deriveChannelStatus({ channelPrimary: 'structured' }, store.get('s'), { now: NOW }), { inBackstage }).label; };
   assert.equal(label({ channel: 'structured' }, false), '', '卡片里保持「后台」');
   assert.equal(label({ channel: 'structured' }, true), '', '已在后台仍保持「后台」');
@@ -438,15 +438,14 @@ test('「后台」新口径（2026-12-21）：结构化卡片点「后台」立�
   assert.equal(backstageClickAction(deriveChannelStatus({ kind: 'claude' }, null, { now: NOW }), { inBackstage: true }).label, '', '纯终端会话按钮文字不变');
 });
 
-test('状态行不再常驻「用终端打开」；真实终端入口只在「⋯」菜单；延后交回时副按钮是「取消」', () => {
+test('状态行不再常驻「用终端打开」；真实终端入口就是「后台」按钮，右键菜单只放管理项；延后交回时副按钮是「取消」', () => {
   const { channelSecondaryAction, channelStatusAction, realTerminalMenuItems } = require('../renderer/channel-status.js');
   const store = createChannelStateStore();
   const at = (ev, runtime) => { store.apply({ sessionId: 's', phase: 'active', deferredTo: null, ...ev }); return deriveChannelStatus({ channelPrimary: 'structured' }, store.get('s'), { now: NOW, runtime }); };
   const calm = at({ channel: 'structured' });
   assert.equal(channelSecondaryAction(calm), null);
   assert.equal(channelStatusAction(calm), null);
-  assert.deepEqual(realTerminalMenuItems(calm).map(i => [i.to, i.label]), [['pty', '打开真实终端']]);
-  assert.deepEqual(realTerminalMenuItems(at({ channel: 'structured' }, working('00:10'))).map(i => i.to), ['pty'], '回合进行中也能从 ⋯ 进（主进程登记本轮结束后打开）');
+  assert.deepEqual(realTerminalMenuItems(calm).map(i => [i.to, i.label]), [], '点「后台」就是打开，不再另给一个选项');
   const failed = at({ channel: 'structured', phase: 'failed', reason: '超时' });
   assert.equal(channelSecondaryAction(failed), null);
   assert.equal(channelStatusAction(failed), null);
@@ -476,22 +475,16 @@ test('HUB-H 门控：非结构化会话即使收到通道事件也不显示任�
   assert.equal(channelOf({ kind: 'claude', channelPrimary: 'structured' }, null), 'structured');
 });
 
-test('HUB-H「⋯」菜单：三家各自的打开说明；CodeAgent 条目带权限档 ⓘ', () => {
+test('HUB-H「后台」右键菜单：没开终端时没有真实终端条目；CodeAgent 开着时的条目带权限档 ⓘ', () => {
   const { realTerminalMenuItems, CODEAGENT_PERMISSION_INFO } = require('../renderer/channel-status.js');
   const at = (kind, ev = {}) => {
     const store = createChannelStateStore();
     store.apply({ sessionId: 's', phase: 'active', channel: 'structured', ...ev });
     return realTerminalMenuItems(deriveChannelStatus({ kind, channelPrimary: 'structured' }, store.get('s'), { now: NOW }));
   };
-  const claude = at('claude')[0];
-  assert.equal(claude.label, '打开真实终端');
-  assert.match(claude.desc, /约 8 秒/);
-  assert.equal(claude.info, '');
-  const ca = at('codeagent')[0];
-  assert.match(ca.desc, /约 10 秒/);
-  assert.equal(ca.info, CODEAGENT_PERMISSION_INFO);
-  assert.match(ca.info, /终端自身的权限档（完全放行）/);
-  assert.match(at('deepseek-acp')[0].desc, /约 6 秒/);
+  for (const kind of ['claude', 'codeagent', 'deepseek-acp']) assert.deepEqual(at(kind), [], kind);
+  assert.match(CODEAGENT_PERMISSION_INFO, /终端自身的权限档（完全放行）/);
+  assert.equal(at('claude', { channel: 'pty' })[0].info, '');
   assert.deepEqual(at('codeagent', { channel: 'pty-attached' }).map(i => [i.to, i.label]), [['structured', '收起真实终端']]);
   assert.equal(at('codeagent', { channel: 'pty-attached' })[0].info, CODEAGENT_PERMISSION_INFO);
 });

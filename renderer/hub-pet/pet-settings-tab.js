@@ -11,6 +11,7 @@ const SOUND_OPTIONS = [{ id: 'low', label: '轻' }, { id: 'mid', label: '中' },
 // 桌面回执三档（2026-11-11），与 Hub 配置里的「桌面回执」是同一个设置。
 const NOTIFY_OPTIONS = [{ id: 'pet', label: '交给桌宠' }, { id: 'popup', label: '右下角小卡' }, { id: 'off', label: '关闭' }];
 const NOTIFY_NOTES = { pet: '会话答完、联动消息由桌宠举卡片告诉你，点卡片直接打开；桌宠没开时用右下角小卡', popup: '一律弹右下角小卡，桌宠不举卡片', off: '都不弹，只留到点提醒、出错这类要紧的；左栏未读照常标' };
+const MEET_OPTIONS = [{ id: 'less', label: '少说' }, { id: 'normal', label: '正常' }, { id: 'off', label: '不说' }];
 const SHOW_OPTIONS = [{ id: 'always', label: '一直在桌面' }, { id: 'notice', label: '有提醒才出来' }];
 const MODE_NOTES = { lively: '提醒之外，早上问候、久坐提醒也会说', gentle: '只说助理的提醒', quiet: '不开口，只亮小圆点' };
 // 起名与回应（2026-11-17 r27g）：名字用在气泡里；闲聊气泡下的回应按钮记下的偏好可以一键忘掉。
@@ -148,6 +149,17 @@ function mountPetSettingsTab(container, { ipcRenderer, window, document }) {
           <label class="pet-tab-switch"><input type="checkbox" data-pet="walk"${s.walk !== false ? ' checked' : ''}><span></span></label>
         </div>
       </div>
+      <!-- 2026-12-24 会议前台：入会后问一次要不要录；录制中会上新定下的事说多少 -->
+      <div class="pet-tab-row pet-tab-duo">
+        <div class="pet-tab-half pet-tab-wide">
+          <div><b>进入云会议时问要不要录</b><small>同一场只问一次，点「开始录制」才录；离会约 1 分钟自动停录并整理。</small></div>
+          <label class="pet-tab-switch"><input type="checkbox" data-pet="meetAsk"${s.meetAsk !== false ? ' checked' : ''}><span></span></label>
+        </div>
+        <div class="pet-tab-half pet-tab-vol">
+          <div><b>会上有新决定时</b><small>只在录制中说。</small></div>
+          <div class="pet-tab-seg" role="radiogroup" aria-label="会上有新决定时">${MEET_OPTIONS.map(m => `<button type="button" role="radio" aria-checked="${m.id === (s.meetTalk || 'normal')}" data-pet="meetTalk" data-id="${esc(m.id)}"${m.id === (s.meetTalk || 'normal') ? ' class="on"' : ''}>${esc(m.label)}</button>`).join('')}</div>
+        </div>
+      </div>
       <!-- 2026-12-05 sound effects (#162): off by default, office friendly -->
       <div class="pet-tab-row pet-tab-duo">
         <div class="pet-tab-half">
@@ -236,6 +248,7 @@ function mountPetSettingsTab(container, { ipcRenderer, window, document }) {
       if (kind === 'notifyMode') return void save({ notifyMode: btn.dataset.id }, at);
       if (kind === 'notifyMinor') return void save({ notifyMinor: !(data.settings && data.settings.notifyMinor === true) }, at);
       if (kind === 'showMode') return void save({ showMode: btn.dataset.id }, at);
+      if (kind === 'meetTalk') return void save({ meetTalk: btn.dataset.id }, at);
       if (kind === 'soundVolume') return void save({ soundVolume: btn.dataset.id }, at);
       if (kind === 'quietHour') return void save({ quietHour: !data.quietHour }, at);
       if (kind === 'silentToday') return void save({ silentToday: !data.silentToday }, at);

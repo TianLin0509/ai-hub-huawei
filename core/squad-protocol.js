@@ -197,6 +197,9 @@ function handbackPrompt(outcomes, { round = 1, maxRounds = DEFAULT_MAX_ROUNDS } 
 
 // 成员没交回时的原因：派发层给的是内部代码，小队提示与交回负责人时换成一句人话（R38）。
 const REASON_TEXT = {
+  // #3079：成员闲置后被休眠，派工前没能唤醒。
+  member_wake_failed: '它在休眠，没能唤醒，任务没送到；可在侧栏点开它唤醒后，让负责人重新派工',
+  member_wake_low_memory: '它在休眠，电脑可用内存不够，没有唤醒它，任务没送到；关掉几个不用的会话后，让负责人重新派工',
   hard_timeout: '长时间没收到它答完的信号',
   response_timeout: '长时间没收到它答完的信号',
   cli_not_ready: '它的 CLI 还没启动好，任务没送到',

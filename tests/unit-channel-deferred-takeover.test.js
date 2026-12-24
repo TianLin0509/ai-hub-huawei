@@ -176,3 +176,40 @@ test('接管到终端后重放待发箱期间，inputGate 拒终端原始按键�
   assert.equal((await t).ok, true);
   assert.equal(c.inputGate('s', 'pty').ok, true, '重放完放行');
 });
+
+test('立即打开真的中断了一轮：终端打开后写「这一轮已中断」，接着发话就收起；没有回合在跑时不写', async () => {
+  const { deriveChannelStatus } = require('../renderer/channel-status.js');
+  const { c, calls } = setup();
+  assert.equal((await c.takeover('s', 'pty', { when: 'now' })).ok, true);
+  assert.ok(calls.includes('interrupt'));
+  assert.equal(c.getState('s').reason, '这一轮已中断，输入「继续」可接着做');
+  assert.equal(deriveChannelStatus({ kind: 'claude', channelPrimary: 'structured' }, c.getState('s'), {}).text, '真实终端已打开 · 这一轮已中断，输入「继续」可接着做');
+  await c.submit('s', '继续', 'user', { viewOrigin: 'terminal' });
+  assert.equal(c.getState('s').reason, null);
+
+  const idle = setup(); idle.turn.active = false;
+  assert.equal((await idle.c.takeover('s', 'pty', { when: 'now' })).ok, true);
+  assert.equal(idle.c.getState('s').reason, null);
+});
+
+test('挂接的 CodeAgent 不中断，也不写「已中断」', async () => {
+  const { c, calls } = setup({ hotAttach: async () => ({ ok: true }) });
+  await c.takeover('s', 'pty', { when: 'now' });
+  assert.ok(!calls.includes('interrupt'));
+  assert.doesNotMatch(String(c.getState('s').reason || ''), /已中断/);
+});
+
+test('直接在终端里按回车接着做，「已中断」也立刻收起；交接中给出方向', async () => {
+  const { c } = setup();
+  const seen = [];
+  c.on('channel-state', e => { if (e?.phase === 'handing-off') seen.push(e.handoffTo); });
+  const p = c.takeover('s', 'pty', { when: 'now' });
+  assert.equal((await p).ok, true);
+  assert.equal(c.getState('s').handoffTo, null, '交接完成后不再带方向');
+  assert.ok(seen.length > 1 && seen.every(x => x === 'pty'), JSON.stringify(seen));
+  assert.match(c.getState('s').reason, /已中断/);
+  assert.equal(c.inputGate('s', null, '继续').ok, true);
+  assert.match(c.getState('s').reason, /已中断/, '还没提交时不收');
+  assert.equal(c.inputGate('s', null, '\r').ok, true);
+  assert.equal(c.getState('s').reason, null);
+});

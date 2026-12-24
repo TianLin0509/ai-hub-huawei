@@ -107,6 +107,7 @@ test('手动登录命令一退出、登录状态核实成功就显示成功，�
   const { a } = assistant(t, async args => {
     if (args[1] === 'login') return reply('登录成功');
     if (args[1] === 'status') return reply('UID: owner\nToken: VALID');
+    if (args[0] === 'im') return reply('{"code":"0"}'); // 扫完码要真查通一次才算登上（#3089）
     throw new Error('unexpected');
   });
   a.refresh = () => new Promise(r => { release = r; });

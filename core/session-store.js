@@ -261,6 +261,7 @@ function _buildSessionPayload(hubId, data, existing = loadSessionFile(hubId)) {
     ...(data.meetingId && data.groupChatMember === true ? { groupChatMember: true } : {}),
     // 成员详细配置保存过、还没重启生效的启动配置（「立即重启」按当前配置原地重建后清掉）。
     ...(data.launchConfigPending === true ? { launchConfigPending: true } : {}),
+    ...require('./pending-member-model').field(data),
     lastMessageTime: typeof data.lastMessageTime === 'number' ? data.lastMessageTime : null,
     lastOutputPreview: typeof data.lastOutputPreview === 'string' ? data.lastOutputPreview : '',
     unreadCount: typeof data.unreadCount === 'number' ? data.unreadCount : 0,

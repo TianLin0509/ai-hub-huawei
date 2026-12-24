@@ -785,7 +785,7 @@ function deferredSendQueue() {
     restoreText: restoreDeferredText,
     storage: localStorage,
     notify: (message, type, sessionId) => showToast(message, type, sessionId ? { sessionId } : undefined),
-    openBackstage: async id => { if (activeSessionId !== id) await selectSession(id); applyViewMode('pty'); },
+    openBackstage: async id => { if (activeSessionId !== id) await selectSession(id); await openMainBackstage(id); },
   });
   return _deferredSendQueue;
 }
@@ -1103,7 +1103,7 @@ const modelUi = createModelUiController({
   openBackstage: async sessionId => {
     if (!sessions.has(sessionId)) throw new Error('会话已关闭');
     await selectSession(sessionId, { splitBypass: true });
-    applyViewMode('pty');
+    await openMainBackstage(sessionId);
   },
 });
 const attachModelPickerHandler = modelUi.attachModelPickerHandler;
@@ -2742,7 +2742,7 @@ function deferredOpenHintShown() {
   } catch {}
   return false;
 }
-// 「⋯ → 打开真实终端 / 收起真实终端」：回合进行中由主进程登记为本轮结束后打开。
+// 打开 / 收起真实终端：'pty-now' 立即打开（点「后台」）；'pty' 在回合进行中由主进程登记为本轮结束后打开（业务页「查看后台」）。
 async function openRealTerminalFromMenu(sessionId, to) {
   if (!sessionId) return null;
   if (to === 'cancel') {
@@ -2764,9 +2764,9 @@ async function openRealTerminalFromMenu(sessionId, to) {
     return result;
   }
   const result = await channelTakeover(sessionId, to);
-  // 「本轮结束后打开」只第一次提示怎么立即打开或取消；之后「⋯」上的小点和菜单里的条目就够了（少打扰）。
+  // 「本轮结束后打开」只第一次提示怎么立即打开或取消；之后右键菜单里的条目就够了（少打扰）。
   // 收起登记延后时不弹这句（它说的是「打开」）。
-  if (result?.deferred && !/^structured/.test(to) && !deferredOpenHintShown()) showToast('这一轮答完后打开真实终端；不想等可在「⋯」里选「立即打开真实终端」或取消', 'info');
+  if (result?.deferred && !/^structured/.test(to) && !deferredOpenHintShown()) showToast('这一轮答完后打开真实终端；不想等就右键「后台」选「立即打开真实终端」或取消', 'info');
   syncBackstageButton();
   return result;
 }
@@ -2780,7 +2780,7 @@ function sendChannelView(id, viewing) {
 function reportChannelView() {
   const sessionId = activeSessionId || null;
   const channel = sessionId ? channelUi.statusFor(sessions.get(sessionId)).channel : null;
-  const viewing = !!sessionId && currentView === 'pty' && !sessionSplit?.isSecondaryFocused?.() && (channel === 'pty' || channel === 'pty-attached');
+  const viewing = !!sessionId && currentView === 'pty' && (channel === 'pty' || channel === 'pty-attached');
   const last = _channelViewReported;
   if (last.sessionId === sessionId && last.viewing === viewing) return;
   _channelViewReported = { sessionId, viewing };
@@ -2853,7 +2853,8 @@ function closeSecondaryBackstage(sec) {
   }
   syncBackstageButton();
 }
-async function openSecondaryBackstage(sec, { to = 'pty' } = {}) {
+// to 只由右键菜单传（用户点名的动作）；左键不传，已经开着的终端只切视图、不再请求接管。
+async function openSecondaryBackstage(sec, { to = null } = {}) {
   const sid = sec?.sessionId;
   if (!sec || !sid) return { ok: false };
   if (isWebSplitTarget(sid)) {
@@ -2865,6 +2866,7 @@ async function openSecondaryBackstage(sec, { to = 'pty' } = {}) {
   const cls = backstageMatrix.sessionChannelClass(session);
   if (cls === 'structured') {
     const plan = backstageMatrix.backstagePlan(session, channelUi.statusFor(session), { inBackstage: false });
+    if (plan.action === 'opening') { showToast(plan.title, 'info'); return { ok: false, opening: true, error: plan.title }; }
     if (plan.action === 'blocked') {
       showToast(plan.blocked, 'info');
       syncBackstageButton();
@@ -2875,9 +2877,9 @@ async function openSecondaryBackstage(sec, { to = 'pty' } = {}) {
     sec._backstageSeq = mySeq;
     const sameReq = () => sessionSplit?.secondary?.() === sec && sec.sessionId === sid && sec._backstageSeq === mySeq;
     const stillVisible = () => sameReq() && isSecondaryPaneVisible(sec, sid);
-    if (plan.action === 'open-pty' || to !== 'pty') {
+    if (plan.action === 'open-pty' || to) {
       if (sec.mode() !== 'pty') sec.toggleMode();
-      const result = await openRealTerminalFromMenu(sid, to);
+      const result = await openRealTerminalFromMenu(sid, to || plan.to || 'pty-now');
       if (!result || result.ok === false) {
         if (sameReq() && sec.mode() === 'pty' && channelUi.statusFor(sessions.get(sid))?.channel === 'structured') {
           sec.toggleMode();
@@ -2952,12 +2954,14 @@ async function openSecondaryBackstage(sec, { to = 'pty' } = {}) {
   syncBackstageButton();
   return { ok: true };
 }
+// 用户点「后台」= 'pty-now'（立即打开）；plan.to 是例外（失败后重开、群聊成员答完再开）。
 async function openMainBackstage(sessionId) {
   if (!sessionId || activeSessionId !== sessionId) return { ok: false };
   const session = sessions.get(sessionId);
   const plan = backstageMatrix.backstagePlan(session, channelUi.statusFor(session), { inBackstage: false });
+  if (plan.action === 'opening') { showToast(plan.title, 'info'); return { ok: false, opening: true, error: plan.title }; }
   if (plan.action === 'open-pty') {
-    const result = await openRealTerminalFromMenu(sessionId, 'pty');
+    const result = await openRealTerminalFromMenu(sessionId, plan.to || 'pty-now');
     if (activeSessionId !== sessionId) return { ok: false };
     if (!result || result.ok === false) {
       if (currentView === 'pty' && channelUi.statusFor(sessions.get(sessionId))?.channel === 'structured') {
@@ -2992,7 +2996,7 @@ const backstageMenu = require('./backstage-menu').createBackstageMenu({ document
     if (sessionSplit.isBackstage()) rememberBackstageLayoutForSession(activeSessionId, 'split');
   },
   onError: error => showToast((error && error.message) || '切换分屏布局失败，布局保持原样；可再试一次。', 'error'), // D34：布局切换失败只给不挡操作的报错提示
-  // 结构化会话（含普通分屏副窗格）：「⋯」包含真实终端管理与「查看工作记录」入口；其他会话返回空，菜单与原来一样。
+  // 结构化会话（含普通分屏副窗格）：右键「后台」的菜单包含真实终端管理与「查看工作记录」入口；其他会话返回空。
   terminalItems: () => { const s = sessions.get(focusedBackstageSessionId()); return backstageMatrix.terminalMenuItems(s, channelUi.statusFor(s)); },
   onTerminal: to => {
     const sid = focusedBackstageSessionId();
@@ -3074,8 +3078,8 @@ function syncBackstageButton(visible = !currentAppToolbarView() && !!activeSessi
   const focusedBackstageId = focusedBackstageSessionId();
   const planSession = focusedBackstageId ? sessions.get(focusedBackstageId) : null;
   const structuredPlan = backstageMatrix.sessionChannelClass(planSession) === 'structured';
-  const plan = backstageMatrix.backstagePlan(planSession, channelUi.statusFor(planSession), { inBackstage: mode === 'pty' });
-  const backstageTip = structuredPlan ? plan.title : (mode === 'pty' ? '返回卡片视图' : '查看后台输出');
+  const plan = backstageMatrix.backstagePlan(planSession, channelUi.statusFor(planSession, { runtime: planSession ? deriveSessionRuntimeStatus(planSession, { isRunning: isSessionCardWorking(planSession) }) : null }), { inBackstage: mode === 'pty' });
+  const backstageTip = structuredPlan ? plan.title : (mode === 'pty' ? '返回卡片视图' : '立即打开真实终端');
   if (backstageButton.hasAttribute('data-hub-tip') && !backstageButton.hasAttribute('title')) backstageButton.setAttribute('data-hub-tip', backstageTip);
   else backstageButton.title = backstageTip;
   // 按钮文字只在结构化会话改写；其他会话恢复成原有文字（含英文界面的译文），不写死中文。
@@ -3730,6 +3734,7 @@ function showTerminal(sessionId, opts = { focus: true }) {
   if (!embedded) setCardHiddenTerminal(cached, primaryTerminalDormant());
   // 9 月做法下终端常驻卡片后面：卡片视图里暂停它的绘制，进后台时补画（renderer/xterm-card-pause.js）。
   if (!embedded && BACKSTAGE_KEEPS_TERMINAL) setBehindCardsPaused(cached.terminal, currentView === 'card');
+  if (embedded) setBehindCardsPaused(cached.terminal, false);
   if (isCodexKind(session.kind) && !isNativeAgent(session)) {
     cached._codexAnswerAccent ||= require('./codex-answer-accent').mountCodexAnswerAccent(cached.terminal, document);
     cached._codexAnswerAccent.refresh();
@@ -5489,7 +5494,9 @@ function rememberedBackstageLayout(sessionId) {
 }
 function selectionViewModeForSession(sessionId, session) {
   const cardCapable = !!session && session.kind !== 'powershell';
-  if (cardCapable && rememberedBackstageLayout(sessionId) === 'pty') return 'pty';
+  // 上次停在后台、但真实终端已经收起的会话从卡片开始：不拿工作记录顶替终端，也不替用户重新打开。
+  const terminalClosed = channelUi.statusFor(session).channel === 'structured';
+  if (cardCapable && !terminalClosed && rememberedBackstageLayout(sessionId) === 'pty') return 'pty';
   return selectionViewModeFor(cardViewSessions, sessionId, { cardCapable });
 }
 // 切回一个上次停在「左右并排」的会话：等它的终端就绪后重新并排（最多等约 6 秒；期间用户切走或改了布局就不动）。
@@ -6123,7 +6130,7 @@ document.addEventListener('click', (e) => {
   const a = e.target.closest && e.target.closest('[data-action="switch-to-pty"]');
   if (!a) return;
   e.preventDefault();
-  if (typeof applyViewMode === 'function') applyViewMode('pty');
+  void openMainBackstage(activeSessionId);
 });
 
 // 卡片层要按 header / 输入栏的**实测**高度让位，不能写死常量。
@@ -6992,7 +6999,7 @@ function openCodeAgentSkillsMenu(sessionId, pane = {}, command = '/skills') {
     session: sessions.get(sessionId), state: getSessionRuntimeTruth(sessions.get(sessionId)).state,
     openTerminal: async () => {
       if (pane.openTerminal) pane.openTerminal();
-      else { if (activeSessionId !== sessionId) await selectSession(sessionId); applyViewMode('pty'); }
+      else { if (activeSessionId !== sessionId) await selectSession(sessionId); await openMainBackstage(sessionId); }
     },
     send: text => {
       const request = { sessionId, text, clientSubmissionId: require('node:crypto').randomUUID(), waitForCliReady: true, codeagentInteractiveCommand: true };
@@ -7060,7 +7067,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     store: composerResendPending, key: sessionId, waits: composerWaits,
     openBackstage: () => {
       if (pane.openTerminal) pane.openTerminal();
-      else if (activeSessionId === sessionId) applyViewMode('pty');
+      else void openMainBackstage(sessionId);
     },
     inputHas: text => !!resendBoxRef && !!String(text || '').trim() && readContenteditablePlainText(resendBoxRef).trim() === String(text).trim(),
     // 输入框空着或里面就是这段原文：放回再按正常发送走；输入框里是用户新写的草稿：不动它，直接发这条原文。
@@ -7234,7 +7241,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     if (kind === 'wake-retry') { wakeSurface.retry(sessionId); return; }
     if (kind === 'reconnect') { void reconnectSession(sessionId); return; }
     if (kind === 'channel-open-backstage') {
-      if (activeSessionId === sessionId && currentView !== 'pty') { applyViewMode('pty'); noteBackstageOpen(sessionId); }
+      if (activeSessionId === sessionId && currentView !== 'pty') void openMainBackstage(sessionId);
       return;
     }
     if (kind === 'channel-takeover-now') { void channelTakeover(sessionId, statusAction.dataset.to || 'send-now'); return; }
@@ -7760,7 +7767,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     },
     onOpenTerminal: () => {
       if (pane.openTerminal) pane.openTerminal();
-      else if (activeSessionId === sessionId) applyViewMode('pty');
+      else void openMainBackstage(sessionId);
     },
   });
   contentStack.append(nativeControls.element, ptyAttention.element, composer);
@@ -11894,7 +11901,7 @@ function handleSessionNotice(_event, payload = {}) {
       else if (payload.action === 'open-backstage') notices.appendActionButton(document, notice.children[0], '打开后台', async () => {
         if (!sessions.has(payload.sessionId)) throw new Error('会话已关闭');
         await selectSession(payload.sessionId, { splitBypass: true });
-        applyViewMode('pty');
+        await openMainBackstage(payload.sessionId);
       });
     }
   }
@@ -14780,6 +14787,9 @@ function createSecondarySessionView(sessionId, panel, options = {}) {
               }
             }
             if (visible && mode === 'pty' && !cached._backstageReadable) loadGpuRenderer(cached); else unloadGpuRenderer(cached);
+            // 会话先在主窗口看过卡片时，终端被停在「压在卡片后面，不画」；右屏 / 成员视图切到终端要恢复绘制，否则有内容也是一片空白。
+            if (visible && mode === 'pty') setBehindCardsPaused(cached.terminal, false);
+            else if (BACKSTAGE_KEEPS_TERMINAL) setBehindCardsPaused(cached.terminal, true); // 回到卡片就停画，与主窗口一致
             resize();
           },
           updateStatus({clockOnly=false,now=Date.now()}={}) {

@@ -69,9 +69,10 @@ function arrivedWithWhitespaceDiff(receipt) {
 const LOGIN_QR_SLOW_MS = 20000;
 // 点了扫码、60 秒还拿不到二维码（也没出登录网页、没报原因）：结束这次登录，给出原因和「重新获取」（2026-12-09，#668 一直「生成中…」）。
 const LOGIN_QR_GIVEUP_MS = 60000;
+const LoginVerify = require('./welink-login-verify');
 const noQrCause = (title, text) => ({ id: 'no-qr', title, action: 'login', cli: true,
   next: '常见原因：这台电脑没连上公司网络或代理，或 WeLink 桌面端没开。确认后点下方按钮重新要二维码；仍不行，点「在命令行窗口里登录」，扫完回到这里点「扫完了，检测一下」。',
-  line: welink.scrubLine(String(text || '').split(/\r\n|\n|\r/).map(l => l.trim()).filter(l => l && !/^[+|]/.test(l)).pop() || '').slice(0, 200) });
+  line: LoginVerify.safeLine(LoginVerify.lastLine(text)) });
 // 二维码到期自动换新码（用户要求按最大宽容度给）：单张码 5 分钟是 welink-cli 定死的（见 welink.js
 // QR_SCAN_TIMEOUT_MS），Hub 到期自动再要一张，连续这么久没人扫才停，免得人走开后一直在后台要码。
 const LOGIN_RENEW_MAX_MS = 30 * 60000;
@@ -748,10 +749,72 @@ class CompanyAssistant {
     return 'path';
   }
   // 掉线时 auth status 照样说有效（旧令牌还没到期）：不能凭它认定刚扫码成功，要一次真实查询成功。平时不多查。
-  async loginConfirmed() {
-    if (!this.auth.status().queryBlocked) return true;
-    this.welinkGate?.resetLoginLost?.();
-    try { return signedQueryOk(await this.rawWelink(['im', 'query-recent-conversation', '--count', '1'], { timeoutMs: 30000, priority: 'user' })); } catch { return false; }
+  // 返回 { ok } / { cause } 明确没登上 / { pending } 没查通。auto：自动再查，按后台请求排队，不解除「登录失效」的放慢。
+  // force：本人刚扫完码，不论先前标没标失效都要真查一次，不能只凭令牌有效就说已连接。
+  async verifyLogin({ auto = false, force = false } = {}) {
+    if (!force && !this.auth.status().queryBlocked) return { ok: true };
+    if (!auto) this.welinkGate?.resetLoginLost?.();
+    try {
+      const r = await this.rawWelink(['im', 'query-recent-conversation', '--count', '1'], { timeoutMs: 30000, priority: auto ? 'background' : 'user', ...(auto ? {} : { deadline: this.now() + 40000 }) }); // 本人在等：连排队和限流等待最多 40 秒，过了先算没查通
+      if (signedQueryOk(r)) return { ok: true };
+      const cause = LoginVerify.queryCause(r);
+      return cause ? { cause } : { pending: true };
+    } catch { return { pending: true }; } // 超时、限流、断网
+  }
+  async loginConfirmed() { return !!(await this.verifyLogin()).ok; }
+  // 扫完码：先看登录状态，再要一次真实查询。
+  async checkLogin(options) {
+    let st;
+    try { st = await this.rawWelink(['auth', 'status'], { timeoutMs: 15000 }); } catch { return { pending: true }; }
+    const login = { ...welink.loginState(st.stdout + '\n' + st.stderr), checkedAt: this.now() };
+    if (st.code === 0 && login.ok) return { ...await this.verifyLogin({ ...options, force: true }), login };
+    const cause = LoginVerify.damagedCause(st.stdout + '\n' + st.stderr);
+    return cause ? { cause } : login.reason === 'expired' ? { expired: true } : { pending: true };
+  }
+  loginSucceeded(login) {
+    if (!this.auth.manualSucceeded(login)) return this.loginMismatch();
+    this.loginFlow = { ...this.loginFlow, state: 'ok' }; this.changed();
+    void this.refresh({ force: true }).then(() => { const day = D.dayKey(this.now()); if (!this.brief(day) || this.brief(day).by === 'none') return this.generateBrief({ background: true }); }).catch(() => {});
+  }
+  // 登上的不是电脑 WeLink 当前的账号：不算成功，留着换号的说明和「清除并重新扫码」。
+  loginMismatch() {
+    const c = this.auth.status().renewCause || {};
+    this.loginFailed({ id: 'account-mismatch', title: c.title || '扫码的账号和这台电脑上的 WeLink 不是同一个', next: c.text || '先清掉旧账号的登录，再用当前账号的手机 WeLink 扫码。', action: 'relogin-clean', line: '' });
+  }
+  // 面板只说原因和下一步；命令原文（已抹令牌、账号）写日志，一键反馈会带上。
+  loginFailed(cause, { verified = false } = {}) {
+    this.loginFlow = { ...this.loginFlow, state: 'failed', queued: false, renewing: false, qr: null, error: cause.title, cause, verify: verified ? {} : null };
+    console.warn(`[welink-login] failed ${cause.id} code=${this.loginFlow.code ?? '-'}${cause.line ? ' ' + LoginVerify.safeLine(cause.line) : ''}`);
+    this.changed();
+  }
+  // 扫码成功、但没查通：不算失败，隔 1、2、5 分钟自动再查，最多 3 次（LoginVerify.VERIFY_RETRY_MS）。
+  verifyLater(seq, tries = 0, login = null) {
+    if ((!tries || login) && !this.auth.scanUnverified(login)) { this.loginMismatch(); return; }
+    const steps = this.deps.loginVerifyRetryMs || LoginVerify.VERIFY_RETRY_MS, wait = steps[tries];
+    this.loginFlow = { ...this.loginFlow, state: 'verifying', queued: false, renewing: false, qr: null, url: null, progress: null, error: '', cause: null,
+      verify: { tries, max: steps.length, nextAt: wait ? this.now() + wait : 0 } };
+    if (!tries) console.warn('[welink-login] scan ok, verify pending');
+    this.changed();
+    clearTimeout(this.verifyTimer);
+    if (!wait) return;
+    this.verifyTimer = setTimeout(() => { void this.verifyAgain(seq, tries + 1).catch(e => console.warn('[welink-login] verify failed', LoginVerify.safeLine(e?.message))); }, wait);
+    this.verifyTimer.unref?.();
+  }
+  async verifyAgain(seq, tries) {
+    const mine = () => this.loginSeq === seq && !this.closed && !!this.auth.status() && this.loginFlow?.state === 'verifying'; // status() 会看黑板：别处退出了就收起
+    if (!mine()) return;
+    const v = await this.checkLogin({ auto: true });
+    if (!mine()) return; // 期间别处已查通、本人重新扫码或退出了
+    if (v.ok) this.loginSucceeded(v.login);
+    else if (v.pending) this.verifyLater(seq, tries, v.login);
+    else this.verifyRejected(v);
+  }
+  // 查明没登上：登录守护也记上，之后别处真的查通了会自己恢复。
+  verifyRejected(v) {
+    const cause = v.cause || LoginVerify.causeOf('notEffective');
+    const stale = this.auth.status().queryBlockedCause?.id === 'verify-pending'; // 令牌过期这类没带原因的：守护那边的「自动再查」提示也要换掉
+    if ((v.cause || stale) && !this.auth.scanUnverified(v.login, cause)) { this.loginMismatch(); return; }
+    this.loginFailed(cause, { verified: true });
   }
   async refreshWelinkBlackboard() {
     this.welinkGate?.resetLoginLost?.(); // 本人点的：马上试一次
@@ -775,15 +838,17 @@ class CompanyAssistant {
         catch { return; }
         const login = { ...welink.loginState(String(probe?.stdout || '') + '\n' + String(probe?.stderr || '')), checkedAt: this.now(), exitCode: probe?.code };
         if (login.ok) {
+          // 令牌有效可能是扫码前的旧登录：真实查询成功才收起扫码面板，没成功就等登录命令结束再核对。
+          const query = ['im', 'query-recent-conversation', '--count', '1'];
+          try { if (!signedQueryOk(await this.welinkGate.runDuringLogin(query, () => exec(query, { cli, timeoutMs: 10000 })))) return; } catch { return; }
+          if (this.loginFlow?.state !== 'waiting') return;
           if (this.loginStop) { this.loginStop._verifiedOnline = true; this.loginStop.abort(); }
           if (this.loginDone) {
             let t2;
             await Promise.race([this.loginDone.catch(() => {}), new Promise(r => { t2 = setTimeout(r, 1000); })]);
             clearTimeout(t2);
           }
-          const accounts = this.welinkAccounts(login.uid);
-          if (accounts?.mismatch) this.auth.wrongAccount(login, this.now(), { manual: true });
-          else this.auth.manualSucceeded(login);
+          if (!this.auth.manualSucceeded(login)) { this.loginMismatch(); return; }
           this.loginFlow = { ...this.loginFlow, state: 'ok', error: '' };
           this.changed();
         }
@@ -803,11 +868,25 @@ class CompanyAssistant {
     const accounts = this.welinkAccounts(login.uid);
     if (login.ok) {
       // 在命令行窗口里登上的：本人点「检测」时收起登录面板。
-      if (!accounts?.mismatch && !await this.loginConfirmed()) return; // 真实查询仍失败：保持「登录失效」，不当成已恢复
+      if (!accounts?.mismatch) {
+        const seq = this.loginSeq, v = await this.verifyLogin({ force: ['verifying', 'external'].includes(this.loginFlow?.state) });
+        // 真实查询仍失败：保持「登录失效」，不当成已恢复；扫完码在等核对的，把查到的原因写出来
+        if (!v.ok) {
+          if (this.loginSeq !== seq) return;
+          if (v.cause && ['verifying', 'external'].includes(this.loginFlow?.state)) this.verifyRejected({ ...v, login });
+          else if (v.pending && this.loginFlow?.state === 'external') this.verifyLater(seq, 0, login);
+          return;
+        }
+      }
       if (this.loginFlow?.state === 'external') { this.loginFlow = { ...this.loginFlow, state: 'ok' }; this.changed(); }
       if (accounts?.mismatch) { this.auth.wrongAccount(login, this.now(), { manual: true }); return; }
       this.auth.manualSucceeded(login);
       return;
+    }
+    // 扫码后在等核对、本人点检查时查明没登上：写出原因，不停在「待核对」。
+    if (this.loginFlow?.state === 'verifying') {
+      const cause = LoginVerify.damagedCause(result.stdout + '\n' + result.stderr);
+      if (cause || login.reason === 'expired') this.verifyRejected({ cause });
     }
     const state = this.auth.status().state === 'signed-out' ? 'signed_out'
       : login.reason === 'expired' ? 'needs_scan'
@@ -1144,7 +1223,7 @@ class CompanyAssistant {
     this.rooms.start();
     this.startTimers();
   }
-  close() { this.closed = true; this.stopGroupJobs('Hub 正在关闭，请重新打开后重试', { stopped: true }); this.archive.stop(); this.digest.close(); this.petReminders.close(); this.stopPptCollector(); this.stopTimers(); this.meetings.close(); this.loginStop?.abort(); this.auth.close(); this.phone.close(); this.bot?.close(); this.ppt.close?.();
+  close() { this.closed = true; clearTimeout(this.verifyTimer); this.stopGroupJobs('Hub 正在关闭，请重新打开后重试', { stopped: true }); this.archive.stop(); this.digest.close(); this.petReminders.close(); this.stopPptCollector(); this.stopTimers(); this.meetings.close(); this.loginStop?.abort(); this.auth.close(); this.phone.close(); this.bot?.close(); this.ppt.close?.();
     this.rooms.close();
     clearInterval(this.warmSweepTimer); this.warmSweepTimer = null;
     for (const id of Object.values(this.warm)) this.retire(id);
@@ -4065,7 +4144,9 @@ class CompanyAssistant {
       if (stop._idle) { const cause = qrIdleCause(); this.loginFlow = { ...g, state: 'failed', renewing: false, queued: false, qr: null, error: cause.title, cause }; return; }
       // CLI 卡住超过 Hub 的硬时限（出过码、没扫）：同样换一张，不报「超过 N 秒没返回」。
       if (error?.code === 'WELINK_TIMEOUT' && !stop._noQr && (g.qr || g.renewing) && !['scanned', 'failed'].includes(g.progress?.phase)) { stop._renew = true; this.loginFlow = { ...g, state: 'waiting', renewing: true, qr: null, progress: null }; this.changed(); return; }
-      this.loginFlow = stop._noQr ? { ...g, state: 'failed', queued: false, error: stop._noQr, cause: g.cause || noQrCause(stop._noQr, g.text) } : { ...g, state: 'failed', queued: false, error: error.message };
+      if (stop._noQr) { this.loginFlow = { ...g, state: 'failed', queued: false, error: stop._noQr, cause: g.cause || noQrCause(stop._noQr, g.text) }; return; }
+      const cause = LoginVerify.errorCause(error);
+      if (cause) this.loginFailed(cause); else this.loginFlow = { ...g, state: 'failed', queued: false, error: error.message };
     })
       .finally(() => { clearTimeout(giveUp); clearTimeout(idleTimer); if (this.loginStop === stop) this.loginStop = null; if (this.loginProc === proc) this.loginProc = null; });
     this.loginProc = proc;
@@ -4074,26 +4155,23 @@ class CompanyAssistant {
       // 被取消、60 秒收尾或已失败的不再跑整轮核对（审查 P1-1：整轮核对会让后台续期再起一个最长 90 秒的 auth login，占着锁、卡住「在命令行窗口里登录」）。
       .then(async () => {
         if (stop._renew || stop._verifiedOnline || !mine() || this.loginFlow?.state !== 'finished') return null;
-        try {
-          const st = await this.rawWelink(['auth', 'status'], { timeoutMs: 15000 });
-          const login = { ...welink.loginState(st.stdout + '\n' + st.stderr), checkedAt: this.now() };
-          if (st.code === 0 && login.ok && await this.loginConfirmed()) {
-            void this.refresh({ force: true }).then(() => { const day = D.dayKey(this.now()); if (!this.brief(day) || this.brief(day).by === 'none') return this.generateBrief({ background: true }); }).catch(() => {});
-            return { login, quick: true };
-          }
-        } catch { /* 单查失败也按「没查到已登录」收尾，本人可点「扫完了，检测一下」 */ }
-        return null;
+        return this.checkLogin();
       })
       .then(snap => {
         // 本人已经重开了新的一次（或改用命令行窗口、退出登录）：旧这次的核对结果不再改面板。
         if (!mine()) return;
         if (stop._renew) { void this.renewLogin(this.loginFlow).catch(error => console.warn("[company-assistant] 自动换码没成功", error?.message)); return; }
-        if (snap?.quick) { this.auth.manualSucceeded(snap.login); this.loginFlow = { ...this.loginFlow, state: 'ok' }; this.changed(); return; }
+        if (snap?.ok) { this.loginSucceeded(snap.login); return; }
         // 命令结束、核对后仍没登录：转成失败并给出原因，面板才会出「重新获取二维码」，不停在「正在核对」。
-        // 2026-11-19：认得出原因（桌面端没开、登录在另一台电脑、网络……）就说原因，认不出才说「没查到已登录」并附 CLI 最后一行。
+        // 2026-11-19：认得出原因（桌面端没开、登录在另一台电脑、网络……）就说原因。
         if (this.loginFlow?.state === 'finished') {
-          const c = this.loginFlow.cause, last = welink.scrubLine(String(this.loginFlow.text || '').split(/\r\n|\n|\r/).map(l => l.trim()).filter(l => l && !/^[+|]/.test(l)).pop() || '');
-          this.loginFlow = { ...this.loginFlow, state: 'failed', error: c ? c.title : '登录命令已结束，但没查到已登录' + (this.loginFlow.code ? `（退出码 ${this.loginFlow.code}）` : '') + (last ? '：' + last.slice(0, 160) : '') };
+          // 2026-12-24（#3089）：扫码成功但真实查询没过时分清「没登上」和「没查通」；面板不再贴命令最后一行，原文进日志。
+          const own = this.loginFlow.cause, exit0 = !this.loginFlow.code, text = this.loginFlow.text;
+          if (snap?.pending && (exit0 || !own && /Scan\s+successful/i.test(text))) { this.verifyLater(seq, 0, snap.login); return; }
+          const line = LoginVerify.lastLine(text);
+          if (snap?.cause && (exit0 || !own)) this.verifyRejected(snap);
+          else this.loginFailed(own ? { ...own, line: LoginVerify.safeLine(own.line) } : LoginVerify.causeOf(exit0 ? 'notEffective' : 'unrecognized', line));
+          return;
         }
         this.changed();
       });
@@ -4119,7 +4197,7 @@ class CompanyAssistant {
       const st = await this.rawWelink(['auth', 'status'], { timeoutMs: 8000 });
       if (!still()) return;
       const login = { ...welink.loginState(st.stdout + '\n' + st.stderr), checkedAt: this.now() };
-      if (st.code === 0 && login.ok && await this.loginConfirmed()) { if (!still()) return; this.auth.manualSucceeded(login); this.loginFlow = { ...this.loginFlow, state: 'ok', renewing: false }; this.changed(); return; }
+      if (st.code === 0 && login.ok && await this.loginConfirmed()) { if (!still()) return; if (!this.auth.manualSucceeded(login)) { this.loginMismatch(); return; } this.loginFlow = { ...this.loginFlow, state: 'ok', renewing: false }; this.changed(); return; }
     } catch { if (!still()) return; }
     if (this.now() - started >= max - 60000) return idle();
     void this.startLogin({ restart: true, renew: { sessionStartedAt: started, round: (prev.round || 1) + 1 } }).catch(error => console.warn('[company-assistant] 自动换码没成功', error?.message));

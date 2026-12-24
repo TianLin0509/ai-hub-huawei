@@ -9,12 +9,16 @@
 const fs = require('fs');
 const path = require('path');
 const P = require('../../core/squad-protocol');
+// 唤醒前内存闸门拦下时的原因码（core/squad-wake-gate.js，#3079）。
+const LOW_MEMORY = 'member_wake_low_memory';
 
 function createSquadEngine(deps) {
   const {
     getHubDataDir, meetingManager, getDispatcher, getMembers, ensureMemberReady,
     interruptMeetingTurn = () => {}, getOrchestrator = () => null, sendToRenderer = () => {}, logger = console,
     restartSession = null, leaderNeedsRestart = () => true,
+    // 负责人会话此刻在不在内存里（休眠的不在）：休眠的负责人不能「重启」，按会话记录唤醒就是重新起进程（#3079 审查）。
+    isSessionLive = () => true,
     // 每一棒的上限（负责人 #1363 B，2026-12-10 定）：负责人 20 分钟、成员 30 分钟。到时派发器落「等待回答超时」：
     // 成员超时按失败交回负责人；负责人超时小队停下并在群里说明。没有上限时，提交没被接收的一棒会永远停在「进行中」（#69）。
     // 成员这一棒的上限改由小队设置里的「成员每棒时限」决定（#1155，默认 30 分钟不变）；这里显式传值时以传值为准（单测缩短用）。
@@ -187,9 +191,16 @@ function createSquadEngine(deps) {
     try {
       // 负责人可能已休眠：先唤醒（普通群聊的头像路由会把休眠成员当缺席，这条路径不会自动唤醒）。
       try { await ensureMemberReady(meeting, leader.memberId); }
-      catch (error) { logger.warn?.('[squad] wake leader failed:', error.message); }
+      catch (error) {
+        logger.warn?.('[squad] wake leader failed:', error.message);
+        // 内存不够没唤醒（#3079 审查 P1-1）：就地停下说明原因，不交给派发器再唤醒一次（那条路不经内存闸门）。
+        if (error && error.code === LOW_MEMORY) { halt(id, run, LOW_MEMORY); return { status: 'error', reason: P.reasonText(LOW_MEMORY), turnNum: null }; }
+      }
+      // 唤醒负责人期间点了停止、或关了群（#3079 审查 P1-2）：不再发出。
+      if (!alive(id, run)) return { status: 'error', cancelledBeforeDispatch: true, reason: '已停止本轮', turnNum: null };
       result = await base(id, {
         ...args,
+        shouldDispatch: () => alive(id, run) && (typeof args.shouldDispatch !== 'function' || args.shouldDispatch()),
         turnTimeoutMs: leaderTurnTimeoutMs,
         ...modelWaitHooks(id, run, () => leader.label),
         recipientSids: undefined,                 // 不走「头像 + 句中 @」路由：提示词里有 @m2 这类示例
@@ -315,8 +326,9 @@ function createSquadEngine(deps) {
       try {
         // restart-only：负责人可能还在跑，一律重启结束它这一轮；restart-resend：按 CLI 真实状态判断，用户已手动重启好的不再重启。
         // restart-only always restarts to end a possibly running turn; restart-resend checks the real CLI state first.
-        const needRestart = mode === 'restart-only'
-          || (mode === 'restart-resend' && leader.sid && (forceRestart || await leaderNeedsRestart(leader.sid, { haltedAt })));
+        const asleep = !!leader.sid && !isSessionLive(leader.sid);
+        const needRestart = !asleep && (mode === 'restart-only'
+          || (mode === 'restart-resend' && leader.sid && (forceRestart || await leaderNeedsRestart(leader.sid, { haltedAt }))));
         if (needRestart) {
           if (typeof restartSession !== 'function') throw new Error('Hub 未提供会话重启能力');
           const fresh = await restartSession(leader.sid);
@@ -326,7 +338,13 @@ function createSquadEngine(deps) {
           restarted = true;
         }
         try { await ensureMemberReady(meeting, leader.memberId); }
-        catch (error) { logger.warn?.('[squad] wake leader after restart failed:', error.message); }
+        catch (error) {
+          logger.warn?.('[squad] wake leader after restart failed:', error.message);
+          if (error && error.code === LOW_MEMORY) throw new Error(P.reasonText(LOW_MEMORY));
+          // 休眠的负责人没唤醒成：交给下面的恢复失败处理（保留重试入口），不能报「已重启」（#3079 第 2 轮审查）。
+          if (asleep) throw new Error(P.reasonText('member_wake_failed'));
+        }
+        if (asleep) restarted = true;   // 唤醒成功 = 新进程，上一轮已随休眠结束
         if (!alive(id, run)) return;
         if (mode === 'restart-only') {
           // 不确定上一棒有没有送到：只重启、不重发，交给用户看过负责人会话后回话（R46 审查 P1-2）。
@@ -437,9 +455,21 @@ function createSquadEngine(deps) {
       // 每一棒的派工卡片第一行就是「负责人派给 @X：任务」，不再另起系统提示，免得同一句出现两次。
       emit(id);
       const outcomes = [];
+      // 派工前逐个唤醒（#3079）：某位唤醒失败只记它自己（原因写成人话交回负责人），其余照常派出；
+      // 以前任何一位抛错整批都不发，群里只有一句「任务派发出错」。
+      const wakeFailed = new Map();
       const dispatch = async (tasks, inputs, stepBase) => {
-        for (const task of tasks) await ensureMemberReady(meeting, task.memberId);
-        if (!alive(id, run)) return null;
+        const ready = [];
+        for (const task of tasks) {
+          try { await ensureMemberReady(meeting, task.memberId); ready.push(task); }
+          catch (error) {
+            logger.warn?.('[squad] wake member failed:', task.memberId, error && error.message);
+            wakeFailed.set(task.memberId, error && error.code === LOW_MEMORY ? LOW_MEMORY : 'member_wake_failed');
+          }
+          if (!alive(id, run)) return null;
+        }
+        if (!ready.length) return { status: 'completed', results: [] };
+        tasks = ready;
         return getDispatcher().dispatchGroupChatTurn(id, {
           shouldDispatch: () => alive(id, run),     // 排队期间点了停止 / Hub 退出：不再发出
           userInput: tasks.map(task => P.dispatchNote(task)).join('\n'),
@@ -456,7 +486,7 @@ function createSquadEngine(deps) {
       const settle = (tasks, res) => {
         for (const task of tasks) {
           const member = list.find(m => m.memberId === task.memberId);
-          const reason = res ? failed(res, member && member.sid, id) : '已停止';
+          const reason = wakeFailed.get(task.memberId) || (res ? failed(res, member && member.sid, id) : '已停止');
           // 到总上限 / 静默超宽限时仍在跑（#1155）：交回的是部分结果，不记成员失败。
           const item = (res?.results || []).find(r => r && member && r.sid === member.sid);
           const partial = !!reason && !run.abort && res?.status === 'completed' ? (item?.stillRunning || '') : '';
@@ -509,7 +539,10 @@ function createSquadEngine(deps) {
       emit(id);
       run.pending = { kind: 'handback', input: P.handbackPrompt(outcomes, { round: run.round, maxRounds: run.maxRounds }) };
       try { await ensureMemberReady(meeting, leader.memberId); }
-      catch (error) { logger.warn?.('[squad] wake leader for handback failed:', error.message); }
+      catch (error) {
+        logger.warn?.('[squad] wake leader for handback failed:', error.message);
+        if (error && error.code === LOW_MEMORY) { halt(id, run, LOW_MEMORY); return; }
+      }
       if (!alive(id, run)) return;
       result = await getDispatcher().dispatchGroupChatTurn(id, {
         shouldDispatch: () => alive(id, run),

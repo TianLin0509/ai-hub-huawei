@@ -899,7 +899,7 @@ class FleetService {
       this.jobs.get(av.id)?.forEach(job => { job.stage = 'draft'; job.since = this.now(); });
       this.stage('draft', 'running', `用公司模型接口生成 ${pending.length} 条草稿${withSources ? '（可查阅挂的资料，只读）' : ''}`);
     }
-    const via = plan.source === 'gateway' ? '部门 API key' : '公司模型';
+    const via = require('../feature-agent-choice').ifaceSourceName(this.d.dataDir, plan);
     const base = { feature: 'avatar', system, messages: [{ role: 'user', content: user }], ...(plan.model ? { model: plan.model } : {}), ...(plan.source ? { source: plan.source } : {}), ...(signal ? { signal } : {}), timeoutMs: 120000 };
     let r;
     try { r = withSources ? await rt.runToolLoop({ ...base, tools: this.sourceTools(owner, av, dir), maxSteps: 6, maxActions: 0, readOnly: true }) : await rt.runInterface(base); }

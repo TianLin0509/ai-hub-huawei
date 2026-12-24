@@ -937,10 +937,14 @@ test('a8b 真机：群聊给 Kimi 写长提示词走分块括号粘贴（整段�
   assert.equal(joined.slice(6, -6), prompt, '正文原样');
   assert.ok(writes.length > 1 && writes.every(w => w.length <= 2048), '分块写，每块不超过 2048 字（一次写 2 万字 ConPTY 会卡住）');
   assert.ok(!joined.includes('\r'), '正文里不夹回车，提交由随后单独的回车完成');
-  // 千问等其他终端成员不受影响：仍原样写入。
+  // 千问终端（#3085）同为 Ink 输入框：同样括号粘贴，回车随后单独发。
   const qwenWrites = [];
   await watcher._private.writePromptToSession({ writeToSession: (_s, d) => qwenWrites.push(d) }, 'q', 'hi\nthere', 'qwen');
-  assert.deepEqual(qwenWrites, ['hi\nthere']);
+  assert.deepEqual(qwenWrites, ['\x1b[200~hi\nthere\x1b[201~']);
+  // 其他终端成员（智谱 ZCode 等）不受影响：仍原样写入。
+  const otherWrites = [];
+  await watcher._private.writePromptToSession({ writeToSession: (_s, d) => otherWrites.push(d) }, 'g', 'hi\nthere', 'glm');
+  assert.deepEqual(otherWrites, ['hi\nthere']);
 });
 
 

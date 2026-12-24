@@ -5,6 +5,9 @@ const fs = require('fs'), os = require('os'), path = require('path'), crypto = r
 
 const OWN_MISSING = 'DSH 还没填自有接口：请到 Token 页「部门 API」点 DSH 的「设置」，选「自有接口」填写地址、Key 和模型';
 const SOURCES = ['gateway', 'company', 'own'];
+// DSH 的「编辑前确认」= 只读沙箱 + 越界才问（问了由 rejectPermission 一律拒）。DSH 没有「只读」（plan）档，传了会落回完全放开。
+const READONLY_MODE = 'default', READONLY_SANDBOX = 'read-only';
+const NOT_READONLY = 'DSH 没有进入只读方式，为免改动文件已停止这次任务';
 
 function defaultOwnConnection(kind) {
   return require('./company-api-config').ownConnection(require('./hub-config').readConfigJsonForUpdate(), kind);
@@ -64,7 +67,9 @@ async function run(selected, prompt, options = {}) {
   stop.catch(() => {});
   const work = async () => {
     built = buildOptions('deepseek-acp', { id: tag, cwd: workDir, dshCardAcp: true, dshCardKeyTag: tag,
-      permissionMode: 'plan', model: config.dshApiModel }, config, dataDir, env);
+      permissionMode: READONLY_MODE, model: config.dshApiModel }, config, dataDir, env);
+    // 拿到的不是只读沙箱就不启动，绝不退成完全放开。
+    if (built.defaultMode !== READONLY_SANDBOX || built.launch.env?.DSH_PERMISSION_MODE !== READONLY_SANDBOX) throw new Error(NOT_READONLY);
     client = new AcpClient({ ...built.launch, cwd: built.home || built.launch.cwd });
     let text = '';
     client.on('notification', message => {
@@ -88,8 +93,8 @@ async function run(selected, prompt, options = {}) {
       if (!sessionId) throw new Error('DSH 没有建好会话');
       // 外壳提供权限档时切到只读档；不提供就靠启动时的 DSH_PERMISSION_MODE（只读沙箱）。
       const mode = (created.configOptions || []).find(o => o.category === 'mode');
-      const offered = mode && (mode.options || []).flatMap(o => o.options || [o]).some(o => o.value === built.defaultMode);
-      if (offered && mode.currentValue !== built.defaultMode) {
+      if (mode && mode.currentValue !== built.defaultMode) {
+        if (!(mode.options || []).flatMap(o => o.options || [o]).some(o => o.value === built.defaultMode)) throw new Error(NOT_READONLY);
         await client.request('session/set_config_option', { sessionId, configId: mode.id, value: built.defaultMode });
       }
       const result = await client.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: prompt }] }, 0);

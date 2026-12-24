@@ -28,7 +28,7 @@ const sectionPick = require('./section-pick');
 // 接口失败按兜底链降到原来的「一问一答」（整本说明书 + CLI -p），登录失效直停。运行时模块不在（旧包）时直接走原路径。
 const INTERFACE_MS = 40000;
 // 运行时只认调用方注入（主进程传 loadRuntime 函数）；不传 = 旧路径，不自行加载新模块。
-const ifaceLabel = source => (source === 'gateway' ? '部门 API key 接口' : '公司模型接口');
+const { ifaceLabel } = require('../feature-route-label');
 // 命令行装了但没登录（#3056：Claude Code 直接回 "Not logged in · Please run /login"）：认出来换下一个，都不行就用白话说明。
 const NOT_LOGGED_IN = /not logged in|please run \/login|run `?\/login`?|invalid api key|authentication[_ ]?(?:error|failed|required)|\b401\b|unauthori[sz]ed|未登录|请先登录|登录(?:已)?(?:过期|失效)/i;
 function notLoggedIn(error) { return NOT_LOGGED_IN.test(String(error && error.message || error || '')); }
@@ -178,7 +178,7 @@ function createHelpAskEngine({ dataDir, edition = 'public', company = false, env
     // 接口模式：界面「正在查说明书…」显示用接口、一般几秒；失败降一问一答时再按原时限。
     const legacyLabel = base.engineLabel || '一问一答';
     if (plan && plan.mode === 'interface') {
-      const label = ifaceLabel(plan.source);
+      const label = ifaceLabel(plan, dataDir);
       return { ...base, mode: 'interface', engine: 'interface', engineLabel: label,
         route: { label, title: `先用${label}${plan.model ? `（${plan.model}）` : ''}作答，一般几秒；失败时改用 ${legacyLabel}`, fallback: legacyLabel } };
     }
@@ -290,7 +290,7 @@ function createHelpAskEngine({ dataDir, edition = 'public', company = false, env
     catch (error) { r = { ok: false, failure: { message: String(error && error.message || error) } }; }
     const notice = (r.notices || notices).map(n => n.text || `已改用${n.mode}，原因：${n.reason}`).filter(Boolean).join('；');
     if (legacy) return { ...legacy, mode: 'print', ...(notice ? { warning: [notice, legacy.warning].filter(Boolean).join('；'), notice } : {}) };
-    if (r.ok) return { ok: true, answer: cleanAnswer(r.text), engine: 'interface', engineLabel: ifaceLabel(r.source || plan.source), model: r.model || plan.model || '',
+    if (r.ok) return { ok: true, answer: cleanAnswer(r.text), engine: 'interface', engineLabel: ifaceLabel({ source: r.source || plan.source, gatewayId: plan.gatewayId }, dataDir), model: r.model || plan.model || '',
       mode: 'interface', picked, ms: now() - t0, tried: [], ...(notice ? { warning: notice, notice } : {}) };
     const f = r.failure || {};
     return { ok: false, mode: r.mode || 'interface', error: f.message || '这次没答上来', ...(f.kind === 'auth' ? { needLogin: true } : {}),

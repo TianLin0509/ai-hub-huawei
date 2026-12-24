@@ -206,7 +206,7 @@ test('结果不明卡绑定 unknownId + epoch：提交时带上；状态已换�
   assert.deepEqual(calls, [['channel:resolve-unknown', { sessionId: 's1', unknownId: 'u-2', epoch: 5, action: 'discard' }]]);
 });
 
-test('结构化会话的后台读不到记录：文案指向「⋯」里的「打开真实终端」，不跳到隐藏的原终端视图', async () => {
+test('结构化会话的后台读不到记录：文案指向「后台」按钮，不跳到隐藏的原终端视图', async () => {
   global.localStorage = { getItem: () => null, setItem() {} };
   global.ResizeObserver = class { observe() {} disconnect() {} };
   global.requestAnimationFrame = () => 0;
@@ -222,8 +222,8 @@ test('结构化会话的后台读不到记录：文案指向「⋯」里的「�
   ui.setVisible(true);
   const notice = () => ui.root.querySelector('.cb-notice');
   const deadline = Date.now() + 1500;
-  while (!/打开真实终端/.test(notice()?.textContent || '') && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
-  assert.equal(notice().textContent, '当前会话没有原生后台记录；可以在「后台」旁的「⋯」里选「打开真实终端」看真实终端。');
+  while (!/真实终端/.test(notice()?.textContent || '') && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
+  assert.equal(notice().textContent, '当前会话没有原生后台记录；可以点「后台」直接看真实终端。');
   assert.equal(ui.stats().mode, 'readable', '不跳到隐藏的原终端视图');
   ui.dispose();
 });

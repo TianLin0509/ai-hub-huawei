@@ -726,7 +726,7 @@ class CompanyForum {
         feature: 'forum', system: INSTRUCTIONS, prompt: job.prompt, timeoutMs: 180000, runtime: this.deps.runtime ?? null,
         legacyLabel: '整理会话', legacy: note => { fellBack = note || { text: '' }; return null; },
         onFallback: note => console.warn('[company-forum] ' + note.text),
-        wrap: (answer, info) => { job.viaLabel = require('../feature-route-label').ifaceLabel(info.source); return answer; },
+        wrap: (answer, info) => { job.viaLabel = require('../feature-route-label').ifaceLabel(info); return answer; },
       });
       if (text === null) { job.viaInterface = false; job.sentAt = null; job.fallbackNote = fellBack?.text || ''; return false; }
       this.finishSummary(job, text, null);

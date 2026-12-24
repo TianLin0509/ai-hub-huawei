@@ -936,7 +936,7 @@ class MeetingCompanion {
     else if (op === 'stop' && ACTIVE.has(m.state)) {
       m.state = 'ended'; m.endedAt = this.now(); m.finalRequested = true;
       // 自动停止（#2253：共享断开后连续几分钟没声音，或录制中长时间没声音）：和手动结束一样收尾，另记一条可「继续录制」的提示，会议页顶部据此告诉用户。
-      if (value?.auto) m.interruption = { at: this.now(), reason: String(value.reason || '共享结束后一直没有声音').slice(0, 200), savedMs: this.savedPoint(m), auto: true, kind: value.kind === 'quiet' ? 'quiet' : 'ended' };
+      if (value?.auto) m.interruption = { at: this.now(), reason: String(value.reason || '共享结束后一直没有声音').slice(0, 200), savedMs: this.savedPoint(m), auto: true, kind: ['quiet', 'left'].includes(value.kind) ? value.kind : 'ended' };
       else if (m.interruption?.auto) m.interruption = { ...m.interruption, dismissed: true };
       this.health?.stop(m);
     }

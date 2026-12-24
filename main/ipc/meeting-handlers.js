@@ -412,6 +412,8 @@ function registerMeetingIpc(ipcMain, deps) {
     t.retire = Date.now() - retireAt;
     t.members = [];
     const result = suspendMeetingRoom(meetingId, { meetingManager, sessionManager, sendToRenderer, reason, timings: t.members });
+    // 群关成了：在途的小队任务一并停下（#3079 审查 P1-2：正在唤醒成员时关群，唤醒完不能再接着派工）。
+    if (result?.meetingDormant) { try { global.__squadEngine?.stop?.(meetingId, { quiet: true }); } catch (error) { console.warn('[suspend-meeting] 小队没能停下:', error.message); } }
     // 检查和真休眠之间仍可能有成员没睡成（结束进程失败等）：群聊没关成，就把交付流程原样接回去，不留暂停和退役标记。
     if (engine && !result?.meetingDormant) { try { engine.unretire(meetingId, retired); } catch (error) { console.warn('[suspend-meeting] 交付流程没能接回:', error.message); } }
     logSlowSuspend(meetingId, t, result?.meetingDormant ? '全部休眠' : `没关成 blocked=${(result?.blocked || []).length}`);

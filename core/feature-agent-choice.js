@@ -127,15 +127,18 @@ function harnessRow(kind, { env, findCommand, codeagentAvailable, providers }) {
   let status = null;
   const provider = providers?.[kind] || null;
   try { status = runtime.proxyStatus ? runtime.proxyStatus() : null; } catch { status = null; }
-  let cards = [];
-  try { cards = provider ? require('../renderer/launch-model-cards').cardsFor(kind, provider, status, null, { codeagentInstalled: codeagentAvailable }) : []; } catch { cards = []; }
+  const cardsOf = extra => { try { return provider ? require('../renderer/launch-model-cards').cardsFor(kind, provider, status, null, { codeagentInstalled: codeagentAvailable, ...extra }) : []; } catch { return []; } };
   // 留后台功能真能用的四种来源：公司模型要本机有 CodeAgent，或共享号池 / 反代已就绪（账号在那边）；自有卡里「沿用本机 CLI 配置」不要。
   const label = c => c.source === 'api' ? `${SOURCE_LABELS.api} · ${c.name}${c.model && c.model !== c.name ? ' · ' + c.model : ''}`
     : `${SOURCE_LABELS[c.source]} · ${c.source === 'own' ? c.model || '接口默认模型' : c.name || c.model || c.id}`;
-  const models = cards.filter(c => c.source === 'gateway' || (c.source === 'company' && (codeagentAvailable || c.state === 'ready'))
+  const modelsOf = cards => cards.filter(c => c.source === 'gateway' || (c.source === 'company' && (codeagentAvailable || c.state === 'ready'))
     || (c.source === 'own' && c.sourceText === '自有接口') || c.source === 'api')
     .map(c => ({ id: c.model || (c.source === 'company' ? c.id : ''), label: label(c), source: c.source, ...(c.profileId ? { profileId: c.profileId } : {}),
-      note: c.statusText || '', ...(c.state === 'error' || c.state === 'needs' ? { unavailable: true } : {}) }));
+      ...(c.source === 'gateway' ? { gatewayId: c.gatewayId || 'default', gatewayLabel: c.sourceText || '' } : {}), note: c.statusText || '', ...(c.state === 'error' || c.state === 'needs' ? { unavailable: true } : {}) }));
+  const models = modelsOf(cardsOf());
+  // 接口那格（interfaceGroups）单用一份：外壳切到部门 key 后，本机代理没跑、正在启动或冷却时，外壳清单里不列公司模型，
+  // 但接口照样能选、能用（会自动拉起代理），不能说成「没有可用的 CodeAgent 登录」。外壳那格的可选项和首选不变。
+  const ifaceModels = kind === 'claude' ? modelsOf(cardsOf({ keepCompany: true })) : null;
   const gatewayKey = !!provider?.gatewayModels;
   let cli = '';
   try {
@@ -155,7 +158,7 @@ function harnessRow(kind, { env, findCommand, codeagentAvailable, providers }) {
     || ['gateway', 'own', 'api', 'company'].map(src => usable.find(m => m.source === src)).find(Boolean);
   return { kind, label: HARNESS_LABELS[kind], harness: true, available: !!cli && usable.length > 0, reason,
     setup: !usable.length ? (gatewayKey ? 'own' : 'source') : '', defaultModel: preferred ? preferred.id : '', defaultSource: preferred ? preferred.source : '',
-    ...(preferred?.profileId ? { defaultProfileId: preferred.profileId } : {}), models };
+    ...(preferred?.profileId ? { defaultProfileId: preferred.profileId } : {}), models, ...(ifaceModels ? { ifaceModels } : {}) };
 }
 function catalog(dataDir, { env = process.env, findCommand = require('./community-setup').findCommand } = {}) {
   const models = require('./model-options');
@@ -256,9 +259,18 @@ function autoSelected(dataDir, f, options = {}) {
 // 后端配置版本（2026-11-30）：会议等高频读者把后端清单（catalog）缓存起来，看到版本变了就立即重列。
 // 改「功能使用的 Agent」（set / setFromUi / applyPreset）、改部门 API key / 自有 API / 公司模型（main/ipc/config-handlers.js）时自增。
 let backendsVersion = 0;
-function bumpBackends() { backendsVersion += 1; return backendsVersion; }
+// 「有没有 CodeAgent、有没有部门 key」另有一份 30 秒缓存（feature-runtime/resolve.js available），要一起清：否则刚存下 key 的半分钟里，
+// 「功能使用的 Agent」第三格整组灰着写「Key 不能用」，提问也不走这把 key；刚删掉 key 时反过来（内源 398 安装包冒烟）。
+function bumpBackends() { backendsVersion += 1; require('./feature-runtime/resolve').configure({}); return backendsVersion; }
 function backendsVersionNow() { return backendsVersion; }
 function set(dataDir, id, choice, options) {
+  const out = setChoice(dataDir, id, choice, options);
+  // 明确改了后端或点了「恢复默认」：接口那格的选择、接口刚失败留下的 30 分钟临时改用一起清掉。「方式」是单独一格，照旧不动。
+  routes.setFeatureInterface(dataDir, id, null);
+  for (const x of require('./feature-runtime/catalog').featuresOfSetting(id)) require('./feature-runtime').revert(x.id);
+  return out;
+}
+function setChoice(dataDir, id, choice, options) {
   bumpBackends();
   const f = feature(id);
   // 单次任务行（问问 Hub / 进展卡 / 来信 / 库地图）在公司版也能选部门 key（全新用户验收第 8 项）：和会话行一样传 api-gateway 时，
@@ -467,7 +479,70 @@ function choiceFromUi(dataDir, id, { backend = '', model = '' } = {}, options = 
   if (!preferred) throw new Error(row?.reason || NO_SOURCE);
   return stored({ kind: backend, source: preferred.source, model: preferred.id, ...(preferred.profileId ? { profileId: preferred.profileId } : {}) });
 }
+// ── 走接口时的来源和模型（设置页第三格，内源 398）：和上面同一份模型枚举，按来源分组；存在 featureInterfaces，不动后端选择。
+// 自有接口 / 自有 API 账号是外壳 CLI 自己的连接，接口方式不经它们：灰着列出，写清要用它该怎么选。
+const IFACE = 'interface';
+const ifaceValue = m => m.source === 'gateway' && m.gatewayId && m.gatewayId !== 'default' ? `${SRC}gateway@${m.gatewayId}:${m.id || m.model}` : sourceValue(m.source, m.id || m.model);
+function parseIfaceValue(value) {
+  const m = /^src:(gateway|company)(?:@([a-z0-9_]{1,24}))?:(.+)$/.exec(String(value || ''));
+  return m ? { source: m[1], model: m[3], ...(m[2] && m[2] !== 'default' ? { gatewayId: m[2] } : {}) } : null;
+}
+const OWN_NOT_IFACE = '接口方式不经过它。要用它：第二格选 Claude Code，「方式」选「自动」「接口」以外的一种';
+function interfaceGroups(dataDir, backends) {
+  const resolver = require('./feature-runtime/resolve'), avail = resolver.available(dataDir);
+  const claude = backends.find(b => b.kind === 'claude'), models = claude?.ifaceModels || claude?.models || [], groups = [], seen = new Map();
+  // 按来源编号分组（两个来源可以重名）；重名的在名字后面补编号尾巴，看得出选的是哪个。
+  const add = (key, label, item) => {
+    if (!seen.has(key)) { const g = { label: groups.some(x => x.label === label) ? `${label}（${key.slice(-4)}）` : label, options: [] }; seen.set(key, g); groups.push(g); }
+    const list = seen.get(key).options; if (!list.some(o => o.value === item.value && (o.value || o.label === item.label))) list.push(item);
+  };
+  const name = m => String(m.label || m.id).split(' · ').slice(1).join(' · ') || m.id;
+  // 有 key 但停用、或只支持原生 Messages 的，下面逐个模型写原因，不说「还没添加」。
+  if (!avail.gateway && !models.some(m => m.source === 'gateway' && (!m.gatewayId || m.gatewayId === 'default'))) {
+    const keySet = require('./api-gateway').configured(dataDir);
+    add('default', SOURCE_LABELS.gateway, { value: '', label: keySet ? '已停用（到 Token 页「部门 API」启用）' : '还没添加（到 Token 页「部门 API」添加）', unavailable: true });
+  }
+  for (const m of models.filter(x => x.source === 'gateway')) {
+    const other = m.gatewayId && m.gatewayId !== 'default', ok = (other || avail.gateway) && resolver.gatewayReady(dataDir, m.gatewayId || 'default');
+    const reason = ok ? '' : '这个来源只支持原生 Messages，或 Key 不能用';
+    add(other ? m.gatewayId : 'default', other ? `自有 API · ${m.gatewayLabel || m.gatewayId}` : SOURCE_LABELS.gateway, { value: ifaceValue(m), id: m.id, label: name(m), ...(!ok || m.unavailable ? { unavailable: true, reason: reason || m.note || '暂时用不了' } : {}) });
+  }
+  const company = models.filter(x => x.source === 'company');
+  if (!company.length || !avail.company) add('company', SOURCE_LABELS.company, { value: '', label: '用不了：没有可用的 CodeAgent 登录', unavailable: true });
+  else for (const m of company) add('company', SOURCE_LABELS.company, { value: ifaceValue(m), id: m.id, label: name(m), ...(m.unavailable ? { unavailable: true, reason: m.note || '暂时用不了' } : {}) });
+  for (const m of models.filter(x => x.source === 'own' || x.source === 'api')) add('own', '自有接口（接口方式用不了）', { value: '', label: m.label, unavailable: true, reason: OWN_NOT_IFACE });
+  return groups;
+}
+const shellName = c => (c.kind === GATEWAY || c.source === 'gateway' ? '部门 API key' : HARNESS_LABELS[c.kind] || LABELS[c.kind] || c.kind);
+// 这一行此刻是不是「先走接口」：是就给出第三格的分组、当前值和第二格要写的字；不是返回 null，界面照旧按后端画。
+// 选了 CodeAgent、只统计，或外壳配自有接口的行照旧：它们的模型不是接口这份清单里的。
+function interfaceRow(dataDir, f, r, backends, live) {
+  if (!companyEdition() || f.id === 'meeting' || !hasInterface(f.id)) return null;
+  const pick = routes.featureInterface(dataDir, f.id), mode = routes.featureMode(dataDir, f.id), c = r.choice;
+  const shell = c && (c.kind === GATEWAY || (HARNESS.includes(c.kind) && ['gateway', 'company'].includes(c.source)));
+  if ((c && !shell) || !['', IFACE].includes(mode || '') || (f.id === 'progress' && !c && !pick && !mode)) return null;
+  const resolver = require('./feature-runtime/resolve'), avail = resolver.available(dataDir);
+  const groups = interfaceGroups(dataDir, backends), all = groups.flatMap(g => g.options);
+  if (!pick && !all.some(o => !o.unavailable)) return null; // 只有另加的自有 API 时也给选
+  const value = pick ? ifaceValue(pick) : shell && c.model ? sourceValue(c.source || 'gateway', c.model) : '';
+  const hit = value && all.find(o => o.value === value);
+  // active：此刻真走接口。接口刚失败、30 分钟内改用别的方式时为 false：第二格照实写改用的那个，第三格仍可换模型。
+  return { groups, value, picked: !!pick, active: !!live, label: `接口${shell && live?.fallback ? `（失败时改用 ${shellName(c)}）` : ''}`, allowCustom: !!avail.gateway,
+    ...(value && (!hit || hit.unavailable || (pick && !resolver.pickReady(dataDir, pick, avail))) ? { stale: `${pick?.model || c.model}（现在用不了）`, warning: pick ? `之前选的「${pick.model}」现在用不了，先按默认的走；请重新选一个模型` : '' } : {}) };
+}
+function setInterface(dataDir, id, value, options = {}) {
+  const f = feature(id);
+  if (!companyEdition() || f.id === 'meeting' || !hasInterface(f.id)) throw new Error('这个功能不能单独选接口模型');
+  const pick = value ? parseIfaceValue(value) : null;
+  if (value && !pick) throw new Error('请选择可用的模型');
+  if (pick && !interfaceGroups(dataDir, options.backends || catalog(dataDir, options)).some(g => g.options.some(o => o.value === ifaceValue(pick) && !o.unavailable))) throw new Error('所选模型当前不可用，请重新选择');
+  bumpBackends();
+  routes.setFeatureInterface(dataDir, id, pick);
+  // 换了模型就重新先试接口，不沿用上一个模型失败后的 30 分钟降级。
+  for (const x of require('./feature-runtime/catalog').featuresOfSetting(id)) require('./feature-runtime').revert(x.id);
+}
 function setFromUi(dataDir, id, values, options = {}) {
+  if (values?.backend === IFACE) return setInterface(dataDir, id, values.model, options);
   const backends = options.backends || catalog(dataDir, options);
   return set(dataDir, id, choiceFromUi(dataDir, id, values, { ...options, backends }), { ...options, backends });
 }
@@ -529,11 +604,15 @@ function state(dataDir, options) {
     const defaultText = iface?.detecting ? DETECTING : iface && !r.choice ? (iface.fallback ? `${iface.text}；失败时改用 ${legacy}` : iface.text) : legacy;
     // 存过外壳 / 后端选择、但「方式」仍先走接口时：行里另写一行实际路线，兜底写所选的那个（不可用时写默认）。
     let routeText = '';
-    if (iface && !iface.detecting && r.choice) {
-      const sel = r.selected, shown = sel ? (sel.kind === GATEWAY || sel.source === 'gateway' ? '部门 API key' : HARNESS_LABELS[sel.kind] || LABELS[sel.kind] || sel.kind) : legacy;
+    const picked = companyEdition() ? routes.featureInterface(dataDir, f.id) : null;
+    if (iface && !iface.detecting && (r.choice || picked)) {
+      const sel = r.choice ? r.selected : null, shown = sel ? shellName(sel) : legacy;
       routeText = iface.fallback ? `${iface.text}；失败时改用 ${shown}` : iface.text;
     }
-    return { ...f, defaultText, routeText, ...r, options, current, ...modeRow(dataDir, f.id), route: routeOf(dataDir, f.id, r) };
+    const ifaceRow = iface?.detecting ? null : interfaceRow(dataDir, f, r, backends, iface);
+    // 「方式」改成别的以后接口那格的选择不丢，但此刻不生效：说一声。
+    const warning = r.warning || ifaceRow?.warning || (picked && !ifaceRow ? `已选的接口模型「${picked.model}」只在「方式」为「自动」或「接口」时使用` : '');
+    return { ...f, defaultText, routeText, ...r, warning, ...(ifaceRow ? { iface: ifaceRow } : {}), ...(picked ? { ifacePick: picked } : {}), options, current, ...modeRow(dataDir, f.id), route: routeOf(dataDir, f.id, r) };
   }) };
 }
 // 「方式」（接口 / 卡片 / 终端 / 一问一答，core/feature-runtime）：与「后端 + 模型来源」并列；该行挂的运行时功能支持哪档就列哪档，
@@ -554,6 +633,7 @@ function modeRow(dataDir, id) {
 // 「默认（当前：…）」写实际生效的那条：这一行的功能此刻会走接口时，写接口和它的模型来源（公司模型 / 部门 API 网关），
 // 不写后端下拉里的 CodeAgent（黄区 API 用户验收：显示 CodeAgent、实际走网关）。会议行沿用「会议所选」。
 // 返回 { text, fallback }：fallback = 失败时还会自动改用别的方式（手动指定了方式时没有）。
+const ifaceSourceName = (dataDir, plan) => (plan.gatewayId ? `自有 API「${require('./api-sources').labelOf(dataDir, plan.gatewayId)}」` : plan.source === 'gateway' ? '部门 API key' : '公司模型');
 function interfaceLabel(dataDir, id) {
   if (id === 'meeting') return null;
   try {
@@ -561,13 +641,13 @@ function interfaceLabel(dataDir, id) {
     if (!rows.length) return null;
     // 公司版进展卡没在设置里选方式时不代写（main/progress-card-service.js explicitlyEnabled），不显示成接口。
     // 存过后端（含外壳）或方式都算已开启，和 progress-card-service 的 explicitlyEnabled 同一口径。
-    if (id === 'progress' && companyEdition() && !routes.featureMode(dataDir, id) && !routes.featurePreference(dataDir, id)) return null;
+    if (id === 'progress' && companyEdition() && !routes.featureMode(dataDir, id) && !routes.featurePreference(dataDir, id) && !routes.featureInterface(dataDir, id)) return null;
     const plan = require('./feature-runtime').resolveRuntime(rows[0].id, { dataDir });
     if (plan.detecting) return { detecting: true, text: DETECTING };
     if (!['interface', 'toolloop'].includes(plan.mode) || !plan.source) return null;
     let model = plan.model;
     if (!model) try { model = plan.source === 'gateway' ? require('./api-gateway').read(dataDir).model : companyModelShown(dataDir); } catch { model = ''; }
-    return { text: `接口 · ${plan.source === 'gateway' ? '部门 API key' : '公司模型'} · ${model || '默认模型'}`, fallback: (plan.chain || []).length > 0 };
+    return { text: `接口 · ${ifaceSourceName(dataDir, plan)} · ${model || '默认模型'}`, fallback: (plan.chain || []).length > 0 };
   } catch { return null; }
 }
 // 各功能「⚙」入口按钮写的实际路线（与问问 Hub 面板的 route 同结构）：
@@ -588,7 +668,7 @@ function routeOf(dataDir, id, r) {
     const runtime = require('./feature-runtime'), cat = require('./feature-runtime/catalog');
     const rows = cat.featuresOfSetting(id);
     if (!rows.length) return null;
-    if (id === 'progress' && !r?.choice && !routes.featureMode(dataDir, id)) return { label: '未开启自动代写', title: '公司版默认不自动代写进展卡摘要；点开选一个后端或方式即开启' };
+    if (id === 'progress' && !r?.choice && !routes.featureMode(dataDir, id) && !routes.featureInterface(dataDir, id)) return { label: '未开启自动代写', title: '公司版默认不自动代写进展卡摘要；点开选一个后端或方式即开启' };
     const fid = ROUTE_PRIMARY[id] || rows[0].id;
     const plan = runtime.resolveRuntime(fid, { dataDir });
     if (plan.detecting) return { label: DETECTING, title: '正在检测本机的 CodeAgent 和部门 API key，检测完自动更新' };
@@ -596,7 +676,7 @@ function routeOf(dataDir, id, r) {
     const shell = sel ? (sel.kind === GATEWAY || sel.source === 'gateway' ? '部门 API key' : HARNESS_LABELS[sel.kind] || LABELS[sel.kind] || sel.kind) : 'CodeAgent';
     const legacy = mode => `${shell} · ${runtime.MODE_LABELS[mode] || mode}`;
     if (cat.PROXY_MODES.includes(plan.mode) && plan.source) {
-      const label = plan.source === 'gateway' ? '部门 API key 接口' : '公司模型接口';
+      const label = `${ifaceSourceName(dataDir, plan)}${plan.source === 'gateway' ? ' ' : ''}接口`;
       let model = plan.model;
       if (!model) try { model = plan.source === 'gateway' ? require('./api-gateway').read(dataDir).model : companyModelShown(dataDir); } catch { model = ''; }
       const next = (plan.chain || []).find(m => !cat.PROXY_MODES.includes(m));
@@ -653,12 +733,20 @@ function applyPreset(dataDir, preset, options = {}) {
   const done = [];
   bumpBackends();
   try {
-    for (const [id, previous, next] of plan) { routes.setFeaturePreference(dataDir, id, next); done.push([id, previous]); }
+    for (const [id, previous, next] of plan) {
+      // 换了后端，接口那格原来的选择一起清（同 set()）：不清的话界面写着卡片，请求还发给原来选的来源。
+      done.push([id, previous, routes.featureInterface(dataDir, id)]);
+      routes.setFeaturePreference(dataDir, id, next); routes.setFeatureInterface(dataDir, id, null);
+    }
   } catch (error) {
     // 写到一半失败：已改的逐项还原，不留半截状态。
-    for (const [id, previous] of done.reverse()) { try { routes.setFeaturePreference(dataDir, id, previous); } catch { /* 尽力还原 */ } }
+    for (const [id, previous, pick] of done.reverse()) {
+      try { routes.setFeaturePreference(dataDir, id, previous); } catch { /* 尽力还原 */ }
+      try { routes.setFeatureInterface(dataDir, id, pick); } catch { /* 尽力还原 */ }
+    }
     throw error;
   }
+  for (const id of changed) for (const x of require('./feature-runtime/catalog').featuresOfSetting(id)) require('./feature-runtime').revert(x.id);
   const stateOptions = backends ? { ...options, backends } : options;
   return { ok: true, preset, changed, skipped: preset === 'codeagent-lite' ? skipped : [], state: state(dataDir, stateOptions) };
 }
@@ -683,6 +771,6 @@ async function customCodeAgentModel(dataDir, id, model, { run = require('./featu
   set(dataDir, id, choice, { backends: rows });
   return { ok: true, model: choice.model, firstMs: now() - started, already: !!listed };
 }
-module.exports = { DEFAULT_CARD_FEATURES, defaultCardOpts, setMode, FEATURES, LABELS, GATEWAY, STATS_ONLY, HARNESS, HARNESS_SOURCES, SESSION_KINDS: SESSION, PRESETS, catalog, resolve, set, setFromUi, choiceFromUi, session, stale, state,
+module.exports = { setInterface, ifaceSourceName, DEFAULT_CARD_FEATURES, defaultCardOpts, setMode, FEATURES, LABELS, GATEWAY, STATS_ONLY, HARNESS, HARNESS_SOURCES, SESSION_KINDS: SESSION, PRESETS, catalog, resolve, set, setFromUi, choiceFromUi, session, stale, state,
   assertSessionKind, applyPreset, inheritsAssistantChoice, setRuntime, ensureProxy, proxyStatus, harnessInUse, harnessDefault, featureOptions, workKind, customCodeAgentModel,
   bumpBackends, backendsVersion: backendsVersionNow };
