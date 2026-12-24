@@ -164,17 +164,13 @@ async function main() {
       if (!ledgerKey(S1)) throw new Error('S1 没留下安装记录，无法验证移除');
       const owned = ledgerKey(S1).targets.map(t => t.target);
       await search(S1);
-      // 这次是「部分安装」（共享目录保留了用户自己的版本）：卡片底部只有「重试」，「移除」在点开卡片后的详情抽屉里（和「仅重试未装工具」并排）
+      // 这次是「部分安装」（共享目录保留了用户自己的版本）：卡片底部「移除」和「重试」并排，不用点进详情（#3053）
       const cards = await cardsFor(S1);
       const card = cards.find(x => x.id === 'cloud:skill:' + S1) || cards.find(x => /MR 风险分析/.test(x.text));
       if (!card) throw new Error('找不到装好的卡片：' + JSON.stringify(cards));
       const found = card.id;
-      let where = 'card';
-      if (!card.buttons.some(b => b.startsWith('remove'))) {
-        where = 'drawer';
-        await click(`${P} .spz-card[data-id=${JSON.stringify(found)}] .spz-ct`);
-        await until(`document.querySelector('${P} .spz-drawer:not([hidden]) [data-spz="remove"]')`, 'S2 详情里的「移除」', 15000);
-      }
+      if (!card.buttons.some(b => b.startsWith('remove'))) throw new Error('部分安装的卡片上没有「移除」：' + JSON.stringify(card.buttons));
+      const where = 'card';
       const drawerButtons = where === 'drawer' ? await ev(`[...document.querySelectorAll('${P} .spz-drawer:not([hidden]) [data-spz]')].map(b=>b.dataset.spz+':'+b.textContent.trim())`) : null;
       await shot('s2-remove-button');
       const backupBefore = tree(s1Backup);

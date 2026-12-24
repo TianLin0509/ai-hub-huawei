@@ -95,7 +95,7 @@ async function run(opt) {
       await sleep(900);
     };
     for (const theme of opt.themes) {
-      await c.eval(`localStorage.setItem('hub.theme',${JSON.stringify(theme)})`);
+      await c.eval(`localStorage.setItem('hub.theme',${JSON.stringify(theme)});require('electron').ipcRenderer.sendSync('ui-theme:set',${JSON.stringify(theme)})`);
       await c.send('Page.reload', {}); await sleep(1200);
       await wait(ready + ` && document.documentElement.dataset.theme===${JSON.stringify(theme)}`, 'theme ' + theme);
       for (const v of opt.views) {

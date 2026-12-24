@@ -864,6 +864,8 @@ async function sendToPtyAttempt(sid, prompt, kind, options = {}, submission = nu
   }
   if (isCodeAgentKind(kind) && !options.codeagentModelPick && typeof _deps.sessionManager.ensureSessionModelReady === 'function'
       && !String(prompt).trimStart().startsWith('/model')) {
+    // 上次没认出的菜单可能还开着：先看一眼，还在就不发。没有这种记录时不多等一拍。
+    if (picker.hasSuspectMenu?.(sid)) await awaitCodeAgentSubmission(picker.assertMenuClosed(_deps.sessionManager, sid), options);
     try { await awaitCodeAgentSubmission(ensureModelBeforeSubmission(sid, options, ticket, submission), options); }
     catch (error) {
       if (error.stopped || error.code === 'codeagent-stop-requested') return {
@@ -1187,7 +1189,8 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
   // 等了 20 秒没认出就绪、照发的首句：只认 CLI 亲口回报的开工（提交 hook / 会话记录），不认「屏幕在跑 + 输入框空」这类间接证据。
   // 2026-11-29 黄区 A/B（151，10 次里 1 次、冒烟 1 次里 1 次）：CLI 还在启动，粘贴被吞，输入框空着、启动画面在动，
   // 被当成已送达，首句没进 CodeAgent 的记录，240 秒没回答。没确认就按「没发出」退回输入框并提示，不能静默丢掉。
-  let firstPromptUnready = false;
+  // 用户在选模型时点了「现在就发」、只凭画面判为就绪的首条，同样只认 CLI 回报。
+  let firstPromptUnready = isCodeAgentKind(kind) && !options.codeagentModelPick && require('./codeagent-model-picker').takeReadyByLook?.(sid) === true;
   if (!requireReady && freshlySpawned && !sessionManager.getGroupChatReady(sid)
       && (isClaudeFamily(kind) || isCodexCliKind(kind) || isAntigravityKind(kind) || isQwenKind(kind)) && _deps.cliReadyDetector) {
     const firstReady = await noticeWaitingReady(waitCliReady(sid, kind, Number(_deps.firstPromptReadyMs) || 20000, options), options);
@@ -1436,6 +1439,7 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
         if (require('./host-shell-detector').detectHostShellTakeover(sessionManager.getSessionBuffer(sid))) {
           return { ok: false, notSent: true, sendStatus: 'rejected', enterAttempts, message: 'CLI 已退出，请重启会话后再切换模型' };
         }
+        if (options.stopWaiting?.()) break; // 用户点了「现在就发」：不再等菜单回执
         if (modelCommand === 'codex-picker' && await codexRejectedBusyCommand(livePtyObserver, codexBusyBaseline)) {
           return { ok: false, notSent: true, sendStatus: 'rejected', enterAttempts, message: 'Codex 仍在处理上一轮，模型命令未执行' };
         }

@@ -104,17 +104,39 @@ const RUNTIME_QUERY = [
   "$ErrorActionPreference='Stop';try{",
   '$p=Get-Process -Id ([int]$env:HUB_STAMP_QUERY_PID) -ErrorAction Stop',
   "if($p.Path -ine $env:HUB_STAMP_QUERY_EXE){throw 'CLI_MISMATCH'}",
-  '$modules=@($p.Modules)',
+  // CodeAgent 会再起一个同名的工作进程（绿区 1.2615.02.05 实测），签名运行库可能加载在那里：先看自己起的这个，
+  // 没有再看它的子孙里、程序在同一安装目录下的。都没有这一对时，回报加载了哪些像签名运行库的文件（#3061、#3110）。
+  '$script:seen=@()',
+  'function Find-Pair($modules){',
   "$dll=@($modules|Where-Object {$_.ModuleName -ieq 'libsnap_engine.dll'})",
   "$ffi=@($modules|Where-Object {$_.ModuleName -ieq 'koffi.node'})",
-  "if($dll.Count -ne 1 -or $ffi.Count -ne 1){throw 'PAIR_NOT_LOADED'}",
-  '@{dll=$dll[0].FileName;ffi=$ffi[0].FileName}|ConvertTo-Json -Compress',
+  'if($dll.Count -eq 1 -and $ffi.Count -eq 1){@{dll=$dll[0].FileName;ffi=$ffi[0].FileName}|ConvertTo-Json -Compress;exit 0}',
+  "$script:seen+=@($modules|Where-Object {$_.ModuleName -match 'snap|koffi|signer|\\.node$'}|ForEach-Object {[string]$_.FileName})}",
+  'Find-Pair @($p.Modules)',
+  // 系统进程查询坏了也要把已经看到的线索带回去。
+  '$rows=@();try{$rows=@(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,ExecutablePath,CreationDate)}catch{}',
+  '$todo=@($rows|Where-Object {$_.ProcessId -eq $p.Id});$done=@{}',
+  'while($todo.Count){$next=@();foreach($row in $todo){if($done[$row.ProcessId]){continue};$done[$row.ProcessId]=1',
+  'foreach($kid in $rows){if($kid.ParentProcessId -ne $row.ProcessId -or $kid.CreationDate -lt $row.CreationDate){continue};$next+=$kid',
+  'if($kid.ExecutablePath -and $kid.ExecutablePath.StartsWith($env:HUB_STAMP_QUERY_ROOT,[StringComparison]::OrdinalIgnoreCase)){',
+  '$q=Get-Process -Id $kid.ProcessId -ErrorAction SilentlyContinue;if($q){Find-Pair @($q.Modules)}}}};$todo=$next}',
+  '@{seen=@($script:seen|Select-Object -Unique -First 12)}|ConvertTo-Json -Compress',
   '}catch{exit 1}',
 ].join(';');
 
+export function loadedFileShape(file, { root = '', temp = '', env = process.env } = {}) {
+  const parts = String(file).split(/[\\/]/), low = String(file).toLowerCase(), under = base => !!base && low.startsWith(String(base).toLowerCase().replace(/[\\/]*$/, '\\'));
+  const where = under(temp) ? 'probe-temp' : under(root) ? 'install' : under(env.TEMP) ? 'user-temp' : under(env.LOCALAPPDATA) ? 'local-appdata'
+    : under(env.APPDATA) ? 'roaming-appdata' : under(env.USERPROFILE) ? 'user-home' : under(env.ProgramData) ? 'program-data' : 'other';
+  // 上一级目录就是安装根或 TEMP 本身时不记：那个名字可能是用户名或工号。
+  const base = where === 'probe-temp' ? temp : where === 'install' ? root : '';
+  const depth = base ? parts.length - String(base).replace(/[\\/]*$/, '').split(/[\\/]/).length : 0;
+  return { where, dir: depth > 1 ? (parts.at(-2) || '').slice(0, 80) : '', name: (parts.at(-1) || '').slice(0, 80) };
+}
+
 // This exact PID was returned by our launcher. Inspect only that live CLI and
 // return its pair in-process; never publish module paths in status or logs.
-export function queryLoadedRuntime({ pid, cliExe, spawnImpl = nodeSpawn, timeoutMs = 8000 } = {}) {
+export function queryLoadedRuntime({ pid, cliExe, spawnImpl = nodeSpawn, timeoutMs = 8000, onSeen = null } = {}) {
   if (!Number.isSafeInteger(pid) || pid <= 0 || typeof cliExe !== 'string') return Promise.resolve(null);
   return new Promise(resolve => {
     let child, timer, output = '', settled = false;
@@ -122,7 +144,7 @@ export function queryLoadedRuntime({ pid, cliExe, spawnImpl = nodeSpawn, timeout
     try {
       child = spawnImpl(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', RUNTIME_QUERY], {
         windowsHide: true, shell: false, detached: false, stdio: ['ignore', 'pipe', 'ignore'],
-        env: { ...process.env, HUB_STAMP_QUERY_PID: String(pid), HUB_STAMP_QUERY_EXE: cliExe },
+        env: { ...process.env, HUB_STAMP_QUERY_PID: String(pid), HUB_STAMP_QUERY_EXE: cliExe, HUB_STAMP_QUERY_ROOT: installRootOf(cliExe).replace(/[\\/]*$/, '\\') },
       });
     } catch { done(null); return; }
     timer = setTimeout(() => { try { child.kill(); } catch {} done(null); }, timeoutMs);
@@ -137,6 +159,9 @@ export function queryLoadedRuntime({ pid, cliExe, spawnImpl = nodeSpawn, timeout
       if (code !== 0 || settled) { done(null); return; }
       try {
         const value = JSON.parse(output.trim());
+        // 找到文件名对的一对也报：位置不合规被拒收时，失败记录里要看得出它在哪（审查 2026-12-24 A1）。
+        const seen = (Array.isArray(value?.seen) ? value.seen : [value?.dll, value?.ffi]).filter(file => typeof file === 'string');
+        if (seen.length) onSeen?.(seen);
         done(value && typeof value.dll === 'string' && typeof value.ffi === 'string' ? value : null);
       } catch { done(null); }
     });
@@ -515,9 +540,9 @@ async function probeNativeStampOnce({ cliExe, configDir, expectedVersion, workRo
   };
   const deadline = started + timeoutMs;
   // 查询超时不超过剩余预算（至少 1 秒），超时后不会再拖 8 秒（C25 P2-1）。
-  const retain = () => retainNativeRuntime(temp, nativeRuntimeDir, { codeagentDir: installRootOf(cliExe),
-    loadRuntime: () => queryLoadedRuntime({ pid: cliPid, cliExe, spawnImpl, timeoutMs: Math.min(8000, Math.max(1000, deadline - now())) }) });
-  let retainTriedAt = -Infinity;
+  const retain = (versionOwn = '') => retainNativeRuntime(temp, nativeRuntimeDir, { codeagentDir: installRootOf(cliExe), versionOwn,
+    loadRuntime: () => queryLoadedRuntime({ pid: cliPid, cliExe, spawnImpl, onSeen: files => { loadedSeen = files; }, timeoutMs: Math.min(8000, Math.max(1000, deadline - now())) }) });
+  let retainTriedAt = -Infinity, loadedSeen = [];
   while (true) {
     if (await check()) {
       // 公共日志里的签名行可能是别的同版本 CodeAgent 写的，而签名运行库要从自己起的 CLI 身上取：
@@ -544,12 +569,13 @@ async function probeNativeStampOnce({ cliExe, configDir, expectedVersion, workRo
   let ok = !!stamp && report.logVersionStatus !== 'mismatch';
   // 等运行库等到超时的，循环里已经查过，不再多查一次（C25 P2-1）。
   if (ok && nativeRuntimeDir && !report.nativeRuntimeRetained && report.stoppedBy === 'timeout' && retainTriedAt > -Infinity) {
-    ok = false; report.nativeRuntimeRetained = false; report.error = 'SIGNER_NATIVE_FILES_MISSING';
+    try { await retainNativeRuntime(temp, nativeRuntimeDir, { codeagentDir: installRootOf(cliExe), versionOwn: cliExe }); report.nativeRuntimeRetained = true; }
+    catch { ok = false; report.nativeRuntimeRetained = false; report.error = 'SIGNER_NATIVE_FILES_MISSING'; }
   } else if (ok && nativeRuntimeDir && !report.nativeRuntimeRetained) {
     // Keep the pair while the CLI still owns it: shutdown may remove its extracted
     // files. Some installations load the pair directly from their own bin folder.
     try {
-      await retain();
+      await retain(cliExe);
       report.nativeRuntimeRetained = true;
     }
     catch { ok = false; report.nativeRuntimeRetained = false; report.error = 'SIGNER_NATIVE_FILES_MISSING'; }
@@ -557,6 +583,8 @@ async function probeNativeStampOnce({ cliExe, configDir, expectedVersion, workRo
   // 找不到签名运行库：记下实际看到的目录名和文件名（只有名字），失败提示据此说清是换了位置、换了文件名，还是只是时机不对（#3061）。
   if (report.error === 'SIGNER_NATIVE_FILES_MISSING') {
     try { report.nativeMiss = await describeNativeRuntimeMiss({ codeagentDir: installRootOf(cliExe), tempDir: temp }); } catch { /* 只影响提示 */ }
+    // CLI 里实际加载了哪些像签名运行库的文件：只记位置类别、上一级目录名和文件名，不记完整路径。
+    if (report.nativeMiss && loadedSeen.length) report.nativeMiss.loaded = loadedSeen.slice(0, 12).map(file => loadedFileShape(file, { root: installRootOf(cliExe), temp }));
   }
   // A signer log can arrive after this poll already observed a missing protocol.
   // Refresh the owned retry protocol before falling back to killing its host tree.

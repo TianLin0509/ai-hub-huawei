@@ -1247,11 +1247,17 @@ class FleetService {
     if (action === 'retarget' && redraft !== false) return this.redraft(id, itemId);
     return this.status();
   }
-  replyTargets(item, snap, owner, names = null, duplicates = null) {
+  // cache：同一次刷新里同一个群的事项共用消息清单和「能不能当回复对象」的判断（#3117：每条事项都重算，千条消息的群会卡住整个 Hub）。
+  replyTargets(item, snap, owner, names = null, duplicates = null, cache = new Map()) {
     if (!item.group || item.externalTwin) return {};
-    const rows = new Map();
-    for (const m of D.markSelf([...(snap?.login?.uid === owner ? snap.messages?.[item.conv] || [] : []), ...this.messages(item.conv)], this.selfIds(owner), this.selfNames(owner, snap))) if (m.key != null) rows.set(String(m.key), m);
-    const target = [...rows.values()].find(m => D.sameMsgKey(m.key, item.lastKey));
+    let shared = cache.get(item.conv);
+    if (!shared) {
+      const rows = new Map();
+      for (const m of D.markSelf([...(snap?.login?.uid === owner ? snap.messages?.[item.conv] || [] : []), ...this.messages(item.conv)], this.selfIds(owner), this.selfNames(owner, snap))) if (m.key != null) rows.set(String(m.key), m);
+      const all = [...rows.values()];
+      cache.set(item.conv, shared = { all, latest: [...all].sort((a, b) => (b.at || 0) - (a.at || 0)), usable: new Map() });
+    }
+    const allRows = shared.all, target = allRows.find(m => D.sameMsgKey(m.key, item.lastKey));
     const fmt = (acct, seed) => Identity.formatContactName(acct || '', { seed, names, duplicates });
     const view = m => {
       const f = fmt(m.account, m.senderName || m.sender || '');
@@ -1261,17 +1267,23 @@ class FleetService {
     const rtAcct = baseRt.account || target?.account || item.account || '';
     const rtf = fmt(rtAcct, baseRt.sender || item.who || '');
     const replyTarget = { ...baseRt, ...(rtAcct ? { account: rtAcct } : {}), sender: rtf.text, ...(rtf.duplicate ? { senderDuplicate: true } : {}) };
-    const allRows = [...rows.values()];
-    return { replyTarget,
-      targetCandidates: allRows.filter(m => {
-        if (m.mine || D.sameMsgKey(m.key, item.lastKey)) return false;
-        const readable = R.readableText(m, { list: allRows });
-        if (!readable || R.sensitiveHit(readable)) return false;
-        if (R.quoteSensitiveHit(m, allRows)) return false;
-        if (R.hasDeicticScreenshotRef(readable) && R.hasNearMedia([m], allRows)) return false;
-        const q = F.extractQuote([m], allRows);
-        return !q.sensitive && (!q.quoteText || !R.sensitiveHit(q.quoteText));
-      }).sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 8).map(view) };
+    const usable = m => {
+      const readable = R.readableText(m, { list: allRows });
+      if (!readable || R.sensitiveHit(readable)) return false;
+      if (R.quoteSensitiveHit(m, allRows)) return false;
+      if (R.hasDeicticScreenshotRef(readable) && R.hasNearMedia([m], allRows)) return false;
+      const q = F.extractQuote([m], allRows);
+      return !q.sensitive && (!q.quoteText || !R.sensitiveHit(q.quoteText));
+    };
+    // 每条判断都要翻一遍全群消息，所以从最新的往回找，够 8 条就停。
+    const picked = [];
+    for (const m of shared.latest) {
+      if (picked.length >= 8) break;
+      if (m.mine || D.sameMsgKey(m.key, item.lastKey)) continue;
+      if (!shared.usable.has(m)) shared.usable.set(m, usable(m));
+      if (shared.usable.get(m)) picked.push(m);
+    }
+    return { replyTarget, targetCandidates: picked.map(view) };
   }
   feedbackContext(id, itemId) {
     const owner = this.need(), { av } = this.find(owner, id), st = this.state(owner, id);
@@ -2192,6 +2204,7 @@ class FleetService {
       const f = Identity.formatContactName(acct, { seed: r.who, names, duplicates });
       return { ...r, ...(r.account ? {} : { account: acct }), who: f.text, ...(f.duplicate ? { whoDuplicate: true } : {}) };
     };
+    const replyCache = new Map();
     const avatars = fleet.avatars.map(av => {
       const st = statesByAvatar.get(av.id), stats = st.stats.day === this.today() ? st.stats : {}, open = Object.values(st.items).filter(i => INBOX.has(i.state));
       for (const item of open) {
@@ -2206,7 +2219,7 @@ class FleetService {
         const clientAtts = Array.isArray(item.attachments) ? item.attachments.map(a => sendMedia.toClientAttachment(a, { includePreview: true })).filter(Boolean) : [];
         const liveStep = this.sendStep.get(item.id) || null;
         const partialIds = [...new Set([...(Array.isArray(item.messageIds) ? item.messageIds : []), item.messageId].filter(Boolean))];
-        items.push({ ...item, attachments: clientAtts, canRecallPartial: Boolean(item.sendProgress && partialIds.length), ...(liveStep ? { sendStep: liveStep } : {}), who: wf.text, ...(wf.duplicate ? { whoDuplicate: true } : {}), convName, maybeAnswered, ...this.replyTargets(item, snap, owner, names, duplicates), avatarId: av.id, avatarName: av.name, prefixed: !!F.TEMPLATES[av.tpl]?.prefixed, prefix: av.prefix, flags: [...new Set([...(item.flags || []), ...R.decide(item, roster).flags])] });
+        items.push({ ...item, attachments: clientAtts, canRecallPartial: Boolean(item.sendProgress && partialIds.length), ...(liveStep ? { sendStep: liveStep } : {}), who: wf.text, ...(wf.duplicate ? { whoDuplicate: true } : {}), convName, maybeAnswered, ...this.replyTargets(item, snap, owner, names, duplicates, replyCache), avatarId: av.id, avatarName: av.name, prefixed: !!F.TEMPLATES[av.tpl]?.prefixed, prefix: av.prefix, flags: [...new Set([...(item.flags || []), ...R.decide(item, roster).flags])] });
       }
       const working = Object.values(st.items).filter(i => ['new', 'drafting'].includes(i.state)).length;
       const code = fleet.paused ? 'paused' : !av.enabled ? 'off' : !login.ok ? 'waiting' : st.lastError ? 'error' : 'on';

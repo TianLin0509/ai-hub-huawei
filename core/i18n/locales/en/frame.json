@@ -1686,5 +1686,9 @@
   "后台活动仍在跑，不是故障": "Background activity is still running, not an error",
   "Hub 重启后的核对，发消息即恢复": "Post-restart check; send a message to continue",
   "Hub 重启后的核对，发消息会自动重连": "Post-restart check; sending a message will reconnect automatically",
-  "上次对话随重启中断，发新消息即可继续": "Previous turn was interrupted by restart; send a new message to continue"
+  "上次对话随重启中断，发新消息即可继续": "Previous turn was interrupted by restart; send a new message to continue",
+  "这一步已经结束，消息正在发出": "That step has finished; your message is being sent",
+  "现在就发": "Send now",
+  "不再等切换模型，用 CodeAgent 当前的模型发出这条消息": "Stop waiting for the model switch and send with CodeAgent's current model",
+  "打开这个会话的后台终端，看 CodeAgent 停在哪里": "Open this session's terminal to see where CodeAgent is"
 }

@@ -298,9 +298,11 @@ export function discoverFromSources(sources, options) {
   return scanAdapterSources(sources, options).found;
 }
 
-async function findAdapterPackage(env = process.env) {
+export async function findAdapterPackage(env = process.env) {
   const roots = [];
-  if (env.APPDATA) roots.push(join(env.APPDATA, 'WeLink_Desktop', 'appdata', 'IM'));
+  // 隔离测试换目录：判断同 core/welink-desktop-dir.js（hubModule 加载不到时只给空，这里不能因此找不到文件，所以写两份）
+  const testDesk = env.CLAUDE_HUB_HOME_DIR && env.CLAUDE_HUB_DATA_DIR && env.AI_HUB_TEST_WELINK_DESKTOP_DIR;
+  if (testDesk || env.APPDATA) roots.push(join(testDesk || join(env.APPDATA, 'WeLink_Desktop'), 'appdata', 'IM'));
   let best = null;
   for (const root of roots) {
     let users = [];

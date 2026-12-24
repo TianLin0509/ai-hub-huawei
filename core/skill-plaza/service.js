@@ -550,17 +550,36 @@ class SkillPlazaService {
       // 官方命令会用 -f 覆盖同名目录：装前先把用户自己的同名技能挪进备份，备份失败就不装（负责人 12-23 定）。
       const backups = kind === 'skill' ? cloudLedger.backupUserCopies(this.dataDir, id, chosen.filter(t => t.present), { io: this.fs || undefined }) : [];
       const before = kind === 'skill' ? cloudLedger.snapshotBefore(id, chosen, this.fs || undefined) : null;
+      // 取消能当场生效的目标：技能目录此刻确实不存在（用户自己的同名技能已挪进备份），里面的东西都是这次写的（#3143）。
+      // 重装 Hub 装过的技能、连接器和命令行工具（改的是现有配置）不中止，等当前这步写完。
+      const io = this.fs || require('node:fs');
+      const missing = dir => { try { io.lstatSync(dir); return false; } catch (error) { return error.code === 'ENOENT'; } };
+      const abortable = kind === 'skill' ? chosen.filter(t => t.present && t.dir && missing(path.join(t.dir, id))).map(t => t.id) : [];
       let out;
-      try { out = await this.agc.install({ kind, id, targets: chosen }, task); }
+      try { out = await this.agc.install({ kind, id, targets: chosen, abortable }, task); }
       catch (error) {
         // 装失败：用户那份挪回原处；挪不回的把备份位置带进报错（负责人 12-23 抽查：以前这里的说明被丢掉）
         const notes = cloudLedger.restoreUnused(backups, [], { io: this.fs || undefined }).filter(b => b.note).map(b => `${b.label || b.target}：${b.note}`);
         if (notes.length) { try { error.message = `${error.message}；${notes.join('；')}`; } catch { throw new Error(`${error?.message || error}；${notes.join('；')}`); } }
         throw error;
       }
+      const leftover = [];
+      for (const x of (out.skipped || []).filter(s => s.aborted && abortable.includes(s.target))) {
+        const t = chosen.find(c => c.id === x.target), dir = path.join(t.dir, id);
+        try {
+          if (missing(dir)) continue;
+          const chain = installer.targetChainProblem(io, t.dir, dir);
+          if (chain) throw new Error(chain);
+          io.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+        } catch (error) { leftover.push(`${t.label || t.id} 里没装完的文件没清掉（${error.code || error.message}），位置在 ${dir}`); }
+      }
       // 没装上的目标（要先登录、写入失败等）把用户那份放回原处（#3053 复核）
       if (backups.length) out.backups = cloudLedger.restoreUnused(backups, out.installed, { io: this.fs || undefined })
         .map(b => ({ target: b.target, label: b.label, to: b.to, ...(b.restored ? { restored: true } : {}), ...(b.note ? { note: b.note } : {}) }));
+      if (task?.cancelled && !(out.installed || []).length) {
+        const notes = [...leftover, ...(out.backups || []).filter(b => b.note).map(b => `${b.label || b.target}：${b.note}`)];
+        throw new Error('已取消安装' + (notes.length ? '；' + notes.join('；') : ''));
+      }
       if (before && (out.installed || []).length) {
         try { out.owned = cloudLedger.recordInstall(this.dataDir, id, out.installed, this.targets(), before, { io: this.fs || undefined }); }
         catch (error) { this.log(`官方技能 ${id} 安装记录没写上：${error.message}`); out.owned = { recorded: [], notOwned: [], error: error.message }; }

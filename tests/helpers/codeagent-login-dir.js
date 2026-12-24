@@ -57,6 +57,23 @@ function allowLogin(dataDir, { argv = process.argv, env = process.env } = {}) {
   require('./isolated-user-home').grantCodeAgentLogin(dataDir, home);
 }
 
+// 哪些会话要靠模型菜单才能用上点名的模型、因此没选（产品记在隔离数据目录的 codeagent-model.log）：驱动据此跳过该组并注明。
+// 菜单被拦后改走会话自己的设置文件换成了的（switch-settings-only），不算跳过。
+function skippedModelPicks(dataDir) {
+  const rows = [];
+  for (const name of ['codeagent-model.log.1', 'codeagent-model.log']) {
+    let text = ''; try { text = fs.readFileSync(path.join(dataDir, 'logs', name), 'utf8'); } catch { continue; }
+    for (const line of text.split('\n')) { const m = /event=pick-forbidden session=(\S+) model=(.+)$/.exec(line); if (m && m[2] !== 'first') rows.push({ session: m[1], model: m[2].trim() });
+      const done = /event=switch-settings-only session=(\S+) model=(\S+)/.exec(line); if (done) { const i = rows.findLastIndex(x => x.session === done[1] && x.model === done[2]); if (i >= 0) rows.splice(i, 1); } }
+  }
+  return rows;
+}
+// 收尾证据（删了哪些、目录差在哪：只有文件名和时间）：写在测试根下，外壳 e2e-isolated-hub 删测试根之前收进报告；绿区执行器下另存一份在运行目录。
+function writeEvidence(dataDir, evidence, env = process.env) {
+  const dirs = [dataDir && path.dirname(path.resolve(dataDir)), env.GREEN_NODE_REPORT && path.dirname(env.GREEN_NODE_REPORT)].filter(Boolean);
+  for (const d of dirs) try { fs.writeFileSync(path.join(d, 'login-evidence.json'), JSON.stringify(evidence)); } catch { /* 目录没了就只在返回值里 */ }
+}
+
 // 直接运行时做三道检查（不过就退出 2）；被别的测试当模块 require 时返回 null，不拦。
 function codeAgentLoginDir(mod, { argv = process.argv, env = process.env } = {}) {
   if (mod && require.main && mod !== require.main) return null;
@@ -69,7 +86,7 @@ function codeAgentLoginDir(mod, { argv = process.argv, env = process.env } = {})
   if (!argv.includes('--on-test-machine')) refuse(name, '没有加 --on-test-machine 确认是在绿区测试机上跑');
   try { login.requireLogin(dir); } catch (error) { refuse(name, error.message); }
   const settings = login.snapshotSettings(dir);
-  const before = login.manifest(dir);
+  const before = login.manifest(dir), startedAt = Date.now();
   return {
     dir,
     // 并进隔离 Hub 的 extraEnv：两个目录变量清空（启动不往原目录写东西），Claude / Codex / Hub 家目录指到测试根下的空目录，按量 Key 清空，企业助理与真 WeLink 关掉。
@@ -91,14 +108,21 @@ function codeAgentLoginDir(mod, { argv = process.argv, env = process.env } = {})
       const removed = quitOk ? login.removeOwnTranscripts(dir, ids, before) : [];
       const verify = login.verifySettings(settings);
       const changed = [...verify.changed, ...verify.appeared].filter(n => FATAL_SETTINGS.has(n));
-      const diff = login.diffManifest(before, login.manifest(dir), ids);
+      const after = login.manifest(dir), diff = login.diffManifest(before, after, ids);
       const fatal = [...new Set([...changed, ...diff.fail, ...(quitOk ? [] : ['隔离 Hub 没确认退出：本次会话记录未删，需人工核对'])])];
       const noted = [...new Set([...verify.changed, ...verify.appeared].filter(n => !FATAL_SETTINGS.has(n)).concat(diff.info))];
       if (fatal.length) console.error('[失败] 原登录目录里会改变账号行为的地方有变化：\n  ' + fatal.slice(0, 40).join('\n  ') + (fatal.length > 40 ? `\n  …共 ${fatal.length} 项` : ''));
       if (noted.length) console.error('[留意] 原登录目录里的其他变化（可能是 CLI 自己或别的测试在写，只列出）：\n  ' + noted.slice(0, 20).join('\n  ') + (noted.length > 20 ? `\n  …共 ${noted.length} 项` : ''));
-      return { removed, settingsUnchanged: fatal.length === 0, changed, fatal, noted };
+      const stamp = rel => ({ file: rel, before: before[rel]?.mtimeMs ?? null, after: after[rel]?.mtimeMs ?? null });
+      const settingsTime = n => { try { return Math.round(fs.statSync(path.join(n === '.cac.json' ? path.dirname(dir) : dir, n)).mtimeMs); } catch { return null; } };
+      const skippedModels = dataDir ? skippedModelPicks(dataDir) : [];
+      if (skippedModels.length) console.error(`[跳过] ${skippedModels.length} 个会话要开模型菜单才能用上点名的模型，没有选：` + [...new Set(skippedModels.map(x => x.model))].join('、'));
+      const evidence = { startedAt, endedAt: Date.now(), removed, added: diff.added.map(stamp), changed: diff.changed.map(stamp), gone: diff.removed.map(stamp), fatal,
+        settings: [...verify.changed, ...verify.appeared].map(n => ({ file: n, after: settingsTime(n) })), skippedModels };
+      writeEvidence(dataDir, evidence, env);
+      return { evidence, skippedModels, removed, settingsUnchanged: fatal.length === 0, changed, fatal, noted };
     },
   };
 }
 
-module.exports = { allowLogin, codeAgentLoginDir, sessionIdsFromHubData };
+module.exports = { allowLogin, codeAgentLoginDir, sessionIdsFromHubData, skippedModelPicks };

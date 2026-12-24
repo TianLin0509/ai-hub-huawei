@@ -1259,6 +1259,10 @@
 }
 /* CodeAgent 首次准备进度一句话较长，窄窗口时允许换行。 */
 .streaming-indicator[data-launch-phase]::after { white-space: normal; }
+.streaming-indicator .launch-phase-actions { order: 1; display: inline-flex; gap: 6px; margin-left: 6px; flex-shrink: 0; }
+.streaming-indicator .launch-phase-actions button { padding: 2px 8px; border: 1px solid currentColor; border-radius: var(--radius-pill); background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.streaming-indicator .launch-phase-actions button:hover:not(:disabled) { background: rgba(var(--rgb-success), .16); }
+.streaming-indicator .launch-phase-actions button:disabled { opacity: .6; cursor: default; }
 /* Live status is a stable tail below the newest message, including tool-only work. */
 .msg-overlay > .streaming-indicator {
   display: flex;

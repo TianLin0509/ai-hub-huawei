@@ -6,6 +6,7 @@ const {
   THEME_STORAGE_KEY,
   THEME_ATTRIBUTE,
   THEME_PREFERENCE_KEY,
+  THEME_UNSAVED_KEY,
   readInitialTheme,
   normalizeTheme,
   nextTheme,
@@ -104,7 +105,7 @@ function buildPickerMarkup() {
   )).join('');
 }
 
-function createThemeController({ document, localStorage, terminalCache, openConfigModal, onThemeApplied = () => {}, reportEvent: rawReportEvent = () => {} }) {
+function createThemeController({ document, localStorage, terminalCache, openConfigModal, onThemeApplied = () => {}, saveTheme = () => {}, reportEvent: rawReportEvent = () => {} }) {
   // 现场记录只是取证：上报本身出错不能影响按钮。
   const reportEvent = (event, extra) => { try { rawReportEvent(event, extra); } catch {} };
   if (!document) throw new Error('document is required');
@@ -123,10 +124,13 @@ function createThemeController({ document, localStorage, terminalCache, openConf
   }
 
   function writeStoredTheme(theme) {
+    let saved;
+    try { saved = saveTheme(theme); } catch { saved = false; }
     if (!store || typeof store.setItem !== 'function') return;
     try {
       store.setItem(THEME_STORAGE_KEY, theme);
       store.setItem(THEME_PREFERENCE_KEY, '1');
+      store.setItem(THEME_UNSAVED_KEY, saved === false ? '1' : '');
     } catch {
       // 存不下只影响下次启动的默认值，不该拦住这次切换。
     }

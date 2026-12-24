@@ -51,7 +51,7 @@ async function settleFromRecord(native, submissionId, { dispatchEpoch } = {}) {
   if (!deaths.get(native).has(submissionId)) deaths.get(native).set(submissionId, deadEpoch);
   try {
     const identity = { submissionId, userMessageId: record.userMessageId, promptFingerprint: record.fingerprint,
-      text: record.text, content: record.content };
+      text: record.text, content: record.content, commandName: record.commandName || null };
     const evidence = (await inspect(native, [identity])).get(record.userMessageId) || null;
     return { evidence, partialText };
   } catch (error) {

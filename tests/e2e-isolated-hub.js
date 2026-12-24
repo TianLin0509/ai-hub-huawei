@@ -245,6 +245,12 @@ async function runDriver(i, exe, appDir, stage) {
   if (code === 'timeout') killPid(child.pid);
   const root = fs.existsSync(rootFile) ? fs.readFileSync(rootFile, 'utf8').trim() : '';
   const rep = root ? readJson(path.join(root, 'out', 'report.json')) : {};
+  // 用真实登录目录时的收尾证据（删除清单、目录差异、跳过的模型）：测试根马上要删，先收进报告。
+  // 走共用入口 finish 的在 login-evidence.json；自己收尾的旧驱动写在 report.json 的这几个字段里。
+  const own = root ? readJson(path.join(root, 'login-evidence.json')) : {};
+  const loginDir = Object.keys(own).length ? own : rep.dirDiff || rep.removedOwnRecords
+    ? { removed: rep.removedOwnRecords, dirDiff: rep.dirDiff, settingsFail: rep.settingsFail } : undefined;
+  if (loginDir && !loginDir.skippedModels && root) loginDir.skippedModels = require('./helpers/codeagent-login-dir').skippedModelPicks(path.join(root, 'data'));
   // leftovers: Hub PIDs the driver recorded (and their trees) must be gone; end them by PID if not
   const leftovers = (rep.pids || []).filter(alive);
   leftovers.forEach(killPid);
@@ -260,7 +266,7 @@ async function runDriver(i, exe, appDir, stage) {
   const run = { i: i + 1, code, ms: Date.now() - t, passed: code === 0 && rep.passed === true, hubVersion: rep.hubVersion || null,
     checks: (rep.checks || []).map(c => ({ name: c.name, ok: c.ok, ...(c.ok ? {} : { detail: JSON.stringify(c.detail || '').slice(0, 300) }) })),
     error: rep.error || null, errorLogTail: rep.errorLogTail ? rep.errorLogTail.slice(-1500) : (rep.error ? hubLogTail(root) : undefined), realCacUnchanged: rep.realCacUnchanged ?? null, realCacEvents: (rep.realCacEvents || []).length,
-    leftoverPids: leftovers.length, shots: keepShots, tail: rep.checks ? undefined : tail.slice(-800),
+    ...(loginDir ? { loginDir } : {}), leftoverPids: leftovers.length, shots: keepShots, tail: rep.checks ? undefined : tail.slice(-800),
     // drivers that record samples (A/B and path drivers) report per-scenario counts; a failed sample fails the run
     samples: rep.summary && typeof rep.summary === 'object' && Array.isArray(rep.samples) ? rep.summary : undefined,
     ...(portPick.switched ? { portSwitch: { from: portPick.from, to: portPick.port, occupant: portPick.occupant } } : {}),
@@ -339,7 +345,7 @@ const dropLock = () => { try { if (readJson(LOCK).pid === process.pid) fs.rmSync
     report.elapsedS = secs(); save();
     const compact = { tool: report.tool, ok: report.ok, wrapperOk: report.wrapperOk, error: report.error, variant: VARIANT, installedVersion: report.installedVersion, testedVersion: report.testedVersion,
       rootDiffs: report.rootDiffs, missingDeps: report.missingDeps, claude: report.claude, dsh: report.dsh, guards: report.guards.map(g => `${g.label}:${g.check}:${g.ok}`), passed: report.summary ? `${report.summary.passed}/${report.summary.runs}` : null,
-      route: report.route, runs: report.runs.map(r => ({ i: r.i, passed: r.passed, ok: r.checks.filter(c => c.ok).length, n: r.checks.length, s: Math.round(r.ms / 1000), left: r.leftoverPids, ...(r.samples ? { samples: r.samples } : {}) })),
+      route: report.route, runs: report.runs.map(r => ({ i: r.i, passed: r.passed, ok: r.checks.filter(c => c.ok).length, n: r.checks.length, s: Math.round(r.ms / 1000), left: r.leftoverPids, ...(r.loginDir ? { loginDir: { removed: (r.loginDir.removed || []).length, fatal: (r.loginDir.fatal || r.loginDir.dirDiff?.fail || []).length, skippedModels: (r.loginDir.skippedModels || []).length } } : {}), ...(r.samples ? { samples: r.samples } : {}) })),
       cleanup: report.cleanup, out: OUT, elapsedS: report.elapsedS };
     // exit as soon as the line is written: any handle left behind (a child's pipe, a timer) must not hold the remote slot
     process.stdout.write(JSON.stringify(compact) + '\n', () => process.exit(report.ok ? 0 : 1));

@@ -3677,6 +3677,8 @@ function turnOutcome() {
   return turnOutcomeRef || (turnOutcomeRef = require('./core/turn-outcome').createTurnOutcomeRecorder({
     record: (from, word) => communityServiceRef?.diag?.record(from, word) }));
 }
+// 界面主题：用户选的那套存进数据目录，启动首帧前由界面同步来取（core/theme-store.js，#3115）。
+require('./core/theme-store').registerThemeIpc(ipcMain, { dataDir: getHubDataDir });
 // 界面语言（2026-11-20）：默认中文，设置里选 English 才切英文；对话框/菜单/托盘/通知统一按词典翻译（main/i18n-main.js）。
 try {
   require('./main/i18n-main').installMainI18n({
@@ -6665,6 +6667,7 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
           info: () => ({ productName: distribution.productName, target: distribution.target || '',
             edition: (distribution.editionBadge || distribution.target || '') + (feedbackEdition ? (feedbackEdition === 'member' ? '·成员版' : '·公开版') : ''),
             version: distribution.editionVersion || app.getVersion(), electron: process.versions.electron, platform: `${process.platform} ${require('os').release()}`,
+            codeagentVersion: (() => { try { return require('./core/codeagent-version-check').versionLabel(require('./core/codeagent-version-probe').installedCodeAgentVersion()); } catch { return ''; } })(),
             // 运行快照（借鉴同类工具的诊断包）：会话数、各类会话数、主进程内存、系统剩余内存、已运行时长。
             runtime: (() => { try {
               const list = [...(sessionManager?.sessions?.values?.() || [])];

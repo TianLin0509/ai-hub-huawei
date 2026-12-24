@@ -115,9 +115,8 @@ function headIdentity(file) {
 }
 function knownStaffIds(dataDir, { env = process.env } = {}) {
   const WA = (() => { try { return require('./company-assistant/welink-account'); } catch { return null; } })();
-  const appData = env.APPDATA || (env.USERPROFILE ? path.join(env.USERPROFILE, 'AppData', 'Roaming') : '');
   const home = env.USERPROFILE || env.HOME || '';
-  const desk = appData ? path.join(appData, 'WeLink_Desktop') : '';
+  const desk = require('./welink-desktop-dir').welinkDesktopDir(env);
   // 只有 logininfo.txt 算「当前身份」（第三轮复审 P1-1）：UserData 下按账号命名的目录可能是换号前留下的，降为历史参考。
   const client = !WA || !desk ? null : memoRead('client:' + desk, [path.join(desk, 'appdata', 'logininfo.txt'), path.join(desk, 'UserData')],
     () => { const c = WA.clientAccount({ env }); return c ? { account: String(c.account || '').trim(), via: c.via } : null; });
@@ -158,7 +157,8 @@ function knownW3Domain(dataDir, { env = process.env, ignoreAuto = false } = {}) 
   return knownDomain(dataDir);
 }
 
-// 启动时查一次合作方 w3 站点（复审 P1-1/P1-2）：
+// 启动时查一次合作方 w3 站点（复审 P1-1/P1-2）。#3131 起，凡是自动推出、又不是主域名的都查：子公司多数没有自己的 w3 站点，
+// 换算表（PARTNER_MAIL）不可能列全，没列到的后缀会拼出不存在的 w3.<后缀>。下面的「合作方站点」同指这类站点。
 //   - 合作方站点解析不到、主域名门户能解析 → 记下自动回退（dns-fallback），登录中心、门户都跟着走主域名；
 //   - 已有自动回退（启动 DNS 回退 dns-fallback，或门户取数时打不开记下的 fallback），合作方站点又能解析
 //     → 撤掉回退，回到合作方站点；门户记下的 fallback 多是「解析得到但连不上」，所以还要 443 端口连得上才撤；
@@ -191,16 +191,18 @@ function updateAuto(dataDir, auto) {
   require('./atomic-write').writeFileAtomic(fs, file, JSON.stringify(s, null, 1));
   return true;
 }
+// 手填的、本来就是主域名的不查。
+const canFallBack = d => !!DEFAULT_DOMAIN && !!d.domain && d.from !== 'settings' && d.domain !== DEFAULT_DOMAIN;
 async function checkW3Fallback(dataDir, { env = process.env, lookup = require('dns').promises.lookup, connect = tcpReachable, lookupTimeoutMs = 5000 } = {}) {
   const derived = knownW3Domain(dataDir, { env, ignoreAuto: true });
-  if (derived.from === 'settings' || derived.domain !== PARTNER_W3_DOMAIN || !DEFAULT_DOMAIN) return { ...knownW3Domain(dataDir, { env }), changed: false, state: 'n/a' };
+  if (!canFallBack(derived)) return { ...knownW3Domain(dataDir, { env }), changed: false, state: 'n/a' };
   // DNS 查询带超时（复审 P2）：查不回来按解析不到处理。
   const resolves = async host => {
     let timer = null;
     try { return await Promise.race([Promise.resolve(lookup(host)).then(() => true, () => false), new Promise(settle => { timer = setTimeout(() => settle(false), lookupTimeoutMs); })]); }
     finally { clearTimeout(timer); }
   };
-  const partnerHost = 'w3.' + PARTNER_W3_DOMAIN;
+  const partnerHost = 'w3.' + derived.domain;
   if (await resolves(partnerHost)) {
     const before = readJson(path.join(dataDir, 'company-w3', 'settings.json'), {});
     if (before.autoFrom === 'fallback' && !(await Promise.resolve(connect(partnerHost, 443)).catch(() => false))) return { ...knownW3Domain(dataDir, { env }), changed: false, state: 'fallback' };
@@ -219,7 +221,7 @@ async function checkW3Fallback(dataDir, { env = process.env, lookup = require('d
 const ensured = new Map();
 function ensureW3Domain(dataDir, opts = {}) {
   const d = knownW3Domain(dataDir, { env: opts.env || process.env, ignoreAuto: true });
-  if (d.from === 'settings' || d.domain !== PARTNER_W3_DOMAIN || !DEFAULT_DOMAIN) return Promise.resolve(null);
+  if (!canFallBack(d)) return Promise.resolve(null);
   const sig = `${d.domain}|${d.from}`, hit = ensured.get(dataDir);
   if (hit && hit.sig === sig) return hit.done ? Promise.resolve(null) : hit.p;
   const entry = { sig, done: false };
@@ -230,7 +232,8 @@ function ensureW3Domain(dataDir, opts = {}) {
 }
 // #2728：登录窗打开合作方 w3 站点报「解析不到」时，按同一套检查决定是否回退主域名（记成可撤销的 dns-fallback）；返回是否已回退。
 async function fallbackOnUnresolved(dataDir, host, opts = {}) {
-  if (!PARTNER_W3_DOMAIN || String(host || '').toLowerCase() !== 'w3.' + PARTNER_W3_DOMAIN) return false;
+  const d = knownW3Domain(dataDir, { env: opts.env || process.env, ignoreAuto: true });
+  if (!canFallBack(d) || String(host || '').toLowerCase() !== 'w3.' + d.domain) return false;
   return (await checkW3Fallback(dataDir, opts)).state === 'fallback';
 }
 

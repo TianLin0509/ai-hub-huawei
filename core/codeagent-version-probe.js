@@ -51,7 +51,34 @@ function peekCodeAgentVersion(command, { notBefore = 0 } = {}) {
   return versionCache.promise;
 }
 
+// 只读安装目录里的版本文件，不起进程（一键反馈、日志用；2026-12-24 #3061 因为反馈里没有版本号查不下去）。
+// 1.2616 起看 current.json，更早的看 bin\state.json；读不到返回空字符串。
+function installedCodeAgentVersion({ command, env = process.env, fsImpl = require('node:fs') } = {}) {
+  const path = require('node:path');
+  let cmd = command;
+  if (cmd === undefined) { try { cmd = require('./codeagent-config').resolveCodeAgentConfig(env).command; } catch { cmd = ''; } }
+  cmd = String(cmd || '').replace(/^"|"$/g, '');
+  const dirs = [];
+  const add = file => { const dir = path.dirname(file); dirs.push(dir, path.dirname(dir), path.dirname(path.dirname(path.dirname(dir)))); };
+  if (path.isAbsolute(cmd)) add(cmd);
+  else if (cmd) {
+    for (const dir of String(env.PATH || env.Path || '').split(path.delimiter).filter(Boolean)) {
+      const hit = ['.bat', '.cmd', '.exe'].map(ext => path.join(dir, cmd.replace(/\.(?:bat|cmd|exe)$/i, '') + ext)).find(file => { try { return fsImpl.statSync(file).isFile(); } catch { return false; } });
+      if (hit) { add(hit); break; }
+    }
+  }
+  for (const dir of dirs) {
+    for (const file of [path.join(dir, 'current.json'), path.join(dir, 'bin', 'state.json')]) {
+      try {
+        const version = String(JSON.parse(String(fsImpl.readFileSync(file, 'utf8')).replace(/^\uFEFF/, '')).version || '');
+        if (/^\d+(?:\.[0-9A-Za-z]+){1,5}(?:-[0-9A-Za-z.]+)?$/.test(version)) return version;
+      } catch { /* 没有这个文件，看下一个 */ }
+    }
+  }
+  return '';
+}
+
 // 自动发现换了一份 CodeAgent（core/tool-discovery）：丢掉旧的版本缓存，下次重新读。
 function forgetCodeAgentVersion() { versionCache = null; }
 
-module.exports = { forgetCodeAgentVersion, codeagentVersion, peekCodeAgentVersion, parseCodeAgentVersion, CODEAGENT_VERSION_TIMEOUT_MS };
+module.exports = { installedCodeAgentVersion, forgetCodeAgentVersion, codeagentVersion, peekCodeAgentVersion, parseCodeAgentVersion, CODEAGENT_VERSION_TIMEOUT_MS };

@@ -110,7 +110,7 @@ async function run(opt) {
     await wait(ready, 'renderer ready');
     let sessionId = null;
     for (const theme of opt.themes) {
-      await c.eval(`localStorage.setItem('hub.theme',${JSON.stringify(theme)})`);
+      await c.eval(`localStorage.setItem('hub.theme',${JSON.stringify(theme)});require('electron').ipcRenderer.sendSync('ui-theme:set',${JSON.stringify(theme)})`);
       await c.send('Page.reload', {}); await sleep(1200);
       await wait(ready + ` && document.documentElement.dataset.theme===${JSON.stringify(theme)}`, 'theme ' + theme);
       await c.send('Emulation.setDeviceMetricsOverride', { width: opt.width, height: opt.height, deviceScaleFactor: 1, mobile: false });

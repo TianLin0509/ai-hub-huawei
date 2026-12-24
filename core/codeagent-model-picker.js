@@ -557,14 +557,17 @@ async function waitForPickerChange(screen, before, timeoutMs) {
   }, timeoutMs);
 }
 
-async function closeModelMenu({ readLines, write, pause = sleep, now = Date.now, timeoutMs = 3000 }) {
+async function closeModelMenu({ readLines, write, pause = sleep, now = Date.now, timeoutMs = 3000, restored = null, strict = false }) {
   const deadline = now() + timeoutMs;
   let phase = 'start', readySince = null;
   while (now() < deadline) {
     const lines = await readLines();
-    if (!modelDialogVisible(lines) && promptInputReady(lines)) {
+    const known = promptInputReady(lines);
+    // 靠比对画面认的：先按过 Esc，再多看 1 秒，免得菜单画得慢、还没出来就当成已关。
+    // strict：菜单没认出来，看得到输入框也不能证明菜单已关（可能画在它上方），同样要按过 Esc 再比画面。
+    if (!modelDialogVisible(lines) && (known && !strict || phase !== 'start' && restored?.(lines))) {
       if (readySince === null) readySince = now();
-      if (now() - readySince >= MODEL_FRAME_STABLE_MS) return { ok: true, lines };
+      if (now() - readySince >= (known && !strict ? MODEL_FRAME_STABLE_MS : 1000)) return { ok: known, restored: !known, lines };
     } else {
       readySince = null;
       if (phase === 'start' && !modelDialogVisible(lines)) { write('\x1b'); phase = 'closing'; }
@@ -586,6 +589,7 @@ async function closeModelMenu({ readLines, write, pause = sleep, now = Date.now,
 // 菜单关了但输入行留着「/model」就退格清掉；认不出、也没有菜单痕迹的画面只等不按（免得在普通输入框上连按 Esc 触发别的功能）。
 // 普通输入框稳定出现就算恢复。返回 { ok, escs, lines }。
 const MODEL_RECOVER_MS = 20000;
+const DIALOG_WAIT_MS = 45000;
 const BEFORE_PROMPT_RECOVER_MS = 10000;
 const MENU_HANDS_OFF_MS = 5000;
 // 退菜单补救的进度：主进程把它并进 CodeAgent 准备进度条（main/ipc/session-handlers.js sendLaunchPhase 的 menu 一步）。
@@ -923,12 +927,26 @@ async function waitForEcho(manager, sid, mark, timeoutMs, screen) {
 // 下次新建会话 CodeAgent 直接用它起，不再开菜单（core/codeagent-launch-model.js 的 cli-remembered）。自动会话不传，照旧只改本会话、事后改回。
 async function pickModel({ manager, sid, kind, modelId, provider = '', providerLabel = '', menuLabel = '', configDir, dataDir, sendToPty, screenTimeoutMs = 8000, guardMs = 3500, onDefaultChange = null, env = process.env, readyFirstMs = 0, keepDefault = false }) {
   const first = isFirstMenuModel(modelId);
+  // 测试用本机真实登录目录时由 tests/helpers 设上：菜单回车会改账号的默认模型，一律不开。没点名模型的照常用当前默认；
+  // 点名了的不标输入框可用，并记进日志；之后仍能发送，但用的是当前模型，用例要看报告里的跳过清单，不能算在点名的模型名下。只在测试启动器起的实例里认（CLAUDE_HUB_HOME_DIR 只有它会设），日常误设了也不影响换模型。
+  if (env.AI_HUB_TEST_FORBID_MODEL_MENU === '1' && env.CLAUDE_HUB_HOME_DIR && env.CLAUDE_HUB_DATA_DIR) {
+    require('./codeagent-models').appendModelLog(dataDir, { event: 'pick-forbidden', session: String(sid).slice(0, 8), model: first ? 'first' : modelId });
+    return { ok: false, menuForbidden: true, ...(first ? { inputReady: true, inputUsable: true } : { inputReady: false, inputUsable: false }), screen: [], message: '测试用着真实登录目录：不开模型菜单（会改账号默认模型）' };
+  }
   let label = first ? '' : menuLabel || pickerLabelFor(modelId, env);
   const route = { provider, providerLabel };
   const dir = normalizeConfigDir(configDir);
   let defaults = null;
   const screen = await openSessionScreen(manager, sid);
-  let attempted = false, result, menu = null, usage = null;
+  let attempted = false, result, menu = null, usage = null, beforeMenu = null, skipped = false;
+  const unknownScreen = require('./codeagent-pick-unrecognized');
+  const pickRun = activePicks.get(sid), readyBefore = manager.getGroupChatReady?.(sid) === true;
+  // 用户在进度条上点了「现在就发」：不再等，直接收尾（菜单没确认关掉仍然不发）。
+  const skipNow = () => !!pickRun?.sendNow;
+  // 还没敲 /model 时：输入框认得出，或 CLI 界面已画好并停稳、没有要人决定的框，才停止等待；
+  // CLI 还没起来，或信任、权限、登录框开着，就继续等：「现在就发」省掉的是切模型，不是等终端就绪。
+  const drawn = unknownScreen.createDrawnWatch({ now: () => Date.now() });
+  const skipFail = async () => { skipped = true; return { ...(await fail('你点了「现在就发」，没有等到切换模型')), skipped: true }; };
   // 失败时把当时的画面带回去，写进数据目录方便排查（公司电脑上的菜单长相我们看不到）。
   const fail = async message => ({ ok: false, message, screen: await screen.lines().catch(() => []) });
   const nameMatch = require('./model-name-match');
@@ -1003,7 +1021,7 @@ async function pickModel({ manager, sid, kind, modelId, provider = '', providerL
   // retry：Hub 自己重开菜单时保留输入行里的草稿（有字就不发、不清），不能像首次那样先清输入行。
   async function openMenu({ retry = false } = {}) {
     if (tookOver()) { attempted = false; return { ...(await fail('你已在终端里操作，Hub 不再替你选模型')), tookOver: true }; }
-    let sent = await sendToPty(sid, '/model', kind, { codeagentModelPick: true, ...(retry ? { preserveInput: true } : {}) });
+    let sent = await sendToPty(sid, '/model', kind, { codeagentModelPick: true, stopWaiting: skipNow, ...(retry ? { preserveInput: true } : {}) });
     // 补全只接受了命令文本时可补回车，菜单已开则绝不补。
     if (sent && sent.sendStatus === 'stuck') {
       const lines = await screen.lines();
@@ -1015,33 +1033,65 @@ async function pickModel({ manager, sid, kind, modelId, provider = '', providerL
     }
     if (!sent || sent.ok === false || sent.notSent || sent.sendStatus && sent.sendStatus !== 'ok') {
       if (sent?.notSent) attempted = false;
-      return fail((sent && sent.message) || 'CodeAgent 没有确认打开模型菜单');
+      return { ...(await fail((sent && sent.message) || 'CodeAgent 没有确认打开模型菜单')), ...(sent?.sendStatus === 'stuck' ? { menuUnrecognized: true } : {}), ...(skipNow() ? { skipped: true } : {}) };
     }
     return null;
   }
   async function choose({ retry = false } = {}) {
     // 已有菜单时不要再把 /model 填进搜索框。明确的模型切换可接手当前菜单。
-    let existingMenu = modelDialogVisible(await screen.lines());
+    const current = await screen.lines();
+    let existingMenu = modelDialogVisible(current);
+    // 上次没认出来的菜单还开着（用户在界面上重新选模型）：不把 /model 打进去，也不拿它当「敲之前的画面」。
+    const last = failures.get(sid);
+    if (!existingMenu && suspectMenuOpen(sid, last, current)) {
+      return { ...(await fail('CodeAgent 终端里上次打开的菜单还没关，请点「打开后台」按 Esc 退出后再选')), menuUnrecognized: true, menuMayBeOpen: true, menuSeen: true, menuBaseline: last.result.menuBaseline };
+    }
     if (!existingMenu && readyFirstMs > 0) {
       // 认不出输入框（旧版 CodeAgent 画面不同，见 screenHasContent 的说明）等到点也照常往下走，和不等时一样。
-      const seen = await waitFor(screen, lines => loginRequired(lines, manager.getSession?.(sid)) || modelDialogVisible(lines) || promptInputReady(lines), readyFirstMs);
+      // 用户按过键（例如照提示点掉信任框）不结束等待：等输入框出来再收尾，首条才能照提示说的自动发出；会话重拉或关闭才立即停。
+      let settled = false, dialogOpen = false, dialogClosedAt = 0;
+      const look = lines => {
+        settled = drawn(lines);
+        const asking = unknownScreen.blockingDialog(lines);
+        if (dialogOpen && !asking) dialogClosedAt = Date.now();
+        dialogOpen = asking;
+        const input = promptInputReady(lines);
+        if (input) inputBoxUnknown = false;
+        if (loginRequired(lines, manager.getSession?.(sid)) || modelDialogVisible(lines) || sessionGone()) return 'stop';
+        if (skipNow() && (input || settled)) return 'skip';
+        return input ? 'input' : inputBoxUnknown && settled ? 'drawn' : false;
+      };
+      let seen = await waitFor(screen, look, readyFirstMs);
+      // 信任框、权限框还开着（提示用户去点往往已经过了十几秒）：再等一段，不在框开着时敲 /model；总时长留在 120 秒发送上限内。
+      if (!seen.value && dialogOpen) seen = await waitFor(screen, look, DIALOG_WAIT_MS);
+      // 按键只是用来答那个框的（框关掉之后没再按过）：不算接手，照常替他选模型。
+      const answered = userInputAt.get(String(sid));
+      if (dialogClosedAt && answered && answered.at <= dialogClosedAt) { seqAtStart = answered.seq; startedAt = answered.at + 1; }
+      if (sessionGone()) return { ...(await fail('会话已重拉或关闭，Hub 不再替你选模型')), tookOver: true };
       if (loginRequired(seen.lines, manager.getSession?.(sid))) {
         const message = 'CodeAgent 还没登录，请点击「登录」，完成后再发送。';
         manager.emit?.('session-notice', { sessionId: sid, level: 'warning', persistent: true, action: 'codeagent-login', message });
         return { ...(await fail(message)), loginRequired: true, inputReady: false, inputUsable: false };
       }
-      if (seen.value) await waitForInput(screen, 3000);
+      if (seen.value === 'skip') return skipFail();
+      if (!seen.value && dialogOpen) return { ...(await fail('CodeAgent 在等你在终端里确认（信任目录、权限或登录）')), dialogPending: true };
+      // 等满了仍认不出输入框，但 CLI 界面已画好并停稳：后面不再重复等「就绪」（60 秒 + 20 秒会撞上 120 秒的发送上限），
+      // 并记住这台电脑上的 CodeAgent 输入框认不出，排在后面的会话不必各等 45 秒。界面没画出来就不标，发送入口照常等。
+      if (settled && (!seen.value || seen.value === 'drawn')) { if (!tookOver()) inputBoxUnknown = true; manager.setGroupChatReady?.(sid, true); }
+      if (seen.value && seen.value !== 'drawn') await waitForInput(screen, 3000);
       existingMenu = modelDialogVisible(await screen.lines());
     }
     attempted = true;
     if (!existingMenu) {
+      if (!beforeMenu) beforeMenu = await screen.lines().catch(() => null);
       const failed = await openMenu({ retry });
       if (failed) return failed;
     }
-    const opened = await waitFor(screen, lines => parsePicker(lines, { allowNoCursor: true }), screenTimeoutMs);
+    const opened = await waitFor(screen, lines => skipNow() ? 'skip' : parsePicker(lines, { allowNoCursor: true }), screenTimeoutMs);
+    if (opened.value === 'skip') return skipFail();
     if (!opened.value) {
       require('./codeagent-models').appendModelLog(dataDir, { event: 'menu-cache-skipped', reason: 'unrecognized-menu' });
-      return fail('当前 CodeAgent 模型菜单的布局无法自动识别，未完成模型切换');
+      return { ...(await fail('当前 CodeAgent 模型菜单的布局无法自动识别，未完成模型切换')), menuUnrecognized: true };
     }
     let picker = opened.value;
     // 菜单上方的 Credit 用量和每个模型的 Token 用量：只读屏解析，不影响下面的选择（core/codeagent-usage-menu.js）
@@ -1216,7 +1266,7 @@ async function pickModel({ manager, sid, kind, modelId, provider = '', providerL
   }
   // 「菜单不见了」不等于「没人选」：用户可能在后台终端里自己选了别的模型、正在打字，或者会话已经重拉/关掉。
   // 只有同一个会话、开始以来没有用户按键、输入行是空的，才由 Hub 重开菜单再选；否则一个键都不再写。
-  const startedAt = Date.now();
+  let startedAt = Date.now();
   const execution = sessionExecution(manager, sid);
   const linesAtStart = await screen.lines().catch(() => []);
   const modelBefore = statusModel(linesAtStart);
@@ -1224,8 +1274,9 @@ async function pickModel({ manager, sid, kind, modelId, provider = '', providerL
   const idleBeforeModel = promptInputReady(linesAtStart);
   let handsOff = false;
   // 每次实际按键前、以及收尾时都核一次：用户在终端里按过键，或会话被重拉/关闭，Hub 就不再写任何键。
-  const seqAtStart = userInputSeq(sid);
-  const tookOver = () => userInputSeq(sid) !== seqAtStart || !!userInputSince(sid, startedAt) || (!!execution && !sameExecution(execution, manager, sid));
+  let seqAtStart = userInputSeq(sid);
+  const sessionGone = () => !!execution && !sameExecution(execution, manager, sid);
+  const tookOver = () => userInputSeq(sid) !== seqAtStart || !!userInputSince(sid, startedAt) || sessionGone();
   // 所有替用户写终端的键都走这里：每写一个键前复核执行轮次和用户按键序号（含收尾的关菜单、Esc、退格），
   // 用户一开始打字或会话被重拉，立刻停手，一个键都不再写（2026-11-29 审查 P1：收尾只在入口查一次，用户新草稿被 12 个退格删掉）。
   const guardedWrite = (id, data) => {
@@ -1280,15 +1331,23 @@ async function pickModel({ manager, sid, kind, modelId, provider = '', providerL
         const lines = await screen.lines().catch(() => []);
         result = { ...result, inputReady: promptInputReady(lines), inputUsable: promptInputReady(lines) };
       } else if (!result?.loginRequired) {
-        const closed = attempted ? await closeModelMenu({ readLines: () => screen.lines(), write: key => keys.writeToSession(sid, key) }) : null;
-        let ready = closed?.ok ? { value: true } : await waitForInput(screen);
+        // 新版 CodeAgent 改了文案时，菜单和输入框都可能认不出：画面回到敲 /model 之前的样子，才证明菜单已关、输入行是空的（#2913）。
+        const openedFrame = result?.screen;
+        const restored = lines => attempted && !result?.ok && !!beforeMenu && !!openedFrame && !modelCommandLeftInInput(lines)
+          && (promptInputReady(lines) ? !unknownScreen.menuAboveInput(beforeMenu, lines)
+            : unknownScreen.menuGone(beforeMenu, openedFrame, lines) && !unknownScreen.blockingDialog(lines));
+        const strict = attempted && !!beforeMenu && !result?.ok && !!(result?.menuUnrecognized || skipped);
+        const closed = attempted ? await closeModelMenu({ readLines: () => screen.lines(), write: key => keys.writeToSession(sid, key), restored, strict }) : null;
+        // 已确认菜单关掉、只是认不出输入框，或还没敲 /model 用户就要发：不再干等后面几轮补救。
+        const settled = !!closed?.restored || !attempted && skipped;
+        let ready = closed?.ok ? { value: true } : settled ? { value: promptInputReady(await screen.lines()) } : await waitForInput(screen);
         // Esc 只关掉补全列表时，「/model」还留在输入行里（2026-10-20 发布闸门实录）：没有菜单时退格清掉，再确认一次。
-        if (!ready.value && attempted && !modelDialogVisible(await screen.lines())) {
+        if (!ready.value && !settled && attempted && !modelDialogVisible(await screen.lines())) {
           for (let i = 0; i < 12; i += 1) { keys.writeToSession(sid, '\x7f'); await sleep(30); }
           ready = await waitForInput(screen);
         }
         // 还没回到输入框：再耐心补救一轮（隔一会儿重按 Esc、清残留），不让用户去后台终端退菜单（Issue #176）。
-        if (!ready.value && attempted) {
+        if (!ready.value && !settled && attempted) {
           // 补救最长约 20 秒：输入框上方的准备进度条写「退出模型菜单…」和已用秒数（绝不「没有响应」，审查 P2）。
           menuPhase(manager, sid, 'menu-recovering');
           let recovered;
@@ -1311,9 +1370,17 @@ async function pickModel({ manager, sid, kind, modelId, provider = '', providerL
           log({ event: 'pick-confirmed-by-status', cliModel });
         }
         if (cliModel) result = { ...result, cliModel };
+        if (restored(after) || !attempted && skipped && !modelDialogVisible(after) && !unknownScreen.blockingDialog(after)) result = { ...result, screenRestored: true };
+        if (strict && !restored(after)) result = { ...result, menuMayBeOpen: true, menuBaseline: beforeMenu, menuSeen: unknownScreen.menuAboveInput(beforeMenu, after) };
+        // 输入有回显又清回了原样，证明终端已就绪；否则恢复原来的就绪状态，照旧等。
+        // 没敲 /model 就跳过的，只是看着像画好了：放行，但首条只认 CodeAgent 亲口回报的开工（takeReadyByLook）。
+        if (!ready.value) {
+          manager.setGroupChatReady?.(sid, result?.screenRestored === true || readyBefore);
+          if (!attempted && skipped && result?.screenRestored && !readyBefore) readyByLook.add(sid);
+        }
         // inputUsable：认不出普通输入框（旧版 CodeAgent 画面不同，见 screenHasContent），但菜单已关、输入行没留着「/model」。
         // 自动会话据此照常把问题发出去（main/ipc/session-handlers.js runCodeAgentPick）；用户会话仍按 inputReady 处理。
-        result = { ...result, inputReady: !!ready.value, inputUsable: !!ready.value || inputUsableAfterPick(await screen.lines(), manager.getSession?.(sid)) };
+        result = { ...result, inputReady: !!ready.value, inputUsable: !!ready.value || !result?.dialogPending && inputUsableAfterPick(await screen.lines(), manager.getSession?.(sid)) };
         if (!ready.value) result = { ...result, ok: false, message: `${result?.message || '模型操作尚未完成'}；尚未确认恢复普通输入框` };
       }
     } catch (error) {
@@ -1384,9 +1451,12 @@ function failureMessage(result, inputReady, { resend = true } = {}) {
 }
 // 同一时间只做一次：回车方式会改写共用的默认模型，几个会话并发选会互相覆盖快照。
 function schedulePick(sid, task) {
-  const run = queue.then(task, task).then(result => {
+  // 「现在就发」记在正在跑的这一次上：会话重拉又排了一次时，不会漏到下一次。
+  const current = { sendNow: false };
+  const start = () => { activePicks.set(sid, current); return task(); };
+  const run = queue.then(start, start).finally(() => { if (activePicks.get(sid) === current) activePicks.delete(sid); }).then(result => {
     if (result?.ok) failures.delete(sid);
-    else failures.set(sid, { result, reported: false });
+    else failures.set(sid, { result, reported: false, at: Date.now() });
     return result;
   }, error => {
     failures.set(sid, { result: { ok: false, inputReady: false, message: error?.message || String(error) }, reported: false });
@@ -1403,6 +1473,7 @@ async function waitForPick(sid, timeoutMs = 150000) {
   if (!task) return;
   // 上限只能让这次提交明确失败，不能放行正文穿过仍在操作的菜单。
   let timer = null;
+  countWaiter(sid, 1);
   const limit = new Promise((_resolve, reject) => { timer = setTimeout(() => reject(notSent(
     'CodeAgent 仍在处理模型选择，本条消息未发送；请稍后再发送或到“后台”查看菜单。', 'codeagent-model-pick-timeout')), timeoutMs); });
   try {
@@ -1420,9 +1491,27 @@ async function waitForPick(sid, timeoutMs = 150000) {
     if (failure) failure.reported = true;
     throw notSent(failureMessage(failure?.result || { message: error?.message || String(error) }, false));
   }
-  finally { clearTimeout(timer); }
+  finally { clearTimeout(timer); countWaiter(sid, -1); }
 }
 function isPicking(sid) { return pending.has(sid); }
+// 这台电脑上的 CodeAgent 普通输入框认不出（等满过一次）；再认出一次就清掉。
+let inputBoxUnknown = false;
+// 只凭画面判为就绪的会话：下一条正文取走这个标记，不拿「屏幕在动、输入框空」当作已送达。
+const readyByLook = new Set();
+function takeReadyByLook(sid) { return readyByLook.delete(sid); }
+// 进度条上的「现在就发」：只对正在进行的这一次选模型有效。
+const activePicks = new Map();
+function requestSendNow(sid) { const run = activePicks.get(sid); if (!run) return false; run.sendNow = true; return true; }
+// 有没有消息在等这次选模型（进度条据此决定要不要给「现在就发」）。
+const pickWaiters = new Map();
+let onPickWaiting = null;
+function hasPickWaiters(sid) { return (pickWaiters.get(sid) || 0) > 0; }
+function setPickWaitingListener(listener) { onPickWaiting = listener; }
+function countWaiter(sid, step) {
+  const n = (pickWaiters.get(sid) || 0) + step;
+  if (n > 0) pickWaiters.set(sid, n); else pickWaiters.delete(sid);
+  try { onPickWaiting?.(sid); } catch { /* 只是进度显示 */ }
+}
 
 // 认不出普通输入框时，只要画面不是空白、又没有菜单或选择框，就照常发送（与 1.0.6 一致）。
 // 2026-10-16 同事反馈：CodeAgent 1.2605.05.01（比本机的 1.2615 旧）的画面和规则对不上，2.1.0 起每条消息都被退回，
@@ -1446,9 +1535,25 @@ function loginRequired(lines, session) {
 function inputUsableAfterPick(lines, session) {
   const screen = Array.isArray(lines) ? lines : String(lines || '').split(/\r?\n/);
   if (loginRequired(screen, session)) return false;
+  if (require('./codeagent-pick-unrecognized').shellEchoOnly(screen)) return false; // CLI 还没起来
   if (!screenHasContent(screen) || modelDialogVisible(screen) || screen.some(line => MENU_TRACES.test(line))) return false;
   const promptLine = screen[screen.findLastIndex(line => /^\s*(?:[│┃]\s*)?[─\s]*[❯›>]/.test(line))] || '';
   return !/[❯›>]\s*\/model\b/i.test(promptLine);
+}
+
+// 上次没认出来的菜单（或读不出是不是菜单的画面）还在屏幕上。用户之后在终端里按过键，就以他处理的为准。
+function suspectMenuOpen(sid, failure, lines) {
+  const baseline = failure?.result?.inputReady === false && failure.result.menuBaseline;
+  return !!baseline && !userInputSince(sid, failure.at) && require('./codeagent-pick-unrecognized').menuStillOpen(baseline, lines, promptInputReady(lines));
+}
+function hasSuspectMenu(sid) { const failure = failures.get(sid); return !!failure?.result?.menuBaseline && failure.result.inputReady === false; }
+// 重发时先看这一步：否则发送前的模型核对会再开一次菜单，把 /model 打进还开着的那个。
+async function assertMenuClosed(manager, sid) {
+  if (!hasSuspectMenu(sid)) return;
+  const failure = failures.get(sid);
+  const screen = await openSessionScreen(manager, sid);
+  try { if (suspectMenuOpen(sid, failure, await screen.lines())) throw notSent(failureMessage(failure.result, false, { resend: false })); }
+  finally { screen.dispose(); }
 }
 
 async function beforePrompt(manager, sid, { allowUnready = false, isChoiceDialog = null } = {}) {
@@ -1498,6 +1603,12 @@ async function beforePrompt(manager, sid, { allowUnready = false, isChoiceDialog
     const choiceOpen = !inputReady && typeof isChoiceDialog === 'function' && !!isChoiceDialog(lines.join('\n'));
     const usable = inputReady || (!menuOpen && !choiceOpen && screenHasContent(lines));
     if (failure) {
+      const unknownScreen = require('./codeagent-pick-unrecognized');
+      // 上次没认出来的菜单还在屏幕上（看得到输入框也一样），或 CLI 还没起来：不发。用户之后在终端里按过键，就以他处理的为准。
+      if (suspectMenuOpen(sid, failure, lines) || unknownScreen.shellEchoOnly(lines)) {
+        failure.reported = true;
+        throw notSent(failureMessage(failure.result, false, { resend: false }));
+      }
       // 输入框已恢复时提示并继续本条消息，不要求用户重复发送。
       if (usable) {
         failures.delete(sid);
@@ -1526,7 +1637,7 @@ async function beforePrompt(manager, sid, { allowUnready = false, isChoiceDialog
   } finally { screen?.dispose(); }
 }
 
-function resetFailure(sid) { failures.delete(sid); }
+function resetFailure(sid) { failures.delete(sid); readyByLook.delete(sid); }
 
 module.exports = {
   waitQuiet,
@@ -1562,6 +1673,12 @@ module.exports = {
   schedulePick,
   waitForPick,
   isPicking,
+  requestSendNow,
+  takeReadyByLook,
+  hasPickWaiters,
+  setPickWaitingListener,
   beforePrompt,
+  assertMenuClosed,
+  hasSuspectMenu,
   resetFailure,
 };

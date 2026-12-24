@@ -34,13 +34,13 @@ function createInstaller({ dataDir, toolDiscovery, send }) {
 }
 
 // 官方来源（2026-11-17 r25c 收紧）：只认显式列出的主机，按 hostname 精确比较，不放行整个公司根域和子域；只认 https。
-// 名单取自已批准的 core/codeagent-upgrade.json：官方下载页（CSOP）所在主机、黄区官方直链所在主机，外加该文件 officialHosts 字段里
+// 名单取自已批准的 core/codeagent-upgrade.json：官方下载页（CSOP）所在主机，外加该文件 officialHosts 字段里
 // 经真机走查确认后补登的主机（如 CSOP 登录跳转的 SSO、下载 CDN）。代码里不写内部域名。
 function hostOf(url) { try { return new URL(String(url)).hostname.toLowerCase(); } catch { return ''; } }
 function readOfficialHosts(downloadPage) {
   let cfg = {};
   try { cfg = require('../../core/codeagent-upgrade.json') || {}; } catch { /* 没有配置就只认下载页本身 */ }
-  return buildOfficialHosts({ downloadPage, extraUrls: [cfg.yellowZoneDownload], extraHosts: cfg.officialHosts });
+  return buildOfficialHosts({ downloadPage, extraHosts: cfg.officialHosts });
 }
 function buildOfficialHosts({ downloadPage, extraUrls = [], extraHosts = [] } = {}) {
   const hosts = [hostOf(downloadPage), ...extraUrls.map(hostOf), ...(Array.isArray(extraHosts) ? extraHosts : []).map(h => String(h || '').trim().toLowerCase())];

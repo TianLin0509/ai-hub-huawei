@@ -234,6 +234,7 @@ function slimFeedback({ info = {}, description = '', contact = '', logsDir, data
     `- 版本：${`${info.productName || 'AI Hub'} v${info.version || '?'}${info.edition ? '（' + info.edition + '）' : ''}`}`,
     ctx.versionNote ? `- 版本检查：${String(ctx.versionNote).replace(/[\r\n]+/g, ' ').slice(0, 200)}` : '',
     `- 系统：${info.platform || `${process.platform} ${os.release()}`}${info.electron ? ` · Electron ${info.electron}` : ''}`,
+    info.codeagentVersion ? `- CodeAgent：${String(info.codeagentVersion).slice(0, 80)}` : '',
     contact ? `- 联系方式：${contact}` : '',
     wantGroup ? '- 希望进群交流：是（已引导加入 AI HUB-H 用户群）' : '',
   ].filter(Boolean);

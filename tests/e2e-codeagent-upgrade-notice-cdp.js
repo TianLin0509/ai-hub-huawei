@@ -42,7 +42,8 @@ async function main() {
     const read = async () => JSON.parse(await cdp.eval(state));
     const shot = async name => { const r = await cdp.send('Page.captureScreenshot', { format: 'png' }); fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(path.join(out, name), Buffer.from((r.result || r).data, 'base64')); };
     await until('!!window.__codeagentVersionNotice', '弹窗模块加载');
-    const open = `(() => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); document.getElementById('first-run-prep')?.remove(); window.__codeagentVersionNotice.show({ version: '1.2605.05.01', min: '1.2615.02.01', downloadPage: 'https://example.invalid/page', yellowZoneDownload: 'https://example.invalid/pkg' }); return true; })()`;
+    // 关闭事件晚一拍才移除旧弹窗：先等它移除再打开，否则刚打开的会被一起移除。
+    const open = `(async () => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); while (document.getElementById('codeagent-version-notice')) await new Promise(r => setTimeout(r, 20)); document.getElementById('first-run-prep')?.remove(); window.__codeagentVersionNotice.show({ version: '1.2605.05.01', min: '1.2615.02.01', downloadPage: 'https://example.invalid/page' }); return true; })()`;
 
     // 1. 成功路径
     await cdp.eval(fakeClient({ phase: 'done', version: '1.2615.02.06', message: 'CodeAgent 升级完成 v1.2615.02.06（原来 v1.2605.05.01）。新建会话即可使用' }, 2600));
@@ -53,7 +54,7 @@ async function main() {
     console.log('点下后', JSON.stringify(s));
     assert.ok(s.buttons.includes('upgrade:升级中…:disabled'), '点下立刻变「升级中…」');
     assert.ok(s.buttons.includes('background:放到后台'), '进行中可放到后台');
-    assert.ok(!s.buttons.some(b => b.startsWith('page:') || b.startsWith('yellow:')), '进行中收起其他升级办法');
+    assert.ok(!s.buttons.some(b => b.startsWith('page:')), '进行中收起其他升级办法');
     await sleep(1500);
     s = await read();
     console.log('进行中', JSON.stringify(s));
@@ -79,7 +80,7 @@ async function main() {
     await until(`document.querySelector('[data-cav="upgrade"]')?.textContent === '重试'`, '失败后变「重试」', 10000);
     s = await read();
     console.log('失败后', JSON.stringify(s));
-    assert.deepEqual(s.buttons, ['later:以后再说', 'page:打开下载页', 'yellow:下载最新版（黄区专用）', 'upgrade:重试']);
+    assert.deepEqual(s.buttons, ['later:以后再说', 'page:打开下载页', 'upgrade:重试']);
     await shot('20261202-ca-notice-3-error.png');
 
     // 3. 放到后台：关窗不打断升级

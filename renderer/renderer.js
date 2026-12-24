@@ -5811,6 +5811,15 @@ function _updateStreamingIndicator(sessionId) {
       indicator.dataset.label = require('./wait-progress').waitText({ label: launchPhase.label, from: sess.cardWorkingSince || launchPhase.since, hint: launchPhase.hint });
       indicator.title = launchPhase.label;
     } else delete indicator.dataset.launchPhase;
+    const phaseActions = require('./launch-phase-actions');
+    phaseActions.syncLaunchPhaseActions(document, indicator, phaseActions.wantedActions(launchPhase), {
+      'send-now': async () => {
+        const result = await ipcRenderer.invoke('codeagent-launch:send-now', { sessionId });
+        if (!result?.ok) throw new Error('这一步已经结束，消息正在发出');
+      },
+      'open-backstage': async () => { await selectSession(sessionId, { splitBypass: true }); await openMainBackstage(sessionId); },
+      onError: error => showToast(error.message || String(error), 'info'),
+    });
   } else if (!isRunning && indicator) {
     removeSilenceLine(overlay, sidStr);
     const runtimeTruth = getSessionRuntimeTruth(sess);
@@ -8683,6 +8692,8 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
 
   bar.addEventListener('wheel', (e) => {
     if (e.ctrlKey || e.metaKey) return;
+    // 提问、授权、填表等内容放不下时自己滚，不把滚轮转给后面的终端（#3132：4 个问题的提问框滚不动）。
+    if (require('./composer-wheel').scrollsInsideComposer(e.target, bar)) return;
 
     const targetInput = e.target && e.target.closest && e.target.closest('.floating-input-box');
     if (targetInput && targetInput.scrollHeight > targetInput.clientHeight) {
@@ -11777,7 +11788,7 @@ ipcRenderer.on('codeagent-launch-phase', (_event, payload = {}) => {
     stop();
   } else {
     const since = (session.codeagentLaunchPhase && session.codeagentLaunchPhase.since) || session.cardWorkingSince || Date.now();
-    session.codeagentLaunchPhase = { label: payload.label, hint: payload.hint || '', since };
+    session.codeagentLaunchPhase = { label: payload.label, hint: payload.hint || '', picking: !!payload.picking, canSendNow: !!payload.canSendNow, since };
     if (!_launchPhaseTimers.has(sessionId)) {
       _launchPhaseTimers.set(sessionId, setInterval(() => {
         if (!sessions.get(sessionId) || !sessions.get(sessionId).codeagentLaunchPhase) { stop(); return; }
@@ -13335,6 +13346,7 @@ const themeController = createThemeController({
   terminalCache,
   openConfigModal,
   onThemeApplied: theme => ipcRenderer.send('hub:ui-theme', theme),
+  saveTheme: theme => ipcRenderer.sendSync('ui-theme:set', theme),
   reportEvent: (event, extra) => { try { ipcRenderer.send('hub:page-window-event', { event, ...extra }); } catch {} },
 });
 

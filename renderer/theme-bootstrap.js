@@ -20,7 +20,10 @@
 
     let storage;
     try { storage = window.localStorage; } catch {}
-    const theme = readInitialTheme(storage);
+    // 主进程存的选择优先（#3115）；拿不到时照旧只看 localStorage。
+    let ipc = null, saved = '';
+    try { ipc = require('electron').ipcRenderer; saved = ipc.sendSync('ui-theme:get'); } catch {}
+    const theme = readInitialTheme(storage, { saved, adopt: value => { try { return ipc?.sendSync('ui-theme:set', value); } catch { return false; } } });
     document.documentElement.setAttribute(THEME_ATTRIBUTE, theme);
   } catch (err) {
     // 主题只是观感，任何异常都不该拦住 Hub 启动。

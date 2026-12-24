@@ -349,10 +349,15 @@ function launch(command, args, { env = process.env, spawnImpl = spawn, platform 
   if (platform !== 'win32' || !/\.(cmd|bat)$/i.test(command)) return spawnImpl(command, args, options);
   return spawnImpl('cmd.exe', ['/d', '/s', '/c', `"call "${path.normalize(command)}" ${args.join(' ')}"`], { ...options, windowsVerbatimArguments: true });
 }
-function runCmd(command, args, { timeoutMs = AGC_TIMEOUT_MS, onAuthWait, ...opts } = {}) {
+// signal：用户取消时结束整棵进程树，等它真的退出再返回（之后要清半成品）；5 秒还没退出也返回，并标 stuck。
+function runCmd(command, args, { timeoutMs = AGC_TIMEOUT_MS, onAuthWait, signal, isCancelled: _c, ...opts } = {}) {
   return new Promise((resolve) => {
+    if (signal?.aborted) { resolve({ code: -1, out: '', err: '已取消' }); return; }
     let child, out = '', err = '', done = false;
-    const finish = r => { if (done) return; done = true; clearTimeout(timer); resolve(r); };
+    const finish = r => { if (done) return; done = true; clearTimeout(timer); clearTimeout(stopTimer); signal?.removeEventListener('abort', onAbort); resolve(r); };
+    let stopTimer = null;
+    const kill = () => { try { if (process.platform === 'win32' && child.pid) execFile('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {}); else child.kill(); } catch { /* 已退出 */ } };
+    const onAbort = () => { kill(); stopTimer = setTimeout(() => finish({ code: -1, out, err: '已取消', stuck: true }), 5000); };
     try { child = launch(command, args, opts); } catch (e) { resolve({ code: -1, out: '', err: e.message }); return; }
     if (opts.input != null && child.stdin) { child.stdin.on('error', () => { /* 子进程没读就退出：EPIPE 不影响结果 */ }); child.stdin.end(opts.input); }
     child.stdout?.setEncoding?.('utf8'); child.stderr?.setEncoding?.('utf8');
@@ -370,10 +375,11 @@ function runCmd(command, args, { timeoutMs = AGC_TIMEOUT_MS, onAuthWait, ...opts
     child.once('error', e => finish({ code: -1, out, err: e.message }));
     child.once('close', code => finish({ code, out, err }));
     const timer = setTimeout(() => {
-      try { if (process.platform === 'win32' && child.pid) execFile('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {}); else child.kill(); } catch { /* 已退出 */ }
+      kill();
       finish({ code: -1, out, err: '超时' });
     }, timeoutMs);
     timer.unref?.();
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 // Node 崩溃时末两行固定是「}」和「Node.js v24.x」，真正原因在前面（#2668）：有版本行、括号行、堆栈行这类噪声时，
@@ -591,7 +597,8 @@ class AgcInstaller {
    * 装一个官方资产到本机已有的 AI：targets = [{id:'claude'|'codeagent'|'agents', present, dir}]。
    * 技能装进 Claude 后再复制一份到 .agents/skills，让 Codex / DSH / pi 也能用。
    */
-  async install({ kind, id, targets = [] }, task) {
+  // abortable：这些目标的技能目录装前是空的，取消时可以结束命令并清掉半成品（service.js cloudInstall 判定）。
+  async install({ kind, id, targets = [], abortable = [] }, task) {
     const agc = this.find();
     const onAuthWait = task && (() => task.progress('请在浏览器完成官方市场授权，随后自动继续安装', 60));
     if (!agc) return { ok: false, needAgc: true, installed: [], skipped: [], error: '本机还没有官方市场组件（agentcenter）' };
@@ -607,7 +614,7 @@ class AgcInstaller {
       try {
         task?.begin('正在下载官方技能', 60);
         const args = ['skill', 'add', id, '--client', 'claudecode', '--path', staging, '-f'];
-        const result = await this.runRetry(agc, args, { env: this.childEnv(), timeoutMs: AGC_TIMEOUT_MS, onAuthWait, isCancelled: () => !!task?.cancelled });
+        const result = await this.runRetry(agc, args, { env: this.childEnv(), timeoutMs: AGC_TIMEOUT_MS, onAuthWait, signal: task?.signal, isCancelled: () => !!task?.cancelled }); // 下到临时目录，随时可中止
         const installed = [], skipped = [];
         const error = result.code === 0 ? '' : agcFailure(result, args, 'agentcenter');
         for (const dest of copies) {
@@ -636,7 +643,7 @@ class AgcInstaller {
       const args = scenes.buildAgcArgs({ kind, id, client: c.client });
       // 连接器：装前记下各位置 mcpServers 的键和指纹（只在内存），装后只认这次新增或变化的、或原本就有的同名条目（#3076/#3057）
       const mcpBefore = kind === 'mcp' && this.homeDir ? snapshotMcp(this.fs, this.homeDir, present.find(t => t.id === c.target)) : null;
-      const r = kind === 'cli' && cliRun ? cliRun : await this.runRetry(agc, args, { env: this.childEnv(), onAuthWait, isCancelled: () => !!task?.cancelled, timeoutMs: kind === 'cli' ? AGC_CLI_TIMEOUT_MS : AGC_TIMEOUT_MS, ...(AGC_STDIN[kind] ? { input: AGC_STDIN[kind] } : {}) });
+      const r = kind === 'cli' && cliRun ? cliRun : await this.runRetry(agc, args, { env: this.childEnv(), onAuthWait, ...(abortable.includes(c.target) ? { signal: task?.signal } : {}), isCancelled: () => !!task?.cancelled, timeoutMs: kind === 'cli' ? AGC_CLI_TIMEOUT_MS : AGC_TIMEOUT_MS, ...(AGC_STDIN[kind] ? { input: AGC_STDIN[kind] } : {}) });
       if (kind === 'cli') cliRun = r;
       if (r.code === 0) {
         task?.progress('正在核对 ' + label + ' 安装结果', 5);
@@ -653,6 +660,7 @@ class AgcInstaller {
         if (c.target === 'claude') claudeOk = true;
         installed.push({ target: c.target });
       }
+      else if (task?.cancelled && abortable.includes(c.target)) skipped.push({ target: c.target, reason: '已取消，未写入', aborted: true, ...(r.stuck ? { stuck: true } : {}) });
       else {
         const reason = agcFailure(r, args, agc === this.userCommand() ? '"' + agc + '"' : 'agentcenter');
         skipped.push({ target: c.target, reason });

@@ -75,10 +75,21 @@ function pinCodeAgentEnv(env, extraEnv, testRoot) {
     env[name] = dir;
   }
 }
+// WeLink 桌面端的登录文件在 %APPDATA%\WeLink_Desktop：默认换成测试根里的空目录，不动整个 APPDATA。
+// 用例自己给了测试根里的 APPDATA（在里面摆假登录）就跟着它走；直接指定目录也行，但必须在测试根内。
+function pinWelinkDesktop(env, { dataDir, extraEnv, testRoot }) {
+  const KEY = 'AI_HUB_TEST_WELINK_DESKTOP_DIR', pick = name => Object.entries(extraEnv).find(([k, v]) => k.toUpperCase() === name && v)?.[1];
+  const own = pick(KEY), appData = pick('APPDATA');
+  if (own && !inside(testRoot, own)) throw new Error(`isolated Hub requires ${KEY} inside the test root`);
+  for (const k of Object.keys(env)) if (k.toUpperCase() === KEY) delete env[k];
+  env[KEY] = own || (appData && inside(testRoot, appData) ? path.join(appData, 'WeLink_Desktop') : path.join(path.resolve(dataDir), 'no-welink-desktop'));
+}
 // 改 env 里的用户目录：一律圈进测试根；用例自己指定的目录也必须在测试根内。
 function applyUserHome(env, { dataDir, extraEnv = {} } = {}) {
   const testRoot = accountRoot(dataDir);
   pinCodeAgentEnv(env, extraEnv, testRoot);
+  pinWelinkDesktop(env, { dataDir, extraEnv, testRoot });
+  for (const key of Object.keys(env)) if (key.toUpperCase() === 'AI_HUB_TEST_FORBID_MODEL_MENU') delete env[key];
   const asked = Object.entries(extraEnv).filter(([k, v]) => /^(?:USERPROFILE|HOME)$/i.test(k) && v);
   for (const [k, v] of asked) if (!inside(testRoot, v)) throw new Error(`isolated Hub requires ${k} inside the test root`);
   const login = grantedHome(dataDir);
@@ -87,6 +98,7 @@ function applyUserHome(env, { dataDir, extraEnv = {} } = {}) {
     for (const key of Object.keys(env)) if (HOME_KEY.test(key)) delete env[key];
     Object.assign(env, { USERPROFILE: login, HOME: login });
     for (const [key, name] of [['CLAUDE_CONFIG_DIR', 'claude'], ['CODEX_HOME', 'codex'], ['GEMINI_CLI_HOME', 'gemini'], ['KIMI_CODE_HOME', 'kimi']]) env[key] ||= path.join(path.resolve(dataDir), 'pinned-accounts', name);
+    env.AI_HUB_TEST_FORBID_MODEL_MENU = '1'; // 菜单换模型会改真实账号的默认模型（12-24 实测）：一律不许开，调用方覆盖不了
     // WeLink 登录由产品自己隔开（core/company-assistant/welink-home.js offLimits：设了 CLAUDE_HUB_HOME_DIR 又用着真实用户目录，就不复制、不使用）。
     pinWelinkForRealHome(env, testRoot); // 助理关、助理定时器关、welink-cli 只认登记替身或测试根里的替身脚本；没指定就用仓库替身
     // 会话搜索默认按系统用户目录找历史：别家的记录也不读。
@@ -145,10 +157,12 @@ function appHas({ entryPath = '', executablePath = '' } = {}, file, mark) {
   try { for (let n; (n = fs.readSync(fd, buf, 0, buf.length, null)) > 0;) { const chunk = Buffer.concat([tail, buf.subarray(0, n)]); if (chunk.includes(mark)) return true; tail = Buffer.from(chunk.subarray(-mark.length)); } } finally { fs.closeSync(fd); }
   return false;
 }
-// 旧版会直接用这台机器的哪些真实登录，以及修好那一版的标记（WeLink 394 起，Codex 395 起）。
+// 旧版会直接用这台机器的哪些真实登录，以及修好那一版的标记（WeLink 394 起，Codex 395 起，模型菜单和 WeLink 桌面端 399 起）。
 const OLD_APP_USES = [
   { files: [['.codex', 'auth.json'], ['.codex-profiles', 'second', 'auth.json']], source: 'core/codex-usage-scope.js', mark: 'opts.homeDir || process.env.CLAUDE_HUB_HOME_DIR || os.homedir()' },
   { files: [['.welink-cli', 'credentials.json']], source: 'core/company-assistant/welink-home.js', mark: 'function offLimits(' },
+  { files: [['.cac']], source: 'core/codeagent-model-picker.js', mark: 'AI_HUB_TEST_FORBID_MODEL_MENU' }, // 开菜单换模型会改账号默认模型
+  { files: [['AppData', 'Roaming', 'WeLink_Desktop']], source: 'core/welink-desktop-dir.js', mark: 'AI_HUB_TEST_WELINK_DESKTOP_DIR' },
 ];
 function assertAccountHomesInside(env, { testRoot, hubRoot, legacy = false, app } = {}) {
   const login = grantedHome(env.CLAUDE_HUB_DATA_DIR || '.');

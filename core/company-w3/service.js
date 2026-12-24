@@ -59,6 +59,8 @@ function unreachableResult(r = {}) {
   if (/^(DNS_PROBE|ERR_NAME_NOT_RESOLVED|ERR_NAME_RESOLUTION_FAILED|ERR_CONNECTION_|ERR_ADDRESS_UNREACHABLE|ERR_TIMED_OUT|ERR_CONNECTION_TIMED_OUT)/.test(String(r.netError || ''))) return true;
   return /页面没有打开|ERR_NAME_NOT_RESOLVED|ERR_CONNECTION_|ENOTFOUND|EAI_AGAIN|ETIMEDOUT/.test(String(r.error || ''));
 }
+// 域名根本不存在（区别于超时、连不上：那可能只是门户一时没响应）。
+const unresolvedResult = (r = {}) => !r.needsLogin && /DNS_PROBE|ERR_NAME_NOT_RESOLVED|ERR_NAME_RESOLUTION_FAILED|ENOTFOUND/.test(`${r.netError || ''} ${r.error || ''}`);
 function failureKind(r = {}) {
   if (r.needsDomain) return 'domain';
   if (r.needsW3Url) return 'w3-url';
@@ -199,9 +201,10 @@ class CompanyW3 {
           let target = { url, readyUrl: readyUrlOf(url) };
           r = await runEdge({ tag: 'hub-w3' });
           // 合作方 w3 站点打不开（解析不到 / 连不上 / 超时）：自动换主域名再试一次；通了就记下，之后都走主域名（#1092）。
+          // 其他子公司后缀只在域名解析不到时才换（#3131）：真有自己门户的子公司，一次超时不能把它改走主门户。
           const tried = this.settings();
           if (!r.ok && !r.needsLogin && !r.paused && unreachableResult(r) && !this.closed && !this.abort.signal.aborted
-            && tried.domain === companyDomain.PARTNER_W3_DOMAIN && companyDomain.DEFAULT_DOMAIN && tried.domain !== companyDomain.DEFAULT_DOMAIN) {
+            && (tried.domain === companyDomain.PARTNER_W3_DOMAIN || (tried.domainFrom !== 'settings' && unresolvedResult(r))) && companyDomain.DEFAULT_DOMAIN && tried.domain !== companyDomain.DEFAULT_DOMAIN) {
             const mainUrl = portalUrl(companyDomain.DEFAULT_DOMAIN);
             // 界面显示这一步（复审 P2）：「合作方站点打不开，正在改用主域名…」。
             this.syncStep = 'fallback'; this.changed();

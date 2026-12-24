@@ -475,7 +475,8 @@ class ClaudeNativeSession extends EventEmitter {
     this.update({});
     try {
       if (this.options.persistSubmission) await this.options.persistSubmission({ ...this.receipt(record),
-        text, content, metadata: record.metadata, createdAt: record.createdAt });
+        text, content, metadata: record.metadata, createdAt: record.createdAt,
+        ...(record.commandName ? { commandName: record.commandName } : {}) });
       record.durable = true;
     } catch (error) {
       this.queue = this.queue.filter(item => item !== record);
@@ -1707,7 +1708,7 @@ class ClaudeNativeSession extends EventEmitter {
     const submissions = [...this.records.values()].filter(record => !TERMINAL.has(record.status) && !record.reconciliation)
       .map(record => ({ submissionId: record.submissionId, userMessageId: record.userMessageId,
         promptFingerprint: record.fingerprint, text: record.text, content: record.content,
-        status: record.status, accepted: record.accepted, epoch: this.runtime.epoch }));
+        commandName: record.commandName || null, status: record.status, accepted: record.accepted, epoch: this.runtime.epoch }));
     return submissions.concat(this.activities.pending().map(record => ({ activityId: record.userMessageId,
       userMessageId: record.userMessageId, promptFingerprint: digest(record.content || ''),
       nativeActivity: true, text: 'Claude 后台活动，原状态：' + record.status,
@@ -1831,7 +1832,13 @@ class ClaudeNativeSession extends EventEmitter {
       this.update({ state: this.runtime.requests.length ? 'waiting' : 'idle', reason: null });
       return { reconciled: 0, pending: 0, skipped: 0 };
     }
-    const evidence = await require('./claude-recovery-history').inspect(this, records);
+    // 历史读不出来（文件被占用、损坏）也不锁死会话：结论照样是「不重发、不追认成功」，证据如实记成读取失败。
+    let evidence;
+    try { evidence = await require('./claude-recovery-history').inspect(this, records); }
+    catch (error) {
+      this.emit('diagnostic', { type: 'recovery-history-unreadable', message: error.message });
+      evidence = new Map(records.map(r => [r.userMessageId, 'inspect-failed']));
+    }
     if (this.closed || this.runtime.epoch !== epoch || this.runtime.connection !== 'connected') {
       throw new Error('恢复期间连接已变化，未核对；本次没有发送任何消息');
     }

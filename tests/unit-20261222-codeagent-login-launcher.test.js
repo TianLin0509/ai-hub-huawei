@@ -34,15 +34,16 @@ test('不走共用入口：照样圈住，解析不到原来的 ~/.cac', t => {
   assert.equal(got.ok, true); assert.notEqual(got.cac, path.join(r.home, '.cac')); assert.ok(got.env.USERPROFILE.startsWith(r.data));
 });
 
-test('放行时别家目录照样核对；旧安装包遇到本机有 Codex 或 WeLink 登录就拒绝', t => {
+test('放行时别家目录照样核对；旧安装包遇到本机有 Codex、WeLink 登录或会改默认模型就拒绝', t => {
   const r = rig(t), outside = path.join(r.root, 'who', 'other');
   assert.match(go(r, { entry: true, extra: JSON.stringify({ KIMI_CODE_HOME: outside }) }).error, /account homes outside the test root.*kimi/);
   assert.match(go(r, { entry: true, extra: JSON.stringify({ USERPROFILE: path.join(r.data, 'x') }) }).error, /不能再改 USERPROFILE/);
-  assert.equal(go(r, { entry: true, legacy: true }).ok, true);
+  assert.match(go(r, { entry: true, legacy: true }).error || '', /安装包太旧/, '只有 .credentials.json、没有 settings.json 也拦'); assert.equal(go(r, { entry: true, legacy: true, app: { entryPath: HUB } }).ok, true);
   const exe = (name, text) => { const f = path.join(r.root, name, 'Hub.exe'); r.put(path.join(r.root, name, 'resources', 'app.asar'), text); return { entryPath: '--x', executablePath: f }; };
-  const codex = 'opts.homeDir || process.env.CLAUDE_HUB_HOME_DIR || os.homedir()', welink = 'function offLimits(', pad = 'x'.repeat((4 << 20) - 9); // 标记故意跨在两段读取之间
-  const old = exe('old', 'x'.repeat(5e6)), now = exe('now', pad + codex + 'x'.repeat(99) + welink);
-  for (const [rel, half] of [['.codex/auth.json', welink], ['.welink-cli/credentials.json', codex]]) {
+  const codex = 'opts.homeDir || process.env.CLAUDE_HUB_HOME_DIR || os.homedir()', welink = 'function offLimits(', menu = 'AI_HUB_TEST_FORBID_MODEL_MENU', desk = 'AI_HUB_TEST_WELINK_DESKTOP_DIR', pad = 'x'.repeat((4 << 20) - 9); // 标记故意跨在两段读取之间
+  const old = exe('old', 'x'.repeat(5e6)), now = exe('now', pad + codex + 'x'.repeat(99) + welink + menu + desk);
+  for (const [rel, half] of [['.codex/auth.json', welink + menu + desk], ['.welink-cli/credentials.json', codex + menu + desk],
+    ['.cac/settings.json', codex + welink + desk], ['AppData/Roaming/WeLink_Desktop/UserData/x00200002/user.db', codex + welink + menu]]) {
     const file = path.join(r.home, ...rel.split('/')); r.put(file, '{}');
     for (const app of [old, exe('half', pad + half)]) assert.match(go(r, { entry: true, legacy: true, app }).error || '', /安装包太旧/, rel);
     assert.equal(go(r, { entry: true, legacy: true, app: now }).ok, true, '新安装包认得固定目录');

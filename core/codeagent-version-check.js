@@ -4,13 +4,14 @@
 // 公司回执 Q-1027-12：`codeagent --version` 输出形如「1.2615.02.01 (codeAgentCLI)」；升级用 `codeagent update`
 // （TUI 里 /update），或到 CSOP 软件中心下载 Cli3.0-Setup.exe 重装。门槛取 Hub 实测通过的版本，也是公司手册上的最新版。
 const MIN_VERSION = '1.2615.02.01';
+// Hub 在真机上完整跑过的版本。不在这里的不弹窗、不拦，只在反馈和日志里标「未实测」（2026-12-24）。
+const TESTED_VERSIONS = Object.freeze(['1.2615.02.05', '1.2616.01']);
+const versionLabel = version => (version ? `${version}${TESTED_VERSIONS.some(v => compare(v, version) === 0) ? '' : '（Hub 未实测过这一版）'}` : '');
 // 公司内网下载页只随公司版发出（community/targets/company/overlay/core/codeagent-upgrade.json），其他发行版没有这个文件就不显示「打开下载页」。
-// yellowZoneDownload 是最新版安装包的云盘直链，只有黄区网络能打开，界面上要标「黄区专用」。
 const UPGRADE_LINKS = (() => {
   try { return JSON.parse(require('fs').readFileSync(require('path').join(__dirname, 'codeagent-upgrade.json'), 'utf8')) || {}; } catch { return {}; }
 })();
 const DOWNLOAD_PAGE = String(UPGRADE_LINKS.downloadPage || '') || null;
-const YELLOW_ZONE_DOWNLOAD = String(UPGRADE_LINKS.yellowZoneDownload || '') || null;
 
 function parse(version) {
   const m = /^(\d+(?:\.\d+)*)/.exec(String(version || '').trim());
@@ -37,10 +38,10 @@ async function check({ probe, installed }) {
   if (!installed) return { installed: false, outdated: false, min: MIN_VERSION };
   try {
     const version = await probe();
-    return { installed: true, version, min: MIN_VERSION, outdated: isOutdated(version), downloadPage: DOWNLOAD_PAGE, yellowZoneDownload: YELLOW_ZONE_DOWNLOAD };
+    return { installed: true, version, min: MIN_VERSION, outdated: isOutdated(version), downloadPage: DOWNLOAD_PAGE };
   } catch (error) {
     return { installed: true, version: null, min: MIN_VERSION, outdated: false, error: error.message };
   }
 }
 
-module.exports = { MIN_VERSION, DOWNLOAD_PAGE, YELLOW_ZONE_DOWNLOAD, compare, isOutdated, check };
+module.exports = { TESTED_VERSIONS, versionLabel, MIN_VERSION, DOWNLOAD_PAGE, compare, isOutdated, check };

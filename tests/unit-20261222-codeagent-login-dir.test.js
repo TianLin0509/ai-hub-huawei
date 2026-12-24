@@ -82,3 +82,54 @@ test('跑前就有记录的编号不删、清单不豁免；没确认退出时�
   assert.equal(fs.existsSync(path.join(h2.dir, 'projects', 'C--work', SID + '.jsonl')), true, '没确认退出不删');
   assert.equal(d2.settingsUnchanged, false);
 });
+
+test('用真实登录目录的隔离 Hub 一律不许开模型菜单，调用方覆盖不了；普通隔离实例不受影响', t => {
+  const h = fakeHome(t), dataDir = path.join(h.home, 'run', 'data');
+  const { applyUserHome } = require('./helpers/isolated-user-home');
+  const extraEnv = { ...open(h).hubEnv(dataDir), ai_hub_test_forbid_model_menu: '0' };
+  const env = applyUserHome({ ...extraEnv }, { dataDir, extraEnv });
+  assert.deepEqual(Object.entries(env).filter(([k]) => /forbid_model_menu/i.test(k)), [['AI_HUB_TEST_FORBID_MODEL_MENU', '1']]);
+  assert.equal(applyUserHome({ AI_HUB_TEST_FORBID_MODEL_MENU: '1' }, { dataDir: path.join(h.home, 'plain2', 'data') }).AI_HUB_TEST_FORBID_MODEL_MENU, undefined, '从父进程带来的也清掉');
+  assert.equal(applyUserHome({}, { dataDir: path.join(h.home, 'plain', 'data') }).AI_HUB_TEST_FORBID_MODEL_MENU, undefined);
+});
+
+test('要靠菜单换模型：不碰会话、不写设置、首句不放行，记下跳过的模型；没点名模型的照常用当前默认', async t => {
+  const h = fakeHome(t), dataDir = path.join(h.home, 'run', 'data'), login = open(h);
+  const { pickModel, FIRST_MENU_MODEL } = require('../core/codeagent-model-picker');
+  const touched = [], manager = new Proxy({}, { get: (_t, k) => (...a) => { touched.push([k, a]); return null; } });
+  const env = { AI_HUB_TEST_FORBID_MODEL_MENU: '1', CLAUDE_HUB_HOME_DIR: h.home, CLAUDE_HUB_DATA_DIR: dataDir }, before = fs.readFileSync(path.join(h.dir, 'settings.json'), 'utf8');
+  const named = await pickModel({ manager, sid: 'aaaaaaaa-1', kind: 'codeagent', modelId: 'GLM-5.3-CodeAgent-Auto', configDir: h.dir, dataDir, env, keepDefault: true });
+  assert.deepEqual([named.ok, named.menuForbidden, named.inputReady, named.inputUsable], [false, true, false, false]);
+  const first = await pickModel({ manager, sid: 'bbbbbbbb-1', kind: 'codeagent', modelId: FIRST_MENU_MODEL, configDir: h.dir, dataDir, env });
+  assert.deepEqual([first.ok, first.inputReady], [false, true]);
+  assert.deepEqual(touched, []); assert.equal(fs.readFileSync(path.join(h.dir, 'settings.json'), 'utf8'), before);
+  for (const drop of ['CLAUDE_HUB_HOME_DIR', 'CLAUDE_HUB_DATA_DIR']) {
+    const got = await pickModel({ manager, sid: 'dddddddd-1', kind: 'codeagent', modelId: 'GLM-5.3-CodeAgent-Auto', configDir: h.dir, dataDir: path.join(h.home, 'other'), env: { ...env, [drop]: '' }, screenTimeoutMs: 20, guardMs: 20 }).catch(() => ({}));
+    assert.equal(got.menuForbidden, undefined, '不是测试实例就不认这个开关');
+  }
+  const done = login.finish({ dataDir });
+  assert.deepEqual(done.skippedModels, [{ session: 'aaaaaaaa', model: 'GLM-5.3-CodeAgent-Auto' }]);
+});
+
+test('菜单被拦后改走设置文件换成了的，不算跳过；别的会话、别的模型照样列出', t => {
+  const h = fakeHome(t), dataDir = path.join(h.home, 'run', 'data'), { appendModelLog } = require('../core/codeagent-models'), { skippedModelPicks } = require('./helpers/codeagent-login-dir');
+  const log = (event, session, model, extra) => appendModelLog(dataDir, { event, session, model, ...extra });
+  log('pick-forbidden', 'aaaaaaaa', 'GLM-5.3'); log('switch-settings-only', 'aaaaaaaa', 'GLM-5.3', { reason: '测试用着真实登录目录：不开模型菜单' });
+  assert.deepEqual(skippedModelPicks(dataDir), []);
+  log('pick-forbidden', 'bbbbbbbb', 'GLM-5.3'); log('switch-settings-only', 'bbbbbbbb', 'GLM-5.2', { reason: 'x' }); log('switch-settings-only', 'cccccccc', 'GLM-5.3', { reason: 'x' });
+  assert.deepEqual(skippedModelPicks(dataDir), [{ session: 'bbbbbbbb', model: 'GLM-5.3' }]);
+});
+
+test('收尾证据带出删除清单和目录差异，只有文件名和时间，并落在测试根下', t => {
+  const h = fakeHome(t), dataDir = path.join(h.home, 'run', 'data'); fs.mkdirSync(dataDir, { recursive: true });
+  const login = open(h);
+  h.write(`projects/C--work/${SID}.jsonl`, '{"secret":"正文"}\n');
+  h.write('settings.json', '{"model":"正文模型"}'); h.write('logs/today.log', '正文');
+  const { evidence } = login.finish({ dataDir, sessionIds: [SID] });
+  const text = fs.readFileSync(path.join(h.home, 'run', 'login-evidence.json'), 'utf8');
+  assert.deepEqual(JSON.parse(text), JSON.parse(JSON.stringify(evidence)));
+  assert.deepEqual(evidence.removed.map(x => x.replace(/\\/g, '/')), [`projects/C--work/${SID}.jsonl`]);
+  assert.ok(evidence.settings.some(x => x.file === 'settings.json' && x.after > 0));
+  assert.ok(evidence.added.some(x => x.file === 'logs/today.log' && x.after > 0));
+  assert.doesNotMatch(text, /正文/);
+});

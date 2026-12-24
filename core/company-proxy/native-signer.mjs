@@ -2,7 +2,7 @@
 // native binary, endpoint or credential is distributed with this module.
 import { lstat, readFile, readdir, mkdir, copyFile, rename, rm } from 'node:fs/promises';
 import { join, dirname, basename, resolve, relative, isAbsolute } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { isSignerVersion } from './version-format.mjs';
 
@@ -37,7 +37,12 @@ async function loadedPair(files, codeagentDir, tempDir) {
   // 逐级 lstat 一直校验到安装目录顶层（含 versions 这一层），中间任何一层是链接或联接都不收（复审 P1-1）。
   const roots = [...homes.map(home => ({ base: join(home, 'temp', 'codeagent'), stop: codeagentDir })),
     ...[tempDir, tempDir && join(tempDir, 'codeagent')].filter(Boolean).map(base => ({ base, stop: base }))];
-  const root = roots.find(r => /^signer-x64-win32-[A-Za-z0-9._-]+$/.test(relative(resolve(r.base), dir)));
+  // 新版换了目录（内源 #3061、#3110，CodeAgent 1.2616.02）：这一对是从自己起的 CLI 里看到已加载的，所以放宽到「当前安装目录或本次
+  // 探测 TEMP 里的任意一层」；别的版本目录、安装目录以外的照旧不收，逐级查链接也照旧。
+  const inside = base => { const rel = relative(resolve(base), dir); return rel.startsWith('..') || isAbsolute(rel) ? null : rel; };
+  const loose = [...homes.map(home => ({ base: home, stop: codeagentDir })), ...(tempDir ? [{ base: tempDir, stop: tempDir }] : [])]
+    .filter(r => { const rel = inside(r.base); return rel !== null && !(r.base === codeagentDir && /^versions(?:[\\/]|$)/i.test(rel)); });
+  const root = roots.find(r => /^signer-x64-win32-[A-Za-z0-9._-]+$/.test(relative(resolve(r.base), dir))) || loose[0];
   if (!root) return null;
   const stop = resolve(root.stop);
   for (let cursor = dir; ; cursor = dirname(cursor)) {
@@ -99,13 +104,49 @@ export async function describeNativeRuntimeMiss({ codeagentDir, tempDir, readdir
   return { verdict, signerDirs, ...(unreadable.length ? { unreadable } : {}) };
 }
 
+// 文件是不是完整的 Windows 程序库：文件头写明的各段都在文件长度以内。没解完的半个文件存进缓存后每次都会加载失败、不会自己好。
+async function wholeBinary(file) {
+  try {
+    const b = await readFile(file), pe = b.readUInt32LE(0x3c);
+    if (b.toString('latin1', 0, 2) !== 'MZ' || b.toString('latin1', pe, pe + 4) !== 'PE\0\0') return false;
+    const count = b.readUInt16LE(pe + 6), table = pe + 24 + b.readUInt16LE(pe + 20);
+    let end = 0;
+    for (let i = 0; i < count; i += 1) end = Math.max(end, b.readUInt32LE(table + i * 40 + 16) + b.readUInt32LE(table + i * 40 + 20));
+    return count > 0 && end <= b.length;
+  } catch { return false; }
+}
+
+// 新布局（1.2616 起）里 versions\\<当前版本>\\temp\\codeagent 只归这一个版本用：CLI 退出太快、或运行库加载在查不到的进程里时，
+// 就用那里现成的一对（内源 #3061、#3110）。有几对时必须逐字节相同，否则不猜；中间有链接或联接的不收；旧布局各版本共用一个 temp，不适用。
+// 版本目录从实际启动的那个命令行推出来，不重读 current.json：探测途中 CodeAgent 自己升级时不会拿到新版的文件。
+async function versionOwnPair(cliExe) {
+  const home = cliExe ? dirname(dirname(resolve(cliExe))) : '', versions = dirname(home);
+  if (!home || basename(versions).toLowerCase() !== 'versions') return null;
+  const base = join(home, 'temp', 'codeagent');
+  for (const dir of [dirname(versions), versions, home, dirname(base), base]) {
+    try { const s = await lstat(dir); if (!s.isDirectory() || s.isSymbolicLink()) return null; } catch { return null; }
+  }
+  const pairs = [];
+  for (const entry of await readdir(base, { withFileTypes: true }).catch(() => [])) {
+    if (!entry.isDirectory() || entry.isSymbolicLink() || !/^signer-x64-win32-[A-Za-z0-9._-]+$/.test(entry.name)) continue;
+    const hit = await pair(join(base, entry.name)); if (hit && await wholeBinary(hit.dll) && await wholeBinary(hit.ffi)) pairs.push(hit);
+  }
+  if (pairs.length > 1) {
+    const digest = async p => { const h = createHash('sha256'); for (const f of [p.dll, p.ffi]) h.update(await readFile(f)); return h.digest('hex'); };
+    if (new Set(await Promise.all(pairs.map(digest))).size !== 1) return null;
+  }
+  return pairs.sort((a, b) => b.mtimeMs - a.mtimeMs)[0] || null;
+}
+
 // Preserve the isolated CLI's pair, or the pair in that CLI's installation.
 // Never select an unrelated runtime from the ambient TEMP directory.
 // The probe's answers/logs remain temporary and are removed by native-stamp.mjs.
-export async function retainNativeRuntime(tempDir, runtimeDir, { codeagentDir, loadRuntime } = {}) {
+export async function retainNativeRuntime(tempDir, runtimeDir, { codeagentDir, loadRuntime, versionOwn = '' } = {}) {
   if (await pair(runtimeDir)) return;
   let source = await findNativeRuntime({ tempDir }) || await findNativeRuntime({ codeagentDir });
   if (!source && typeof loadRuntime === 'function') source = await loadedPair(await loadRuntime(), codeagentDir, tempDir);
+  // 只在最后一次用：签名已经生成过，文件一定解完了。
+  if (!source && versionOwn) source = await versionOwnPair(versionOwn);
   if (!source) throw fail('SIGNER_NATIVE_FILES_MISSING');
   await mkdir(dirname(runtimeDir), { recursive: true });
   const staging = runtimeDir + '.part-' + randomUUID();

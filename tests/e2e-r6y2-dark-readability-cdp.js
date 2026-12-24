@@ -51,7 +51,7 @@ function contrastOf(selector) {
     await wait('typeof selectSession === "function"', 'renderer ready');
     for (const theme of THEMES) {
       const r = result.themes[theme] = {};
-      await c.eval('localStorage.setItem("hub.theme",' + JSON.stringify(theme) + ')');
+      await c.eval('localStorage.setItem("hub.theme",' + JSON.stringify(theme) + ');require("electron").ipcRenderer.sendSync("ui-theme:set",' + JSON.stringify(theme) + ')');
       await c.send('Page.reload', {}); await sleep(1200);
       await wait('typeof selectSession === "function" && document.documentElement.dataset.theme===' + JSON.stringify(theme), 'theme ' + theme);
       await c.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });

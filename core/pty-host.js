@@ -33,20 +33,69 @@ function bundledConptyWanted(env = process.env) {
 let fallbackLogged = false;
 // 与 pty.spawn 同参；只在 Windows + useConpty 时加 useConptyDll，失败一次就按系统 ConPTY 重来。
 function spawnPty(ptyModule, file, args, options = {}) {
+  if (process.platform === 'win32' && options.cwd && !isDirectory(options.cwd)) return spawnMissingDir(ptyModule, options);
   if (options.useConpty === false || !bundledConptyWanted()) return explainedSpawn(ptyModule, file, args, options);
   try {
     // 标出用的是自带 ConPTY：它会把括号粘贴里的换行（LF）当成 Ctrl+Enter 键，开了 kitty 键盘协议的程序（pi）收到的是键码（r39 实测）。
-    return armStartupDa1(Object.assign(ptyModule.spawn(file, args, { useConpty: true, ...options, useConptyDll: true }), { hubBundledConpty: true }));
+    return armStartupDa1(Object.assign(guardDeferredStart(ptyModule.spawn(file, args, { useConpty: true, ...options, useConptyDll: true }), options), { hubBundledConpty: true }));
   } catch (error) {
     if (!fallbackLogged) { fallbackLogged = true; console.warn('[pty-host] 自带 ConPTY 启动失败，退回系统 ConPTY：', error && error.message); }
     return explainedSpawn(ptyModule, file, args, options);
   }
 }
 
+// node-pty 在管道接通后的回调里才真正创建进程（WindowsPtyAgent._completePtyConnection），目录已被删（错误码 267）、
+// 程序被删或被拦时，错误抛在回调里，spawn 的调用方接不住，整个 Hub 会退出（#3115 日志）。
+// 在这里接住：把原因写进这个终端，再按「进程没起来就退出」通知，只影响这一个终端。
+const START_FAILED_EXIT = 1;
+function isDirectory(dir) { try { return fs.statSync(dir).isDirectory(); } catch { return false; } }
+// 目录失效最常见，不走到创建失败那一步：在用户目录正常起一个马上退出的 cmd，把原因补进输出，改大小、关闭、退出都是普通终端的路径。
+function spawnMissingDir(ptyModule, options) {
+  console.warn('[pty-host] 工作目录不存在，终端没有打开：', options.cwd);
+  const p = spawnPty(ptyModule, 'cmd.exe', ['/d', '/c', 'exit ' + START_FAILED_EXIT], { ...options, cwd: [require('os').homedir(), process.env.SystemRoot].find(d => d && isDirectory(d)) });
+  const text = '\r\n' + startFailureText(new Error('error code: 267'), options.cwd) + '\r\n';
+  const socket = p && p._agent && p._agent.outSocket;
+  socket?.once?.('data', () => setImmediate(() => { try { socket.emit('data', text); } catch (e) { console.warn('[pty-host] 失败原因没显示出来：', e && e.message); } }));
+  return p;
+}
+function startFailureText(error, cwd) {
+  const raw = String(error && error.message || error);
+  const code = (/error code: (\d+)/.exec(raw) || [])[1];
+  if (code === '267') return `终端没有打开：工作目录不存在或已被移走（${cwd || '未指定'}）。请恢复这个目录，或换一个目录新建会话。`;
+  return `终端没有打开：系统没能启动程序（${raw}）。请检查程序是否还在、有没有被安全软件拦截，再重新打开。`;
+}
+function guardDeferredStart(p, { cwd } = {}) {
+  const agent = p && p._agent, complete = agent && agent._completePtyConnection, socket = agent && agent.outSocket;
+  if (typeof complete !== 'function' || !socket) return p;
+  agent._completePtyConnection = function () {
+    try { return complete.call(agent); }
+    catch (error) {
+      console.warn('[pty-host] 终端进程没起来：', error && error.message, cwd || '');
+      agent._exitCode = START_FAILED_EXIT;
+      // 之后（含已排队的）改大小、清屏、关闭都不再碰原生终端：改大小会因「已退出」抛错；
+      // 关闭只能由下面关一次，原生层没登记到进程退出，关两遍会堆损坏、整个进程崩溃。
+      agent.resize = agent.clear = agent.kill = () => {};
+      agent.inSocket?.on?.('error', () => {}); // 进程没起来，写进去的字没人收
+      const finish = () => setImmediate(() => {
+        try { socket.emit('data', '\r\n' + startFailureText(error, cwd) + '\r\n'); } catch (e) { console.warn('[pty-host] 失败原因没显示出来：', e && e.message); }
+        // 自带 ConPTY 的关闭会顺手结束「进程句柄」，而进程没起来时那个句柄没初始化（conpty.cc PtyKill），结果不可控：不调，
+        // 只断开管道。系统 ConPTY 没有这一步，照常关。
+        if (!agent._useConptyDll) { try { agent._ptyNative.kill(agent._pty, false); } catch { /* 进程本来就没起来 */ } }
+        try { p.hubStopStartupDa1?.(); agent.inSocket?.destroy?.(); } catch { /* 已收掉 */ }
+        try { agent._conoutSocketWorker.dispose(); } catch { /* 已收掉 */ }
+        socket.destroy(); // node-pty 在 close 时发 exit
+      });
+      // 退出通知要等 node-pty 在 ready_datapipe 里挂好 close 监听。
+      if (socket.connecting || socket.pending) socket.once('ready_datapipe', finish); else finish();
+    }
+  };
+  return p;
+}
+
 // 原生模块加载失败（conpty.node 被删、在压缩包临时目录里运行）时，界面上只看到一串英文路径。
 // 换成能照着做的话，原始报错留在 cause 和日志里（core/archive-temp-run.js）。
 function explainedSpawn(ptyModule, file, args, options) {
-  try { return ptyModule.spawn(file, args, options); }
+  try { return guardDeferredStart(ptyModule.spawn(file, args, options), options); }
   catch (error) {
     const message = require('./archive-temp-run').nativeLoadMessage(error);
     if (!message) throw error;
@@ -87,4 +136,4 @@ function armStartupDa1(p, { env = process.env, now = Date.now, setTimer } = {}) 
   return p;
 }
 
-module.exports = { spawnPty, armStartupDa1, bundledConptyDir, bundledConptyWanted, _resetForTest() { cachedDir = undefined; fallbackLogged = false; } };
+module.exports = { spawnPty, guardDeferredStart, startFailureText, armStartupDa1, bundledConptyDir, bundledConptyWanted, _resetForTest() { cachedDir = undefined; fallbackLogged = false; } };

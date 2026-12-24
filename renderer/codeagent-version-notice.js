@@ -59,12 +59,10 @@
       + '<p>卡片视图靠新版 CodeAgent 的会话记录和状态回报工作，老版本下卡片可能空白、状态不对。升级后重启 AI HUB 即可。</p>'
       + '<p>升级办法（任选其一）：</p><ol>'
       + '<li>点「一键升级」：Hub 在后台下载新版，下完会弹出 CodeAgent 安装窗口，点「安装」；Windows 弹出管理员确认时选「是」。Hub 会一直显示进度，装完自动确认版本。</li>'
-      + (info.downloadPage ? '<li>点「打开下载页」：到 CSOP 软件中心下载 <code>Cli3.0-Setup.exe</code> 重新安装。</li>' : '<li>到 CSOP 软件中心下载 <code>Cli3.0-Setup.exe</code> 重新安装。</li>')
-      + (info.yellowZoneDownload ? '<li>点「下载最新版（黄区专用）」：从云盘直接下载最新安装包，只有黄区网络能打开。</li>' : '')
+      + (info.downloadPage ? '<li>点「打开下载页」：到 CSOP 软件中心下载安装包重新安装，黄区也能下。</li>' : '<li>到 CSOP 软件中心下载 <code>Cli3.0-Setup.exe</code> 重新安装。</li>')
       + '</ol><div class="cav-msg" data-cav-msg></div></div>'
       + '<div class="cav-foot"><button class="cav-btn" data-cav="later">以后再说</button>'
       + (info.downloadPage ? '<button class="cav-btn" data-cav="page">打开下载页</button>' : '')
-      + (info.yellowZoneDownload ? '<button class="cav-btn" data-cav="yellow">下载最新版（黄区专用）</button>' : '')
       + '<button class="cav-btn primary" data-cav="upgrade">一键升级</button></div>';
     dialog.addEventListener('close', () => dialog.remove());
     dialog.addEventListener('click', async (event) => {
@@ -74,8 +72,6 @@
         dialog.close();
       } else if (action === 'page') {
         shell.openExternal(info.downloadPage);
-      } else if (action === 'yellow') {
-        shell.openExternal(info.yellowZoneDownload);
       } else if (action === 'close') {
         dialog.close();
       } else if (action === 'background') {

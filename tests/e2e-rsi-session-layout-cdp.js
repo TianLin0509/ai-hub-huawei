@@ -22,7 +22,7 @@ async function main() {
     for (let i = 0; i < 150; i++) { if (await c.eval('typeof renderSessionList === "function"')) break; await sleep(200); }
     console.log('isolated Hub ready');
     for (const theme of ['codex', 'dark', 'frost']) {
-      await c.eval(`localStorage.setItem('hub.theme', ${JSON.stringify(theme)})`);
+      await c.eval(`localStorage.setItem('hub.theme', ${JSON.stringify(theme)});require('electron').ipcRenderer.sendSync('ui-theme:set',${JSON.stringify(theme)})`);
       await c.send('Page.reload'); await sleep(1800);
       await c.eval(`(() => {
         window.hubWorkspaces?.close();

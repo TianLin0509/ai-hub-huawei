@@ -1872,6 +1872,10 @@ function registerSessionIpc(ipcMain, deps) {
   // 「能发就发」的兜底，第一条消息可能被挡住（2026-10-28 对照补上）。
   const AUTOMATIC_CODEAGENT_PURPOSES = require('../../core/auto-dispatch-rules').AUTO_PURPOSES;
   const isAutomaticCodeAgent = session => !!session && AUTOMATIC_CODEAGENT_PURPOSES.includes(session.purpose);
+  const pickFallbackNotices = require('../../core/codeagent-pick-unrecognized').createFallbackNoticeWatch({
+    getSession: sid => sessionManager.getSession(sid),
+    dismiss: (sessionId, dismissKey) => sendToRenderer('session-notice', { sessionId, dismissKey }) });
+  if (typeof sessionManager.on === 'function') sessionManager.on('session-updated', info => pickFallbackNotices.sessionUpdated(info?.id));
   async function runCodeAgentPick(sessionId, modelId, reason, selection = {}) {
     const session = sessionManager.getSession(sessionId);
     if (!session) return { ok: false, message: '会话已经关闭' };
@@ -1964,7 +1968,26 @@ function registerSessionIpc(ipcMain, deps) {
     // Fallback is limited to launch/relaunch and first-row picks; a failed switch, recovery or config fix is never reported as success.
     let fallback = (automatic && startupPick || !selectedProvider && !result.requiresGroupSelection) && !result.ok && (startupPick || pickFirst) && (result.inputReady || result.inputUsable);
     let fallbackNoticed = false;
-    if (fallback && session.fixedModel) {
+    // 没认出的菜单可能还开着（画在输入框上方也看得到输入框）：手动会话不放行，免得正文和回车打进菜单。
+    // 输入框也不能报「已恢复」，否则后面会当成菜单已关、劝用户再发一次。
+    // 自动会话没人守着，画面认不出时照旧发；只有确实看到菜单选项还开着才拦。
+    if (result.menuMayBeOpen && (!automatic || result.menuSeen)) { fallback = false; result = { ...result, inputReady: false, inputUsable: false }; }
+    // Hub 没认出 CodeAgent 的画面（新版改了界面，#2913）：手动会话也不拦首条消息，用当前模型发出并说清选的和当前选中的。
+    const unrecognized = require('../../core/codeagent-pick-unrecognized');
+    if (!automatic && !pickFirst && unrecognized.mayUseCurrentModel({ result, startup: startupPick, fixedModel: session.fixedModel,
+      confirmationRequired: session.modelConfirmationRequired, currentModel: before,
+      policy: require('../../core/session-model-pin').unavailablePolicy(require('../../core/hub-config').getConfig().sessionModelUnavailablePolicy),
+      known: guard.permittedModels(session, configDir, { dataDir }) })) {
+      fallback = true;
+      fallbackNoticed = true;
+      // 固定模型仍是用户选的那个；记下这次已回退，发送前不再核对、不再开菜单（core/session-manager.js ensureSessionModelReady）。
+      sessionManager.updateSessionMeta(sessionId, { codeagentModelPick: false, codeagentPickFallback: true });
+      codeagentModels.appendModelLog(dataDir, { event: 'pick-unrecognized-sent', session: String(sessionId).slice(0, 8), want: modelId,
+        actual: result.cliModel || '', accountDefault: before, cliVersion: require('../../core/codeagent-version-probe').installedCodeAgentVersion() });
+      pickFallbackNotices.shown(sessionId);
+      sendToRenderer('session-notice', { sessionId, level: 'warning', persistent: true, action: 'open-backstage', noticeKey: unrecognized.noticeKeyOf(sessionId),
+        message: unrecognized.currentModelNotice({ want: selectedProvider ? `${modelId}（${selection.providerLabel || session.codeagentModelProviderLabel || selectedProvider}）` : modelId, skipped: !!result.skipped, screenModel: result.cliModel, defaultModel: before }) });
+    } else if (fallback && session.fixedModel) {
       const pin = require('../../core/session-model-pin');
       const known = guard.permittedModels(session, configDir, { dataDir });
       const actual = session.codeagentActualModel || before;
@@ -1980,7 +2003,7 @@ function registerSessionIpc(ipcMain, deps) {
           codeagentModels.appendModelLog(dataDir, { event: 'pick-fallback-kept', session: String(sessionId).slice(0, 8), want: session.fixedModel, actual: actual || '(空)' });
         } else {
           fallback = false;
-          sessionManager.updateSessionMeta(sessionId, { codeagentModelPick: true, modelConfirmationRequired: true, modelUnavailableReason: '启动模型菜单未能选择原模型' });
+          sessionManager.updateSessionMeta(sessionId, { codeagentModelPick: true, codeagentPickFallback: undefined, modelConfirmationRequired: true, modelUnavailableReason: '启动模型菜单未能选择原模型' });
           result = { ...result, message: `原模型 ${session.fixedModel} 不可用，请手动选择可用模型后继续。` };
           sendToRenderer('session-notice', { sessionId, level: 'error', persistent: true, modelUnavailable: true,
             originalModel: session.fixedModel, suggestedModel: known.models.find(id => id.toLowerCase() === String(actual).toLowerCase()) || known.models[0] || '',
@@ -2132,7 +2155,7 @@ function registerSessionIpc(ipcMain, deps) {
       const reasonText = settingsBypassed ? '会话实际请求了不可用模型，已通过模型菜单切回可用模型' : '原模型请求被拒绝，已按可用模型清单修复';
       const change = { from: previousModel, to: result.model || target, reason: reasonText, at: Date.now() };
       sessionManager.updateSessionMeta(sessionId, { fixedModel: change.to, modelPinSource: 'auto-switch', modelChange: change, codeagentRouteDeferred: undefined,
-        currentModel: { id: change.to, displayName: codeagentModels.modelLabel(change.to) }, codeagentModelPick: false, codeagentPickMiss: null });
+        currentModel: { id: change.to, displayName: codeagentModels.modelLabel(change.to) }, codeagentModelPick: false, codeagentPickFallback: undefined, codeagentPickMiss: null });
       codeagentModels.appendModelLog(dataDir, { event: 'model-auto-switch', session: sessionId, ...change, ...(settingsBypassed && avoidModel ? { actualRejected: avoidModel } : {}) });
       sendToRenderer('session-notice', { sessionId, level: 'warning', persistent: true, noticeType: 'model-downgrade', message: pin.modelChangeMessage(change) });
     }
@@ -2149,14 +2172,17 @@ function registerSessionIpc(ipcMain, deps) {
     codeagentLaunchPhases.set(sessionId, state);
     const parts = [];
     if (state.trust) parts.push(state.trust === 'done' ? '确认目录信任 ✓' : state.trust === 'stuck' ? '确认目录信任（需要你在「后台」点一下 Yes）' : '确认目录信任…');
-    if (state.model) parts.push(state.model === 'done' ? '选好模型 ✓' : state.model === 'reading' ? '读取可用模型…' : '选择模型…');
+    if (state.model) parts.push(state.model === 'done' ? '选好模型 ✓' : state.model === 'reading' ? '读取可用模型…' : `等 CodeAgent 就绪并切换模型${state.want ? `到 ${state.want}` : ''}…`);
     // 终端停在模型菜单、Hub 正替用户退出（Issue #176 补救，最长约 20 秒）。
     if (state.menu) parts.push(state.menu === 'done' ? '退出模型菜单 ✓' : '退出模型菜单…');
     const finished = (!state.trust || state.trust === 'done') && (!state.model || state.model === 'done') && (!state.menu || state.menu === 'done');
     if (finished) codeagentLaunchPhases.delete(sessionId);
     const hint = state.trust === 'stuck' ? '' : state.menu === 'closing' ? '最多约 20 秒' : state.model === 'reading' ? '首次约 5 秒' : state.model === 'picking' ? '通常 10–30 秒' : '';
-    sendToRenderer('codeagent-launch-phase', { sessionId, clear: finished, label: parts.length ? `准备 CodeAgent：${parts.join(' → ')} → 发送你的消息` : '', hint });
+    sendToRenderer('codeagent-launch-phase', { sessionId, clear: finished, label: parts.length ? `准备 CodeAgent：${parts.join(' → ')} → 发送你的消息` : '', hint, picking: state.model === 'picking' && !finished && !['detected', 'stuck'].includes(state.trust),
+      canSendNow: !!state.canSendNow && codeagentPicker.hasPickWaiters(sessionId) });
   }
+  codeagentPicker.setPickWaitingListener?.(sessionId => { if (codeagentLaunchPhases.has(sessionId)) sendLaunchPhase(sessionId, {}); });
+  ipcMain.handle('codeagent-launch:send-now', (_event, payload) => ({ ok: codeagentPicker.requestSendNow(String(payload?.sessionId || '')) }));
   if (typeof sessionManager.on === 'function') sessionManager.on('codeagent-launch-phase', ({ sessionId, phase } = {}) => {
     if (phase === 'trust-detected') sendLaunchPhase(sessionId, { trust: 'detected' });
     else if (phase === 'trust-done') sendLaunchPhase(sessionId, { trust: 'done' });
@@ -2204,7 +2230,11 @@ function registerSessionIpc(ipcMain, deps) {
         }
         if (choice && choice.open && choice.model) modelId = choice.model;
       }
-      if (showPhase) sendLaunchPhase(sessionId, { model: 'picking' });
+      if (showPhase) {
+        const picking = sessionManager.getSession(sessionId);
+        sendLaunchPhase(sessionId, { model: 'picking', want: codeagentPicker.isFirstMenuModel(modelId) ? '' : modelId,
+          canSendNow: !picking?.modelConfirmationRequired && require('../../core/session-model-pin').unavailablePolicy(require('../../core/hub-config').getConfig().sessionModelUnavailablePolicy) !== 'stop-and-ask' });
+      }
       let result;
       try { result = await runCodeAgentPick(sessionId, modelId, reason); }
       finally { if (showPhase) sendLaunchPhase(sessionId, { model: 'done' }); }
@@ -2407,7 +2437,7 @@ function registerSessionIpc(ipcMain, deps) {
       const updated = sessionManager.updateSessionMeta(sessionId, { currentModel: { id: modelId, displayName: models.modelLabel(modelId) },
         codeagentRequestedModel: undefined, codeagentModelPick: false, codeagentUserModel: modelId, fixedModel: modelId, modelConfirmationRequired: false, modelUnavailableReason: '', modelPinSource: 'user', modelChange: null, codeagentPickMiss: null,
         // 只改了设置文件、菜单没确认：模型标签标「待核对」，状态行写「已改设置，下一条回答时核对实际模型」，原因放悬停说明；下一条回答核对后自动复原。
-        modelSwitchUnverified: { model: modelId, reason: message, at: Date.now() }, modelSwitchMismatch: null });
+        modelSwitchUnverified: { model: modelId, reason: message, at: Date.now() }, codeagentPickFallback: undefined, modelSwitchMismatch: null });
       if (session.codeagentPickMiss) sendToRenderer('avatar:changed', {});
       if (updated) sendToRenderer('session-updated', { session: updated });
       return { ...failure, ok: true, mode: 'settings-only', confirmed: false, message };
@@ -2417,7 +2447,7 @@ function registerSessionIpc(ipcMain, deps) {
       result = await codeagentPicker.schedulePick(sessionId, async () => {
         const picked = await runCodeAgentPick(sessionId, modelId, 'switch', selection);
         // 菜单里没有可替代的同版本模型时不把这个名字写进设置文件冒充成功：照实回报，会话沿用当前模型。
-        return launchChange && !picked?.ok && !picked?.nameFallback ? settingsOnly(picked) : picked;
+        return launchChange && !picked?.ok && !picked?.nameFallback && !picked?.menuMayBeOpen ? settingsOnly(picked) : picked;
       });
     } catch (error) {
       if (!launchChange) throw error;

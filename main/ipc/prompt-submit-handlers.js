@@ -478,7 +478,9 @@ function registerPromptSubmitIpc(ipcMain, deps) {
     lastPromptBySid.set(sessionId, text);
     return enqueue(sessionId, async () => {
       // ACP 试点会话没有常驻终端输入框，不做 PTY 输入检查。
-      if (require('../../core/ai-kinds').isCodeAgentKind(kind) && sessionManager.getSession(sessionId)?.codeagentRunMode !== 'serve') {
+      // 正在自动选模型时也不查：这时按 Esc 会和选模型抢键盘；选完后发送队列里会再检查一次。
+      if (require('../../core/ai-kinds').isCodeAgentKind(kind) && sessionManager.getSession(sessionId)?.codeagentRunMode !== 'serve'
+        && !require('../../core/codeagent-model-picker').isPicking(sessionId)) {
         const input = await groupChatWatcher.codeAgentInputAction(sessionId, 'check', { preserveInput: request.preserveInput === true, allowUnready: request.waitForCliReady === true });
         if (!input.ok) return input;
       }
@@ -602,7 +604,9 @@ function registerPromptSubmitIpc(ipcMain, deps) {
     // 不受管的原生 Claude：只标「本人亲手输入」（停止时排着的原话放回输入框用），不改 channelSource（那会改变插话等行为）。
     else if (event && sessionManager.getNativeClaude?.(request.sessionId)) request = { ...request, userInput: true };
     const session = sessionManager.getSession(request.sessionId);
-    if (require('../../core/ai-kinds').isCodeAgentKind(session?.kind) && session.codeagentRunMode !== 'serve') {
+    if (require('../../core/ai-kinds').isCodeAgentKind(session?.kind) && session.codeagentRunMode !== 'serve'
+      // 正在自动选模型：这时按 Esc 会和选模型抢键盘；选完后发送队列里会再检查一次。
+      && !require('../../core/codeagent-model-picker').isPicking(request.sessionId)) {
       const input = await groupChatWatcher.codeAgentInputAction(request.sessionId, 'check', { preserveInput: request.preserveInput === true, allowUnready: request.waitForCliReady === true });
       if (!input.ok) return input;
     }

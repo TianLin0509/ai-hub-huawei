@@ -156,7 +156,7 @@ test('P1-b 升级超时但确认已结束：照常报超时失败并释放占用
 // ---- P2：官方来源精确到主机 ----
 test('P2 官方主机名单：取已批准配置里的具体主机，不含根域和未确认子域', () => {
   const cfg = require('../core/codeagent-upgrade.json');
-  const hosts = buildOfficialHosts({ downloadPage: cfg.downloadPage, extraUrls: [cfg.yellowZoneDownload], extraHosts: cfg.officialHosts });
+  const hosts = buildOfficialHosts({ downloadPage: cfg.downloadPage, extraHosts: cfg.officialHosts });
   const pageHost = new URL(cfg.downloadPage).hostname;
   assert.ok(hosts.includes(pageHost));
   const root = pageHost.split('.').slice(-2).join('.');

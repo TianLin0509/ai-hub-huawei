@@ -58,16 +58,33 @@ const DEFAULT_THEME = 'codex';
 const THEME_STORAGE_KEY = 'hub.theme';
 const THEME_ATTRIBUTE = 'data-theme';
 const THEME_PREFERENCE_KEY = 'hub.themePreference.v2';
+// '1' = 上次选的主题主进程没存下，localStorage 里的才是最新的，启动时补存。
+const THEME_UNSAVED_KEY = 'hub.themeUnsaved';
 
 // Establish the user's light starting point once; later manual choices survive restarts.
-function readInitialTheme(storage) {
+// saved：主进程存的用户选择（core/theme-store.js），有就以它为准，并把 localStorage 对齐。
+// adopt：老用户选过的非默认主题还只在 localStorage 里时，交给主进程存下来。
+function readInitialTheme(storage, { saved = '', adopt = null } = {}) {
+  try {
+    const picked = storage?.getItem(THEME_UNSAVED_KEY) === '1' ? storage.getItem(THEME_STORAGE_KEY) : '';
+    if (THEME_IDS.includes(picked)) {
+      if (adopt && adopt(picked) === true) storage.setItem(THEME_UNSAVED_KEY, '');
+      return picked;
+    }
+  } catch { /* 读不了就按下面的来 */ }
+  if (THEME_IDS.includes(saved)) {
+    try { storage?.setItem(THEME_STORAGE_KEY, saved); storage?.setItem(THEME_PREFERENCE_KEY, '1'); } catch { /* 只是副本 */ }
+    return saved;
+  }
   try {
     if (storage?.getItem(THEME_PREFERENCE_KEY) !== '1') {
       storage?.setItem(THEME_STORAGE_KEY, DEFAULT_THEME);
       storage?.setItem(THEME_PREFERENCE_KEY, '1');
       return DEFAULT_THEME;
     }
-    return normalizeTheme(storage?.getItem(THEME_STORAGE_KEY));
+    const theme = normalizeTheme(storage?.getItem(THEME_STORAGE_KEY));
+    if (adopt && theme !== DEFAULT_THEME) adopt(theme);
+    return theme;
   } catch { return DEFAULT_THEME; }
 }
 
@@ -99,6 +116,7 @@ module.exports = {
   THEME_STORAGE_KEY,
   THEME_ATTRIBUTE,
   THEME_PREFERENCE_KEY,
+  THEME_UNSAVED_KEY,
   readInitialTheme,
   normalizeTheme,
   getTheme,

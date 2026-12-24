@@ -353,3 +353,17 @@ test('源技能目录是短文件名写法：按扫描时的真实位置比，�
   real = 'D:\\junction-target\\demo';
   assert.throws(() => checkSource(io, { skillRoot: short, skillRootReal: real }, { rel: 'SKILL.md', size: 3 }), /真实位置变了/);
 });
+
+test('安装中卡片上的「取消」点得动；点了以后卡片马上写「取消中」、按钮变灰，并真的发出取消（399 验收）', async t => {
+  const h = harness(t, { handlers: { 'skill-plaza:list': () => listOf([]), 'skill-plaza:cloud-install': () => new Promise(() => {}),
+    'skill-plaza:catalog': p => ({ ok: true, items: p.source === 'official' ? [cloudItem('demo-market-skill')] : [] }) } });
+  h.page.open(); await tick(20);
+  h.click('import', { id: 'cloud:skill:demo-market-skill' }); await tick(20);
+  const cancel = () => /<button[^>]*data-spz="cancel"[^>]*>/.exec(h.el('.spz-grid').innerHTML)?.[0] || '';
+  assert.ok(cancel(), '安装中的卡片上有取消按钮');
+  assert.doesNotMatch(cancel(), /disabled/, '还没点过取消，按钮不能是灰的');
+  h.click('cancel', { id: 'cloud:skill:demo-market-skill' }); await tick();
+  assert.equal(h.count('skill-plaza:cancel'), 1);
+  assert.match(h.el('.spz-grid').innerHTML, /取消中，正在等待本步结束/);
+  assert.match(cancel(), /disabled/, '已经在取消了，不能重复点');
+});

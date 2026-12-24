@@ -248,7 +248,7 @@ ${body}
     result.checks.push('Ctrl+K 式代点「主页」「账号」、只改显隐的面板打开时，广场都会收起');
 
     // 深色主题
-    await c.eval(`localStorage.setItem('hub.theme','dark')`);
+    await c.eval(`localStorage.setItem('hub.theme','dark');require('electron').ipcRenderer.sendSync('ui-theme:set','dark')`);
     await c.send('Page.reload', {});
     await until(`document.documentElement.dataset.theme==='dark'`);
     await openPlaza();
@@ -262,7 +262,7 @@ ${body}
       await shot('20261127-skill-plaza-7-dark-detail-fix');
     }
     result.checks.push('深色主题截图');
-    await c.eval(`localStorage.removeItem('hub.theme')`);
+    await c.eval(`localStorage.removeItem('hub.theme');require('electron').ipcRenderer.sendSync('ui-theme:set','codex')`);
     result.passed = true;
   } catch (error) {
     result.error = error.stack; result.logTail = error.logTail; process.exitCode = 1;

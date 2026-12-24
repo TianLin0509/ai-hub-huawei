@@ -6854,6 +6854,8 @@ ${treeKill}
       s.cliGeneration = (s.cliGeneration || 0) + 1;
       s.cliGenerationToken = { pty: s.pty || null, gen: s.cliGeneration };
       Object.assign(s.info, { ccSessionId: undefined, transcriptPath: undefined, codeagentIdentityPending: true, codeagentModelPick: false });
+      // 上一个进程的「没切成、用当前模型」不带到新进程；清掉后那条提示也随之收起。
+      if (s.info.codeagentPickFallback) this.updateSessionMeta(sessionId, { codeagentPickFallback: undefined });
       this.emit('session-cli-relaunched', { sessionId });
       cmd = launch.cmd;
     } else if (isCodexCliKind(runtimeKind)) {

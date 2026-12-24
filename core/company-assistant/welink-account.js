@@ -31,12 +31,9 @@ function same(a, b) {
   return pa.length === 0 ? pb.length === 1 : pa.length >= 2;
 }
 
-function appData(env) { return env.APPDATA || (env.USERPROFILE ? path.join(env.USERPROFILE, 'AppData', 'Roaming') : ''); }
-
 function clientAccount({ env = process.env, fsModule = fs } = {}) {
-  const root = appData(env);
-  if (!root) return null;
-  const desk = path.join(root, 'WeLink_Desktop');
+  const desk = require('../welink-desktop-dir').welinkDesktopDir(env);
+  if (!desk) return null;
   try {
     // 兼容 UTF-16 存的文件；= 两侧只认行内空白，值为空时不跨行取到下一行的词（审查 #2）。
     const raw = fsModule.readFileSync(path.join(desk, 'appdata', 'logininfo.txt'));

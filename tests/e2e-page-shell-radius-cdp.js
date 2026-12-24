@@ -123,7 +123,7 @@ function verify(report) {
       const xy = await wait(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e||e.disabled)return null;const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,h=document.elementFromPoint(x,y);return r.width&&r.height&&(h===e||e.contains(h))?{x,y}:null})()`, selector);
       for (const type of ['mousePressed', 'mouseReleased']) await c.send('Input.dispatchMouseEvent', { type, button: 'left', clickCount: 1, ...xy });
     };
-    if (THEME === 'dark') { await c.eval(`localStorage.setItem('hub.theme','dark'); location.reload(); 1`).catch(() => {}); await sleep(9000); await c.send('Emulation.setDeviceMetricsOverride', { width: VW, height: VH, deviceScaleFactor: 1, mobile: false }); console.log('theme', await c.eval('document.documentElement.dataset.theme')); }
+    if (THEME === 'dark') { await c.eval(`localStorage.setItem('hub.theme','dark'); require('electron').ipcRenderer.sendSync('ui-theme:set','dark'); location.reload(); 1`).catch(() => {}); await sleep(9000); await c.send('Emulation.setDeviceMetricsOverride', { width: VW, height: VH, deviceScaleFactor: 1, mobile: false }); console.log('theme', await c.eval('document.documentElement.dataset.theme')); }
     const esc = async () => { for (let i = 0; i < 2; i++) { await c.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }); await c.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }); await sleep(150); } };
     const only = arg('--tabs', '') ? arg('--tabs', '').split(',') : null;
     for (const [id, label, btn] of TABS) {

@@ -132,7 +132,8 @@ function registerAcpIpc(ipcMain, {sessionManager, companyProxy = () => null, get
         }
       }
       if (request.apiKey != null && typeof request.apiKey !== 'string') throw new Error('Key 格式无效');
-      config.acp = { nodePath: String(request.nodePath || previous.nodePath || '').trim(),
+      // 只改这张表单管的字段：DSH 的模型来源（companyApi）等其他字段原样留着，补一次 Key 不能把来源清掉。
+      config.acp = { ...previous, nodePath: String(request.nodePath || previous.nodePath || '').trim(),
         baseURL: PLAN_BASE_URL, providers, apiKey: request.apiKey?.trim() || previous.apiKey || '' };
       fs.mkdirSync(path.dirname(configPath), { recursive: true });
       const temp = configPath + '.' + randomUUID() + '.tmp';

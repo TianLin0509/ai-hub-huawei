@@ -744,10 +744,10 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
         else if (op === 'cancel' && active) {
           const current = active;
           if (pack) pack.stopping = true;
-          current.stopping = true; renderNote();
+          current.stopping = true; renderNote(); if (modern) renderGrid();
           void ipcRenderer.invoke('skill-plaza:cancel', { requestId: current.requestId }).catch(() => {
             if (active !== current) return;
-            current.stopping = false; current.step = '取消请求未送达，请重试'; renderNote();
+            current.stopping = false; current.step = '取消请求未送达，请重试'; renderNote(); if (modern) renderGrid();
           });
         }
         else if (op === 'reason' || op === 'guide') showInstallInfo(op === 'guide' ? note?.guide : note?.text);
@@ -922,7 +922,7 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
     let desc = esc(summary), footer = labels + viewOnly + '<small>' + esc(types[kind] || '其他') + '</small><i></i>' + button(action.op, action.label, action.primary);
     if (running) {
       desc = esc(active.stopping ? '取消中，正在等待本步结束' : active.step + ' · 预计约 ' + active.estimate + ' 秒') + '<progress aria-label="安装中"></progress>';
-      footer = '安装中<i></i>' + button('background', '放后台', false, false) + button('cancel', '取消', false, active.stopping);
+      footer = '安装中<i></i>' + button('background', '放后台', false, false) + button('cancel', '取消', false, !!active.stopping); // 不能传 undefined：会落到默认值「忙时禁用」，安装中永远点不动
     } else if (result) {
       const label = partial ? '部分安装' : result.line.ok ? '已装' : '安装失败';
       const first = result.skipped[0];
@@ -930,7 +930,9 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
       const retryHint = result.line.loginCompleted ? '登录命令已完成，请重试未装的工具' : failure;
       desc = esc(result.line.ok && done.length ? installScope(result.item, done) : retryHint);
       const canRetry = !result.line.ok && result.line.retry && outcomes.has(result.line.retry.id);
-      footer = label + '<i></i>' + (canRetry && result.line.login ? button('market-login', '去登录', true, !!busy, result.line.retry.id)
+      // 装到一半的也能当场移除，不用点进详情找（#3053）。
+      const removable = partial && it.use === 'installed' && canRemove(it) ? button('remove', '移除') : '';
+      footer = label + '<i></i>' + removable + (canRetry && result.line.login ? button('market-login', '去登录', true, !!busy, result.line.retry.id)
         : canRetry ? button('card-retry', '重试', true, !!busy, result.line.retry.id)
         : result.line.ok ? button('try-session', '在会话里试用', true) : button('detail', '查看详情'));
     }
