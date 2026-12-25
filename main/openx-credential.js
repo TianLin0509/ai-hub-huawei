@@ -114,11 +114,60 @@ function createOpenxCredential(opts = {}) {
       } catch { /* 免浏览器换票失败时无缝继续走 Edge */ }
     }
 
-    if (!findEdgeFn(env)) { done(false, { reason: '本机没有找到 Edge 浏览器', permanent: true }); cooldownUntil = now() + COOLDOWN_MS; return null; }
-    const reasons = [];
     const center = (() => { try { const c = w3Center(); return c && c.enabled() ? c : null; } catch { return null; } })();
-    // 有登录中心：先在它的临时页面里取（等同于原来的「空白配置」，但带着 w3 单点登录），再兜底复制登录态；没有就照旧两趟。
-    const passes = center ? ['center', 'copy'] : ['copy', 'blank'];
+    // 若 w3 登录中心已持有有效单点 Cookie，直接用纯 HTTP 单跳重定向在毫秒级换取 24h OpenX JWT，零 BrowserWindow / 零外部 Edge。
+    if (center && origin && !paused() && typeof center.peekSsoCookiesForHost === 'function') {
+      const w3Cookie = center.peekSsoCookiesForHost(host) || '';
+      if (w3Cookie) {
+        try {
+          const loginUrl = `${origin}/openxApi/index/admin/login?redirectUrl=${encodeURIComponent(`${origin}/callback.html`)}`;
+          const timeoutMs = Math.min(5000, budget);
+          let status = 0;
+          let loc = '';
+          if (typeof fetchImpl === 'function') {
+            const res = await fetchImpl(loginUrl, {
+              method: 'GET',
+              headers: { Cookie: w3Cookie, Accept: 'text/html,application/json' },
+              redirect: 'manual',
+              cache: 'no-store',
+              signal: AbortSignal.timeout(timeoutMs),
+            });
+            status = Number(res?.status) || 0;
+            loc = String(res?.headers?.get?.('location') || '');
+          } else {
+            const res = await require('../core/w3-login/http').nodeRequest({
+              url: loginUrl,
+              method: 'GET',
+              headers: { Cookie: w3Cookie, Accept: 'text/html,application/json' },
+              timeoutMs,
+              signal: AbortSignal.timeout(timeoutMs),
+            });
+            status = Number(res?.status) || 0;
+            loc = String(res?.headers?.location || '');
+          }
+          const signOut = paused();
+          if (signOut) { done(false, { reason: signOut.error }); return null; }
+          if (status >= 300 && status < 400 && loc) {
+            const locUrl = new URL(loc, origin);
+            const cand = locUrl.origin === origin ? String(locUrl.searchParams.get('token') || '').trim() : '';
+            const safeTok = cand && Buffer.byteLength(cand, 'utf8') <= 16384 && !/[\x00-\x20\x7f]/.test(cand) ? cand : '';
+            if (safeTok && !tokenCache.isRejected(safeTok) && tokenCache.remember(safeTok, now())) {
+              done(true, { reason: '', via: 'w3-sso-http' });
+              cooldownUntil = 0;
+              logger.info?.(`[openx-credential] 已由 W3 单点登录免浏览器换取内源登录口令（${now() - startedAt} ms，用途 ${reason || '-'}）`);
+              for (const fn of listeners) { try { fn(); } catch (_) {} }
+              return safeTok;
+            }
+          }
+        } catch { /* 免浏览器换票失败时无缝继续走内置分区或 Edge */ }
+      }
+    }
+
+    const hasEdge = !!findEdgeFn(env);
+    if (!center && !hasEdge) { done(false, { reason: '本机没有找到 Edge 浏览器', permanent: true }); cooldownUntil = now() + COOLDOWN_MS; return null; }
+    const reasons = [];
+    // 有登录中心：先在它的临时页面里取（内置分区带着 w3 单点登录，无需本机安装外部 Edge），再在有 Edge 时兜底复制登录态；没有中心就照旧两趟。
+    const passes = center ? (hasEdge ? ['center', 'copy'] : ['center']) : ['copy', 'blank'];
     let centerBusy = false;
     for (const pass of passes) {
       const copyLoginState = pass === 'copy';
