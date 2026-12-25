@@ -61,7 +61,7 @@ function resolveCompanyProxyAccount({ dataDir, pick, stored, model = '', shared 
   if (!id || id === 'auto') return null;
   if (id === 'personal') {
     // 新建时才核对（恢复、分支走上面 stored，照旧打开，发消息时由反代回 401 提示重登）。
-    if (isPersonalRejected()) throw new Error('个人账号的登录被公司拒绝（认证已过期），未启动会话：请到左栏「Token」页给个人账号点「登录」，或选「自动挑号」');
+    if (isPersonalRejected()) throw new Error('个人账号的登录被公司拒绝（认证已过期），未启动会话：请到「Token」页给个人账号点「登录」，或选「自动挑号」');
     return { id, label: '个人' };
   }
   if (!proxy.normalizePin(id)) throw new Error('所选账号不认识，请重新选择');
@@ -70,7 +70,7 @@ function resolveCompanyProxyAccount({ dataDir, pick, stored, model = '', shared 
   if (!account) throw new Error('选的号已不在号池里，请重新选择');
   if (account.state !== 'ready') throw new Error(`${alias} 需要号主重新登录，未启动会话`);
   if (account.sameAsPersonal || account.duplicateOf) throw new Error(`${alias} 和别的号重复，不能单独使用`);
-  if (account.avoid) throw new Error(`${alias} 已暂停使用，请在左栏「Token」恢复后再新建会话，或选「自动挑号」`);
+  if (account.avoid) throw new Error(`${alias} 已暂停使用，请在「Token」页恢复后再新建会话，或选「自动挑号」`);
   if (!accountHasModel(account, model)) throw new Error(`${alias} 没有 ${model} 的权限，请换一个号或换一个模型`);
   return { id, label: alias };
 }

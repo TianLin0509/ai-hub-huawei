@@ -274,7 +274,9 @@ function _mergeConsecutiveAssistantTurns(turns) {
     if (t.thinking) acc.displayMessages.push({id:`claude-thinking-${t.id}`,text:t.thinking,
       ts:t.ts,phase:'commentary',fromThinking:true});
     if (t.text) acc.displayMessages.push({id:`claude-message-${t.id}`,text:t.text,
-      ts:t.ts,phase:claudeEntryEndsAssistantTurn(t)?'final_answer':'commentary'});
+      ts:t.ts,phase:claudeEntryEndsAssistantTurn(t)?'final_answer':'commentary',
+      // 说这句话之前这一轮已经调过几次工具：卡片据此认得出说完以后还有没有继续干活（#3169）。
+      toolsBefore:acc.toolCalls.length-(Array.isArray(t.toolCalls)?t.toolCalls.length:0)});
     // 终止于「带正文的终态 entry」（一轮真完成）
     if (claudeEntryEndsAssistantTurn(t)) {
       flush();

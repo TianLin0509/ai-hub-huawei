@@ -112,7 +112,7 @@ function initToolbarOverflow({ document, window }) {
     if (title.title !== tip) title.title = tip;
   }
   function run() {
-    const sessionView = !!crumb && crumb.dataset.mode !== 'view';
+    const sessionView = !!crumb && crumb.dataset.mode !== 'view' && document.documentElement.dataset.catTabs === undefined;   // 功能页签占着这一段时，会话名和路径不参与排版
     const clean = document.documentElement.dataset.cardStyle === 'clean';
     if (sessionView) fitCrumb(); else bar.classList.remove('tb-search-icon', 'tb-no-version', 'tb-w3-short', 'tb-title-cut');
     collapsed = fit(bar, PRIORITY.map(s => bar.querySelector(s)).filter(Boolean), sessionView ? tight : () => false, squeezedWidth,

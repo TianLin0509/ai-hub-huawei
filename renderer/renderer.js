@@ -113,6 +113,7 @@ const { createMemoPanel } = require('./memo-panel.js');
 const { installSessionFirstNavigation } = require('./session-first-navigation.js');
 installSessionFirstNavigation();
 require('./coldwhite-shell.js').installColdwhiteShell();
+require('./rail-categories.js').installRailCategories();
 const { createTerminalSearch } = require('./terminal-search.js');
 const { mountTerminalPresentation } = require('./terminal-presentation.js');
 const {
@@ -6819,6 +6820,11 @@ window.__hubSessionRuntime = sessionId => {
 window.__hubActiveSessionId = () => getFocusedSessionId();
 require('./backstage-jump').installBackstageJump({ document, window });
 window.__hubPageOpen = () => !!currentAppToolbarView() || [...document.body.classList].some(name => name.endsWith('-page-open'));
+// 从规则、进展转进别的页再关掉时，把被它们藏起的会话区或群聊放回来（主页也是会话区的一种样子，不算盖在上面的页）。
+window.__hubMainArea = require('./main-area-guard').createMainAreaGuard({
+  document, window, meetingState: () => activeMeetingId && (window.MeetingRoom?.getActiveMeetingId?.() === activeMeetingId ? 'shown' : 'opening'),
+  pageOnTop: () => { const view = currentAppToolbarView(); return (!!view && view !== '主页') || [...document.body.classList].some(name => name.endsWith('-page-open')); },
+});
 // 「重启会话并重发」发出去后：输入框里还是那段原文就清掉，免得用户再点一次发成两条；用户已改过的不动。
 window.__hubClearFloatingDraftIf = (sessionId, text) => {
   const box = document.querySelector(`.floating-input-bar[data-session-id="${CSS.escape(String(sessionId || ''))}"] .floating-input-box`);

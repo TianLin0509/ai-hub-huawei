@@ -201,6 +201,7 @@ function projectClaudeRecord(record) {
           // 2026-10-20 用户要求所有 agent 都像 Codex：工具之间的说明是带时间的
           // 进展行，正文只放回合结束的答复。运行中最新一条进展仍临时顶在正文位置。
           displayVisibility: frame.message.stop_reason === 'end_turn' ? 'body' : 'process',
+          toolsBefore: previous?.toolsBefore ?? toolCalls.size,   // 与 claude-transcript-parser 同一口径（#3169）
           // A message is an instant, not an interval: without its own end the
           // row would inherit the turn's and show a meaningless sub-second
           // duration next to the answer.
@@ -281,7 +282,9 @@ function mergeContinuations(head, continuations) {
   const thinking = [head.thinking];
   for (const { assistant, record } of continuations) {
     if (!assistant) continue;
-    merged.displayMessages.push(...assistant.displayMessages);
+    // 续跑的工具接在前面那些之后，先后计数跟着顺延（#3169）。
+    const shift = merged.toolCalls.length;
+    merged.displayMessages.push(...assistant.displayMessages.map(m => (Number.isFinite(m.toolsBefore) ? { ...m, toolsBefore: m.toolsBefore + shift } : m)));
     merged.toolCalls.push(...assistant.toolCalls);
     // 续跑轮次的 Hook（拦截、出错、运行中）也并进这张卡片。
     if (assistant.hooks?.length) merged.hooks = [...(merged.hooks || []), ...assistant.hooks];

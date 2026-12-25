@@ -312,7 +312,7 @@ async function main() {
     await until('race3 row', async () => (await client.eval(`[...document.querySelectorAll('#search-results .session-search-palette-row')].some(e=>e.textContent.includes('回主页场景'))`)), 30000);
     await key('Enter', 'Enter', 13);
     await until('race3 waking', () => client.eval(`!!sessions.get('hub-race3')?._resumePending`), 15000);
-    await mouse(await until('home button', () => center('#btn-home')), 1);
+    await require('./helpers/rail-nav').railClick(client, async s => mouse(await until('home button', () => center(s)), 1), 'btn-home');
     await until('race3 woke', () => client.eval(`(() => { const s=sessions.get('hub-race3'); return !!s && s.status!=='dormant' && !s._resumePending; })()`), 40000);
     await _waitMs(800);
     const race3 = await client.eval(`({active: activeSessionId, home: !!document.querySelector('.terminal-panel.home-active, #terminal-panel.home-active')})`);

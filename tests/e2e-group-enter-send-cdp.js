@@ -196,7 +196,13 @@ async function main() {
       } catch {}
     });
     await client.send('Runtime.enable');
-    await clickSelector(client, `[data-meeting-id="${MEETING_ID}"]`);
+    // 刚启动时左栏还会往下挪一行，按坐标点可能落到旁边的会话：点完核对，没切过去就重新量位置再点（最多 3 次）。
+    for (let i = 1; i <= 3; i += 1) {
+      await clickSelector(client, `[data-meeting-id="${MEETING_ID}"]`);
+      const hit = await waitFor('switched to the group', () => client.eval(`activeMeetingId === ${JSON.stringify(MEETING_ID)}`), 3000).catch(() => false);
+      if (hit) break;
+      console.log(`第 ${i} 次没点中群聊，重新点`);
+    }
     await waitFor('group composer', () => client.eval(`activeMeetingId === ${JSON.stringify(MEETING_ID)} && !!document.getElementById('mr-input-box')`));
     await _waitMs(800);
     // 问题 2：已交的回答要显示出来，不能停在「还没交」。

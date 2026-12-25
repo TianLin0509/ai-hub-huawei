@@ -87,7 +87,7 @@ function installSessionFirstNavigation(doc = globalThis.document) {
       const popoverOpen = [...rail.querySelectorAll('#theme-menu,#options-menu')]
         .some(el => win.getComputedStyle(el).display !== 'none');
       // 分组 dock 是 fixed 的，浮在 rail 外面；它开着的时候 rail 不能收，否则手指刚伸过去入口就没了。
-      const groupOpen = !!rail.querySelector('.rail-group-menu:not([hidden]), #btn-hub-more[aria-expanded="true"]');
+      const groupOpen = !!rail.querySelector('.rail-group-menu:not([hidden]), #btn-hub-more[aria-expanded="true"], #rail-me[aria-expanded="true"]');
       if (inside || keyboardFocus || popoverOpen || groupOpen || rail.classList.contains('rail-editing')) return;
       preview = false; render();
     }, CLOSE_DELAY_MS);

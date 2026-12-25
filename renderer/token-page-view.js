@@ -87,12 +87,12 @@ function checkinLine(m) {
   const a = findChannel(m, 'ascend');
   if (!a || a.state === 'unavailable') return '';
   const ck = a.checkin || {}, has = configured(m), bal = a.balanceUsd != null ? ' · 余额 ' + usd(a.balanceUsd) : '';
-  const text = !has ? '尚未领取模型网关 API Key' : ck.disabled ? `模型网关今日未开放签到${bal}` : ck.today ? `今日已签到${ck.awardedUsd != null ? ' +' + usd(ck.awardedUsd) : ''}${bal}` : `${a.state === 'bad' ? '上次签到未成功' : '今日未签到'}${bal}`;
+  const text = !has ? '尚未领取模型网关 API Key' : ck.disabled ? `模型网关今日未开放签到${bal}` : ck.today ? `今日已签到${ck.awardedUsd != null ? ' +' + usd(ck.awardedUsd) : ''}${bal}` : ck.pending ? `${ck.pending === 'manual' ? '网关还没到新的一天，请稍后再点一次签到' : '网关还没到新的一天，稍后自动再签'}${bal}` : `${a.state === 'bad' ? '上次签到未成功' : '今日未签到'}${bal}`;
   const busy = m.ckBusy || (m.wiz && m.wiz.running && m.wiz.cur === 'ck');
   const action = !has ? btn('start', `${ICON.bolt(13)}一键配齐`, 'sm pri', m.wiz && m.wiz.running ? 'disabled' : '')
     : busy ? `<button type="button" class="tkp-btn sm" disabled>${spin}签到中…</button>`
       : btn('checkin', ck.today ? '再次签到' : '立即签到', 'sm', 'title="手动签到一次；每日签到额度以模型网关规则为准"');
-  return `<div class="tkp-ck${has ? '' : ' off'}" role="status"><span class="tkp-cki">${ICON.cal()}</span><span class="tkp-ckt" title="${esc(m.ckNote ? m.ckNote + bal : text)}">${esc(m.ckNote ? m.ckNote + bal : text)}</span>${action}<span class="tkp-ckl">每日自动签到</span>${sw(ck.auto !== false, 'auto', 'aria-label="每日自动签到" title="每日首次连通内网时在后台静默签到，失败最多再试 1 次，不弹窗"')}</div>`;
+  return `<div class="tkp-ck${has ? '' : ' off'}" role="status"><span class="tkp-cki">${ICON.cal()}</span><span class="tkp-ckt" title="${esc(m.ckNote ? m.ckNote + bal : text)}">${esc(m.ckNote ? m.ckNote + bal : text)}</span>${action}<span class="tkp-ckl">每日自动签到</span>${sw(ck.auto !== false, 'auto', 'aria-label="每日自动签到" title="每天早上 8 点后在后台静默签到，失败最多再试 1 次，不弹窗"')}</div>`;
 }
 
 function headHtml(m) {
@@ -118,7 +118,7 @@ function timelineHtml(m) {
   const w = m.wiz, fresh = !w.running && !w.ran && !configured(m);
   const hd = w.running ? `进行中 · <b class="tkp-num">${w.done}</b>/${w.total} · 已用 <b class="tkp-num" data-tk-elapsed>${w.elapsed}</b> 秒`
     : fresh ? `共 ${w.total} 步 · 预计约 ${Math.round(TOTAL_EST / 10) * 10} 秒` : `${w.done}/${w.total} 步已结束`;
-  const note = fresh ? `<div class="tkp-tln"><div>${ICON.shield(14)}<span>仅复用本机 Edge 的 W3 登录态，不读取、不保存 W3 密码；令牌加密保存在本机。</span></div><div>${ICON.retry()}<span>每一步都有终态：失败给出原因并可单独重试；跳过的步骤说明原因，不影响其他步骤。</span></div><div>${ICON.cal(14)}<span>完成后每日首次连通内网时自动签到，失败最多再试 1 次，不弹窗。</span></div></div>` : '';
+  const note = fresh ? `<div class="tkp-tln"><div>${ICON.shield(14)}<span>仅复用本机 Edge 的 W3 登录态，不读取、不保存 W3 密码；令牌加密保存在本机。</span></div><div>${ICON.retry()}<span>每一步都有终态：失败给出原因并可单独重试；跳过的步骤说明原因，不影响其他步骤。</span></div><div>${ICON.cal(14)}<span>完成后每天早上 8 点后自动签到，失败最多再试 1 次，不弹窗。</span></div></div>` : '';
   return `<section class="tkp-card tkp-tl${fresh ? ' new' : ''}" aria-label="配置步骤"><div class="tkp-tlt"><b>配置步骤</b><span class="tkp-tlh">${hd}</span></div><div class="tkp-steps">${w.steps.map(stepRow).join('')}</div>${note}</section>`;
 }
 function heroHtml(m) {
@@ -215,7 +215,7 @@ function freeHtml(m) {
   const balCard = `<section class="tkp-card tkp-fc"><div class="tkp-kh"><b>额度与签到</b>${tag(ck.auto !== false ? '自动签到已开启' : '自动签到未开启', ck.auto !== false ? 'green' : '')}<span class="tkp-sp"></span></div>`
     + `<div class="tkp-bv"><b class="tkp-num">${a.balanceUsd != null ? esc(usd(a.balanceUsd)) : '—'}</b><span>账户余额${a.checkin && a.checkin.balanceAt ? ' · ' + esc(new Date(a.checkin.balanceAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })) + ' 读取' : ''}</span></div>`
     + `<div class="tkp-bk"><div><span>今日签到</span><b class="tkp-num">${ck.disabled ? '未开放' : ck.today ? (ck.awardedUsd != null ? '+' + esc(usd(ck.awardedUsd)) : '已签到') : '—'}</b></div><div><span>上次签到</span><b>${esc(ck.lastDate || '—')}</b></div></div>`
-    + `<div class="tkp-gd">规则：每日首次连通公司内网时在后台签到 1 次，失败最多再试 1 次；关闭开关后不再自动签到。</div>`
+    + `<div class="tkp-gd">规则：每天早上 8 点后连着公司内网时在后台签到 1 次，失败最多再试 1 次；关闭开关后不再自动签到。</div>`
     + `<div class="tkp-fa">${m.balBusy ? `<button type="button" class="tkp-btn sm" disabled title="后台浏览器读取余额，通常 10–40 秒">${spin}读取余额中 · <span data-tk-bal-sec>${m.balSec || 0}</span> 秒</button>` : btn('balance', '刷新余额', 'sm', free || def ? '' : 'disabled title="领取 API Key 后可读取余额"')}</div></section>`;
   return `<div class="tkp-free"><div class="tkp-fg3">${freeCard}${defCard}${balCard}</div></div>`;
 }

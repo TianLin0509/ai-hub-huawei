@@ -59,31 +59,32 @@
 :root[data-hub-compact] body #app-body #scene-rail .rail-navigation > .btn-shell-nav.rail-beta-member {
   border-width: 1px !important; border-radius: var(--hw-r-sm) !important;
 }
-/* 精简侧栏：图钉与导航同底，个人、Token、设置沉底。中间保留鼠标感应区，取消固定后移入仍能展开。 */
-:root[data-hw-shell][data-hub-compact]:not([data-display-mode="phone"]) #app-container #app-body #scene-rail {
+/* 只管原来的侧栏：6 大类侧栏（data-rail-groups）有自己的底板。
+   精简侧栏：图钉与导航同底，个人、Token、设置沉底。中间保留鼠标感应区，取消固定后移入仍能展开。 */
+:root[data-hw-shell][data-hub-compact]:is(:not([data-rail-groups]), [data-card-style="clean"]):not([data-display-mode="phone"]) #app-container #app-body #scene-rail {
   --rail-pad: 1px;
   background: transparent !important; box-shadow: none !important; padding: 0; gap: 0;
 }
-:root[data-hw-shell][data-hub-compact][data-hw-rail="wide"] #app-container #app-body #scene-rail { --rail-pad: 10px; }
-:root[data-hw-shell][data-hub-compact]:not([data-display-mode="phone"]) #app-container #app-body #scene-rail > .rail-drawer-head {
+:root[data-hw-shell][data-hub-compact]:is(:not([data-rail-groups]), [data-card-style="clean"])[data-hw-rail="wide"] #app-container #app-body #scene-rail { --rail-pad: 10px; }
+:root[data-hw-shell][data-hub-compact]:is(:not([data-rail-groups]), [data-card-style="clean"]):not([data-display-mode="phone"]) #app-container #app-body #scene-rail > .rail-drawer-head {
   height: 30px; padding-inline: var(--rail-pad); background: var(--hw-surface);
   border-radius: var(--fd-r, 12px) var(--fd-r, 12px) 0 0; box-shadow: 0 0 0 1px var(--hw-line);
 }
-:root[data-hw-shell][data-hub-compact]:not([data-display-mode="phone"]) #app-container #app-body #scene-rail > .rail-navigation {
+:root[data-hw-shell][data-hub-compact]:is(:not([data-rail-groups]), [data-card-style="clean"]):not([data-display-mode="phone"]) #app-container #app-body #scene-rail > .rail-navigation {
   flex: 0 1 auto; margin: 0 0 10px; padding: 0 var(--rail-pad) 6px; gap: 2px; background: var(--hw-surface);
   border-radius: 0 0 var(--fd-r, 12px) var(--fd-r, 12px); box-shadow: 0 1px 0 1px var(--hw-line);
 }
-:root[data-hw-shell][data-hub-compact]:not([data-display-mode="phone"]) #app-container #app-body #scene-rail > .rail-utilities {
+:root[data-hw-shell][data-hub-compact]:is(:not([data-rail-groups]), [data-card-style="clean"]):not([data-display-mode="phone"]) #app-container #app-body #scene-rail > .rail-utilities {
   flex: none; margin: auto 0 0; gap: 2px; padding: 6px var(--rail-pad); border: 0;
   background: var(--hw-surface); border-radius: var(--fd-r, 12px); box-shadow: 0 0 0 1px var(--hw-line);
 }
-:root[data-hw-shell][data-hub-compact] #app-container #app-body #scene-rail #btn-profile {
+:root[data-hw-shell][data-hub-compact]:is(:not([data-rail-groups]), [data-card-style="clean"]) #app-container #app-body #scene-rail #btn-profile {
   position: relative; margin-bottom: 5px;
 }
-:root[data-hw-shell][data-hub-compact] #app-container #app-body #scene-rail #btn-profile::after {
+:root[data-hw-shell][data-hub-compact]:is(:not([data-rail-groups]), [data-card-style="clean"]) #app-container #app-body #scene-rail #btn-profile::after {
   content: ''; position: absolute; bottom: -4px; left: 18%; right: 18%; height: 1px; background: var(--hw-line);
 }
-:root[data-hw-shell][data-hub-compact][data-hw-rail="narrow"] #app-container #app-body #scene-rail #btn-profile {
+:root[data-hw-shell][data-hub-compact]:is(:not([data-rail-groups]), [data-card-style="clean"])[data-hw-rail="narrow"] #app-container #app-body #scene-rail #btn-profile {
   width: var(--hw-rail-control-width);
 }
 #options-menu .hub-rail-action { display: block; width: calc(100% - 16px); text-align: left; background: none; font-family: inherit; border: 0; cursor: pointer; }

@@ -2,7 +2,7 @@
 
 // 模型网关每日自动签到（2026-12-09，Token 页后端第 1 步）：网关每天签到送 $1～$10 额度，同事们原来要自己配定时脚本。
 // 只对「本机已经在用这个网关的 key」的用户生效（领过免费 key 或手填过网关 key），没用过的人不会被悄悄注册或登录。
-// 节奏：按本地自然日记 lastCheckinDate；当天没签过时，先用一次免登录的 GET /api/status 判断内网通不通，通了才开无头 Edge 签到；
+// 节奏：每天本地 08:05–08:35 之间错开去签（网关不是零点换日，见 core/checkin-day.js；8:05 后才开机的启动 2 分钟后签）；按本地自然日记 lastCheckinDate；当天没签过时，先用一次免登录的 GET /api/status 判断内网通不通，通了才开无头 Edge 签到；
 // 每天最多尝试 MAX_TRIES 次、两次间隔至少 RETRY_GAP_MS，失败静默退避、不弹窗不报错（网关单点登录短时连续 5–6 次会 429）。
 // 开关默认开，Token 页可关（setAuto）；状态落盘在数据目录 token-channels/ascend.json，不含 key、cookie 或令牌。
 const fs = require('node:fs');
@@ -14,19 +14,21 @@ const FIRST_DELAY_MS = 2 * 60_000; // 启动后等 2 分钟再看，不和启动
 const OFFLINE_RETRY_MS = 30 * 60_000; // 当天还没签、内网不通时，半小时后再单发一次探测
 const TICK_MS = OFFLINE_RETRY_MS; // 兼容旧名
 // 怠速零开销（12-09 全队红线）：不轮询。没开自动签到、或本机没在用网关 key 时不挂任何定时器；
-// 在用时只挂一个一次性定时器，指向「下一次真正要做事」的时刻（重试间隔到点、内网恢复后的下一次探测、或次日凌晨），做完再按需挂下一个。
-const NEXT_DAY_OFFSET_MS = 5 * 60_000; // 次日 00:05 后再签，避开零点高峰
+// 在用时只挂一个一次性定时器，指向「下一次真正要做事」的时刻（重试间隔到点、内网恢复后的下一次探测、或次日早上），做完再按需挂下一个。
+const SPREAD_MS = 30 * 60_000; // 各台电脑在 08:05 后的半小时里错开
+// 待确认（网关说签过，但不是今天的）：另给 2 次复查，不占失败重试次数；最后一次放到网关一定已换日之后。
+const MAX_RECHECKS = 2;
+const RECHECK_GAP_MS = 90 * 60_000;
+const STATE_V = 1;
 const BALANCE_COOLDOWN_MS = 10 * 60_000;
 const MANUAL_COOLDOWN_MS = 60_000;
 const REACH_TIMEOUT_MS = 5_000;
 
-function localDate(ms) {
-  const d = new Date(ms);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
+const { localDate, gatewayDayAtLeast, openAt, sureAt, dayOf, isToday } = require('../core/checkin-day');
+const minuteSpread = day => parseInt(require('node:crypto').createHash('sha256').update(require('node:os').hostname() + '|' + day).digest('hex').slice(0, 8), 16) % SPREAD_MS;
 function stateFile(dataDir) { return path.join(dataDir, 'token-channels', 'ascend.json'); }
 const DEFAULTS = Object.freeze({ auto: true, lastCheckinDate: '', tryDate: '', tries: 0, lastTryAt: 0, lastAwardQuota: null, lastAwardDate: '',
-  balanceQuota: null, usedQuota: null, balanceAt: 0, lastCode: '', lastManualAt: 0, balanceCode: '' });
+  balanceQuota: null, usedQuota: null, balanceAt: 0, lastCode: '', lastManualAt: 0, balanceCode: '', v: STATE_V, pendingDate: '', pendingAt: 0, rechecks: 0 });
 function readState(dataDir) {
   try {
     const raw = JSON.parse(fs.readFileSync(stateFile(dataDir), 'utf8').replace(/^\uFEFF/, ''));
@@ -37,6 +39,17 @@ function readState(dataDir) {
       if (d === null ? (v === null || Number.isFinite(v)) : typeof v === typeof d) out[k] = v;
     }
     out.auto = raw && raw.auto !== false;
+    // 旧版本零点后就去签，会把网关前一天的「已签过」记成今天：签的时候网关不能确定已到那一天的，重新打开再查一次。
+    if (raw && raw.v !== STATE_V) {
+      const day = out.lastCheckinDate, at = Math.max(out.lastTryAt, out.lastManualAt);
+      const paid = out.lastAwardDate === day && localDate(at) === day && at >= openAt(at);
+      if (day && out.lastCode !== 'checkin_disabled' && !paid && gatewayDayAtLeast(at) < day) {
+        out.lastCheckinDate = '';
+        if (out.lastAwardDate === day) out.lastAwardDate = '';
+        if (out.tryDate === day) { out.tryDate = ''; out.tries = 0; }
+      }
+      out.v = STATE_V;
+    }
     return out;
   } catch { return { ...DEFAULTS }; }
 }
@@ -70,9 +83,12 @@ function poke(reason = 'poke') { try { const c = current || (factory ? factory()
 // 启动时的轻量判断（只读本地小文件）：有免费 key 且没关自动签到，才值得建调度。
 function shouldStart(dataDir) { try { return readState(dataDir).auto !== false && defaultHasAccount(dataDir); } catch { return false; } }
 
+// 待确认时给用户看的一句（Token 页、立即签到共用）。
+const pendingText = mode => (mode === 'auto' ? '网关还没到新的一天，稍后自动再签' : '网关还没到新的一天，请稍后再点一次签到');
+
 function createAscendCheckin({ dataDir, hasAccount = null, reachable = defaultReachable, account = null, now = Date.now,
   setTimer = (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; }, clearTimer = t => clearTimeout(t),
-  onChange = () => {}, logger = console } = {}) {
+  onChange = () => {}, logger = console, spread = minuteSpread } = {}) {
   if (!dataDir) throw new Error('dataDir required');
   const run = account || (opts => require('./ascend-free-key').accountCheckin({ logger, ...opts }));
   const owns = hasAccount || (() => defaultHasAccount(dataDir));
@@ -80,12 +96,23 @@ function createAscendCheckin({ dataDir, hasAccount = null, reachable = defaultRe
   let state = readState(dataDir), timer = null, running = null, stopped = false;
   const save = () => { try { writeState(dataDir, state); } catch (e) { logger.warn?.('[ascend-checkin] 状态写盘失败：' + (e && e.code || e)); } };
   const usd = q => free().quotaToUsd(q);
+  // 今天待确认：网关说签过了，但还不是今天的。
+  const pendingToday = () => state.pendingDate === localDate(now()) && state.lastCheckinDate !== state.pendingDate;
+  // 开窗前手动点出来的待确认不算复查起点：08:05 后照常去签。
+  const inRecheck = () => pendingToday() && state.pendingAt >= openAt(now());
+  const rechecksUsed = () => (state.tryDate === localDate(now()) ? state.rechecks : 0);
+  function recheckAt() {
+    const today = localDate(now()), next = Math.max(state.pendingAt, state.lastTryAt) + RECHECK_GAP_MS;
+    return rechecksUsed() >= MAX_RECHECKS - 1 ? Math.max(next, sureAt(today) + 5 * 60_000 + spread(today)) : next;
+  }
 
   function view() {
     const today = localDate(now());
     return {
       auto: state.auto,
       today: state.lastCheckinDate === today,
+      // 'auto' = 稍后会自动再签；'manual' = 自动签到关着或复查次数用完，要用户再点一次
+      pending: !pendingToday() ? '' : state.auto && !(inRecheck() && rechecksUsed() >= MAX_RECHECKS) ? 'auto' : 'manual',
       awardedUsd: state.lastAwardDate === today && state.lastAwardQuota != null ? usd(state.lastAwardQuota) : null,
       balanceUsd: state.balanceQuota != null ? usd(state.balanceQuota) : null,
       usedUsd: state.usedQuota != null ? usd(state.usedQuota) : null,
@@ -112,8 +139,11 @@ function createAscendCheckin({ dataDir, hasAccount = null, reachable = defaultRe
       const c = r.checkin;
       if (checkin && c) {
         if (c.done) {
-          state.lastCheckinDate = today;
-          if (!c.already && c.quota != null) { state.lastAwardQuota = c.quota; state.lastAwardDate = today; }
+          const mine = confirmed || isToday(c, now());
+          // 额度按签到记录的日期记：手机上先签过的也有金额；签到网关前一天的，不算今天的到账。
+          if (c.quota != null && (!c.already || dayOf(c))) { const day = dayOf(c); if (!confirmed || day >= today || !day) { state.lastAwardQuota = c.quota; state.lastAwardDate = mine ? today : day; } }
+          if (mine) { state.lastCheckinDate = today; state.pendingDate = ''; }
+          else { if (state.lastCheckinDate === today) state.lastCheckinDate = ''; state.pendingDate = today; state.pendingAt = now(); }
           state.lastCode = '';
         } else if (c.enabled === false) {
           state.lastCheckinDate = today;
@@ -145,6 +175,8 @@ function createAscendCheckin({ dataDir, hasAccount = null, reachable = defaultRe
     const today = localDate(now());
     if (stopped || !state.auto) return 'off';
     if (state.lastCheckinDate === today) return 'done';
+    if (now() < openAt(now())) return 'early';
+    if (inRecheck()) return rechecksUsed() >= MAX_RECHECKS ? 'exhausted' : now() < recheckAt() ? 'backoff' : owns() ? '' : 'no_account';
     if (state.tryDate === today && state.tries >= MAX_TRIES) return 'exhausted';
     if (state.tryDate === today && now() - (state.lastTryAt || 0) < RETRY_GAP_MS) return 'backoff';
     return owns() ? '' : 'no_account';
@@ -159,10 +191,11 @@ function createAscendCheckin({ dataDir, hasAccount = null, reachable = defaultRe
     if (skipped) return { ran: false, skipped };
     const today = localDate(now());
     // 先记「今天试过一次」再开 Edge：中途崩了也不会在下次启动时连着再试。
-    if (state.tryDate !== today) { state.tryDate = today; state.tries = 0; }
-    state.tries += 1; state.lastTryAt = now(); save();
+    if (state.tryDate !== today) { state.tryDate = today; state.tries = 0; state.rechecks = 0; }
+    if (inRecheck()) state.rechecks += 1; else state.tries += 1;
+    state.lastTryAt = now(); save();
     const r = await request(true);
-    logger.info?.(`[ascend-checkin] 自动签到（${reason}）：${r && r.ok && r.checkin && r.checkin.done ? '完成' : '未成 ' + state.lastCode}`);
+    logger.info?.(`[ascend-checkin] 自动签到（${reason}）：${r && r.ok && r.checkin && r.checkin.done ? (pendingToday() ? '网关还没到今天，待确认' : '完成') : '未成 ' + state.lastCode}`);
     return { ran: true };
   }
 
@@ -180,6 +213,9 @@ function createAscendCheckin({ dataDir, hasAccount = null, reachable = defaultRe
       r = await request(true);
     }
     const c = r && r.checkin;
+    // 手动点出待确认：定时器可能已指到明天，按复查时刻重挂。
+    if (timer && pendingToday()) arm();
+    if (r && r.ok && c && c.done && pendingToday()) return { ...view(), ok: false, code: 'pending_day', already: false, message: pendingText(view().pending) };
     const ok = !!(r && r.ok && c && (c.done || c.enabled === false));
     const code = ok ? (!c.done && c.enabled === false ? 'checkin_disabled' : '') : r?.code || c?.code || 'failed';
     return { ...view(), ok, code, message: ok ? '' : r?.message || free().MESSAGES[code] || free().MESSAGES.failed,
@@ -207,9 +243,12 @@ function createAscendCheckin({ dataDir, hasAccount = null, reachable = defaultRe
   function nextWakeMs() {
     if (stopped || !state.auto || !owns()) return null;
     const t = now(), today = localDate(t);
-    const d = new Date(t); d.setHours(24, 0, 0, 0);
-    const tomorrow = d.getTime() + NEXT_DAY_OFFSET_MS - t;
+    const slot = ms => openAt(ms) + spread(localDate(ms)) - t;
+    const d = new Date(t); d.setHours(36, 0, 0, 0);
+    const tomorrow = slot(d.getTime());
     if (state.lastCheckinDate === today) return tomorrow;
+    if (t < openAt(t)) return slot(t);
+    if (inRecheck()) return rechecksUsed() >= MAX_RECHECKS ? tomorrow : lastSkip === 'offline' ? Math.max(OFFLINE_RETRY_MS, recheckAt() - t) : Math.max(1_000, recheckAt() - t);
     if (state.tryDate === today && state.tries >= MAX_TRIES) return tomorrow;
     if (state.tryDate === today && t - (state.lastTryAt || 0) < RETRY_GAP_MS) return Math.max(1_000, (state.lastTryAt || 0) + RETRY_GAP_MS - t);
     return lastSkip === 'offline' ? OFFLINE_RETRY_MS : 1_000;
@@ -237,7 +276,7 @@ function createAscendCheckin({ dataDir, hasAccount = null, reachable = defaultRe
   function nudge(reason = 'nudge') { if (stopped) return null; lastSkip = ''; return arm(3_000); }
   const armed = () => !!timer;
   // 领 key 时网关页面已经顺手签过到（claimed.checkin）：直接入账，不再 3 秒后另起一趟无头浏览器去签（审查 R2 P1-B）。
-  // 签成或今天已签过：记下日期与首签金额，定时器改指次日 00:05；没签成的，交给 nudge 按正常节奏重试。
+  // 签成或今天已签过：记下日期与首签金额，定时器改指次日早上；签到的是网关前一天的，按待确认处理；没签成的，交给 nudge 按正常节奏重试。
   function recordCheckin(checkin) {
     if (!checkin || !(checkin.done || checkin.enabled === false)) return nudge('claim');
     state = readState(dataDir);
@@ -252,4 +291,4 @@ function createAscendCheckin({ dataDir, hasAccount = null, reachable = defaultRe
 }
 
 module.exports = { createAscendCheckin, poke, setFactory, shouldStart, readState, writeState, stateFile, localDate, defaultHasAccount, defaultReachable,
-  MAX_TRIES, RETRY_GAP_MS, FIRST_DELAY_MS, TICK_MS, OFFLINE_RETRY_MS, BALANCE_COOLDOWN_MS, MANUAL_COOLDOWN_MS };
+  pendingText, MAX_TRIES, MAX_RECHECKS, RECHECK_GAP_MS, SPREAD_MS, RETRY_GAP_MS, FIRST_DELAY_MS, TICK_MS, OFFLINE_RETRY_MS, BALANCE_COOLDOWN_MS, MANUAL_COOLDOWN_MS };

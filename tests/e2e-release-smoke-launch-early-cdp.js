@@ -160,7 +160,12 @@ async function main() {
 
     step = '3 紧接着新建 Claude Code 会话';
     if (!(await launchOpen())) await openLaunch();
-    await click('.new-session-option[data-kind="claude"]');
+    // 检测结果回来时卡片会移位，按坐标点可能点空：点完核对选中了没有，没中再点（最多 3 次）。
+    for (let i = 1; i <= 3; i += 1) {
+      await click('.new-session-option[data-kind="claude"]');
+      if (await until(`!!document.querySelector('.new-session-option[data-kind="claude"]')?.classList.contains('selected')`, '选中 Claude Code', 3000).then(() => true, () => false)) break;
+      console.log(`第 ${i} 次没点中 Claude Code，重新点`);
+    }
     const own = '#new-session-model-cards [data-model-card="own"]';
     const hasOwn = await until(`!!document.querySelector(${j(own)})`, '「沿用本机 CLI 配置」模型卡', 20000).catch(() => false);
     if (hasOwn) {

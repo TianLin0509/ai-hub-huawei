@@ -345,7 +345,7 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
     } catch { /* 后端未就绪：子页按「未接入」显示 */ }
     if (page && !page.hidden) render();
   }
-  function channelsChanged(_event, snap) { if (snap && Array.isArray(snap.channels)) { state.channels = snap; wizard().adopt(snap); if (page && !page.hidden) render(); } }
+  function channelsChanged(_event, snap) { if (snap && Array.isArray(snap.channels)) { state.channels = snap; if (snap.channels.find(c => c?.id === 'ascend')?.checkin?.today) state.ckNote = ''; wizard().adopt(snap); if (page && !page.hidden) render(); } }
   function sourcesChanged() {
     if (!page || page.hidden) return;
     if (connEmbed?.isOpen) void connEmbed.refresh();
@@ -463,7 +463,8 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
       try {
         const r = await ipcRenderer.invoke('token-channels:checkin', { id: 'ascend' });
         if (r && Array.isArray(r.channels)) { state.channels = { ...(state.channels || {}), channels: r.channels }; w.adopt(state.channels); }
-        state.ckNote = r?.ok ? (r.already ? '今日已签到' : `签到成功${r.awardedUsd != null ? ' +$' + Number(r.awardedUsd).toFixed(2) : ''}`) : '签到未完成：' + (require('./token-wizard').REASONS[r?.code] || r?.message || '请稍后重试');
+        // 待确认不写成固定提示：状态行自己会说明，后台签上后跟着变。
+        state.ckNote = r?.code === 'pending_day' ? (Array.isArray(r.channels) ? '' : r.message) : r?.ok ? (r.already ? '今日已签到' : `签到成功${r.awardedUsd != null ? ' +$' + Number(r.awardedUsd).toFixed(2) : ''}`) : '签到未完成：' + (require('./token-wizard').REASONS[r?.code] || r?.message || '请稍后重试');
       } catch (error) { state.ckNote = '签到未完成：' + error.message; }
       finally { await holdBusy(started); state.ckBusy = false; render(); }
       return;

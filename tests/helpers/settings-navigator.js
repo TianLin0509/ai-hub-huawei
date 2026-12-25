@@ -20,7 +20,7 @@ async function visitSetting(click, section, tab) {
 async function openSettingsAt(cdp, click, tab) {
   const page = require('../../renderer/settings-navigation').TABS.find(t => t.id === tab);
   if (!page) throw Error('未知的设置页 ' + tab);
-  await click('#btn-options');
+  await require('./rail-nav').railClick(cdp, click, 'btn-options');
   const end = Date.now() + 30000;
   while (Date.now() < end) {
     if (await cdp.eval('!!document.getElementById("cfg-sections")?.offsetWidth')) {

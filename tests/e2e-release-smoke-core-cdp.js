@@ -71,6 +71,7 @@ async function main() {
       }
       for (const type of ['mousePressed', 'mouseReleased']) await c.send('Input.dispatchMouseEvent', { type, button: 'left', clickCount: 1, ...at });
     };
+    const { railClick, railHas } = require('./helpers/rail-nav');
     const enter = async () => {
       await c.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
       await c.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
@@ -78,13 +79,13 @@ async function main() {
 
     step = '1 首页';
     await until(`typeof selectSession==='function' && !!window.LaunchCenter && document.readyState==='complete'`, '界面就绪', 90000);
-    await click('#btn-home');
+    await railClick(c, click, 'btn-home');
     await until(`document.querySelector('#home-create-session')?.getBoundingClientRect().width>0`, '主页新建会话按钮');
     assert.deepEqual(report.rendererErrors, [], '首页加载时界面脚本报错');
     pass(step);
 
     step = '2 设置页';
-    await click('#btn-options');
+    await railClick(c, click, 'btn-options');
     await until(`!document.getElementById('config-modal').classList.contains('hidden') && !document.getElementById('config-save').disabled`, '设置弹窗打开');
     const { settingsPages, visitSetting } = require('./helpers/settings-navigator');
     const pages = await settingsPages(c, click);
@@ -100,9 +101,14 @@ async function main() {
     pass(step);
 
     step = '3 新建普通会话并发出';
-    await click('#btn-home');
+    await railClick(c, click, 'btn-home');
     await click('#home-create-session');
-    await click('.new-session-option[data-kind="claude"]');
+    // 检测结果回来时卡片会移位，按坐标点可能点空：点完核对选中了没有，没中再点（最多 3 次）。
+    for (let i = 1; i <= 3; i += 1) {
+      await click('.new-session-option[data-kind="claude"]');
+      if (await until(`!!document.querySelector('.new-session-option[data-kind="claude"]')?.classList.contains('selected')`, '选中 Claude Code', 3000).then(() => true, () => false)) break;
+      console.log(`第 ${i} 次没点中 Claude Code，重新点`);
+    }
     // 公司版默认卡是经 CodeAgent 中转的公司模型；冒烟没有真 CodeAgent，点「沿用本机 CLI 配置」（有这张卡时）
     const own = '#new-session-model-cards [data-model-card="own"]';
     // 模型卡在选中工具后异步渲染（容器渲染前是隐藏的，不能拿可见性判断「没有卡」）：最多等 20 秒
@@ -145,10 +151,10 @@ async function main() {
     pass(step);
 
     // 5. 轻舟未开启态零子进程（公司版显示 #btn-qingzhou 时，点进轻舟 Tab 确认默认关闭且 0 轻舟 PowerShell 子进程）
-    const hasQingzhouBtn = await c.eval(`(()=>{const b=document.getElementById('btn-qingzhou');return !!b&&!b.hidden&&b.getBoundingClientRect().width>0})()`);
+    const hasQingzhouBtn = await railHas(c, 'btn-qingzhou');
     if (hasQingzhouBtn) {
       step = '5 轻舟未开启态零子进程';
-      await click('#btn-qingzhou');
+      await railClick(c, click, 'btn-qingzhou');
       await until(`!!document.querySelector('#qingzhou-page .qzp-hero')`, '轻舟页打开', 15000);
       const qzSt = await c.eval(`ipcRenderer.invoke('qingzhou:status', {})`);
       assert.equal(Boolean(qzSt && qzSt.enabled), false, '轻舟默认必须关闭');
@@ -212,7 +218,7 @@ async function main() {
         }
         assert.deepEqual(qzPids, [], `点开轻舟页未开启分流时发现轻舟 PowerShell 子进程（PID: ${qzPids.join(',')}）`);
       }
-      await click('#btn-home');
+      await railClick(c, click, 'btn-home');
       pass(step);
     }
 

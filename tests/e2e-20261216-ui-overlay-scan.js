@@ -113,9 +113,9 @@ const page = (expr, settle = 600) => `(async()=>{escapeToHome();await new Promis
 // ---------- 页面清单 ----------
 // open：渲染端表达式，打开页面（可返回 Promise）；triggers：额外的浮层触发器选择器（点开）；hovers：悬停触发器选择器（等 hub-tip 浮出）。
 // smoke：发版冒烟只跑带 smoke 的页面。
-const TOOLBAR_TRIGGERS = ['#btn-toolbar-more', '#btn-toolbar-style', '#btn-backstage-menu', '#btn-options', '#btn-theme', '#cp-menu-btn', '#cp-alert', '#btn-new-more', '#cp-side-more', '.rail-usage-button'];
+const TOOLBAR_TRIGGERS = ['#btn-toolbar-more', '#btn-toolbar-style', '#btn-backstage-menu', '#btn-options', '#btn-theme', '#rail-me', '#cp-menu-btn', '#cp-alert', '#btn-new-more', '#cp-side-more', '.rail-usage-button'];
 const PAGES = [
-  { id: 'home', name: '主页', smoke: true, open: HOME, triggers: TOOLBAR_TRIGGERS, hovers: ['#btn-home', '#btn-new', '#btn-toolbar-style'] },
+  { id: 'home', name: '主页', smoke: true, open: HOME, triggers: TOOLBAR_TRIGGERS, hovers: ['#btn-home', '#rail-cats [data-key="office"]', '#btn-new', '#btn-toolbar-style'] },
   { id: 'card', name: '会话卡片', smoke: true, open: CARD,
     must: [{ sel: '#msg-overlay .turn-card.assistant .chat-process > summary', open: `!!document.querySelector('#msg-overlay .turn-card.assistant .chat-process[open]')` }],
     triggers: ['#msg-overlay .turn-card.assistant .chat-process > summary', '#msg-overlay .turn-foot-tools', '#msg-overlay .chat-progress-timeline', '.floating-input-bar.visible .cp-more-btn', '.floating-input-bar.visible .composer-tools-button', '.floating-input-bar.visible .composer-scene-button'],

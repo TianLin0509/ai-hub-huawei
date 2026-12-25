@@ -82,7 +82,8 @@ function createHubWorkspaces({ document, window, memory, capabilities, memo, sea
       memo.close(); memory.close(); capabilities.close();
       area = nextArea; section = nextSection; last[area] = section;
       current = name;
-      window.__qingzhouHide?.();
+      // 别的全屏页认不出这里打开了，要收起。规则页和进展页留在下面：它们打开时藏了会话区、收起时不恢复，收了再点「返回」就只剩空白。
+      require('./fullpage-hide').hideOtherFullPages(window, ['__rulesHide', '__progressHide', '__ranHide', '__devBoardHide']);
       document.body.classList.add('hub-workspace-open');
       root.hidden = false;
       paint(options.scope);
@@ -129,7 +130,8 @@ function createHubWorkspaces({ document, window, memory, capabilities, memo, sea
   });
   // Capture only the two merged entries; leave all other rail behavior intact.
   document.addEventListener('click', event => {
-    const button = event.target.closest('#scene-rail button');
+    // 6 大类和头像按钮（.rail-cat）自己不换页，换页时会再点对应的原按钮，这里不能提前收起。
+    const button = event.target.closest('#scene-rail button:not(.rail-cat)');
     if (!button) return;
     if (button.id === 'btn-rail-capabilities' || button.id === 'btn-rail-memo' || button.id === 'btn-rail-memory') {
       event.preventDefault(); event.stopImmediatePropagation();

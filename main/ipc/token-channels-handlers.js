@@ -58,7 +58,7 @@ function createAscendProvider({ dataDir, checkin: ckDep, isCompany = companyEdit
     const disabled = !!(cv && cv.today && cv.code === 'checkin_disabled');
     return { ...base, state, code: claiming ? '' : code || '', message: code ? (freeKey().MESSAGES[code] || '') : '',
       balanceUsd: cv ? cv.balanceUsd : null,
-      checkin: cv ? { auto: cv.auto, today: cv.today && !disabled, disabled, awardedUsd: cv.awardedUsd, lastDate: cv.code === 'checkin_disabled' ? '' : cv.lastDate, lastTryAt: cv.lastTryAt, balanceAt: cv.balanceAt } : null,
+      checkin: cv ? { auto: cv.auto, today: cv.today && !disabled, disabled, pending: cv.pending || '', awardedUsd: cv.awardedUsd, lastDate: cv.code === 'checkin_disabled' ? '' : cv.lastDate, lastTryAt: cv.lastTryAt, balanceAt: cv.balanceAt } : null,
       balanceAt: cv ? cv.balanceAt : 0, balanceCode: cv ? cv.balanceCode || '' : '', balanceMessage: cv && cv.balanceCode ? (freeKey().MESSAGES[cv.balanceCode] || freeKey().MESSAGES.failed) : '',
       sources: list, models, hasDefaultGroup: !!def, claiming: claiming || '' };
   }

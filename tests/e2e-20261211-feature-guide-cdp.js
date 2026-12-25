@@ -7,6 +7,7 @@
 // 问问 Hub 开场里的入口；Ctrl+K 搜「功能大全」。
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), net = require('node:net');
 const { launchIsolatedHub, gracefulQuit } = require('./helpers/hub-launcher');
+const { railClick } = require('./helpers/rail-nav');
 const { connectFirstPage } = require('./helpers/cdp-client');
 const REPO = path.resolve(__dirname, '..');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -35,6 +36,9 @@ async function run(out, lang = 'zh') {
     const center = selector => wait(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e||e.disabled)return null;const r=e.getBoundingClientRect();if(!r.width)return null;return {x:r.x+r.width/2,y:r.y+r.height/2}})()`, 'visible ' + selector);
     const click = async selector => { const xy = await center(selector); for (const type of ['mousePressed', 'mouseReleased']) await c.send('Input.dispatchMouseEvent', { type, button: 'left', clickCount: 1, ...xy }); };
     const hover = async (selector, { away = true } = {}) => { if (away) { await c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1300, y: 160 }); await sleep(300); } const xy = await center(selector); await c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...xy }); };
+    // 2026-12-25：公司版默认是 6 大类侧栏，原按钮收起来了；像用户一样点、悬停看得见的那个。
+    const nav = id => railClick(c, click, id);
+    const HOME = '#rail-cats [data-key="chat"]', RULES = '#cat-tabs [data-key="btn-rules"]';
     const key = async (k, code, keyCode, modifiers = 0) => { for (const type of ['rawKeyDown', 'keyUp']) await c.send('Input.dispatchKeyEvent', { type, key: k, code, windowsVirtualKeyCode: keyCode, modifiers }); };
     const shot = async (name, delay = 400) => {
       await sleep(delay);
@@ -98,11 +102,11 @@ async function run(out, lang = 'zh') {
     if (lang === 'en') {
       // 英文界面：同一个按钮悬停两次（中间移开），卡片里「什么时候用」始终只有一行（审查 P1-6）
       const whenLines = t => (t.match(/什么时候用|When to use/gi) || []).length;
-      await hover('#btn-home'); const first = await tipText();
-      await hover('#btn-home'); const second = await tipText();
+      await hover(HOME); const first = await tipText();
+      await hover(HOME); const second = await tipText();
       check(whenLines(first) === 1 && whenLines(second) === 1 && first === second, '英文界面悬停「主页」两次只有一行什么时候用', [first, second]);
       check(await holdTip(), '截图：英文界面第二次悬停'); await shot('09-en-hover-home-twice', 0); await dropTip();
-      await click('#btn-options'); await wait('document.getElementById("cfg-sections")?.offsetWidth', 'settings'); await require('./helpers/settings-navigator').visitSetting(click, 'support', 'help');
+      await nav('btn-options'); await wait('document.getElementById("cfg-sections")?.offsetWidth', 'settings'); await require('./helpers/settings-navigator').visitSetting(click, 'support', 'help');
       await hover('[data-setting-action="options-feedback"]'); const m1 = await tipText();
       await hover('[data-setting-action="options-feedback"]'); const m2 = await tipText();
       check(whenLines(m1) === 1 && whenLines(m2) === 1, '英文界面悬停设置菜单两次只有一行', [m1, m2]);
@@ -125,7 +129,7 @@ async function run(out, lang = 'zh') {
       check(ev.enHeights.every(x => x.h <= 672 && !x.scroll), '英文界面每个页签也一屏放下（≤672px、无滚动）', ev.enHeights);
       await closeDialogs(); await sleep(300);
       // 已在主页时点「去试试 · 主页」：有一句提示
-      await click('#btn-home'); await sleep(400);
+      await nav('btn-home'); await sleep(400);
       await c.eval('window.__hubFeatureGuide.open()'); await wait(guideOpen, 'guide open en 2');
       await click('.feature-guide-dialog .fg-tab:nth-child(1)'); await sleep(300);
       // 记下点击后新出现的文字（提示条几秒后会自动收起，用观察器当场记）
@@ -139,21 +143,23 @@ async function run(out, lang = 'zh') {
     }
 
     // 1) 悬停左侧导航「主页」「规则」：悬停卡里多一行「什么时候用」
-    await hover('#btn-home');
+    await hover(HOME);
     let tip = await tipText();
     check(/什么时候用/.test(tip) && /新开一个 AI 会话/.test(tip), '悬停「主页」显示什么时候用', tip);
     check(await holdTip(), '截图：主页悬停卡'); await shot('01-hover-home', 0); await dropTip();
-    // 「规则」在左栏的分组菜单里（规则 / 资源 / 账号），先点开分组
-    await click('#btn-rail-group-rules'); await sleep(300);
-    await hover('#btn-rules', { away: false });
+    // 「规则」是「能力」一类里的页签，先进这一类；大类按钮上列着每页什么时候用
+    await hover('#rail-cats [data-key="ability"]'); tip = await tipText();
+    check(/什么时候用/.test(tip) && /默认遵守/.test(tip), '悬停「能力」列出每页什么时候用', tip);
+    await nav('btn-rules'); await sleep(300);
+    await hover(RULES);
     tip = await tipText();
     check(/什么时候用/.test(tip) && /默认遵守/.test(tip), '悬停「规则」显示什么时候用', tip);
     await key('Escape', 'Escape', 27); await sleep(200);
-    await hover('#btn-home'); tip = await tipText();
+    await hover(HOME); tip = await tipText();
     check((tip.match(/什么时候用/g) || []).length === 1, '反复悬停不叠加', tip);
 
     // 2) 设置菜单：功能大全入口在、悬停一键反馈有什么时候用
-    await click('#btn-options'); await wait('document.getElementById("cfg-sections")?.offsetWidth', 'settings'); await require('./helpers/settings-navigator').visitSetting(click, 'support', 'help');
+    await nav('btn-options'); await wait('document.getElementById("cfg-sections")?.offsetWidth', 'settings'); await require('./helpers/settings-navigator').visitSetting(click, 'support', 'help');
     check(await c.eval(`!!document.querySelector('[data-setting-action="options-feature-guide"]')`), '设置菜单里有「📚 功能大全」');
     await hover('[data-setting-action="options-feedback"]'); tip = await tipText();
     check(/什么时候用/.test(tip) && /报错或有建议/.test(tip), '悬停设置菜单「一键反馈」显示什么时候用', tip);
@@ -187,18 +193,18 @@ async function run(out, lang = 'zh') {
     // 3c) 已开着「社区」页时，从大全点「社区 Beta」的「去试试」：页面留着，不被关掉
     const hasCommunity = await c.eval(`!!document.getElementById('btn-community')`);
     if (hasCommunity) {
-      await click('#btn-community');
+      await nav('btn-community');
       await wait(`(()=>{const p=document.getElementById('community-page');return p&&!p.hidden})()`, 'community open', 8000);
-      await click('#btn-options'); await wait('document.getElementById("cfg-sections")?.offsetWidth', 'settings'); await require('./helpers/settings-navigator').visitSetting(click, 'support', 'help'); await click('[data-setting-action="options-feature-guide"]'); await wait(guideOpen, 'guide open 2');
+      await nav('btn-options'); await wait('document.getElementById("cfg-sections")?.offsetWidth', 'settings'); await require('./helpers/settings-navigator').visitSetting(click, 'support', 'help'); await click('[data-setting-action="options-feature-guide"]'); await wait(guideOpen, 'guide open 2');
       const cIdx = tabs.indexOf('社区、个人与 Beta');
       await click(`.feature-guide-dialog .fg-tab:nth-child(${cIdx + 1})`); await sleep(200);
       const comIdx = await c.eval(`[...document.querySelectorAll('.feature-guide-dialog .fg-item')].findIndex(li=>li.querySelector('.fg-name').firstChild.textContent==='社区 Beta')`);
       await click(`.feature-guide-dialog [data-fg-go="${comIdx}"]`); await sleep(1200);
       check(await c.eval(`(()=>{const p=document.getElementById('community-page');return !!p&&!p.hidden})()`), '社区页开着时点它的「去试试」，页面留着不关');
       await shot('11-try-community-stays');
-      await click('#btn-home'); await sleep(500);
+      await nav('btn-home'); await sleep(500);
     } else check(true, '这个版本没有社区入口，跳过');
-    await click('#btn-options'); await wait('document.getElementById("cfg-sections")?.offsetWidth', 'settings'); await require('./helpers/settings-navigator').visitSetting(click, 'support', 'help'); await click('[data-setting-action="options-feature-guide"]'); await wait(guideOpen, 'guide open 3');
+    await nav('btn-options'); await wait('document.getElementById("cfg-sections")?.offsetWidth', 'settings'); await require('./helpers/settings-navigator').visitSetting(click, 'support', 'help'); await click('[data-setting-action="options-feature-guide"]'); await wait(guideOpen, 'guide open 3');
 
     // 4) 「去试试」：开始用 AI → 规则，弹窗关闭并进入规则页
     await click('.feature-guide-dialog .fg-tab:nth-child(1)'); await sleep(200);
@@ -210,7 +216,7 @@ async function run(out, lang = 'zh') {
     await shot('06-try-rules');
 
     // 5) 「去试试」：设置与外观 → 低开销模式，打开设置弹窗并高亮那一段
-    await click('#btn-options'); await wait('document.getElementById("cfg-sections")?.offsetWidth', 'settings'); await require('./helpers/settings-navigator').visitSetting(click, 'support', 'help'); await click('[data-setting-action="options-feature-guide"]'); await wait(guideOpen, 'guide reopen');
+    await nav('btn-options'); await wait('document.getElementById("cfg-sections")?.offsetWidth', 'settings'); await require('./helpers/settings-navigator').visitSetting(click, 'support', 'help'); await click('[data-setting-action="options-feature-guide"]'); await wait(guideOpen, 'guide reopen');
     const setIdx = tabs.indexOf('设置与外观');
     await click(`.feature-guide-dialog .fg-tab:nth-child(${setIdx + 1})`); await sleep(200);
     const lowIdx = await c.eval(`[...document.querySelectorAll('.feature-guide-dialog .fg-item')].findIndex(li=>/低开销模式/.test(li.querySelector('.fg-name').textContent))`);
@@ -230,17 +236,18 @@ async function run(out, lang = 'zh') {
     await closeDialogs(); await sleep(300);
 
     // 7) Ctrl+K 搜「功能大全」回车
-    await click('#btn-home'); await sleep(400);
-    // 本机忙时首个 Ctrl+K 偶尔落在页面切换中途：等面板真的出来再打字，没出来再按一次。
-    const cmdkOpen = `(()=>{const o=document.getElementById('hub-cmdk-overlay');return !!o&&o.style.display==='flex'})()`;
-    for (let i = 0; i < 2 && !(await c.eval(cmdkOpen)); i++) { await key('k', 'KeyK', 75, 2); await wait(cmdkOpen, 'cmdk open', 3000).catch(() => null); }
-    // 等输入框拿到焦点再打字、等结果第一条是功能大全再回车（本机忙时打字会早于聚焦，回车就执行了默认第一项）。
-    await wait(`(()=>{const a=document.activeElement;return !!a&&!!a.closest&&!!a.closest('#hub-cmdk-overlay')&&a.tagName==='INPUT'})()`, 'cmdk input focus', 3000).catch(() => null);
+    await nav('btn-home'); await sleep(400);
+    // Ctrl+K 现在是把光标放进顶栏搜索框（原来的命令面板并进了搜索结果里的「功能」组），打字后点那一条。
+    // 本机忙时首个 Ctrl+K 偶尔落在页面切换中途：等光标真的进了搜索框再打字，没进再按一次。
+    const inSearch = `document.activeElement?.id==='unisearch-input'`;
+    for (let i = 0; i < 2 && !(await c.eval(inSearch)); i++) { await key('k', 'KeyK', 75, 2); await wait(inSearch, 'search focus', 3000).catch(() => null); }
     await c.send('Input.insertText', { text: '功能大全' });
-    await wait(`(()=>{const i=document.querySelector('.hub-cmdk-item');return !!i&&/功能大全/.test(i.innerText)})()`, 'cmdk result', 3000).catch(() => null);
-    await key('Enter', 'Enter', 13);
+    const hit = `[...document.querySelectorAll('[data-us="hit"]')].findIndex(e=>/功能大全/.test(e.innerText)&&e.getClientRects().length)`;
+    await wait(`${hit}>=0`, 'search result', 8000).catch(() => null);
+    const n = await c.eval(hit);
+    if (n >= 0) { await c.eval(`document.querySelectorAll('[data-us="hit"]')[${n}].id='fg-e2e-hit'`); await click('#fg-e2e-hit'); }
     const viaK = await wait(guideOpen, 'guide via ctrl+k', 5000).catch(() => false);
-    check(!!viaK, 'Ctrl+K 搜「功能大全」能打开', viaK ? undefined : await c.eval(`(()=>{const o=document.getElementById('hub-cmdk-overlay');return {overlay:o?{hidden:o.hidden,display:getComputedStyle(o).display}:null,items:[...document.querySelectorAll('.hub-cmdk-item')].map(e=>e.innerText.replace(/\s+/g,' ')).slice(0,3),active:document.activeElement&&(document.activeElement.id||document.activeElement.tagName),dialogs:[...document.querySelectorAll('dialog[open]')].map(d=>d.className),blockers:[...document.querySelectorAll('[aria-modal="true"],.modal-overlay,.config-modal-overlay,.new-session-menu,.hub-cmdk-overlay,[class*="modal-overlay"]')].filter(e=>{let c=e;while(c){if(c.hidden||c.classList&&c.classList.contains('hidden')||c.style&&c.style.display==='none')return false;c=c.parentElement}return true}).map(e=>e.tagName+'#'+e.id+'.'+String(e.className).slice(0,60)),legacy:['search-modal','config-modal','resume-modal','new-session-menu','meeting-create-modal','workflow-config-modal','loop-config-modal','workspace-archive-modal','preview-quick-open'].map(id=>{const e=document.getElementById(id);if(!e)return null;let c=e;while(c){if(c.hidden||c.classList&&c.classList.contains('hidden')||c.style&&c.style.display==='none')return null;c=c.parentElement}return id}).filter(Boolean),modal:[...document.querySelectorAll('[aria-modal="true"]')].filter(e=>e.getClientRects().length).map(e=>e.id||e.className).slice(0,5)}})()`));
+    check(!!viaK, 'Ctrl+K 搜「功能大全」能打开', viaK ? undefined : await c.eval(`({focus:document.activeElement?.id,q:document.getElementById('unisearch-input')?.value,hits:[...document.querySelectorAll('[data-us="hit"]')].map(e=>e.innerText.slice(0,40))})`));
     await closeDialogs();
     check(ev.rendererErrors.length === 0, '界面无未捕获异常', ev.rendererErrors.slice(0, 3));
   } catch (error) { ev.error = error.stack || String(error); if (error.logTail) ev.logTail = error.logTail; }

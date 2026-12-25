@@ -53,7 +53,7 @@ async function main() {
   try {
     hub = await launchIsolatedHub({ dataDir, port: await port(), windowMode: 'hidden', label: 'ppt-fill', extraEnv: { ...isolate, CLAUDE_HUB_COMPANY_ASSISTANT: '1', HUB_SESSION_SEARCH_CLAUDE_ROOTS: path.join(root, 'none'), CLAUDE_HUB_WELINK_CLI: welinkStub, PPTX_FINDER_DATA_DIR: path.join(root, 'pptx-finder') } });
     c = await connectFirstPage(hub); await c.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-    await wait('!!document.getElementById("btn-company-ppt")', 'PPT nav'); await click('#btn-company-ppt');
+    await wait('!!document.getElementById("btn-company-ppt")', 'PPT nav'); await require('./helpers/rail-nav').railClick(c, click, 'btn-company-ppt');
     await wait('!!document.querySelector("[data-ppt-tab=make]")', 'make tab'); await click('[data-ppt-tab="make"]');
     await wait('!!document.querySelector("[data-pptk=fill-open]")', 'fill entry');
     const cat = await c.eval('(()=>{const s=document.querySelector("[data-pptk-cat]").getBoundingClientRect(),b=document.querySelector("[data-pptk=fill-open]").getBoundingClientRect(),l=document.querySelector(".pptk-left").getBoundingClientRect();return{cw:s.width,bw:b.width,br:b.right,lr:l.right}})()');

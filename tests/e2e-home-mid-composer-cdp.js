@@ -66,7 +66,7 @@ async function run() {
     await c.eval(`window.__sent=[];{const send=ipcRenderer.send.bind(ipcRenderer),invoke=ipcRenderer.invoke.bind(ipcRenderer);ipcRenderer.send=(ch,p)=>{if(ch==='terminal-input')__sent.push({ch,...p});return send(ch,p)};ipcRenderer.invoke=(ch,p,...r)=>{if(ch==='session:send-prompt')__sent.push({ch,sessionId:p?.sessionId,data:JSON.stringify(p)});return invoke(ch,p,...r)}}`);
 
     // Group chat first: the home "new group" entry is only on the empty home screen.
-    await click('#btn-home'); await click('#home-create-group');
+    await require('./helpers/rail-nav').railClick(c, click, 'btn-home'); await click('#home-create-group');
     await wait(`document.querySelector('.mcm-dialog .mcm-create')`, 'group modal');
     await c.eval(`(()=>{const i=document.querySelector('#mcm-title-input');i.focus();i.select()})()`); await c.send('Input.insertText', { text: '周期方案讨论' });
     await click('.mcm-dialog .mcm-create');

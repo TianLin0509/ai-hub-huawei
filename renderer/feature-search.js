@@ -238,7 +238,7 @@ async function runFeature(item, { document, window, showMessage } = {}) {
   if (!inConfig) closeConfigModal(document);
   if (mode === 'enable') {
     const where = item.where.split(' → ')[0];
-    showMessage?.(`「${where === '左侧导航' || item.kind === 'optional' ? item.name : where}」是可选功能，还没开启：在这里打开后再用`);
+    showMessage?.(`「${/^左(侧|下角)/.test(where) || item.kind === 'optional' ? item.name : where}」是可选功能，还没开启：在这里打开后再用`);
     const result = await runSteps(document, item.kind === 'optional' ? item.steps : item.fallback);
     if (!result.ok) showMessage?.(`没找到「${item.name}」的开关，请一键反馈告诉我们`);
     return result;

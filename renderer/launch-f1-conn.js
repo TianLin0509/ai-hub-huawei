@@ -497,7 +497,7 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     if (Array.isArray(result?.sources)) state.sources = result.sources;
     if (result?.ok) {
       const view = claimUi.savedView(result);
-      const checkin = result.checkin?.done ? (result.checkin.already ? '今日已签到' : '已签到') : '';
+      const checkin = result.checkin?.done && !result.checkin.notToday ? (result.checkin.already ? '今日已签到' : '已签到') : '';
       if (view.target === 'default') state.claimedDefault = true;
       state.claim = { phase: 'ok', progress: null, code: '', error: '', checkin, note: view.target === 'source' ? `原有 API Key 保持不变，免费 Key 另存为来源「${view.label}」。` : '' };
       render();

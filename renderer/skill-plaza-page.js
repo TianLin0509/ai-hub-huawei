@@ -814,8 +814,9 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
       });
     }
     // 点左侧栏（含 Ctrl+K 代点的入口）别的按钮也收起；组展开按钮、固定按钮，以及只开浮层的「设置」「主题」除外（#2987）。
+    // 6 大类和头像按钮（.rail-cat）自己不换页，换页时会再点对应的原按钮，这里不能提前收起。
     document.addEventListener('click', event => {
-      const b = event.target.closest?.('#scene-rail button, .btn-shell-nav');
+      const b = event.target.closest?.('#scene-rail button:not(.rail-cat), .btn-shell-nav');
       if (!b || !isOpen() || b.id === 'btn-skill-plaza' || b.dataset.railGroupTrigger || b.closest('#options-menu, #theme-menu')
         || ['rail-pin', 'rail-edge-trigger', 'nav-edit-done', 'btn-options', 'btn-theme'].includes(b.id)) return;
       close();

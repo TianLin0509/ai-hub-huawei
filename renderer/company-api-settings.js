@@ -1043,7 +1043,7 @@
     if (settings) {
       settings.querySelector('#cfg-proxy')?.closest('.config-field')?.setAttribute('hidden', '');
       const hint = settings.querySelector('.config-hint');
-      if (hint) hint.textContent = '管理自有 API、通知与显示。CodeAgent 号池在左侧「Token」页管理。';
+      if (hint) hint.textContent = '管理自有 API、通知与显示。CodeAgent 号池在「Token」页管理。';
       const row = document.createElement('div');
       row.className = 'company-api-settings-entry';
       row.innerHTML = '<div><strong>自有 API</strong><p>Claude Code · Codex · DSH · 已并入 Token 页「部门 API」</p></div><button type="button" id="company-api-settings-open">前往 Token 页</button>';

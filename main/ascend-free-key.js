@@ -106,14 +106,20 @@ const buildScript = ({ name = '', group = TOKEN_GROUP, mode = 'claim', checkin =
       const info = s.json && s.json.data;
       if (!info) return { done: false, code: 'failed', http: s.status };
       if (!info.enabled) return { done: false, enabled: false };
-      if (info.stats && info.stats.checked_in_today) return { done: true, already: true };
+      // 「今天」是网关自己的今天，不一定是用户的今天：把最近一条签到记录的日期和额度带回去，由主进程判断是哪一天的。
+      if (info.stats && info.stats.checked_in_today) {
+        const last = (Array.isArray(info.stats.records) ? info.stats.records : []).map(x => ({ date: String((x && x.checkin_date) || '').slice(0, 10), quota: Number(x && x.quota_awarded) || null }))
+          .filter(x => /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(x.date)).sort((a, b) => (a.date < b.date ? 1 : -1))[0];
+        return Object.assign({ done: true, already: true }, last || {});
+      }
       const c = await call('POST', '/api/user/checkin', null, H);
       if (c.status === 429) return { done: false, code: 'rate_limited' };
       const ok = !!(c.json && c.json.success);
       const quota = Number(c.json && c.json.data && (c.json.data.quota_awarded || c.json.data.quota)) || null;
       // 网关对「今天已签过」也可能回 success:false + 提示语：按已签处理，不算失败。
       if (!ok && /已签到|already/i.test(String((c.json && c.json.message) || ''))) return { done: true, already: true };
-      return ok ? { done: true, quota } : { done: false, code: 'failed', http: c.status, message: String((c.json && c.json.message) || '').slice(0, 80) };
+      const date = String((c.json && c.json.data && c.json.data.checkin_date) || '').slice(0, 10);
+      return ok ? Object.assign({ done: true, quota }, date ? { date } : {}) : { done: false, code: 'failed', http: c.status, message: String((c.json && c.json.message) || '').slice(0, 80) };
     } catch (e) { return { done: false, code: 'failed' }; }
   };
   if (MODE === 'account') {
@@ -256,6 +262,8 @@ function claimFreeKey({ runInEdge = null, onStage = null, signal = null, env = p
   const script = buildClaimScript(group === TOKEN_GROUP ? base : base + ' · ' + group, { group });
   return serial('claim:' + group, async () => {
     const result = await runPasses({ script, runInEdge, onStage, signal, env, logger, budgetMs, feature: 'ascend-free-key' });
+    // 签上的是网关的前一天：界面不能说成今天已签到。
+    if (result.checkin && result.checkin.done && !require('../core/checkin-day').isToday(result.checkin, Date.now())) result.checkin = { ...result.checkin, notToday: true };
     logger.info?.(`[ascend-free-key] ${result.ok ? '已领到 ' + group + ' 分组 key' : '没领到：' + result.code}（${result.tookMs} ms）`);
     return result;
   });

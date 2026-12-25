@@ -4,6 +4,7 @@
 // - 一轮 = 两句用户真正说的话之间；Hub 的系统提醒、团队消息（带 data-notice-kind 的折叠卡）不算用户说话，不断开。
 // - 先后几次回答可能是几张卡，也可能是同一张卡里的几段（.reply-segment），两种一样处理，按时间排在一起。
 // - 只收「已经有内容」的回答：新回答开始输出后上一条才收进去，不会出现空白；最后一次出错时前面的成果照样收在这里。
+// - 最后一次只是一句短状态时，前面最近那条完整答复也留着，不收。
 // - 等用户授权的回答永远摊开；用户停下来正在看的那条不当面收走，搜索命中的那条摊回原位，都等它滚出视口再收。
 // - 不搬动卡片：只给收起的卡或段加 stage-rolled（CSS 隐藏），在最后那张卡里插一行；每次重算先清旧标记，可重复执行。
 // - 展开状态按「会话 + 第一条被收起的回答」记在内存里，卡片整张重画后照旧。
@@ -179,6 +180,22 @@ function watchScroll(container, card) {
   container.addEventListener('scroll', onScroll, { passive: true });
 }
 
+// 最后一次只是一句短话（后台任务完成、待办已更新之类），而前面有明显更完整的答复：那条才是用户要看的，一起留着（#3169）。
+// 只在最后一次很短时才往前看，最多看 8 条，流式时不会逐张拼全文。
+const SHORT_REPLY = 200, LOOK_BACK = 8;
+// 复制菜单和时间行也在正文里（一段多出五十多字），不算回答的字数。
+function lengthOf(item) {
+  const root = contentOf(item);
+  const extra = Array.from(root?.querySelectorAll('.reply-copy, .reply-stamp') || []).reduce((n, el) => n + el.textContent.length, 0);
+  return String(root?.textContent || '').trim().length - extra;
+}
+function fullerAnswer(items) {
+  const last = items.length > 1 ? lengthOf(items[items.length - 1]) : SHORT_REPLY;
+  if (last >= SHORT_REPLY) return null;
+  // 只认最近那条完整答复：它不够长就都收，不再往更早找，免得最后一条边写边变长时旧答复冒出来又收回去。
+  const nearest = items.slice(-1 - LOOK_BACK, -1).findLast(item => lengthOf(item) >= SHORT_REPLY);
+  return nearest && lengthOf(nearest) >= last * 3 ? nearest : null;
+}
 // 先只读：这一轮要收哪几条。没变化返回 null。
 function plan(cards) {
   const container = cards[0]?.parentElement;
@@ -187,8 +204,9 @@ function plan(cards) {
   const host = answers[answers.length - 1], items = answers.flatMap(itemsOf);
   const now = [...cards, ...items.filter(item => item.el !== item.card).map(item => item.el)].filter(el => el.classList.contains(ROLLED));
   if (items.length < 2 && !now.length && !existing.length) return null;
+  const fuller = fullerAnswer(items);
   const rolled = items.slice(0, -1).filter(item => {
-    if (waitingForUser(item.card)) return false;
+    if (item === fuller || waitingForUser(item.card)) return false;
     if (!pinned.has(pinKey(item)) && !beingRead(item, container)) return true;
     watchScroll(container, item.card);
     return false;

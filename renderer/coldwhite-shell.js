@@ -88,6 +88,7 @@ function installColdwhiteShell(doc = globalThis.document) {
       if (id === current) button.setAttribute('aria-current', 'page');
       else button.removeAttribute('aria-current');
     }
+    doc.dispatchEvent(new doc.defaultView.CustomEvent('hub:nav-current', { detail: current }));
   };
   const schedule = () => {
     if (!scheduled) { scheduled = true; doc.defaultView.requestAnimationFrame(sync); }

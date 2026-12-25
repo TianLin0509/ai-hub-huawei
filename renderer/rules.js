@@ -431,7 +431,8 @@
     if (!root) return;
     S.opened = visible;
     document.body.classList.toggle('rules-open', visible);
-    if (visible) window.hubWorkspaces?.close();
+    // 别的全屏页（分身、团队、员工助手等）认不出规则页打开了，不收起就会一直盖在上面。
+    if (visible) { window.hubWorkspaces?.close(); require('./fullpage-hide').hideOtherFullPages(window, '__rulesHide'); }
     root.style.display = visible ? 'flex' : 'none';
     const btn = document.getElementById('btn-rules');
     if (btn) { btn.classList.toggle('active', visible); if (visible) btn.setAttribute('aria-current', 'page'); else btn.removeAttribute('aria-current'); }

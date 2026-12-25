@@ -1487,7 +1487,7 @@ function createSquare({
       if (mid && typeof window !== 'undefined' && typeof window.__teammatesShow === 'function') {
         window.__teammatesShow(mid);
       } else {
-        toast?.('请从左侧导航打开「团队」页向队友提问');
+        toast?.('请打开「团队」页向队友提问');
       }
       return;
     }

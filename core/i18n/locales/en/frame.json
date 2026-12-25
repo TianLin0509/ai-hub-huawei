@@ -1307,7 +1307,7 @@
   "仅按软件进程名映射固定状态枚举，不读取窗口标题、项目名或对话内容，不统计任何个人工时": "Maps process name only to fixed status enums; never reads window titles, project names, or chat content, and never tracks work hours",
   "队友 · {0}": "Mate · {0}",
   "🤝 队友": "🤝 Mate",
-  "请从左侧导航打开「团队」页向队友提问": "Open Team from the left sidebar to ask a teammate",
+  "请打开「团队」页向队友提问": "Open Team to ask a teammate",
   "已复制「{0}」模板，可直接粘贴到任意会话使用": "Copied template \"{0}\" — paste into any session to use",
   "复制失败，请稍后重试": "Copy failed, please try again",
   "读取改写预览失败": "Failed to load rewrite preview",

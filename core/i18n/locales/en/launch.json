@@ -1088,6 +1088,8 @@
   "免费模型仅公司版可用：需本机 Edge 已登录 W3，并连接公司内网。": "Free model is available in the company edition only: requires Edge on this computer signed in to W3 and a connection to the company intranet.",
   "免费模型仅公司版可用": "Free model is available in the company edition only",
   "今日已签到": "Already checked in today",
+  "网关还没到新的一天，稍后自动再签": "The gateway has not started a new day yet; will check in again automatically",
+  "网关还没到新的一天，请稍后再点一次签到": "The gateway has not started a new day yet; please check in again later",
   "已签到": "Checked in",
   "原有 API Key 保持不变，免费 Key 另存为来源「{0}」。": "Your existing API key is unchanged; the free key is saved as source \"{0}\".",
   "W3 登录入口不可用，已打开模型网关网站。请在网页中完成 W3 登录后点击「重试」。": "W3 sign-in entry unavailable; the model gateway website has been opened. Complete W3 sign-in on the web page, then click \"Retry\".",

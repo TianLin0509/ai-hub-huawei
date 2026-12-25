@@ -1,0 +1,47 @@
+/* 左侧功能栏「大类 + 页内页签」（renderer/rail-categories.js）。清爽界面有自己的 ≡ 菜单，不参与；
+   data-hub-probe 是别处在量「原入口本来看不看得见」，这时也不能藏。颜色只用 --hw- 变量，各主题跟着走。 */
+#rail-cats, #rail-me, #cat-tabs { display: none; }
+:root[data-rail-groups]:not([data-card-style="clean"]) #rail-cats { display: flex; flex-direction: column; gap: 4px; padding: 0 3px; flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-width: none; }
+:root[data-rail-groups]:not([data-card-style="clean"]) #rail-me { display: flex; flex: none; }
+:root[data-rail-groups]:not([data-card-style="clean"]):not([data-hub-probe]) body #app-body #scene-rail .rail-navigation { display: none !important; }
+/* 「管理固定项」管的是原来侧栏的「更多」，这里没有。 */
+:root[data-rail-groups]:not([data-card-style="clean"]) #cfg-manage-pins { display: none; }
+/* 主题和设置的菜单挂在这一格里，格子不能藏，只把按钮变成看不见、点不到。
+   看不见的按钮照样占地方：贴着格子底边往上排，往下排会把整页撑出窗口。 */
+:root[data-rail-groups]:not([data-card-style="clean"]):not([data-hub-probe]) body #app-body #scene-rail .rail-utilities { position: absolute !important; left: 100%; bottom: 8px; width: 0; height: 0; min-height: 0; margin: 0; padding: 0; border: 0; visibility: hidden; overflow: visible; display: flex; flex-direction: column; justify-content: flex-end; }
+:root[data-rail-groups]:not([data-card-style="clean"]):not([data-hub-probe]) body #app-body #scene-rail .rail-utilities * { visibility: hidden !important; }
+:root[data-rail-groups]:not([data-card-style="clean"]):not([data-hub-probe]) body #app-body #scene-rail .rail-utilities :is(.theme-menu, .options-menu, .theme-menu *, .options-menu *) { visibility: visible !important; }
+.rail-cat { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; width: 100%; min-height: 44px; padding: 4px 0; border: 0; border-radius: var(--hw-r-item, 8px); background: transparent; color: var(--hw-text-2); font: 400 12px/15px var(--hw-font); cursor: pointer; flex: none; }
+.rail-cat > svg { width: 20px; height: 20px; }
+.rail-cat:hover { background: var(--hw-surface-2); color: var(--hw-text-1); }
+.rail-cat.on { background: var(--hw-brand-soft); color: var(--hw-brand); font-weight: 600; }
+.rail-cat:focus-visible, .cat-tab:focus-visible, .rail-me-menu button:focus-visible { outline: 2px solid var(--hw-brand); outline-offset: -1px; }
+.cat-dot { display: none; width: 7px; height: 7px; border-radius: 50%; background: var(--hw-red); }
+.dot > .cat-dot { display: block; }
+.cat-dot.warn { background: var(--hw-amber); } .cat-dot.busy { background: var(--hw-brand); } .cat-dot.live { background: var(--hw-green); }
+.cat-dot.num { width: auto; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; box-sizing: border-box; color: var(--hw-on-tint); font: 600 10px/16px var(--hw-font); text-align: center; }
+.rail-cat > .cat-dot { position: absolute; top: 5px; left: calc(50% + 9px); }
+.rail-cat > .cat-dot.num { top: 1px; left: calc(50% + 5px); }
+:root[data-hw-rail="wide"] .rail-cat:not(.rail-me) { flex-direction: row; justify-content: flex-start; gap: 12px; padding: 0 12px; font-size: 14px; }
+:root[data-hw-rail="wide"] .rail-cat:not(.rail-me) > .cat-dot { position: static; margin-left: auto; }
+.rail-me-face { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; overflow: hidden; }
+.rail-me-face .pf-entry-dot { display: none; }
+#cat-tabs { align-items: center; flex: 0 1 auto; gap: 2px; padding: 0 2px; margin: 0 auto 0 16px; min-width: 0; -webkit-app-region: no-drag; }
+:root[data-rail-groups][data-cat-tabs]:not([data-card-style="clean"]) #cat-tabs { display: flex; }
+:root[data-rail-groups][data-cat-tabs]:not([data-card-style="clean"]) body #app-container #app-toolbar :is(#toolbar-crumb, #toolbar-actions) { display: none !important; }
+/* 品牌那格平时和「左栏 + 会话栏」一样宽，离开会话后要晚一拍才量到新宽度，页签会跟着横跳。有页签时按自己的内容取宽，起点固定。 */
+:root[data-rail-groups][data-cat-tabs][data-hw-shell]:not([data-card-style="clean"]) body #app-container #app-toolbar #hub-identity { width: max-content; }
+/* 英文词长，「能力」一类有 7 个页签：收紧一档才放得下。 */
+#cat-tabs.dense { gap: 0; } #cat-tabs.dense .cat-tab { padding: 0 8px; gap: 4px; font-size: 14px; }
+@media (max-width: 1400px) { #cat-tabs { gap: 0; margin-left: 8px; } #cat-tabs .cat-tab { padding: 0 8px; } }
+/* 大类这排是主：底色块、字大一号；页面自己那排是下划线。两排叠着也一眼分得出。 */
+.cat-tab { position: relative; display: flex; align-items: center; gap: 5px; flex: 0 1 auto; min-width: 44px; height: 32px; padding: 0 12px; border: 0; border-radius: 8px; background: transparent; color: var(--hw-text-2); font: 500 15px/20px var(--hw-font); white-space: nowrap; cursor: pointer; -webkit-app-region: no-drag; }
+.cat-tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.cat-tab small { flex: none; font-size: 11px; font-weight: 400; color: var(--hw-text-3); }
+.cat-tab > .cat-dot { flex: none; }
+.cat-tab:hover { background: var(--hw-surface-3); color: var(--hw-text-1); }
+.cat-tab.on { flex-shrink: 0; background: var(--hw-surface); color: var(--hw-brand); font-weight: 700; box-shadow: var(--hw-e1); }
+.rail-me-menu { position: fixed; z-index: 10020; display: flex; flex-direction: column; min-width: 168px; padding: 6px; border-radius: var(--hw-r-md, 12px); background: var(--hw-surface); box-shadow: var(--hw-e3); }
+.rail-me-menu button { display: flex; align-items: center; justify-content: space-between; height: 34px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--hw-text-1); font: 400 14px/20px var(--hw-font); text-align: left; cursor: pointer; }
+.rail-me-menu button:hover { background: var(--hw-surface-2); }
+.rail-me-menu hr { width: 100%; height: 1px; margin: 5px 0; border: 0; background: var(--hw-line); }

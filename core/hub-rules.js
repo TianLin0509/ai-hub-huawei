@@ -23,7 +23,7 @@ const SKIP_PURPOSES = new Set(['memory-dream', 'writing', 'hub-assistant', 'hub-
   'teammate-visitor']);
 // 会话场景（scene-<id>，core/session-scenes.js）的系统提示自成一套，也不带通用规则
 const skipsHubRules = purpose => SKIP_PURPOSES.has(purpose) || /^scene-./.test(String(purpose || ''));
-const PREAMBLE = label => `以下是 AI Hub 默认带上的规则（${label}，可在 Hub 左侧「规则」页查看或关闭），作为默认工作方式，不覆盖用户本次的明确要求和项目规则。`;
+const PREAMBLE = label => `以下是 AI Hub 默认带上的规则（${label}，可在 Hub 的「规则」页查看），作为默认工作方式，不覆盖用户本次的明确要求和项目规则。`;
 const BUILTIN = Object.freeze({ version: 1, notes: '第一版（随 Hub 内置）', publishedAt: '2026-10-12', file: path.join(__dirname, 'hub-rules-default.md') });
 
 const sha256 = text => createHash('sha256').update(text, 'utf8').digest('hex');

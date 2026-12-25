@@ -17,7 +17,8 @@ function pathFor(tab) {
 
 // 触发原控件，继续由各模块处理权限、加载状态、版本差异和业务操作。
 const ACTIONS = [
-  ['general','options-compact-rail','精简侧栏','保留常用入口，其他功能收进「更多」。','switch'],
+  ['general','options-rail-groups','左侧功能归成 6 类','同类功能在窗口顶部切换；关闭后用原来的侧栏，原来的顺序还在。','switch'],
+  ['general','options-compact-rail','精简侧栏','只对原来的侧栏生效：保留常用入口，其他功能收进「更多」。','switch'],
   ['general','options-rail-wide','加宽导航栏','让图标和名称并排显示，关闭后恢复窄栏。','switch'],
   ['theme','btn-theme','主题与显示预设','选择主题，或调整电脑和手机的显示参数。','选择主题'],
   ['theme','options-appearance','AI 头像与图标','更换模型头像与导航图标。','选择图标'],

@@ -176,7 +176,7 @@ function installHubTooltip(doc = globalThis.document, { win = globalThis.window,
     if (card.parentNode !== host) host.appendChild(card);
     card.hidden = false;
     card.classList.remove('is-on');
-    card.classList.toggle('is-hint', !!el.dataset?.hubTipFocus);
+    card.classList.toggle('is-hint', !!el.dataset?.hubTipFocus && el.dataset.hubTipFocus !== 'keyboard');
     const view = { width: doc.documentElement.clientWidth, height: doc.documentElement.clientHeight };
     // 先回到左上角再量尺寸：上一次贴着右边缘时，残留的 left 会把卡片挤窄、量出来的宽度偏小，文字被迫多折行。
     card.style.left = '0px';
@@ -246,6 +246,8 @@ function installHubTooltip(doc = globalThis.document, { win = globalThis.window,
   doc.addEventListener('focusin', event => {
     const el = event.target?.closest?.('[data-hub-tip-focus]');
     if (!el || el === anchor || !target(el)) return;
+    // 'keyboard'：能点的按钮只在键盘移过来时显示，鼠标点一下不冒出来挡着。
+    if (el.dataset.hubTipFocus === 'keyboard' && !el.matches(':focus-visible')) return;
     hideNow();
     if (el.hasAttribute('title')) {
       const text = el.getAttribute('title');

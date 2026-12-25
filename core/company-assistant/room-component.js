@@ -33,8 +33,8 @@ const exec = (file, args, options = {}) => new Promise((resolve, reject) => {
 // The version probe of a PyInstaller one-file exe is a bootloader plus an inner
 // Python process; a cold start on a busy office PC can take well over 10 s.
 const PROBE_TIMEOUT_MS = 120000;
-const NEED_CONNECT = '请先在左侧「会议室」里接通';
-const RUNTIME_MISSING = '会议室组件还没下载到这台电脑；请在左侧「会议室」里点「下载会议室组件」，不需要另装秘书终结者';
+const NEED_CONNECT = '请先在「会议室」页里接通';
+const RUNTIME_MISSING = '会议室组件还没下载到这台电脑；请在「会议室」页里点「下载会议室组件」，不需要另装秘书终结者';
 // Ends only the process tree this module started (by PID), never by name.
 function killTree(child) {
   return new Promise(resolve => {

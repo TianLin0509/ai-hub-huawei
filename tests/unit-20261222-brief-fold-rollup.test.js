@@ -236,3 +236,39 @@ test('用户停下来正在看的那条不当面收走', () => {
   rollup().syncAll(p); assert.equal(rolled(p), '000');
   first.getBoundingClientRect = rect(-500, 200); rollup().syncAll(p); assert.equal(rolled(p), '010', '滚出视口后照常收');
 });
+
+// #3169：先给出完整答复，后台任务或续跑又带出一句短状态，完整答复被收成一行，用户看不到答案。
+const ANSWER = '延期的是华东项目，原因是两个新接入模块的接口还没定稿，预计下周三补齐，其余两个项目按期。'.repeat(5);
+test('最后只是一句短状态：前面那条完整答复留着不收，更早的照旧收', () => {
+  assert.equal(rolled(page(card('user', '问'), card('assistant', ANSWER), card('assistant', '后台任务已全部完成。'))), '000');
+  assert.equal(rolled(page(card('user', '问'), card('assistant', '先查一下。'), card('assistant', ANSWER), card('user', '通知', { kind: 'system' }), card('assistant', '已收到通知。'), card('assistant', '无需再处理。'))), '010010');
+  const p = page(card('user', '问'), card('assistant', '', { segments: ['先看三个项目。', ANSWER, '待办已更新。'] }));
+  assert.equal(p.children[1].querySelectorAll('.reply-segment').map(x => (x.classList.contains('stage-rolled') ? 1 : 0)).join(''), '100');
+});
+test('最后一次也是完整答复，或前后都是短句：照旧只摊开最后一次；新答复写长以后旧的才收', () => {
+  assert.equal(rolled(page(card('user', '问'), card('assistant', ANSWER), card('assistant', ANSWER))), '010');
+  assert.equal(rolled(page(card('user', '问'), card('assistant', '项目 A 整理完。'), card('assistant', '全部完成。'))), '010');
+  const p = page(card('user', '问'), card('assistant', ANSWER), card('assistant', '新的'));
+  assert.equal(rolled(p), '000');
+  p.children[2].querySelector('p').textContent = ANSWER; rollup().sync(p.children[2]);
+  assert.equal(rolled(p), '010');
+});
+test('量长短只算正文：每段自带的复制菜单和时间行不算；同卡、分卡一致', () => {
+  const words = html => html.replace(/<[^>]*>/g, '');
+  const say = c => c.repeat(400), menu = words(require('../renderer/reply-copy-menu').menuHtml());
+  assert.ok(menu.length > 40, '真实菜单的文字');
+  const dress = el => { const m = new El('div', 'reply-copy'); m.textContent = menu; el.prepend(m); const s = new El('div', 'reply-stamp'); s.textContent = '10:12 发出隔 3 分最新'; el.prepend(s); };
+  for (const [a, b, want] of [[200, 20, '00'], [300, 60, '00'], [600, 140, '00'], [300, 120, '10'], [190, 12, '10']]) {
+    const texts = [say('答').slice(0, a), say('尾').slice(0, b)];
+    if (a > 400) texts[0] = '答'.repeat(a);
+    const p = page(card('user', '问'), card('assistant', '', { segments: texts })), segs = p.children[1].querySelectorAll('.reply-segment');
+    segs.forEach(dress); rollup().syncAll(p);
+    assert.equal(segs.map(x => (x.classList.contains('stage-rolled') ? 1 : 0)).join(''), want, a + '/' + b);
+  }
+});
+test('第三条边写边变长：更早收起的答复不会冒出来，最近那条只收一次', () => {
+  const p = page(card('user', '问'), card('assistant', '早'.repeat(500)), card('assistant', '近'.repeat(200)), card('assistant', '新'));
+  const seen = [];
+  for (const n of [5, 20, 40, 66, 67, 120, 140, 199, 200, 400]) { p.children[3].querySelector('p').textContent = '新'.repeat(n); rollup().sync(p.children[3]); seen.push(rolled(p)); }
+  assert.deepEqual(seen, [...Array(4).fill('0100'), ...Array(6).fill('0110')]);
+});

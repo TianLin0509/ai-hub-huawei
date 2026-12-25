@@ -270,7 +270,7 @@ test('怠速：关掉自动签到后不挂定时器，已挂的也撤掉', async
   assert.equal(x.live().length, 0);
 });
 
-test('怠速：今天签完后只挂一个指向次日凌晨的一次性定时器，不轮询', async t => {
+test('怠速：今天签完后只挂一个指向次日早上的一次性定时器，不轮询', async t => {
   const x = armedSched(t);
   x.s.start();
   const first = x.live()[0];
@@ -279,8 +279,8 @@ test('怠速：今天签完后只挂一个指向次日凌晨的一次性定时�
   assert.equal(x.s.view().today, true);
   const live = x.live();
   assert.equal(live.length, 1, '始终最多一个定时器');
-  const d = new Date(x.c.now()); d.setHours(24, 0, 0, 0);
-  assert.equal(live[0].ms, d.getTime() + 5 * 60_000 - x.c.now(), '下一次在次日 00:05');
+  const d = new Date(x.c.now()); d.setHours(24 + 8, 5, 0, 0);
+  const late = live[0].ms - (d.getTime() - x.c.now()); assert.ok(late >= 0 && late < 30 * 60_000, '下一次在次日 08:05–08:35');
   assert.ok(live[0].ms > 10 * 3600_000);
 });
 

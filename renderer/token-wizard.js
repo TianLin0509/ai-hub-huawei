@@ -10,7 +10,7 @@ const STEPS = Object.freeze([
   { id: 'key', name: '领取模型网关 API Key', desc: '创建 free 分组令牌（AI HUB-H · 机器码）', est: 15 },
   { id: 'def', name: '创建 default 分组令牌', desc: '用于主力、生图与语音模型', est: 15 },
   { id: 'ck', name: '完成首次签到', desc: '领取当日签到额度', est: 4 },
-  { id: 'auto', name: '开启每日自动签到', desc: '每日首次连通内网时在后台执行', est: 1 },
+  { id: 'auto', name: '开启每日自动签到', desc: '每天早上 8 点后在后台执行', est: 1 },
 ]);
 const TOTAL_EST = STEPS.reduce((s, x) => s + x.est, 0);
 
@@ -25,11 +25,14 @@ const REASONS = Object.freeze({
   unreachable: '无法连接模型网关（仅限公司内网）。连接公司网络后重试。',
   cooldown: '距离上次尝试不足 1 分钟，请稍后重试。',
   checkin_disabled: '模型网关今日未开放签到。',
+  pending_day: '网关还没到新的一天，稍后自动再签',
+  pending_day_manual: '网关还没到新的一天，请稍后再点一次签到',
   not_company: '仅公司版可用：需连接公司内网。',
   failed: '操作未完成。可重试，或打开网站手动处理。',
 });
 const W3_CODES = new Set(['needs_login', 'no_edge', 'no_sso', 'unreachable', 'not_company']);
 const reason = r => REASONS[r && r.code] || (r && (r.message || r.error)) || REASONS.failed;
+const pendingMsg = mode => (mode === 'manual' ? REASONS.pending_day_manual : REASONS.pending_day);
 const usd = v => (v == null || !Number.isFinite(Number(v)) ? '' : '$' + Number(v).toFixed(2));
 // 网关额度单位：500000 = 1 美元（与 main/ascend-free-key.js 的 QUOTA_PER_USD 一致）。
 const QUOTA_PER_USD = 500000;
@@ -50,6 +53,7 @@ function deriveSteps(snap) {
     const ck = ascend.checkin;
     if (ck && ck.disabled) Object.assign(steps.ck, { st: 'skip', msg: REASONS.checkin_disabled, code: 'checkin_disabled' });
     else if (ck && ck.today) Object.assign(steps.ck, { st: 'ok', msg: ck.awardedUsd != null ? '今日已签到 +' + usd(ck.awardedUsd) : '今日已签到' });
+    else if (ck && ck.pending) Object.assign(steps.ck, { st: 'skip', msg: pendingMsg(ck.pending), code: 'pending_day' });
     // 后台自动签到没成：把原因写在这一步上，可就地重试。
     else if (ascend.state === 'bad' && ascend.code) Object.assign(steps.ck, { st: 'fail', msg: reason(ascend), code: ascend.code });
     if (ck && ck.auto && (hasGroup(ascend, 'free') || hasGroup(ascend, 'default'))) Object.assign(steps.auto, { st: 'ok', msg: '已开启' });
@@ -104,7 +108,8 @@ function createTokenWizard({ ipcRenderer, onChange = () => {}, onTick = null, on
     finally { ipcRenderer.removeListener('api-gateway:claim-progress', onProgress); state.progress = ''; }
     if (r && r.ok) {
       // 领 key 时网关顺手签了到：记下结果，第 4 步直接沿用，不再起一趟无头 Edge（审查 P1-5）。
-      if (r.checkin && r.checkin.done) state.claimCheckin = { ...r.checkin, date: new Date(now()).toDateString() };
+      state.claimPendingAt = r.checkin && r.checkin.notToday ? now() : 0;
+      if (r.checkin && r.checkin.done && !r.checkin.notToday) state.claimCheckin = { ...r.checkin, date: new Date(now()).toDateString() };
       if (state.steps.w3.st === 'run') { settleNow('w3', 'ok', '已复用 Edge 登录态'); begin('key'); }
       await settle('key', 'ok', r.target === 'source' ? '已另存为免费模型 API 源' : '已保存为默认线路');
       return;
@@ -140,12 +145,15 @@ function createTokenWizard({ ipcRenderer, onChange = () => {}, onTick = null, on
     if (a && a.checkin && a.checkin.today) return settle('ck', 'ok', a.checkin.awardedUsd != null ? '今日已签到 +' + usd(a.checkin.awardedUsd) : '今日已签到');
     const cc = state.claimCheckin;
     if (cc && cc.date === new Date(now()).toDateString()) return settle('ck', 'ok', cc.quota != null ? '领取时已签到 +' + usd(cc.quota / QUOTA_PER_USD) : '领取时已签到');
+    // 领 key 时刚问过、网关还没到今天：不马上再开一趟无头 Edge，交给后台稍后再签。
+    if (state.claimPendingAt && now() - state.claimPendingAt < 10 * 60_000) return settle('ck', 'skip', pendingMsg(a && a.checkin && a.checkin.pending), { code: 'pending_day' });
     if (!keyReady()) return settle('ck', 'skip', '需先领取 API Key', { code: 'dep' });
     let r;
     try { r = await ipcRenderer.invoke('token-channels:checkin', { id: 'ascend' }); }
     catch (error) { r = { ok: false, code: 'failed', message: error.message }; }
     if (r && Array.isArray(r.channels)) snap = { ...(snap || {}), channels: r.channels };
     if (r && (r.ok || r.already || r.today)) return settle('ck', 'ok', r.awardedUsd != null ? '+' + usd(r.awardedUsd) : '今日已签到');
+    if (r && r.code === 'pending_day') return settle('ck', 'skip', pendingMsg(r.pending), { code: r.code });
     if (r && r.code === 'checkin_disabled') return settle('ck', 'skip', REASONS.checkin_disabled, { code: r.code });
     return settle('ck', 'fail', reason(r), { code: (r && r.code) || 'failed' });
   }
@@ -214,9 +222,9 @@ function createTokenWizard({ ipcRenderer, onChange = () => {}, onTick = null, on
     const derived = deriveSteps(snap);
     for (const s of STEPS) {
       const mine = state.steps[s.id], real = derived[s.id];
-      const oldCheckin = s.id === 'ck' && (mine.st === 'ok' || mine.code === 'checkin_disabled') &&
+      const oldCheckin = s.id === 'ck' && (mine.st === 'ok' || mine.code === 'checkin_disabled' || mine.code === 'pending_day') &&
         findChannel(snap, 'ascend')?.checkin && state.claimCheckin?.date !== new Date(now()).toDateString();
-      if (real.st === 'ok' || !state.ran || mine.st === 'wait' || real.code === 'checkin_disabled' || oldCheckin) Object.assign(mine, { st: real.st, msg: real.msg, code: real.code, ms: mine.st === real.st ? mine.ms : 0 });
+      if (real.st === 'ok' || !state.ran || mine.st === 'wait' || real.code === 'checkin_disabled' || real.code === 'pending_day' || oldCheckin) Object.assign(mine, { st: real.st, msg: real.msg, code: real.code, ms: mine.st === real.st ? mine.ms : 0 });
     }
   }
   function toBackground() { state.bg = true; emit(); }

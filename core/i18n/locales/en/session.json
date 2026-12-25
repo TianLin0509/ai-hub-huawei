@@ -210,7 +210,7 @@
   "知识库 {0} 条": "Knowledge base: {0} entries",
   "还没开聊：选了直接生效。": "No messages yet: your choice applies right away.",
   "已经聊过：换场景会新开一个会话并引用这段聊天，原会话保留。": "Already has messages: switching scene opens a new session that references this chat; the original session is kept.",
-  "{0}在左侧「规则 → 场景」里看每个场景带了什么。": "{0} See what each scene includes under Rules → Scenes on the left.",
+  "{0}在「规则 → 场景」里看每个场景带了什么。": "{0} See what each scene includes under Rules → Scenes.",
   "命令": "Commands",
   "命令与技能": "Commands and skills",
   "插入": "Insert",

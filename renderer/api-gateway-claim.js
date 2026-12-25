@@ -48,7 +48,7 @@ function successNote(result) {
     const v = savedView(result);
     parts.push(`你原来的 key 保持不变，免费 key 另存为 API 源「${v.label}」（${v.models.length} 个模型），新建会话时在模型卡里选它`);
   }
-  if (result?.checkin?.done) parts.push(result.checkin.already ? '今天已签到' : '已自动签到补充额度');
+  if (result?.checkin?.done) parts.push(result.checkin.notToday ? '网关还没到新的一天，稍后自动再签' : result.checkin.already ? '今天已签到' : '已自动签到补充额度');
   return parts.join('；');
 }
 

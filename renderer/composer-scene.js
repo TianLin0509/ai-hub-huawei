@@ -75,7 +75,7 @@ function mountComposerSceneChip({ composer, tuningControls, before, sessionId, g
       return `<button type="button" class="cs-item${s.id === cur ? ' on' : ''}" data-scene="${esc(s.id)}" role="menuitemradio" aria-checked="${s.id === cur}">`
         + `<span class="cs-check">${s.id === cur ? '✓' : ''}</span><span class="cs-main"><span class="cs-label">${esc(s.label)}${kb}</span>`
         + `<span class="cs-desc">${esc(s.desc)}</span></span></button>`;
-    }).join('') + `<div class="cs-note">${fresh ? '还没开聊：选了直接生效。' : '已经聊过：换场景会新开一个会话并引用这段聊天，原会话保留。'}在左侧「规则 → 场景」里看每个场景带了什么。</div>`;
+    }).join('') + `<div class="cs-note">${fresh ? '还没开聊：选了直接生效。' : '已经聊过：换场景会新开一个会话并引用这段聊天，原会话保留。'}在「规则 → 场景」里看每个场景带了什么。</div>`;
   }
 
   const close = () => { menu.hidden = true; pending = null; chip.setAttribute('aria-expanded', 'false'); };

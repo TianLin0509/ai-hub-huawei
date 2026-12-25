@@ -119,6 +119,7 @@
   <link rel="stylesheet" href="styles/account-quota-panel.css">
   <link rel="stylesheet" href="styles/edge-resize.css">
   <link rel="stylesheet" href="styles/hw-shell.css">
+  <link rel="stylesheet" href="styles/rail-categories.css">
   <link rel="stylesheet" href="styles/sidebar-v3.css">
   <link rel="stylesheet" href="styles/hw-mid.css">
   <link rel="stylesheet" href="styles/launch-model-cards.css">
@@ -984,7 +985,7 @@
       </div>
       <div class="config-modal-body">
         <div id="config-main-view">
-          <p class="config-hint">配置全局代理、通知与显示；账号登录和 AI 接入方式已统一移至左侧「账号」页。</p>
+          <p class="config-hint">配置全局代理、通知与显示；账号登录和 AI 接入方式已统一移至「账号」页。</p>
           <div class="config-field config-language-field" data-i18n-skip>
             <label for="cfg-ui-language">界面语言 / Language</label>
             <select id="cfg-ui-language">
@@ -1020,7 +1021,7 @@
             </div>
             <div class="config-reading-grid">
               <div class="config-field"><label for="cfg-aliyun-metrics-url">指标 URL <span class="config-label-hint">（可选）</span></label><input type="url" id="cfg-aliyun-metrics-url" placeholder="https://server.example.com/metrics" spellcheck="false"></div>
-              <span class="config-reading-note">Bearer Token 已移至左侧「账号」页的「服务器监控授权」。</span>
+              <span class="config-reading-note">Bearer Token 已移至「账号」页的「服务器监控授权」。</span>
             </div>
             <p class="config-reading-note">指标 JSON 可返回 <code>storage.totalBytes</code> / <code>usedBytes</code> / <code>usagePct</code>；保存后回到工作台刷新即可验证。</p>
           </div>
@@ -1045,7 +1046,7 @@
               <label for="cfg-notification-include-preview"><input type="checkbox" id="cfg-notification-include-preview"> 附带回答与成果快递（Card 2.0、HTML 预览及原文件；默认关闭）</label>
             </div>
             <p class="config-notification-status" id="config-notification-status" aria-live="polite"></p>
-            <p class="config-reading-note">首次使用：在左侧「账号」页的「飞书 CLI」完成授权，并确保机器人已加入目标会话。测试通知可在保存前直接发送。</p>
+            <p class="config-reading-note">首次使用：在「账号」页的「飞书 CLI」完成授权，并确保机器人已加入目标会话。测试通知可在保存前直接发送。</p>
           </div>
           <div id="cfg-fail-notice-field">
             <label class="config-toggle-row" for="cfg-fail-notice">

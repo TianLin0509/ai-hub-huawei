@@ -216,10 +216,10 @@ function mountBackgroundFeatures({ document, window, ipcRenderer, openConfigModa
   // 打开设置并停在本页；focusId 给出时把那一行闪一下（从底栏、可选功能入口进来）。
   async function open(focusId = '') {
     try { await openConfigModal(); }
-    catch (error) { console.warn('[background-features] 设置没打开：', error); showMessage('设置没打开，请点左下角「设置」，搜「运行负载」'); return; }
+    catch (error) { console.warn('[background-features] 设置没打开：', error); showMessage('设置没能自动打开，请点「设置」，搜「运行负载」'); return; }
     mount();
     if (!section || document.getElementById('config-modal')?.classList.contains('hidden')) {
-      showMessage('设置没打开，请点左下角「设置」，搜「运行负载」');
+      showMessage('设置没能自动打开，请点「设置」，搜「运行负载」');
       return;
     }
     flashId = String(focusId || '');
