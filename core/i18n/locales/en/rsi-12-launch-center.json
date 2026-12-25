@@ -1,0 +1,14 @@
+{
+  "选择来源后打开对应的历史会话恢复列表": "Choose a source to open its session recovery list",
+  "从 Claude Code 本地历史记录中选择": "Choose from local Claude Code history",
+  "终端内列表选择": "In-terminal list",
+  "从 Codex 本地会话记录中精确恢复": "Resume from local Codex session records",
+  "从 DSH 本地历史记录中选择": "Choose from local DSH history",
+  "从 Kimi Code 本地历史记录中选择": "Choose from local Kimi Code history",
+  "Hub 内已休眠的会话仍可直接从左侧列表唤醒；这里用于恢复客户端原有的本地历史，不会产生重复会话。": "Hibernated sessions in Hub can still be woken directly from the left list; use this to recover native local client history without creating duplicates.",
+  "恢复后自动保留原会话的模型、工作文件夹与接入来源": "Restores automatically keep the original model, working folder and connection source",
+  "账号与归属": "Account & lead",
+  "搜索模型名或 API 来源…": "Search models or API sources...",
+  "搜索模型名或 API 来源": "Search models or API sources",
+  "+ 添加或管理 API 来源（部门 Key / 自建服务）›": "+ Add or manage API sources (department key / custom endpoint) ›"
+}

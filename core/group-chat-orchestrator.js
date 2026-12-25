@@ -395,6 +395,8 @@ class GroupChatOrchestrator {
         // recoverable state; the dispatcher will reconcile them against the
         // provider transcript after sessions are restored.
         for (const attempt of Object.values(this.state.attempts || {})) {
+          // 上次关闭时还留着「在等后台任务」的名单：没人等了，派发器恢复时在群里写明（#3144）。正常退出时这一棒已有结论，也算。
+          if (attempt?.backgroundWaiting?.length && !attempt.backgroundLost) { attempt.backgroundLost = true; touched = true; }
           if (!attempt || isTerminalAttemptStatus(attempt.status)) continue;
           attempt.status = ATTEMPT_RECOVERING;
           attempt.recoveryReason = 'hub_restart';
@@ -552,9 +554,20 @@ class GroupChatOrchestrator {
     const key = String(sid || '');
     if (!key) return null;
     if (!this.state.memberIdsBySid || typeof this.state.memberIdsBySid !== 'object') this.state.memberIdsBySid = {};
+    let memberId = String(suggestedMemberId || '').trim();
+    const known = this.state.memberIdsBySid[key];
+    // 群成员表里写明的编号说了算（#3182）：占着它的会话已被移出群聊就让出来，否则界面显示「成员 3」、派工却只认 @m4。
+    if (known !== memberId && details.source === 'slot_spec' && memberId && Array.isArray(details.currentSids) && details.currentSids.includes(key)) {
+      const holders = Object.keys(this.state.memberIdsBySid).filter(sid => sid !== key && this.state.memberIdsBySid[sid] === memberId);
+      if (!holders.some(sid => details.currentSids.includes(sid))) {
+        for (const sid of holders) delete this.state.memberIdsBySid[sid];
+        // 让出编号的旧成员答过的卡片留作历史：新成员重发那一轮时另起一张，不盖掉它。
+        for (const m of this.state.messages || []) if (m && holders.includes(m.sid)) m.memberReleased = true;
+        delete this.state.memberIdsBySid[key];
+      }
+    }
     if (this.state.memberIdsBySid[key]) return this.state.memberIdsBySid[key];
     const used = new Set(Object.values(this.state.memberIdsBySid).map(String));
-    let memberId = String(suggestedMemberId || '').trim();
     if (!memberId || used.has(memberId)) {
       let next = 1;
       while (used.has(`m${next}`)) next += 1;
@@ -1673,7 +1686,7 @@ class GroupChatOrchestrator {
       const _failReason = byStatus[sid] === 'errored' && ((r.failure && r.failure.code) || r.reason)
         ? String((r.failure && r.failure.code) || r.reason)
         : null;
-      let msg = _existingMsg || this.state.messages.find(m => m && m.role === 'assistant' && m.id === messageId);
+      let msg = _existingMsg || this.state.messages.find(m => m && m.role === 'assistant' && m.id === messageId && !m.memberReleased);
       if (msg) {
         msg.sid = sid;
         msg.memberId = member.memberId || sid;
@@ -1701,7 +1714,7 @@ class GroupChatOrchestrator {
         else if (byStatus[sid] !== 'interrupted') delete msg.stopReason;
       } else {
         msg = this._appendMessage({
-          id: messageId,
+          id: this.state.messages.some(m => m && m.id === messageId) ? `${messageId}-${sid.slice(0, 8)}` : messageId,
           turnNum,
           role: 'assistant',
           sid,

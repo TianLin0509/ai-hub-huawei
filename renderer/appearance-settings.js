@@ -121,6 +121,22 @@ function wireAppearanceSettings({ document, storage, displayPresets, tr = s => s
 
   zoom.addEventListener('input', () => { displayPresets.update('zoomPercent', Number(zoom.value)); paint(); });
   title.addEventListener('input', () => { displayPresets.update('sessionTitleFontSize', Number(title.value)); paint(); });
+  // R2-2 字号单源化（2026-12-25）：设置「正文字号」(#cfg-card-font-size) 与 displayPresets.fontSize 双向同源同步。
+  const cardSize = document.getElementById('cfg-card-font-size');
+  const cardSizeValue = document.getElementById('cfg-card-font-size-value');
+  let syncingCardFont = false;
+  if (cardSize) {
+    cardSize.addEventListener('input', () => {
+      if (syncingCardFont) return;
+      const px = Number(cardSize.value);
+      if (!Number.isFinite(px)) return;
+      syncingCardFont = true;
+      try {
+        if (displayPresets.mode !== 'phone' && typeof displayPresets.record === 'function') displayPresets.record('fontSize', px);
+        document.defaultView?.dispatchEvent?.(new (document.defaultView.CustomEvent || CustomEvent)('hub:card-font-size', { detail: { cardFontSize: px } }));
+      } finally { syncingCardFont = false; }
+    });
+  }
   font.addEventListener('change', () => {
     currentFont = applyUiFont(document, font.value);
     try { storage.setItem(UI_FONT_KEY, currentFont); } catch (_) {}
@@ -136,7 +152,24 @@ function wireAppearanceSettings({ document, storage, displayPresets, tr = s => s
       paint();
     });
   }
-  displayPresets.onChange(paint);
+  displayPresets.onChange((profile, mode) => {
+    paint();
+    if (!syncingCardFont && cardSize && mode !== 'phone' && Number.isFinite(Number(profile?.fontSize))) {
+      const clamped = Math.max(13, Math.min(22, Math.round(Number(profile.fontSize))));
+      const modalEl = document.getElementById('config-modal');
+      if ((!modalEl || modalEl.classList.contains('hidden')) && String(cardSize.value) !== String(clamped)) {
+        syncingCardFont = true;
+        try {
+          cardSize.value = String(clamped);
+          if (cardSizeValue) cardSizeValue.textContent = `${clamped}px`;
+          require('./card-display-settings').applyCardDisplaySettings(document, {
+            cardFontSize: clamped,
+            cardFontFamily: document.getElementById('cfg-card-font-family')?.value,
+          });
+        } finally { syncingCardFont = false; }
+      }
+    }
+  });
   paintFontOptions();
   paint();
   // 每次打开设置重查一遍：字体可能刚装好，会话列表渲染后标题默认字号也能量准了。

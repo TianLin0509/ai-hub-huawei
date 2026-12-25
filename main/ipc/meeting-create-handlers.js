@@ -152,12 +152,13 @@ function restartOverridesForSlot(slot) {
 // 普通群聊（R7，2026-12-06）：B、C 线据 groupChatMember 决定 DSH 卡片、Claude 结构化能否进群。
 // meetingId 被各种会议玩法共用；负责人编排、交付 / 循环等工作流、开发群、小队模式都不算普通群聊，不带这个标志。
 // 小队模式开没开（配置在 <数据目录>/squad/<群 id>.json，main/groupchat/squad-engine.js）。
-function squadEnabledIn({ fs: fsMod = require('fs'), path: pathMod = require('path'), getHubDataDir } = {}, meetingId) {
+function squadEnabledIn(deps, meetingId) { return squadConfigIn(deps, meetingId)?.enabled === true; }
+function squadConfigIn({ fs: fsMod = require('fs'), path: pathMod = require('path'), getHubDataDir } = {}, meetingId) {
   try {
-    if (typeof getHubDataDir !== 'function') return false;
+    if (typeof getHubDataDir !== 'function') return null;
     const file = pathMod.join(getHubDataDir(), 'squad', `${String(meetingId).replace(/[^A-Za-z0-9_.-]/g, '_')}.json`);
-    return JSON.parse(fsMod.readFileSync(file, 'utf8'))?.enabled === true;
-  } catch { return false; }
+    return JSON.parse(fsMod.readFileSync(file, 'utf8'));
+  } catch { return null; }
 }
 
 // 成员规格里「模型那一组」的字段：编辑已有成员时只写用户实际改动的这些（不拿建群时的旧值覆盖会话当前值）。
@@ -247,11 +248,13 @@ function addMemberPassthrough(kind, opts = {}) {
   return keep;
 }
 
-function nextMeetingMemberId(slotSpecs) {
+// fillGap：小队里移除一位再加回来，沿用空出来的编号（#3182）——负责人记着的 @m2 仍然找得到人。其他群聊照旧往后排。
+function nextMeetingMemberId(slotSpecs, { fillGap = false, reserved = '' } = {}) {
   const used = new Set((Array.isArray(slotSpecs) ? slotSpecs : [])
     .map(slot => slot && String(slot.memberId || ''))
     .filter(Boolean));
-  let next = Math.max(0, ...[...used].map(value => {
+  if (reserved) used.add(reserved);   // 移除的是负责人：新成员不能因为补上这个号就悄悄当上负责人
+  let next = fillGap ? 1 : Math.max(0, ...[...used].map(value => {
     const match = /^m(\d+)$/.exec(value);
     return match ? Number(match[1]) : 0;
   })) + 1;
@@ -439,7 +442,7 @@ function createMeetingSubAdder(deps) {
           : session.currentModel;
         slotSpecs[addedIndex] = sanitizeMeetingSlot({
           ...opts,
-          memberId: opts.memberId || nextMeetingMemberId(slotSpecs),
+          memberId: opts.memberId || nextMeetingMemberId(slotSpecs, { fillGap: squadEnabled(meetingId), reserved: squadConfigIn({ fs, path, getHubDataDir }, meetingId)?.leaderMemberId }),
           kind,
           model: session.fixedModel || currentModel || opts.model || null,
           deepseekRoute: session.deepseekRoute || opts.deepseekRoute,

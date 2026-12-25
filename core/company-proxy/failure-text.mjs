@@ -135,25 +135,50 @@ export function promptTooLongBody(status, text = '') {
 
 /** After the stream started: why it broke, in plain words. */
 export function midStreamMessage(error, { timedOut = false, who = '' } = {}) {
-  if (who) {
-    if (timedOut) return `${who}的回复中途超时断开，这一轮没有完成，请重试。`;
-    const raw = String(error?.message || error?.code || '');
-    const why = /DONE|finish_reason|Truncated|ended/i.test(raw) ? '接口的流没有正常结束'
-      : /JSON/i.test(raw) ? '接口发来了无法解析的内容'
-        : /tool/i.test(raw) ? '接口返回的工具调用不完整'
-          : /model identity/i.test(raw) ? '接口回答里的模型名和请求的不一致'
-            : /stream error|Upstream stream error/i.test(raw) ? '接口在流里报了错'
-              : '和接口的连接中途断开';
-    return `${who}的回复中途失败：${why}，这一轮没有完成，请重试。`;
-  }
-  if (timedOut) return '公司模型的回复中途超时断开（超过了反代的等待时间），这一轮没有完成，请重试。';
+  const from = who || '公司模型', side = who ? '接口' : '上游';
+  if (timedOut) return who ? `${who}的回复中途超时断开，这一轮没有完成，请重试。` : '公司模型的回复中途超时断开（超过了反代的等待时间），这一轮没有完成，请重试。';
+  const kind = midStreamKind(error);
+  const why = kind === 'disconnected' ? (who ? '和接口的连接中途断开' : '和公司上游的连接中途断开')
+    : { truncated: `${side}的流没有正常结束`, 'bad-json': `${side}发来了无法解析的内容`, 'bad-tool': `${side}返回的工具调用不完整`,
+      'upstream-error': `${side}在流里报了错${error?.detail ? `（${error.detail}）` : ''}`, 'model-mismatch': `${side}回答里的模型名和请求的不一致`,
+      'model-unseen': `${side}的回答没有写明是哪个模型`, 'content-filter': `回答被${side}的内容审核拦下`,
+      'bad-finish': `${side}用不认识的原因结束了回答`, 'bad-content': `${side}发来了不支持的内容` }[kind];
+  // 这几种原样重试多半还会失败，不能只说「请重试」（#3185）。
+  const next = kind === 'content-filter' ? '请换个说法再试' : ['upstream-error', 'model-mismatch', 'model-unseen', 'bad-finish', 'bad-content'].includes(kind) ? '请重试；还不行就换个模型' : '请重试';
+  return `${from}的回复中途失败：${why}，这一轮没有完成，${next}。`;
+}
+// 中途失败的类别，也写进反代日志。认不出的才算「连接中途断开」：以前上游报错、模型名对不上也被说成断线（#3185）。
+export function midStreamKind(error) {
+  if (error?.upstreamError) return 'upstream-error';
   const raw = String(error?.message || error?.code || '');
-  const why = /DONE|finish_reason|Truncated|ended/i.test(raw) ? '上游的流没有正常结束'
-    : /JSON/i.test(raw) ? '上游发来了无法解析的内容'
-      : /tool/i.test(raw) ? '上游返回的工具调用不完整'
-        : /stream error|Upstream stream error/i.test(raw) ? '上游在流里报了错'
-          : '和公司上游的连接中途断开';
-  return `公司模型的回复中途失败：${why}，这一轮没有完成，请重试。`;
+  if (/model identity was not observed/i.test(raw)) return 'model-unseen';
+  if (/model identity/i.test(raw)) return 'model-mismatch';
+  if (error?.finish === 'content_filter' || /finish reason: content_filter/i.test(raw)) return 'content-filter';
+  if (/Unsupported upstream finish reason/i.test(raw)) return 'bad-finish';
+  if (/Unsupported upstream content/i.test(raw)) return 'bad-content';
+  if (/DONE|finish_reason|Truncated|ended/i.test(raw)) return 'truncated';
+  if (/JSON/i.test(raw)) return 'bad-json';
+  if (/tool/i.test(raw)) return 'bad-tool';
+  if (/stream error/i.test(raw)) return 'upstream-error';
+  return 'disconnected';
+}
+// 日志用：类别 + 系统错误码（只留大写字母、数字和下划线，不带原文）。
+export function midStreamLogLine(error) {
+  const code = String(error?.cause?.code || error?.code || '');
+  return `kind=${midStreamKind(error)}${/^[A-Z][A-Z0-9_]{2,40}$/.test(code) ? ` code=${code}` : ''}`;
+}
+// 流内报错会直接显示给用户，也可能被一键反馈带走：再遮掉多字母工号、两段域名、主机:端口、本机路径和「password is …」。
+const maskLocal = text => String(text || '')
+  .replace(/[A-Za-z]:\\[^\s，。；]+|\/(?:home|Users)\/[^\s，。；]+/g, '<路径>')
+  .replace(/\b[\w-]+(?:\.[\w-]+)*\.(?:com|cn|net|org|io|local|internal)(?::\d+)?\b/gi, '<地址>')
+  .replace(/\b(?=[A-Za-z][\w.-]*:\d{2,5}\b)(?:localhost|[\w]*[-.\d][\w.-]*):\d{2,5}\b/g, '<地址>')   // 「code:429」「status:401」要留着：按它们判断限流、登录
+  .replace(/(?<![A-Za-z0-9])[A-Za-z]{1,4}\d{6,}(?![A-Za-z0-9])/g, '<编号已隐去>')
+  .replace(/\bsk-[\w-]{6,}/gi, '<已隐去>')
+  .replace(/(password|passwd|secret|token|key|密码|口令)(\s+is\s+|\s*是\s*)(?!(?:invalid|expired|revoked|missing|required|not|too|empty|incorrect|wrong|disabled|无效|过期|空|错)(?![\w-]))[^\s，。；,;]+/gi, '$1$2<已隐去>');
+// 上游在流里发来的报错：带标记和去敏后的简短原因。
+export function upstreamStreamError(raw) {
+  return Object.assign(new Error('Upstream stream error'), { status: 502, code: 'unsupported_protocol', upstreamError: true,
+    detail: maskLocal(safeUpstreamDetail(JSON.stringify({ error: typeof raw === 'object' ? raw : { message: String(raw) } }))) });
 }
 
 export function anthropicErrorEvent(message, type = 'api_error') {

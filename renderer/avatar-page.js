@@ -346,7 +346,7 @@ ${data?.reason || ''}`);
   function head() {
     const on = data?.avatars?.filter(a => a.state.code === 'on').length || 0, ready = data?.available;
     // 右侧分两组：状态标签组（可收缩，窄窗时省略）在左，按钮组（不收缩）在右；「⚙ Agent」入口由 CSS 排到最左，变宽也不推按钮。
-    return `<header class="avx-head"><div class="avx-htitle"><h1>分身<span class="avx-beta">Beta</span></h1><p>替你盯消息、写回复，所有消息都由你点了才发</p></div><div class="avx-right">
+    return `<header class="avx-head"><div class="avx-htitle"><h1>分身</h1><p>替你盯消息、写回复，所有消息都由你点了才发</p></div><div class="avx-right">
       <div class="avx-hstat">${welinkChip()}${ready ? modelChip() : ''}
       ${data?.avatars?.length ? `<span class="avx-ch" title="${on} 个运行中${data.snapAt ? ` · 消息 ${when(data.snapAt)} 更新` : ''}">${on} 个运行中${data.snapAt ? ` · 消息 ${when(data.snapAt)} 更新` : ''}</span>` : ''}</div>
       ${headActions(ready, !!data?.avatars?.length)}</div></header>`;
@@ -747,7 +747,7 @@ ${data?.reason || ''}`);
     return `<div class="avx-c2"><div class="avx-stack"><div class="avx-card"><h3>在哪里生效</h3><div class="avx-seg">${KINDS.map(([k, n]) => `<button class="${a.kind === k ? 'on' : ''}" data-av="kind" data-k="${k}">${n}</button>`).join('')}</div>
       ${a.kind === 'pick' ? `<table class="avx-t mt"><colgroup><col><col style="width:172px"><col style="width:104px"></colgroup><tr><th>目标</th><th>归属</th><th>动作</th></tr>${a.targets.length ? tpage.rows.map(t => `<tr><td title="${esc(cellTitle(t.name, t.id, t.type === 'user' && (t.nameDuplicate || tDups.has(t.name))))}">${esc(t.name)}</td><td title="${esc(a.owners[t.id]?.text)}">${esc(a.owners[t.id]?.text)}</td><td class="vis">${actionSelect(t.action, `data-chg="target-action" data-id="${esc(t.id)}"`)}</td></tr>`).join('') : '<tr><td colspan="3">在右侧勾选群或人</td></tr>'}</table>${tpage.pages > 1 ? `<div class="avx-line mt"><span class="avx-m">第 ${tpage.at + 1} / ${tpage.pages} 页，共 ${a.targets.length} 个</span><button class="avx-btn s" data-av="scope-page" data-d="-1" ${tpage.at ? '' : 'disabled'}>上一页</button><button class="avx-btn s" data-av="scope-page" data-d="1" ${tpage.at < tpage.pages - 1 ? '' : 'disabled'}>下一页</button></div>` : ''}` : `<div class="avx-line mt"><span class="avx-m">这个范围里的动作</span><div class="w120">${actionSelect(a.action, 'data-chg="action"')}</div></div>`}</div>
       <div class="avx-card"><h3>听谁的</h3><label class="avx-line"><input type="checkbox" data-chg="at" ${a.atOnly ? 'checked' : ''}> 群里只响应 @我</label>${chips(a, 'only', '只听这些人（不选就是所有人）', people)}${chips(a, 'skip', '不看这些群或人', a.kind === 'pick' ? all.filter(x => !a.targets.some(t => t.id === x.id)) : all)}</div>
-      <div class="avx-card grow tint scroll"><h3>这样设置后</h3><p>${esc(scopeSummary(a))}</p><p class="avx-m">Beta 阶段不会自动发言。人事、密码、审批类消息只提醒，不交给模型。</p></div></div>
+      <div class="avx-card grow tint scroll"><h3>这样设置后</h3><p>${esc(scopeSummary(a))}</p><p class="avx-m">默认不会自动发言。人事、密码、审批类消息只提醒，不交给模型。</p></div></div>
       <div class="avx-card" data-sc="pk">${a.kind === 'pick' ? `<h3>选要盯的群或人<small>已选 ${a.targets.length} 个，点一下增删</small></h3>${targetsBar()}${picker('scope', all, a.targets, 'scope-target')}` : wideNote(a, groups, people) + `<label class="avx-lb">不看的群（新进的群默认会看）</label>${picker('scope-skip', groups, a.skip || [], 'scope-skip', '搜索群名或群号')}`}</div></div>`;
   }
   function context(a) {
@@ -1402,7 +1402,7 @@ ${data?.reason || ''}`);
     if (op === 'learn-toggle') { await toggleCard(av.id, b.dataset.id); }
   }
   // 「反馈意见」：有选中的分身或问答时，先向主进程要一段脱敏后的现场（版本、分身配置、当前问答摘要、最近报错），预填进通用反馈弹窗，
-  const FEEDBACK_BASE = '【分身 Beta 反馈】\n我在用的模板：\n遇到的问题或建议：';
+  const FEEDBACK_BASE = '【分身反馈】\n我在用的模板：\n遇到的问题或建议：';
   function feedbackTarget() {
     const scopeKey = sel === 'all' ? 'all' : sel, it = itemSel[scopeKey] ? rowOf(itemSel[scopeKey]) : null;
     if (it && (sel === 'all' || it.avatarId === sel)) return { avatarId: it.avatarId, itemId: it.id, ...(it.external ? { external: true } : {}) };
@@ -1420,7 +1420,7 @@ ${data?.reason || ''}`);
         if (r && r.ok !== false) ctx = String(r.text || r.context || r.description || '').trim();
       } catch { /* 旧主进程没有这个通道：用原模板 */ } finally { clearTimeout(timer); }
     }
-    void open({ description: ctx ? `【分身 Beta 反馈】\n遇到的问题或建议：\n\n—— 以下是自动附上的现场（已隐去姓名、工号、手机号和密钥，可删改）——\n${ctx.slice(0, 4000)}` : FEEDBACK_BASE });
+    void open({ description: ctx ? `【分身反馈】\n遇到的问题或建议：\n\n—— 以下是自动附上的现场（已隐去姓名、工号、手机号和密钥，可删改）——\n${ctx.slice(0, 4000)}` : FEEDBACK_BASE });
   }
   function onInput(event) {
     const t = event.target;

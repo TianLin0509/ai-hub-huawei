@@ -41,9 +41,9 @@ test('v5.6.154–v5.6.178（复审时最近 25 版）逐条的「去看看」映
   assert.equal(fixed.length, 25);
   const got = fixed.flatMap(e => e.notes.map((n, i) => [`${e.version}#${i}`, featureFor(n, items)?.name || null])).filter(([, name]) => name);
   assert.deepEqual(got, [
-    ['5.6.178#0', '主题'], ['5.6.177#0', '一键反馈'], ['5.6.175#0', '社区 Beta'], ['5.6.174#0', '社区 Beta'],
+    ['5.6.178#0', '主题'], ['5.6.177#0', '一键反馈'], ['5.6.175#0', '社区'], ['5.6.174#0', '社区'],
     ['5.6.172#0', '会议'], ['5.6.172#1', '会议'], ['5.6.168#0', '会议'], ['5.6.168#1', '会议'], ['5.6.168#2', '会议'], ['5.6.168#3', '会议'],
-    ['5.6.164#0', '社区 Beta'], ['5.6.163#0', '会议'], ['5.6.160#0', '社区 Beta'], ['5.6.157#3', '会议'], ['5.6.156#3', '会议室'],
+    ['5.6.164#0', '社区'], ['5.6.163#0', '会议'], ['5.6.160#0', '社区'], ['5.6.157#3', '会议'], ['5.6.156#3', '会议室'],
   ]);
 });
 
@@ -73,8 +73,9 @@ test('说明书和功能索引不早于 v5.6.178，带「近期新功能在哪�
     const manual = fs.readFileSync(file, 'utf8');
     const built = /版本 v(\d+\.\d+\.\d+)/.exec(manual)?.[1];
     assert.ok(built && compareVersions(built, '5.6.178') >= 0, path.basename(file) + ' version ' + built);
-    for (const word of ['本版新功能', '定时发送…', '「定时发送任务」', '「收集与忽略」页签', '主页背景 →']) assert.ok(manual.includes(word), path.basename(file) + ': ' + word);
+    for (const word of ['本版新功能', '定时发送…', '「定时发送任务」', '「收集与忽略」页签', '→「主页背景」']) assert.ok(manual.includes(word), path.basename(file) + ': ' + word);
   }
   const names = items.map(i => i.name);
-  for (const name of ['社区 Beta', 'WeLink 公共黑板 Beta']) assert.ok(names.includes(name), name);
+  for (const name of ['社区', 'WeLink 公共黑板']) assert.ok(names.includes(name), name);
+  assert.ok(!names.some(n => /\bBeta\b/i.test(n)), '功能索引不得出现 Beta');
 });

@@ -183,6 +183,7 @@
 .tb-row { display: flex; align-items: center; gap: 8px; padding: 3px 2px; min-width: 0; }
 .tb-m { flex: none; min-width: 40px; color: var(--fg-muted, #637084); }
 .tb-l { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--fg-strong, #222a36); }
+.tb-w.tb-held { color: var(--hw-amber, #a85000); }
 .tb-l.tb-dim { color: var(--fg-muted, #637084); }
 .tb-w { flex: none; color: var(--fg-muted, #637084); font-size: 12px; }
 .tb-path { flex: none; font-size: 12px; }

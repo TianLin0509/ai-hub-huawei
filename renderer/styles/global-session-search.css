@@ -68,7 +68,8 @@
 .session-search-close {display:grid;place-items:center;flex:none;width:32px;height:32px;border:1px solid #ded9e7;border-radius:50%;background:transparent;color:#84778f;}
 .session-search-close:hover {background:white;}
 .session-search-close svg {width:17px;height:17px;}
-.session-search-intro {text-align:center;margin:32px auto 29px;padding:0 18px;}
+/* R2-3 减噪（2026-12-25）：收起常驻大号装饰口号横幅，让搜索框与结果直接进入第一屏 */
+.session-search-intro {display:none;text-align:center;margin:32px auto 29px;padding:0 18px;}
 .session-search-intro>span {font-size:10px;letter-spacing:3px;color:#91849f;}
 .session-search-intro h1 {margin:13px 0 11px;font-size:38px;line-height:1.35;font-weight:500;letter-spacing:-1.8px;color:#302d45;}
 .session-search-intro p {margin:0;font-size:13px;color:#8a8097;letter-spacing:1px;}

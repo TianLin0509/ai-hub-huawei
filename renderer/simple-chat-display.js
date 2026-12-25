@@ -17,16 +17,16 @@ function sameReply(a, b) {
 }
 
 // 只记进度、不产出内容的工具：说完答复之后只剩这些，才算已经答完（#3169）。
-const HOUSEKEEPING = /^(?:todo_?(?:write|read)|task_?(?:create|update|list|get)|update_plan)$/i;
+const HOUSEKEEPING = /^(?:todo_?(?:write|read)|task_?(?:create|update|list|get)|update_plan|tool_?search)$/i;
 const toolNames = t => [t.input?.hubTool?.name, t.input?.tool, t.name === 'acpTool' ? t.input?.title : t.name].filter(Boolean).map(name => String(name).split(' · ')[0].trim());
 // 这句话之后、到最后一句之前，有没有继续用干活的工具。没有先后信息的按有算，保持原来的显示。
 function workedAfter(group, said, latest) {
-  const tools = group.flatMap(m => m.toolCalls || []);
+  const tools = group.flatMap(m => m.toolCalls || []);   // toolsBefore 按全部工具计数，先切片再去掉子 Agent 的
   let between;
   if (Number.isFinite(said.toolsBefore) && Number.isFinite(latest.toolsBefore)) between = tools.slice(said.toolsBefore, latest.toolsBefore);
   else if (Number.isFinite(said.itemOrder) && Number.isFinite(latest.itemOrder)) between = tools.filter(t => t.itemOrder > said.itemOrder && t.itemOrder < latest.itemOrder);
   else return true;
-  return between.some(t => t.input?.type !== 'acpPlan' && !toolNames(t).some(name => HOUSEKEEPING.test(name)));
+  return between.some(t => !t.parentToolUseId && t.input?.type !== 'acpPlan' && !toolNames(t).some(name => HOUSEKEEPING.test(name)));
 }
 
 function mergeReply(group) {
@@ -48,24 +48,32 @@ function mergeReply(group) {
   // 还在运行时不判，免得在回答和过程之间来回跳。
   // 末句只是 Hub 的「无更新」等标记时不算说话，照旧；末句已写在那条答复里的，不再重复露一遍。
   const plain = t => String(t || '').replace(/\[\[hub:[^\]]*\]\]/g, '').trim();
-  // 后台任务带出的续跑会再补一两句短话：几次结果都短，前面那条完整答复就一直留着，不先露后收。失败的一轮照旧只露报错。
+  // 后台任务带出的续跑会有好几次结果：每次结果各找自己那段里的完整答复，后来再说什么都不影响已经露出的。报错的那次不找，照旧只露报错。
   const sentences = t => plain(t).split(/[\n。！？!?]+/).map(x => x.trim()).filter(Boolean);   // 整句相同才算说过
-  const inferred = isClaudeFamily(first.kind) && natural.length > 0 && natural.at(-1) === latest
-    && latest.stopReason !== 'failed' && natural.every(m => plain(m.text).length < 200);
-  const answered = inferred ? natural[0] : latest;
-  const lastSaid = (inferred || !natural.length && latest.phase === 'message') && !pinned.length && !running && !latest.fromThinking ? plain(latest.text) : '';
-  const nearest = lastSaid && lastSaid.length < 200 ? group.slice(0, group.indexOf(answered))
-    .findLast(m => m.phase === (inferred ? 'commentary' : 'message') && !m.fromThinking && plain(m.text).length >= 200) : null;
-  const fuller = nearest && plain(nearest.text).length >= plain(answered.text).length * 3 && !workedAfter(group, nearest, answered) ? nearest : null;
-  const repeated = !!fuller && sentences(lastSaid).every(x => sentences(fuller.text).includes(x));
-  const bodyRaw = group.filter(m => fuller && m === latest ? !repeated
-    : natural.includes(m) || pinned.includes(m) || m === tail || m === fuller);
+  const inferred = isClaudeFamily(first.kind) && natural.length > 0 && natural.at(-1) === latest;
+  const judged = (inferred || !natural.length && latest.phase === 'message') && !running && !latest.fromThinking;
+  const fullers = new Set(), repeated = new Set();
+  // 失败标记是整张卡的：最后一次续跑自己没说话时，最后这句是上一次的，不算报错那次。没标结果的来源（卡片会话）失败时没有报错文字，照样判。
+  const failedSay = inferred && latest.stopReason === 'failed'
+    && (!latest.continuations?.length || latest.continuations.at(-1) === latest.userMessageId) ? latest : null;
+  let from = 0;
+  for (const answered of judged ? (inferred ? natural : [latest]) : []) {
+    const at = group.indexOf(answered), said = plain(answered.text), span = group.slice(from, at);
+    from = at + 1;
+    if (!said || said.length >= 200 || answered === failedSay || [...span, answered].some(m => pinned.includes(m))) continue;   // 有 📌 的那段已经露出回答
+    const nearest = span.findLast(m => m.phase === (inferred ? 'commentary' : 'message') && !m.fromThinking && plain(m.text).length >= 200);
+    if (!nearest || plain(nearest.text).length < said.length * 3 || workedAfter(group, nearest, answered)) continue;
+    fullers.add(nearest);
+    if (sentences(said).every(x => sentences(nearest.text).includes(x))) repeated.add(answered);
+  }
+  const bodyRaw = group.filter(m => !repeated.has(m)
+    && (natural.includes(m) || pinned.includes(m) || m === tail || fullers.has(m) || fullers.size > 0 && m === latest));
   // 同一段 📌 文字原生既记成进展又记成结果时只留结果那份；只比 📌 段落与其后的回答，续跑里两次相同的正式回复都保留。
   const body = bodyRaw.filter((m, i) => !(pinned.includes(m) && !natural.includes(m)
     && bodyRaw.slice(i + 1).some(n => plain(n.text) === plain(m.text))));
   // Phase-less provider items (ACP, older Codex) before the result are
   // progress too; dropping them lost every note written between tool calls.
-  const progress = group.filter(m => m.phase !== 'activity' && m.text && !bodyRaw.includes(m) && !(fuller && m === latest));
+  const progress = group.filter(m => m.phase !== 'activity' && m.text && !bodyRaw.includes(m) && !repeated.has(m));
   // A thinking note may stand in for the answer only while work runs. A turn
   // that ended without a reply keeps its outcome notice and every note in 过程.
   const endedSilent = latest.fromThinking && ['completed', 'failed', 'interrupted'].includes(latest.stopReason);

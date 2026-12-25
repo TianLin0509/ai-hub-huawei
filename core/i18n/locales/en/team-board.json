@@ -1,4 +1,7 @@
 {
+  "未送到 · {0} 重试": "Not delivered · retry {0}",
+  "这条还没送进负责人的会话，后面的消息按顺序一起等；负责人会话恢复后自动送达": "Not in the lead's session yet. Later messages wait in order and go out once the lead's session recovers.",
+  "派给它的消息还没送进去，后面的消息按顺序一起等；它恢复后自动送达": "The message to this member is not in its session yet. Later messages wait in order and go out once it recovers.",
   "等负责人：{0}": "Waiting for the lead: {0}",
   "已交付：{0}": "Delivered: {0}",
   "· 最近活动 {0}": "· Last active {0}",

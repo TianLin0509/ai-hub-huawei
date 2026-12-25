@@ -383,18 +383,22 @@ test('复审 P0/P1 回归：排查会话未整理原答拦截、分身现场永�
   assert.doesNotMatch(tsUnclosedIssue.body, /SecretBeta/);
   assert.ok(tsUnclosedIssue.risks.length > 0, '缺少结束标记的排查结论必须触发风险拦截');
 
-  // 2) 分身自动现场含聊天问答：即使勾选 includeErrors=true 也绝不进入公开 <details>
-  const avatarDesc = [
-    '【分身 Beta 反馈】',
-    '遇到的问题或建议：分身回复有点慢',
-    '',
-    '—— 以下是自动附上的现场（已隐去姓名、工号、手机号和密钥，可删改）——',
-    '当前问答：张总问下周三项目评审材料准备好没有',
-    '分身回答：已准备好请查收',
-  ].join('\n');
-  const avIssue = issueCore.buildPublicIssue({ description: avatarDesc, includeErrors: true });
-  assert.doesNotMatch(avIssue.body, /张总|项目评审|已准备好请查收/);
-  assert.equal(avIssue.strippedPrivateContext, true);
+  // 2) 分身自动现场含聊天问答（新模板【分身反馈】与旧模板【分身 Beta 反馈】都要识别并去重/剥离前缀）
+  for (const tag of ['【分身反馈】', '【分身 Beta 反馈】']) {
+    const avatarDesc = [
+      tag,
+      '遇到的问题或建议：分身回复有点慢',
+      '',
+      '—— 以下是自动附上的现场（已隐去姓名、工号、手机号和密钥，可删改）——',
+      '当前问答：张总问下周三项目评审材料准备好没有',
+      '分身回答：已准备好请查收',
+    ].join('\n');
+    const avIssue = issueCore.buildPublicIssue({ description: avatarDesc, includeErrors: true });
+    assert.doesNotMatch(avIssue.body, /张总|项目评审|已准备好请查收/);
+    assert.equal(avIssue.strippedPrivateContext, true);
+    assert.doesNotMatch(avIssue.title, /分身(?:\s*Beta)?\s*反馈/, `标题剥掉模板前缀：${tag}`);
+    assert.match(avIssue.title, /分身回复有点慢/);
+  }
 
   // 3) 纯【原始报错】输入：取消勾选时拦截且标题/正文均不含原始报错；勾选时标题用中性默认不带原始报错
   const rawOnly = '【原始报错】\nTypeError: Cannot read properties of undefined (reading fooBar)';

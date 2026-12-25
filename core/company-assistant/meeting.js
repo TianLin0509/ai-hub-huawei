@@ -89,10 +89,11 @@ const SEND_ERROR_TEXT = {
   'cli-not-ready': 'CodeAgent 还没启动好，稍后点重试',
   'codeagent-input-residual': 'CodeAgent 输入框里的内容自动清了 3 次还在，本轮没发出去；点「重新整理」再试，或打开会议的 CodeAgent 会话看一下输入框',
   'codeagent-menu-open': 'CodeAgent 终端里有没关的菜单，本轮没发出去；打开会议的 CodeAgent 会话处理后点「重新整理」',
+  'welink-page': 'CodeAgent 终端停在 WeLink 连接页，本轮没发出去；打开会议的 CodeAgent 会话按 Esc 退出后点「重新整理」',
   'cli-choice-pending': 'CodeAgent 终端里有待选择的提示，本轮没发出去；打开会议的 CodeAgent 会话处理后点「重新整理」',
   'cli-busy-rejected': 'CodeAgent 还在处理上一轮，本轮没发出去；稍后点「重新整理」',
 };
-const friendlySendError = text => String(text || '').replace(/\b(?:cli-not-ready|codeagent-input-residual|codeagent-menu-open|cli-choice-pending|cli-busy-rejected)\b/g, code => SEND_ERROR_TEXT[code]);
+const friendlySendError = text => String(text || '').replace(/\b(?:cli-not-ready|codeagent-input-residual|codeagent-menu-open|welink-page|cli-choice-pending|cli-busy-rejected)\b/g, code => SEND_ERROR_TEXT[code]);
 const inputResidual = receipt => receipt?.notSent && (receipt.error === 'codeagent-input-residual' || receipt.code === 'codeagent-input-residual');
 function retryKind(job, text) {
   const s = String(text || '');

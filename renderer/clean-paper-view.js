@@ -74,14 +74,19 @@
   let forced = '';
   function readRecord() { try { return localStorage.getItem(style.STORAGE_KEY); } catch { return null; } }
   function writeRecord(rec) { try { localStorage.setItem(style.STORAGE_KEY, JSON.stringify(rec)); } catch { /* 存不下就只本次生效 */ } }
+  const initialSavedStyle = style.parseRecord(readRecord())?.style || '';
+  if (initialSavedStyle === 'clean') { current = 'clean'; root.dataset.cardStyle = 'clean'; }
   function apply(next) {
     const prev = current;
+    const prevCleanAttr = root.dataset.cardStyle === 'clean';
     current = style.normalizeStyle(next) || 'classic';
+    const changed = current !== prev || (current === 'clean') !== prevCleanAttr;
     if (current === 'clean') root.dataset.cardStyle = 'clean';
     else delete root.dataset.cardStyle;
     paintToggle();
     if (current === 'clean') { startLoop(); ensureCleanParts(); markAllDirty(); scheduleRefresh(); }
     else if (prev === 'clean' || current !== prev) cleanup();
+    if (!changed) return;
     try { window.dispatchEvent(new CustomEvent('hub:card-style-changed', { detail: { style: current } })); } catch { /* 无 */ }
     try { if (typeof scheduleSessionListRender === 'function') scheduleSessionListRender(); } catch { /* 无 */ }
   }

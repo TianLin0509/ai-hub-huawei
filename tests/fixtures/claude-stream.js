@@ -349,6 +349,51 @@ rl.on('line', async line => {
       await result({ origin: { kind: 'task-notification' } });
       return;
     }
+    // 小队成员的后台任务（#3144）：先答完这一轮，后台什么时候回来由测试写文件决定。脚本：{ first, tasks:[{id,type,description,command}] }。
+    if (mode === 'squad-background') {
+      const fs = require('node:fs'), path = require('node:path'), dir = process.env.CLAUDE_HUB_FIXTURE_GATE_DIR;
+      const script = JSON.parse(fs.readFileSync(path.join(dir, 'script.json'), 'utf8'));
+      const say = (content, stop = 'end_turn') => frame({ type: 'assistant', uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null, message: { id: randomUUID(), role: 'assistant', stop_reason: stop, content } });
+      for (const t of script.tasks || []) {
+        await say([{ type: 'tool_use', id: 'use-' + t.id, name: t.type === 'local_agent' ? 'Agent' : 'Bash', input: { run_in_background: true, description: t.description, command: t.command } }], 'tool_use');
+        await frame({ type: 'system', subtype: 'task_started', session_id: sessionId, task_id: t.id, tool_use_id: 'use-' + t.id, task_type: t.type, description: t.description });
+        await frame({ type: 'user', uuid: randomUUID(), session_id: sessionId, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'use-' + t.id, content: 'started' }] } });
+      }
+      // endsFirst：正写最后这段话时就结束了，引擎随后为它另起一轮。
+      if (script.endsFirst) await frame({ type: 'system', subtype: 'task_notification', session_id: sessionId, task_id: script.endsFirst, status: 'completed' });
+      for (const text of [].concat(script.first)) await say([{ type: 'text', text }]);
+      await result({ result: [].concat(script.first).at(-1) });
+      const seen = new Set();
+      const timer = setInterval(async () => {
+        if (lastUser !== m) { clearInterval(timer); return; }
+        for (const t of script.tasks || []) {
+          const gate = path.join(dir, 'done-' + t.id + '.json');
+          if (seen.has(t.id) || !fs.existsSync(gate)) continue;
+          seen.add(t.id);
+          const back = JSON.parse(fs.readFileSync(gate, 'utf8'));
+          await frame({ type: 'system', subtype: 'task_notification', session_id: sessionId, task_id: t.id, tool_use_id: 'use-' + t.id, status: 'completed' });
+          if (!back.text) continue;
+          await new Promise(resolve => setTimeout(resolve, 120));
+          const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+          const replay = id => frame({ type: 'user', uuid: randomUUID(), session_id: sessionId, origin: { kind: 'task-notification' }, message: { role: 'user', content: '<task-notification>' + id + '</task-notification>' } });
+          // late：先出正文、快结束才回放通知（Claude Code 2.1.269 实测的顺序）；endsMid：另一件在这次续答中途结束，随后另起一轮。
+          if (back.late) { await say([{ type: 'text', text: '收到，我来汇总。' }], null); await wait(back.late); await say([{ type: 'text', text: back.text }]); await replay(t.id); }
+          else {
+            await replay(t.id);
+            if (back.endsMid) { seen.add(back.endsMid); await wait(60); await frame({ type: 'system', subtype: 'task_updated', session_id: sessionId, task_id: back.endsMid, patch: { status: 'completed' } }); await wait(60); }
+            await say([{ type: 'text', text: back.text }]);
+          }
+          if (back.endsMid) {
+            await result({ origin: { kind: 'task-notification' }, result: back.text }); await wait(120);
+            await replay(back.endsMid); await say([{ type: 'text', text: back.midText }]);
+            await result({ origin: { kind: 'task-notification' }, result: back.midText });
+            continue;
+          }
+          await result({ origin: { kind: 'task-notification' }, result: back.text, ...(back.failed ? { subtype: 'error_during_execution', is_error: true } : {}) });
+        }
+      }, 20);
+      return;
+    }
     if (mode === 'background' || mode === 'interleaved') {
       await frame({ type: 'system', subtype: 'task_started', session_id: sessionId, task_id: 'background-agent', task_type: 'local_agent' });
       if (mode === 'background') await complete();

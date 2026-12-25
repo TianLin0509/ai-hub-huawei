@@ -56,15 +56,21 @@ function model(sid, cards, cardPending) {
 }
 
 const STATE_DOT = { ok: 'pg-ok', risk: 'pg-risk', stuck: 'pg-stuck', 'wait-lead': 'pg-decide', delivered: 'pg-done', unknown: 'pg-unknown' };
+// 消息还没送进对方会话：时间一栏改成「未送到」和下次重试的时刻，鼠标停上去看说明。
+function whenHtml(x) {
+  if (!x.held) return x.at ? `<span class="tb-w">${esc(ago(x.at))}</span>` : '';
+  const tip = x.held.to === 'lead' ? '这条还没送进负责人的会话，后面的消息按顺序一起等；负责人会话恢复后自动送达' : '派给它的消息还没送进去，后面的消息按顺序一起等；它恢复后自动送达';
+  return `<span class="tb-w tb-held" title="${esc(tip)}">${esc(`未送到 · ${hm(x.held.at)} 重试`)}</span>`;
+}
 function runningRows(m) {
   return m.running.map(r => {
     const line = r.state === 'wait-lead' ? `等负责人：${r.line}` : r.state === 'delivered' ? `已交付：${r.line}` : r.source === 'none' ? `未上报现状${r.at ? ` · 最近活动 ${ago(r.at)}` : ''}` : r.line;
     const tip = r.source === 'none' ? ' title="没有进展卡，也没有发给负责人的话；Hub 不猜内容，只显示最近活动时间"' : ` title="${esc(line)}"`;
-    return `<div class="tb-row"><i class="pg-dot ${STATE_DOT[r.state] || 'pg-ok'}"></i><span class="tb-m">${esc(r.memberId)}</span><span class="tb-l${r.source === 'none' ? ' tb-dim' : ''}"${tip}>${esc(line)}</span>${r.source !== 'none' && r.at ? `<span class="tb-w">${esc(ago(r.at))}</span>` : ''}</div>`;
+    return `<div class="tb-row"><i class="pg-dot ${STATE_DOT[r.state] || 'pg-ok'}"></i><span class="tb-m">${esc(r.memberId)}</span><span class="tb-l${r.source === 'none' ? ' tb-dim' : ''}"${tip}>${esc(line)}</span>${r.held || r.source !== 'none' ? whenHtml(r) : ''}</div>`;
   }).join('');
 }
 function deliveredRows(list) {
-  return list.map(d => `<div class="tb-row"><span class="tb-m">${esc(d.memberId)}</span><span class="tb-l" title="${esc(d.title)}">${esc(d.title)}</span>${d.path ? `<button type="button" class="pg-link tb-path" data-tb-action="open-path" data-path="${esc(d.path)}" title="${esc(d.path)}">打开</button>` : ''}<span class="tb-w">${esc(ago(d.at))}</span></div>`).join('');
+  return list.map(d => `<div class="tb-row"><span class="tb-m">${esc(d.memberId)}</span><span class="tb-l" title="${esc(d.title)}">${esc(d.title)}</span>${d.path ? `<button type="button" class="pg-link tb-path" data-tb-action="open-path" data-path="${esc(d.path)}" title="${esc(d.path)}">打开</button>` : ''}${whenHtml(d)}</div>`).join('');
 }
 function decidedRows(list) {
   return list.map(c => `<div class="tb-row"><span class="tb-m">${esc(c.at ? hm(c.at) : '')}</span><span class="tb-l" title="${esc(c.title)} · ${esc(c.choice)}">${esc(c.title)} · ${esc(c.choice)}</span></div>`).join('');

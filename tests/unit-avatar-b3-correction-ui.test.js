@@ -213,7 +213,7 @@ test('一键反馈：有选中问答时先取脱敏现场并预填；通道不�
   const old = harness({ 'avatar:feedback-context': () => { throw new Error("No handler registered for 'avatar:feedback-context'"); } });
   old.page.open(); await settle();
   await old.click({ av: 'feedback' });
-  assert.equal(old.fb[0].description, '【分身 Beta 反馈】\n我在用的模板：\n遇到的问题或建议：');
+  assert.equal(old.fb[0].description, '【分身反馈】\n我在用的模板：\n遇到的问题或建议：');
   old.page.destroy();
 });
 

@@ -1,7 +1,8 @@
 
 /* ———— 会话栏：新建会话 + 三个图标 ———— */
-:root body #session-sidebar #new-session-wrapper { display: flex; align-items: center; gap: 6px; }
-:root body #session-sidebar #new-session-wrapper .launch-split { flex: 1 1 auto; width: auto; min-width: 0; }
+/* 会话栏拖窄或窗口缩小时，先收图标和间距，再不够就把图标换到下一行；「新建会话」四个字始终完整（#3146） */
+:root body #session-sidebar #new-session-wrapper { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+:root body #session-sidebar #new-session-wrapper .launch-split { flex: 1 1 max-content; width: auto; min-width: max-content; }
 /* 小箭头和按钮打开的是同一个窗口，合成一个按钮；节点留着，别处的接线不变 */
 :root body #app-container #session-sidebar #new-session-wrapper .launch-split #btn-new-more { display: none !important; }
 :root[data-card-style="clean"] body #app-container #session-sidebar #btn-new { border-right: 1px solid var(--cp-line2) !important; border-radius: 9px !important; }
@@ -12,7 +13,11 @@
 :root[data-card-style="clean"] #sidebar-quick-launch { gap: 2px; }
 :root[data-card-style="clean"] .quick-launch-btn { width: 25px; height: 28px; border-radius: 7px; }
 :root[data-card-style="clean"] .quick-launch-btn .ai-logo { width: 15px; height: 15px; }
-#sidebar-quick-launch { display: inline-flex; flex: none; gap: 5px; }
+#sidebar-quick-launch { display: inline-flex; flex: 100 0 auto; max-width: 106px; justify-content: space-between; gap: 3px; }
+#sidebar-quick-launch:not(:has(> button:not([hidden]) ~ button:not([hidden]) ~ button:not([hidden]))) { max-width: 69px; }
+:root:not([data-card-style="clean"]) .quick-launch-btn { flex: 1 0 28px; width: 28px; max-width: 32px; }
+:root[data-card-style="clean"] body #session-sidebar #new-session-wrapper { flex-wrap: nowrap; }
+:root[data-card-style="clean"] #sidebar-quick-launch { flex: none; }
 #sidebar-quick-launch[hidden] { display: none; }
 .quick-launch-btn { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; box-sizing: border-box; border: 1px solid var(--hw-line, var(--border-subtle, #e2e5ea)); border-radius: 8px; background: var(--hw-surface, var(--surface-raised, #fff)); cursor: pointer; transition: background-color .13s, border-color .13s; }
 .quick-launch-btn[hidden] { display: none; }
@@ -44,7 +49,7 @@
 .toolbar-style-btn { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px; margin-right: 6px; border: 0; border-radius: 8px; background: none; color: var(--hw-text-2, var(--fg-default)); font: 12.5px/1 var(--hw-font, var(--font-sans)); white-space: nowrap; cursor: pointer; -webkit-app-region: no-drag; }
 .toolbar-style-btn[hidden] { display: none; }
 .toolbar-style-btn:hover { background: var(--hw-surface-3, var(--surface-hover)); }
-.toolbar-style-btn.on { background: var(--hw-surface, #fff); color: var(--hw-brand, #0a59f7); }
+.toolbar-style-btn.on { background: var(--hw-surface, var(--surface-raised, #fff)); color: var(--hw-brand, #0a59f7); }
 .toolbar-style-btn:focus-visible { outline: 2px solid var(--hw-brand, #0a59f7); outline-offset: 1px; }
 .toolbar-style-btn svg:nth-of-type(2) { width: 12px; height: 12px; }
 #btn-exit-split { background: var(--hw-brand-soft, #e7effe); color: var(--hw-brand, #0a59f7); font-weight: 600; }
@@ -55,7 +60,7 @@
 .ts-row label { width: 60px; flex: none; color: var(--hw-text-2, var(--fg-muted)); }
 .ts-seg { display: inline-flex; gap: 2px; padding: 3px; border-radius: 8px; background: var(--hw-surface-3, var(--surface-hover)); }
 .ts-seg button { display: inline-flex; align-items: center; gap: 5px; padding: 3px 11px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; white-space: nowrap; cursor: pointer; }
-.ts-seg button[aria-checked="true"] { background: var(--hw-surface, #fff); color: var(--hw-brand, #0a59f7); font-weight: 600; box-shadow: var(--shadow-sm); }
+.ts-seg button[aria-checked="true"] { background: var(--hw-surface, var(--surface-raised, #fff)); color: var(--hw-brand, #0a59f7); font-weight: 600; box-shadow: var(--shadow-sm); }
 #toolbar-style-panel kbd { margin-left: auto; padding: 1px 6px; border-radius: 5px; background: var(--hw-surface-3, var(--surface-hover)); color: var(--hw-text-3, var(--fg-muted)); font: 500 11px/1.5 var(--hw-font-num, "Segoe UI"); white-space: nowrap; }
 .ts-full { width: 100%; display: flex; align-items: center; gap: 8px; margin-top: 6px; padding: 9px 2px 5px; border: 0; border-top: 1px solid var(--hw-line, var(--border-subtle)); background: none; color: inherit; font: inherit; cursor: pointer; }
 #toolbar-style-panel button:focus-visible { outline: 2px solid var(--hw-brand, #0a59f7); outline-offset: 1px; }

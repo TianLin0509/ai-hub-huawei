@@ -532,6 +532,19 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
     if (act === 'use-free') { ctx.useFree = true; setRow(id, { status: 'off', detail: '改用免费模型', fixes: [] }); return settle(id, 'switch'); }
     if (act === 'site') { try { require('./api-gateway-claim').openSite(); } catch { /* 打不开就算了 */ } return; }
     if (act === 'accounts') {
+      try {
+        if (!doc.createElement) throw new Error('no-dom');
+        require('./conn-dialog').openConnDialog({
+          document: doc, ipcRenderer, focus: 'add', manual: true, useFor: GATEWAY_KINDS.slice(),
+          onSaved: () => {
+            if (closed) return;
+            ctx.key = true;
+            setRow(id, { status: 'ok', detail: '已配好 API key，直接用', fixes: [] });
+            settle(id, 'ok');
+          },
+        });
+        return;
+      } catch { /* 无弹窗环境退回原入口 */ }
       close();
       if (win && typeof win.__hubAccountsOpenSetup === 'function') win.__hubAccountsOpenSetup();
       else doc.getElementById('btn-rail-accounts')?.click();

@@ -193,7 +193,8 @@ test('#139 遗留 P2-2：后台终端一直开不起来（start 不返回）→ 
   assert.equal(session.terminalCommandBusy, false);
   assert.equal(CodeAgentServeSession.prototype.backgroundBusy.call(session), false);
   // 迟到的终端打开了：不往里写命令，新开的终端交给「没人看就收起」。
-  session.terminal = { write: data => writes.push(data) };
+  session.terminal = { written: writes, write: data => writes.push(data) };
+  session.welinkHooks = require('./fixtures/codeagent-terminal-screen').hooksFor(session);
   releaseAttach({ ok: true, reused: true });
   await new Promise(resolve => setTimeout(resolve, 30));
   assert.deepEqual(writes, []);
@@ -202,7 +203,6 @@ test('#139 遗留 P2-2：后台终端一直开不起来（start 不返回）→ 
   session.attachTerminal = async () => ({ ok: true, reused: true });
   const result = await session.runInTerminal({ name: 'init', raw: '/init', reason: '终端专有' });
   assert.equal(result.ok, true);
-  assert.equal(writes[0], '\x15');
-  assert.equal(writes[1], '/init');
+  assert.equal(writes[0], '/init');
   assert.equal(detached, 0);
 });

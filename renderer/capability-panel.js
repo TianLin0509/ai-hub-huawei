@@ -34,7 +34,9 @@ function createCapabilityPanel({document,ipcRenderer,escapeHtml:esc,getActiveSes
   const label=id=>getKindLabel(id) || id;
   const button=(text,attrs,cls='')=>`<button type="button" class="cp-button ${cls}" ${attrs}>${text}</button>`;
   const badge=(text,cls='')=>`<span class="cp-badge ${cls}">${esc(text)}</span>`;
-  const tabs=()=>`<nav class="cp-tabs" aria-label="能力视图">${[['catalog','能力库'],['coverage','AI 覆盖对比'],['runtime','当前会话'],...(marketAvailable?[['market','AI 市场']]:[])].map(([id,name])=>button(name,`data-cp-tab="${id}" aria-pressed="${tab===id}"`,tab===id?'selected':'')).join('')}</nav>`;
+  // R2-2 方案 A（2026-12-25）：主导航已有独立「技能」页（#btn-skill-plaza）时，资源页不再重复出「AI 市场」分身（hub.r2.keepDupSkillEntries='1' 可一键回退）。
+  const hasTopSkillPlaza=()=>!!document.getElementById?.('btn-skill-plaza') && (typeof localStorage==='undefined' || localStorage?.getItem?.('hub.r2.keepDupSkillEntries')!=='1');
+  const tabs=()=>`<nav class="cp-tabs" aria-label="能力视图">${[['catalog','能力库'],['coverage','AI 覆盖对比'],['runtime','当前会话'],...(marketAvailable && !hasTopSkillPlaza()?[['market','AI 市场']]:[])].map(([id,name])=>button(name,`data-cp-tab="${id}" aria-pressed="${tab===id}"`,tab===id?'selected':'')).join('')}</nav>`;
   function marketView(){
     const rows=(market?.rows || []).filter(row=>(marketType==='all'||marketType===row.type)&&(!marketQuery||`${row.name} ${row.description} ${row.author}`.toLowerCase().includes(marketQuery.toLowerCase())));
     // 分页容量由渲染后的列表实际高度确定，不再估算整页要扣掉多少空间。
@@ -141,7 +143,7 @@ function createCapabilityPanel({document,ipcRenderer,escapeHtml:esc,getActiveSes
   }
   function matrix(visible){
     const agents=ALL_AI_KINDS;
-    return `<div class="cp-legend">${badge('共享入口','shared')}${badge('独立入口')}${badge('配置禁用','muted')}${badge('多份正文','warn')}<span>“未发现”只表示扫描范围内未找到；不代表客户端不支持。</span></div><div class="cp-matrix-wrap" tabindex="0" aria-label="各 AI 能力覆盖表，可横向滚动"><table class="cp-matrix"><thead><tr><th scope="col">能力 / 类型</th>${agents.map(a=>`<th scope="col">${esc(label(a))}</th>`).join('')}</tr></thead><tbody>${visible.map(r=>`<tr class="${r.id===selected?'selected':''}"><th scope="row"><button data-cp-row="${esc(r.id)}"><strong>${esc(r.displayName||r.name)}</strong><small>${esc(r.summary)}</small>${originBadge(r)}<small>${esc(TYPE_LABEL[r.type])}${r.conflict?' · 同名差异':''}</small></button></th>${agents.map(a=>{const c=coverage(r,a);return `<td>${badge(c.label,c.tone)}</td>`;}).join('')}</tr>`).join('')}</tbody></table>${!visible.length?'<p class="cp-empty">没有符合筛选条件的能力</p>':''}</div>`;
+    return `<div class="cp-legend">${badge('共享入口','shared')}${badge('独立入口')}${badge('配置禁用','muted')}${badge('多份正文','warn')}${iconHintHtml('“未发现”只表示扫描范围内未找到；不代表客户端不支持。')}</div><div class="cp-matrix-wrap" tabindex="0" aria-label="各 AI 能力覆盖表，可横向滚动"><table class="cp-matrix"><thead><tr><th scope="col">能力 / 类型</th>${agents.map(a=>`<th scope="col">${esc(label(a))}</th>`).join('')}</tr></thead><tbody>${visible.map(r=>`<tr class="${r.id===selected?'selected':''}"><th scope="row"><button data-cp-row="${esc(r.id)}"><strong>${esc(r.displayName||r.name)}</strong><small>${esc(r.summary)}</small>${originBadge(r)}<small>${esc(TYPE_LABEL[r.type])}${r.conflict?' · 同名差异':''}</small></button></th>${agents.map(a=>{const c=coverage(r,a);return `<td>${badge(c.label,c.tone)}</td>`;}).join('')}</tr>`).join('')}</tbody></table>${!visible.length?'<p class="cp-empty">没有符合筛选条件的能力</p>':''}</div>`;
   }
   function sharingView(){
     if(!sharing)return '';
@@ -199,7 +201,7 @@ function createCapabilityPanel({document,ipcRenderer,escapeHtml:esc,getActiveSes
       ${tab==='catalog'?`<div class="cp-agents" aria-label="按 AI 筛选">${[['all','全部 AI'],...ALL_AI_KINDS.map(a=>[a,label(a)])].map(([id,name])=>button(`<span class="cp-agent-dot ${id}">${id==='all'?'◈':esc(name.slice(0,1))}</span>${esc(name)}<small>${all.filter(r=>inScope(r)&&(id==='all'||r.agents.includes(id))).length}</small>`,`data-cp-agent="${id}" aria-pressed="${agent===id}"`,agent===id?'selected':'')).join('')}</div>`:
       tab==='runtime'?`<div class="cp-session"><label for="cp-session">查看会话</label><select id="cp-session"><option value="">选择一个已打开的会话</option>${(catalog?.sessions || []).map(s=>`<option value="${esc(s.id)}" ${sessionId===s.id?'selected':''}>${esc(label(s.kind)+' · '+s.title)}</option>`).join('')}</select><span>MCP 档位 <b>${esc(runtime?.profile || '未确认')}</b></span></div>`:''}
       <div class="cp-toolbar"><label class="cp-search"><span aria-hidden="true">⌕</span><input id="cp-search" type="search" placeholder="搜索名称或功能…" aria-label="搜索能力" value="${esc(query)}"></label>${tab!=='runtime'?`<select id="cp-scope" aria-label="范围">${[['active','已启用'],['all','全部（含停用）'],['shared','公共技能'],['conflict','同名差异'],['disabled','禁用 / 待核对']].map(([k,v])=>`<option value="${k}" ${scope===k?'selected':''}>${v}</option>`).join('')}</select>`:''}<span>${visible.length} 项</span></div>
-      ${tab!=='runtime'?`<nav class="cp-origins" aria-label="按创建来源筛选">${[['all','全部来源'],...Object.entries(ORIGINS)].map(([id,name])=>button(esc(name),`data-cp-origin="${id}" aria-pressed="${origin===id}"`,origin===id?'selected':'')).join('')}<span>自建与外部导入按来源区分，和是否共享无关</span></nav>`:''}
+      ${tab!=='runtime'?`<nav class="cp-origins" aria-label="按创建来源筛选">${[['all','全部来源'],...Object.entries(ORIGINS)].map(([id,name])=>button(esc(name),`data-cp-origin="${id}" aria-pressed="${origin===id}"`,origin===id?'selected':'')).join('')}${iconHintHtml('自建与外部导入按来源区分，和是否共享无关')}</nav>`:''}
       ${error?`<div class="cp-notice warn" role="alert">${esc(error)}</div>`:''}${tab!=='runtime'&&catalog?.marketMcpError?`<div class="cp-notice warn" role="alert">${esc(catalog.marketMcpError)}</div>`:''}${busy?'<div class="cp-progress" role="status">正在读取能力信息…</div>':''}
       ${tab==='runtime' && (!sessionId||runtime?.unknown)?`<div class="cp-notice">${esc(runtime?.unknown || '选择已打开的会话查看确认回执。此操作不会创建会话或启动 AI。')}</div>`:''}
       ${tab==='runtime'&&runtime?.note?`<p class="cp-runtime-note">${esc(runtime.note)}</p>`:''}
@@ -250,12 +252,26 @@ function createCapabilityPanel({document,ipcRenderer,escapeHtml:esc,getActiveSes
         if(disabled.length){
           const note=document.createElement('p');
           note.textContent='已停用的项目有'+disabled.join('、')+'。范围选「全部（含停用）」可查看。';
-          page.querySelector('.cp-help').append(note);
+          page.querySelector('.cp-help')?.append(note);
         }
-        summary.replaceChildren(nav);
-        summary.classList.add('cp-catalog-nav');
       }
-      summary.append(actions);
+      // R2-2 拍平：外层 #hub-workspace 已直接承载「本机已装能力 / AI 覆盖对比 / 记忆 / 当前会话回执」单层页签，内层不再叠第二层 .cp-tabs 横条；
+      // 刷新与补齐共享技能直接并入筛选工具栏右侧，底部常驻机制长说明收进 ⓘ 提示。
+      if(nav)nav.hidden=true;
+      summary.hidden=true;
+      if(toolbar){
+        const helpEl=page.querySelector('.cp-help'),footEl=page.querySelector('.cp-footer');
+        const tipParts=['技能是完成任务的方法和辅助文件；MCP 是 AI 调用工具和服务的连接；插件把相关技能和连接打包在一起。','本机目录与已打开项目的配置 · 已登记不等于当前会话已加载。'];
+        if(helpEl)helpEl.hidden=true;
+        if(footEl)footEl.hidden=true;
+        const hintWrap=document.createElement('span');
+        hintWrap.className='cp-embedded-hint';
+        hintWrap.innerHTML=iconHintHtml(tipParts.join('\n'));
+        toolbar.append(hintWrap,actions);
+      } else {
+        summary.hidden=false;
+        summary.replaceChildren(actions);
+      }
       head.classList.add('cp-header-merged');
     }
   }
@@ -299,9 +315,9 @@ function createCapabilityPanel({document,ipcRenderer,escapeHtml:esc,getActiveSes
   async function refresh(force=false){
     const ticket=++epoch;busy=true;error='';if(tab==='runtime')runtime=null;render();
     try {
-      // 非公司公开版不探测公司市场；其他环境先轻量探测，不扫描清单或启动 CLI。
+      // 非公司公开版不探测公司市场；主导航已有独立「技能」页时资源页也不再重复探测市场分身。
       marketAvailable=false;
-      if(!distribution.community||distribution.target==='company'){
+      if((!distribution.community||distribution.target==='company') && !hasTopSkillPlaza()){
         const status=await ipcRenderer.invoke('capabilities:market-status').catch(()=>null);
         if(ticket!==epoch||page.hidden)return;
         marketAvailable=status?.ok===true&&status.data?.available===true;

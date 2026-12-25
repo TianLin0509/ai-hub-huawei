@@ -1,4 +1,4 @@
-import { midStreamMessage, responsesFailedEvent } from './failure-text.mjs';
+import { midStreamMessage, midStreamLogLine, upstreamStreamError, responsesFailedEvent } from './failure-text.mjs';
 import { randomUUID, createHash } from 'node:crypto';
 const error = (message, status = 422) => Object.assign(new Error(message), { status, code: 'unsupported_protocol' });
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -217,7 +217,7 @@ export function sameUpstreamModel(requested, upstream) {
 }
 const logName = v => String(v || '').replace(/[\x00-\x1f\x7f]/g, '').slice(0, 120);
 
-export async function convertChatToResponses(response, { signal, request, rememberReasoning, rememberToolArguments, requireUpstreamModel = false, failureWho = '', onModelAlias = null } = {}) {
+export async function convertChatToResponses(response, { signal, request, rememberReasoning, rememberToolArguments, requireUpstreamModel = false, failureWho = '', onModelAlias = null, onStreamFailure = null } = {}) {
   if (typeof requireUpstreamModel !== 'boolean') throw error('Invalid upstream model verification option');
   if (!response.ok) return response;
   if (!response.body || !(response.headers.get('content-type') || '').includes('text/event-stream')) throw error('Responses bridge requires Chat SSE', 502);
@@ -261,7 +261,7 @@ export async function convertChatToResponses(response, { signal, request, rememb
       const accept = raw => {
         if (raw === '[DONE]') { done = true; return; }
         const chunk = JSON.parse(raw);
-        if (chunk.error) throw error('Upstream returned a streaming error', 502);
+        if (chunk.error) throw upstreamStreamError(chunk.error);
         if (chunk.model && request?.model && chunk.model !== request.model) {
           if (!sameUpstreamModel(request.model, chunk.model)) throw error('Upstream model identity differs from the requested model', 502);
           // 同一模型的后端真实名：放行，每个响应首次遇到别名时记一次（与「已见到合法模型名」分开记，审查：首块原名、后块别名时漏记）
@@ -329,7 +329,7 @@ export async function convertChatToResponses(response, { signal, request, rememb
         }
         if (!done || !finish || buffer.trim()) throw error('Truncated upstream SSE response', 502);
         if (requireUpstreamModel && !modelObserved) throw error('Upstream model identity was not observed', 502);
-        if (!['stop', 'tool_calls', 'length'].includes(finish)) throw error('Unsupported upstream finish reason', 502);
+        if (!['stop', 'tool_calls', 'length'].includes(finish)) throw error(`Unsupported upstream finish reason: ${logName(finish).slice(0, 40)}`, 502);
         if (reasoning) {
           // Full upstream reasoning is displayed without claiming OpenAI encryption.
           // Replay requires explicit per-session storage owned by the caller.
@@ -381,6 +381,7 @@ export async function convertChatToResponses(response, { signal, request, rememb
       } catch (failure) {
         // The client already has response.created: end the stream the protocol's way, with a readable reason.
         if (cancelled || signal?.aborted) { controller.error(failure); return; }
+        try { onStreamFailure?.(midStreamLogLine(failure)); } catch { /* 只是日志 */ }
         try {
           controller.enqueue(encoder.encode(responsesFailedEvent(midStreamMessage(failure, { who: failureWho }), envelope('failed', usage), sequence++)));
           controller.close();

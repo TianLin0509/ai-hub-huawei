@@ -47,11 +47,14 @@ function createHubWorkspaces({ document, window, memory, capabilities, memo, sea
     root.querySelector('h1').textContent = title;
     root.querySelector('.hw-head p').textContent = history ? '' : resource ? '工具、记忆，以及当前会话的使用证据。' : '记下当下，找回聊过的事。';
     root.setAttribute('aria-label', title);
-    const options = resource ? [['tools', '工具'], ['memory', '记忆'], ['context', '当前会话']] : history ? [] : [['memo', '备忘']];
+    // R2-2 方案 A（2026-12-25）：资源页拍平为单层页签（本机已装能力 / AI 覆盖对比 / 记忆 / 当前会话回执），消除多层横排嵌套。
+    const options = resource
+      ? [['tools', '本机已装能力'], ['coverage', 'AI 覆盖对比'], ['memory', '记忆'], ['context', '当前会话回执']]
+      : history ? [] : [['memo', '备忘']];
     root.querySelector('.hw-tabs').hidden = options.length < 2;
     root.querySelector('.hw-tabs').innerHTML = options.map(([key, name]) => `<button type="button" data-hw-tab="${key}" aria-pressed="${section === key}">${name}</button>`).join('');
     const secondary = root.querySelector('.hw-context-tabs');
-    secondary.hidden = section !== 'context';
+    secondary.hidden = true;
     secondary.innerHTML = [['memory', '上下文'], ['capabilities', '工具回执']].map(([key, name]) => `<button type="button" data-hw-context="${key}" aria-pressed="${current === key}">${name}</button>`).join('');
     for (const [id, active] of [['btn-rail-capabilities', resource], ['btn-rail-memo', !resource]]) {
       const button = document.getElementById(id);
@@ -71,7 +74,8 @@ function createHubWorkspaces({ document, window, memory, capabilities, memo, sea
       return;
     }
     const name = nextArea === 'review' ? (nextSection === 'memo' ? 'memo' : 'search')
-      : nextSection === 'tools' ? 'capabilities' : nextSection === 'context' && options.runtime ? 'capabilities' : 'memory';
+      : (nextSection === 'tools' || nextSection === 'coverage') ? 'capabilities'
+      : nextSection === 'context' && options.runtime !== false ? 'capabilities' : 'memory';
     // Do not tear down a page just because its selected rail entry is clicked.
     if (!root.hidden && area === nextArea && section === nextSection && current === name && !options.query && !options.scope) return;
     changing = true;
@@ -89,7 +93,7 @@ function createHubWorkspaces({ document, window, memory, capabilities, memo, sea
       paint(options.scope);
       let pending;
       if (name === 'memory') pending = memory.open({ tab: section === 'context' ? 'context' : undefined, preserve: true });
-      else if (name === 'capabilities') pending = capabilities.open({ tab: section === 'context' ? 'runtime' : undefined });
+      else if (name === 'capabilities') pending = capabilities.open({ tab: section === 'context' ? 'runtime' : section === 'coverage' ? 'coverage' : 'catalog' });
       else if (name === 'search') search.open({ ...options, embedded: true });
       else memo.open();
       mount(name);

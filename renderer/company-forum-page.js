@@ -464,6 +464,7 @@ function createCompanyForumPage({ document, window, ipcRenderer, closeOtherPanel
     recreate: async () => (await call('open-session')).sessionId,
   });
   const onResize = () => { place(); render(); };
+  const onVisible = () => { if (page && !page.hidden && !document.hidden) void load().catch(() => {}); };
   async function open() {
     build(); closeOtherPanels();
     window.__companyRoomsHide?.();
@@ -473,6 +474,7 @@ function createCompanyForumPage({ document, window, ipcRenderer, closeOtherPanel
     page.hidden = false; document.body.classList.add('company-forum-page-open'); place();
     nav()?.classList.add('active');
     window.addEventListener('resize', onResize);
+    document.addEventListener?.('visibilitychange', onVisible);
     clearInterval(timer); timer = null;
     if (await gate.check()) await startData();
   }
@@ -480,7 +482,7 @@ function createCompanyForumPage({ document, window, ipcRenderer, closeOtherPanel
     if (!page || page.hidden) return;
     // 打开帖子页时按需确认一次 w3 登录（不定时巡检；Cookie 未过期不开浏览器）。
     void ipcRenderer.invoke('w3-login:ensure', { page: 'forum' }).catch(() => {});
-    clearInterval(timer); timer = setInterval(() => { void load().catch(() => {}); }, 15000);
+    clearInterval(timer); timer = setInterval(() => { if (!document.hidden && page && !page.hidden) void load().catch(() => {}); }, 15000);
     try { data = await call('ensure-today'); render(); } catch (error) { showMessage?.('帖子状态读取失败：' + error.message); }
     // 每次打开回到最新一期。
     fpDay = ''; wordsEdit = false; fightOpen = false; void loadFront({ quiet: !!fp });
@@ -490,6 +492,7 @@ function createCompanyForumPage({ document, window, ipcRenderer, closeOtherPanel
     page.hidden = true; document.body.classList.remove('company-forum-page-open');
     document.getElementById('btn-company-forum')?.classList.remove('active');
     clearInterval(timer); timer = null; window.removeEventListener('resize', onResize);
+    document.removeEventListener?.('visibilitychange', onVisible);
     ticker.stop();
   }
   nav();

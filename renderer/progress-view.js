@@ -10,7 +10,7 @@
   'use strict';
   const { ipcRenderer, shell } = require('electron');
   const cards = new Map();                 // sessionId → 主进程推来的条目
-  let root = null, opened = false, strip = null, stripOpen = new Set(), shownFor = null, lastKey = '', ghostwriteEnabled = false;
+  let root = null, opened = false, strip = null, stripOpen = new Set(), shownFor = null, lastKey = '[]', ghostwriteEnabled = false;
   // 团队事项黑板（2026-12-22）：负责人 / 成员会话的进展条多一段团队汇总（renderer/team-board-view.js）。没有团队时 model() 直接返回 null。
   let TB = null;
   try { TB = require('./team-board-view.js'); } catch (error) { console.warn('[progress-view] 团队事项未加载：', error && error.message); }

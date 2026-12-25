@@ -50,6 +50,8 @@ function createCardHistoryViews({document, getTurns, setTurns, clearSignatures,
     active = null;
   }
   return {
+    // 页面上现有的卡和这个会话此刻是不是同一段对话（只问不动）。
+    continues(session) { return !!(active && active.id === session?.id && continuesHistory(active.key, identity(session))); },
     ready(session) { return !!(active?.hydrated && continuesHistory(active.key, identity(session))); },
     activate(session) {
       const key = identity(session);

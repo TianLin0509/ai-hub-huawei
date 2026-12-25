@@ -16,7 +16,7 @@ let activeProbe = null;
 
 function cleanModelId(label) {
   const id = String(label || '').replace(/\s+default\b.*$/i, '').replace(/[✔✓]/g, '').trim();
-  return require('./codeagent-models').isSafeModelId(id) ? id : '';
+  return !/^default$/i.test(id) && require('./codeagent-models').isSafeModelId(id) ? id : '';
 }
 
 function contextWindows(models, values) {

@@ -145,6 +145,14 @@ function overrunRows(run) {
   return list.map(([memberId, o]) => `<div class="mr-squad-overrun" data-squad-overrun-member="${esc(memberId)}"><span class="mr-orch-muted">@${esc(o.label)} 已超过每棒时限，仍在干活，自动续等${o.autoUntil ? `至 ${clock(o.autoUntil)}` : ''}</span></div>`).join('');
 }
 
+// 成员说完了、在等自己开的后台任务（#3144）：写明等什么、等了多久，免得看着像卡住。
+function backgroundRows(run) {
+  return Object.entries((run && run.background) || {}).map(([memberId, o]) => {
+    const tasks = o.tasks || [], what = tasks.length ? `：${tasks[0].slice(0, 40)}${tasks.length > 1 ? ` 等 ${tasks.length} 项` : ''}` : '，已回来，等它接着答';
+    return `<div class="mr-squad-overrun" data-squad-background-member="${esc(memberId)}" title="${esc(tasks.join('\n'))}"><span class="mr-orch-muted">@${esc(o.label)} 在等后台任务${esc(what)}（${o.minutes > 0 ? `已等 ${o.minutes} 分钟` : '刚开始等'}）</span></div>`;
+  }).join('');
+}
+
 function renderStrip(row, meeting, { onError = () => {} } = {}) {
   const v = view(meeting);
   const run = v?.run || null;
@@ -156,7 +164,7 @@ function renderStrip(row, meeting, { onError = () => {} } = {}) {
         <strong class="mr-orch-label">小队 · 负责人 ${esc(v?.leaderLabel || '')}</strong>
         <span class="mr-orch-muted">${esc(runText(run))}</span>${steps}
         <span class="mr-orch-muted">成员做完自动交回负责人 · @成员 可直接点名</span>
-        ${live ? overrunRows(run) : ''}
+        ${live ? overrunRows(run) + backgroundRows(run) : ''}
       </div>
       <div class="mr-orch-actions">${live ? '<button type="button" data-squad-stop>停止小队</button>' : ''}${run && run.recoverable
         ? `<button type="button" class="primary" data-squad-resume>${run.recoverMode === 'restart-only' ? '重启负责人' : run.restartLeader ? '重启负责人并继续' : '重新交给负责人'}</button>` : ''}</div>
@@ -215,4 +223,4 @@ async function imageWarning(meeting, text) {
 }
 
 module.exports = {
-  imageWarning, markImageWarningShown, canSeeImages, PLACEHOLDER, load, view, enabled, onChange, headerButton, openSettings, closePopover, renderStrip, dispatchLabel };
+  imageWarning, markImageWarningShown, canSeeImages, PLACEHOLDER, load, view, enabled, onChange, headerButton, openSettings, closePopover, renderStrip, dispatchLabel, _backgroundRows: backgroundRows };

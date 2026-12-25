@@ -1296,7 +1296,7 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
     // "agent really began work" signal that drives ordinary-session status.
     const turnStart = options.submissionReceipt || observeAgentTurnStart(sessionManager, sid, kind);
     const livePtyObserver = createLivePtyRuntimeObserver(sessionManager, sid, kind);
-    let modelPickerScreen = null;
+    let modelPickerScreen = null, commandScreen = null;
     try {
     const modelCommand = require('./cli-model-command').modelCommandType(kind, String(prompt || ''));
     // Proxy Claude can ask to confirm a custom model in a dialog at the bottom
@@ -1308,6 +1308,15 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
         throw Object.assign(new Error(`无法读取 ${proxyClaudeModelCommand ? 'Claude' : 'CodeAgent'} 模型菜单，本条命令未发送：${error?.message || String(error)}`), { notSent: true });
       }
     }
+    // 打开菜单或只在终端里看结果的命令：没有开工回报，靠画面确认（core/codeagent-command-outcome.js）。读不到画面时照旧发一次，但只说「没确认执行」，绝不报成功。
+    const interactiveCommand = isCodeAgentKind(kind) && (require('./codeagent-command-policy').isSkillsMenuCommand(kind, String(prompt || ''))
+      || /^\s*\/welink(?:-access)?\s*$/i.test(String(prompt || '')) || options.codeagentInteractiveCommand === true && /^\s*\/\S+/.test(String(prompt || '')));
+    const outcomes = interactiveCommand ? require('./codeagent-command-outcome') : null;
+    let commandBefore = '', commandBox = null;
+    if (interactiveCommand) {
+      try { commandScreen = await require('./codeagent-model-picker').openSessionScreen(sessionManager, sid); }
+      catch { commandScreen = null; }
+    }
     const codexBusyBaseline = isCodexCliKind(kind) && /^\s*\//.test(String(prompt || ''))
       ? await visibleBusyRejections(livePtyObserver) : 0;
     const codexThreadSwitch = isCodexCliKind(kind) && CODEX_THREAD_SWITCH_COMMAND_RE.test(String(prompt || ''));
@@ -1318,8 +1327,11 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
     // content. Do not clear first: a failed editor handoff must keep the draft.
     // CodeAgent 的「Bypass Permissions mode」警告框不在这里拒发：下面的 codeAgentInputGuard.check 会按会话权限档替用户选「Yes, I accept」
     // 或拒发（rsi-c）；这里先拦就永远走不到那一步，Hub 重启后恢复、框晚出现的会话会一直「未发送」。
+    // WeLink 连接页的首次菜单长得和选择题一样（窄屏或右侧栏没有更新提示时）：按连接页退回，组队才不会当成卡死去重启成员。
+    let welinkMenu = false;
     const menu = await visibleChoiceMenu(sessionManager, sid, { skip: isCodeAgentKind(kind)
-      ? lines => !!require('./claude-trust-dialog.js').detectBypassWarningInLines(lines) : null });
+      ? lines => { welinkMenu = require('./welink-native/link-detector').isWelinkMenu(lines); return !!require('./claude-trust-dialog.js').detectBypassWarningInLines(lines); } : null });
+    if (menu && isCodeAgentKind(kind) && (welinkMenu || await sessionManager.welinkAtPage?.(sid))) return require('./codeagent-input-guard').welinkPageRefusal();
     if (menu) {
       await logStartupBlock(sid, 'cli-choice-pending', sessionManager.getSessionBuffer(sid) || '');
       const what = menu.kind === 'permission' ? '权限确认' : '选择题';
@@ -1365,6 +1377,7 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
         throw Object.assign(new Error('CodeAgent 正在等你在终端里做选择，本条消息未发送；请点「打开 CLI」处理完后再发送。'), { notSent: true, code: 'cli-choice-pending' });
       }
     }
+    if (commandScreen) { const lines = await commandScreen.lines(); commandBefore = outcomes.commandEcho(lines, prompt); commandBox = outcomes.boxText(lines); }
     const beforeBufferLength = String(sessionManager.getSessionBuffer(sid) || '').length;
     const beforeWrite = sessionManager.getGroupChatLastActivity(sid);
     // 分块投喂（2026-09-03）：单次 write 几十 KB 会把 node-pty 的 inSocket 队列灌满，
@@ -1427,14 +1440,35 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
     // This mirrors the normal-session runtime truth and avoids accidental
     // empty submissions after a prompt already started.
     assertCodeAgentSubmission(options);
+    // 命令要真的在输入框里才按回车；不重打、不清（字可能还在路上）。打字前就认不出输入框的旧样式照旧按一次，但下面不会报成功。
+    if (commandScreen && commandBox !== null) {
+      let shown = null;
+      for (const end = Date.now() + (Number(_deps.interactiveTypedMs) || 5000); ;) {
+        const lines = await commandScreen.lines(); shown = outcomes.boxText(lines, prompt);
+        if (outcomes.typedInBox(shown, prompt) || /^\[Pasted/i.test(shown || '') || (shown?.length >= 40 && outcomes.squash(prompt).startsWith(shown.replace(/(?:…|\.\.\.)$/, '')))) { shown = true; break; }
+        if (Date.now() >= end) break;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      assertCodeAgentSubmission(options);
+      if (shown !== true) { const message = `没看到 ${String(prompt).trim().split(/\s+/)[0]} 进入终端输入框，没有按回车，命令没有执行；请到终端看一眼再发`;
+        return { ok: false, notSent: true, sendStatus: 'rejected', code: 'codeagent-command-not-typed', error: 'codeagent-command-not-typed', mode: 'interactive-command', enterAttempts: 0, message, reason: message }; }
+    }
     if (ticket) ticket.submitted = true;
+    const typedSeq = require('./codeagent-model-picker').userInputSeq(sid);
     sessionManager.writeToSession(sid, '\r');
     let enterAttempts = 1;
-    if (require('./codeagent-command-policy').isSkillsMenuCommand(kind, String(prompt || ''))
-      || options.codeagentInteractiveCommand === true && isCodeAgentKind(kind) && /^\s*\/\S+/.test(String(prompt || ''))) {
+    // 没有开工回报、只凭「屏幕在跑且输入框空」就算送达的次数：先记着，看真实发生多少再决定要不要改。只记类型和用时，不记原文。
+    const enteredAt = Date.now(), noteIndirectAck = source => { if (!isCodeAgentKind(kind)) return;
+      try { require('./codeagent-input-guard').codeAgentInputGuard(sessionManager).diagnose('sent-without-ack', { reason: source, stage: 'after-enter', kind, first: freshlySpawned, waitedMs: Date.now() - enteredAt, enters: enterAttempts }); } catch { /* 只是计数 */ } };
+    if (interactiveCommand) {
       // This interactive command has no agent-turn acknowledgement. The user
       // operates the visible terminal; never retry Enter into an unknown menu.
-      return { ok: true, sendStatus: 'ok', mode: 'interactive-command', enterAttempts, acknowledgementSource: null };
+      // /welink 打开的是菜单，从哪个入口发都不等开工、不补回车：补的那一下会替用户选中「扫码新建」。
+      const outcome = !commandScreen || commandBox === null ? 'unknown' : await outcomes.waitOutcome(() => commandScreen.lines(), prompt, commandBefore, { maxMs: Number(_deps.interactiveOutcomeMs) || 8000, alive: () => !ticket?.cancelled });
+      if (outcome === 'executed') return { ok: true, sendStatus: 'ok', mode: 'interactive-command', enterAttempts, acknowledgementSource: 'screen' };
+      const name = String(prompt).trim().split(/\s+/)[0];
+      return { ok: true, unconfirmed: true, sendStatus: 'unconfirmed', mode: 'interactive-command', enterAttempts, acknowledgementSource: null,
+        message: outcome === 'pending' ? `${name} 还在终端输入框里，没确认执行，请到终端看一眼` : `没确认 ${name} 是否执行，请到终端看一眼` };
     }
     if (modelCommand) {
       const deadline = Date.now() + 12000;
@@ -1571,6 +1605,10 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
           acknowledgement = await awaitCodeAgentSubmission(waitForAgentWorkStart(turnStart, sessionManager, sid, kind, recoveryAckMs, probeState, livePtyObserver, { observerOnly: firstPromptUnready }), options);
           continue;
         }
+        // 等开工期间终端进了 WeLink 连接页：不补回车，按「可能没提交」如实报。
+        if (isCodeAgentKind(kind) && await sessionManager.welinkAtPage?.(sid)) break;
+        // 发出之后用户在终端里按过键：框里可能是他还没想发的字，补回车会替他发出去（2026-12-25，各家 CLI 都一样）。
+        if (require('./codeagent-model-picker').userInputSeq(sid) !== typedSeq) break;
         attempt += 1;
         recoveryAttempts += 1;
         enterAttempts += 1;
@@ -1595,6 +1633,7 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
       //   注意这只在**从未按过补发回车**的路径上成立；真正卡住的那条路输入框里有折叠标记，
       //   走的是上面补回车的分支，拿不到确认仍然如实报 stuck。
       if (!acknowledgement && observedRunningWithClearInput && !options.submissionReceipt && !firstPromptUnready) {
+        noteIndirectAck('pty-running-input-clear');
         console.warn(`[group-chat] ${kind} prompt has no lifecycle acknowledgement for ${sid.slice(0, 8)}, but the screen ran with a clear input box; treating it as submitted`);
         acknowledgement = { source: 'pty-running-input-clear', observedAt: Date.now(), turnId: null };
       }
@@ -1609,6 +1648,7 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
         const inputCleared = !pasteStillInInputBox(probeState, prompt)
           && (!isCodeAgentKind(kind) || codeAgentInputState(probeState.lastLiveScreen || probeState.lastLiveLines, prompt) === 'empty');
         if (inputCleared && (observedRunningWithClearInput || looksAlreadyRunning(probeState))) {
+          noteIndirectAck('pty-input-cleared');
           console.warn(`[group-chat] ${kind} prompt for ${sid.slice(0, 8)} left the input box and the screen is running, but no exact receipt yet; treating it as delivered`);
           acknowledgement = { source: 'pty-input-cleared', observedAt: Date.now(), turnId: null };
         }
@@ -1689,6 +1729,7 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
       if (turnStart) turnStart.dispose();
       if (livePtyObserver) livePtyObserver.dispose();
       if (modelPickerScreen) modelPickerScreen.dispose();
+      if (commandScreen) commandScreen.dispose();
     }
   }
   // ===========================================================================
@@ -1954,6 +1995,11 @@ async function resendCurrentPrompt({ sid, kind, prompt, promptHeader, timing, al
   }
   kind = resolveRuntimeKind(sessionManager, sid, kind);
   if (!prompt) return { ok: false, reason: 'no_prompt' };
+  // 「补发」会直接写正文或补回车，不走发送队列里的检查：停在 WeLink 连接页时同样不动。
+  if (isCodeAgentKind(kind) && await sessionManager.welinkAtPage?.(sid)) {
+    const message = require('./codeagent-input-guard').WELINK_PAGE_MESSAGE;
+    return { ok: false, mode: 'none', reason: 'welink-page', message, detail: message };
+  }
   if (submissionReceipt) {
     if (submissionReceipt.status === 'content-mismatch') return { ok: false, mode: 'none', reason: 'content-mismatch' };
     if (submissionReceipt.started) return { ok: true, mode: 'already-submitted' };

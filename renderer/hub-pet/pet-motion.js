@@ -180,7 +180,9 @@
       // walkFaces（走路序列朝向，2026-12-11）同理：只有正面走的形象才带，省略＝朝左，换形象后不残留。
       walkFaces: incoming.walkFaces === 'front' ? 'front' : '',
       // liveStatus（实时工作状态，2026-12-09）：只在有有效状态时带，省略＝清空。
-      liveStatus: incoming.liveStatus && typeof incoming.liveStatus === 'object' && incoming.liveStatus.status ? incoming.liveStatus : null };
+      liveStatus: incoming.liveStatus && typeof incoming.liveStatus === 'object' && incoming.liveStatus.status ? incoming.liveStatus : null,
+      // meet（会议前台卡片与胶囊，2026-12-24）：主进程只在有卡片或胶囊时带，省略＝清空（#3183、#3176）。
+      meet: incoming.meet && typeof incoming.meet === 'object' && (incoming.meet.card || incoming.meet.pill) ? incoming.meet : null };
   }
   // 多会话忙碌节奏（2026-12-05）：同时在跑的会话 ≥3 个时敲键盘快一点（每帧 110ms → 75ms）；
   // 安静档、低开销、软件渲染、减少动态效果（still / soft）时照旧 110ms。

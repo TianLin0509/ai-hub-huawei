@@ -1,4 +1,5 @@
 'use strict';
+const { countPendingBackground } = require('../background-tasks-pending');
 // 从 Claude 原生会话记录（transcript jsonl）读出「停在哪一步」（自动续跑 P1 巡逻器）。
 // 实时巡逻读记录末尾一段；离线回放读整份记录、截到「用户打继续那一刻之前」。两边共用这一个纯函数，回放量出来的准确率就是线上的准确率。
 //
@@ -12,7 +13,7 @@
 //   lastAssistantText  最近一条助手文字（判「在等拍板」「说了等结果」用）
 //   turnEndSignal  回合结束的证据：marker 记录里有结束标记（turn_duration / stop_hook_summary）/ reply 只有回复自带的 end_turn / null
 //   cutOff     回复异常收尾（max_tokens 截断 / refusal 拒答 / 上下文满），确实没写完
-//   bgPending  还挂着的后台任务数（run_in_background 启动、没等到完成通知的）；orphanExit 通知里写着「上个 Claude 进程退出了」
+//   bgPending  还挂着的后台任务数（怎么算启动、怎么算完成见 core/background-tasks-pending.js）；orphanExit 通知里写着「上个 Claude 进程退出了」
 const SKIP_TYPES = new Set(['file-history-snapshot', 'cost-state', 'tools-used', 'last-prompt', 'ai-title', 'mode', 'permission-mode',
   'session-owner', 'atis-latch', 'queue-operation', 'attachment', 'summary', 'custom-title', 'tag']);
 const SKIP_SYSTEM = new Set(['away_summary', 'local_command', 'bridge_status']);
@@ -27,7 +28,6 @@ const NO_RESPONSE_RE = /^No response requested\.?$/i;
 const ERR_RE = /^API Error|hit your (?:session |5-hour |weekly )?limit|You've hit your|reached your .{0,20}limit|limit · resets|OAuth token|Please run \/login/i;
 const { classifyFailure } = require('./decide');
 const AUTH_RE = /\b401\b|\b403\b|\/login|OAuth|Verification|authenticat|token (?:revoked|expired)|account .{0,20}(?:disabled|suspended)/i;
-const DONE_STATUS = /<status>\s*(completed|failed|killed|stopped|error|cancelled|canceled)\s*<\/status>/i;
 const ORPHAN_RE = /previous Claude Code process exited/i;
 
 function textOf(content) {
@@ -121,34 +121,17 @@ function kindOf(entry) {
 function summarize(entries, { until = Infinity } = {}) {
   const state = { lastKind: 'none', lastAt: null, lastText: '', errorText: '', errorClass: null, lastAssistantText: '',
     lastAssistantAt: null, bgPending: 0, orphanExit: false, turnEnded: false, turnEndSignal: null, cutOff: false, lastPromptAt: null, preCompactKind: null };
-  const launched = new Map(); // tool_use id → 等结果里的后台任务 id
-  const pendingIds = new Set();
+  const seen = [];
   // realLast：最后一条不是结束标记的有意义记录。结束标记（尤其新版每轮都写的 Stop 回执，常连写两条）只说明「这一轮收尾了」，
   // 不能把它前面的报错、截断、中断顶掉（审查 P0：api-error + 双标记曾被判成已交卷）。
   let last = null, realLast = null;
   for (const entry of entries) {
     const at = timeOf(entry);
     if (at != null && at >= until) break;
-    // 后台任务：Bash / Agent 带 run_in_background 的启动；完成通知里带 task-id 和终态。
+    seen.push(entry);
     const msg = entry && entry.message;
-    if (entry && entry.type === 'assistant' && msg && Array.isArray(msg.content)) {
-      for (const p of msg.content) if (p && p.type === 'tool_use' && p.input && p.input.run_in_background === true) launched.set(p.id, null);
-    }
-    if (entry && entry.type === 'user' && msg && Array.isArray(msg.content)) {
-      for (const p of msg.content) {
-        if (p && p.type === 'tool_result' && launched.has(p.tool_use_id)) {
-          const m = /background with ID:\s*([A-Za-z0-9_-]+)/.exec(toolResultText(p));
-          if (m) { launched.set(p.tool_use_id, m[1]); pendingIds.add(m[1]); }
-        }
-      }
-    }
     const k = kindOf(entry);
     if (!k) continue;
-    if (k.kind === 'notification-unanswered') {
-      const id = /<task-id>\s*([^<\s]+)\s*<\/task-id>/.exec(k.text);
-      if (id && DONE_STATUS.test(k.text)) pendingIds.delete(id[1]);
-      if (ORPHAN_RE.test(k.text)) pendingIds.clear();
-    }
     if (k.kind === 'assistant-thinking') continue;
     if (k.kind === 'partial-reply' || k.kind === 'reply-end' || k.kind === 'tool-pending' || k.kind === 'api-error') {
       if (k.text && k.kind !== 'api-error') { state.lastAssistantText = k.text; state.lastAssistantAt = at; }
@@ -164,7 +147,7 @@ function summarize(entries, { until = Infinity } = {}) {
     last = { ...k, at: at != null ? at : (last ? last.at : null) };
     if (k.kind !== 'turn-end-marker') realLast = last;
   }
-  state.bgPending = pendingIds.size;
+  state.bgPending = countPendingBackground(seen).pending;
   if (!last) return state;
   let kind = last.kind, text = last.text || '', lastAt = last.at, cutOff = !!last.cutOff;
   if (kind === 'turn-end-marker') {

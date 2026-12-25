@@ -2,7 +2,7 @@ import http from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { Readable, Transform } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
-import { preStreamMessage, upstreamHttpMessage, safeUpstreamDetail, midStreamMessage, midStreamRetryTag, errorFrameFor, isContextOverflow, promptTooLongBody } from './failure-text.mjs';
+import { preStreamMessage, upstreamHttpMessage, safeUpstreamDetail, midStreamMessage, midStreamRetryTag, midStreamLogLine, errorFrameFor, isContextOverflow, promptTooLongBody } from './failure-text.mjs';
 
 // Copies a stream into the response without letting a source failure destroy the response (unlike pipeline):
 // the caller still has to write the protocol's error frame after the headers.
@@ -296,7 +296,7 @@ export function createProxy({ provider, accessKey, maxBodyBytes = 4 * 1024 * 102
         return;
       }
       // Do not expose raw upstream exceptions, headers, prompts or credentials.
-      notify({ type: aborter.signal.aborted ? 'request_aborted' : 'request_failed' });
+      notify({ type: aborter.signal.aborted ? 'request_aborted' : 'request_failed', ...(streamPath && !aborter.signal.aborted ? { stream: midStreamLogLine(error) } : {}) });
       if (!res.headersSent && !res.destroyed) {
         if (error.code === 'unsupported_protocol' && error.status >= 400 && error.status < 500) fail(error.status, error.code, error.message);
         else if (aborter.signal.aborted && !timedOut) fail(499, 'client_closed', 'The client closed the request');

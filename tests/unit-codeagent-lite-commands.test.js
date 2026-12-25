@@ -95,6 +95,7 @@ async function setup(t, extra = {}) {
       return term;
     }, ...extra });
   session.on('action-error', () => {});
+  session.welinkHooks = require('./fixtures/codeagent-terminal-screen').hooksFor(session);
   t.after(async () => { try { session.kill(); } catch {} await serve.close(); fs.rmSync(storeDir, { recursive: true, force: true }); });
   await session.start();
   return { serve, session, terminals };
@@ -361,7 +362,7 @@ test('/effort off 明确关掉思考（thinking_config disabled）；非法档�
   await assert.rejects(session.send('/effort ultra'), error => error.notSent === true);
 });
 
-test('终端专用命令：serve 正忙（终端里另一条命令在跑）时不再代输入；复用终端先清残留，正文与回车分两次写（审查 P1-5）', async t => {
+test('终端专用命令：serve 正忙（终端里另一条命令在跑）时不再代输入；复用终端框是空的就直接打，正文与回车分两次写（审查 P1-5）', async t => {
   const { serve, session, terminals } = await setup(t);
   await session.send('/init');
   assert.deepEqual(terminals[0].written, ['/init', '\r']);
@@ -371,7 +372,7 @@ test('终端专用命令：serve 正忙（终端里另一条命令在跑）时�
   serve.idle();
   await until(() => !session.client.busyWithoutPrompt, 'serve 空闲');
   await session.send('/memory');
-  assert.deepEqual(terminals[0].written.slice(2), ['\x15', '/memory', '\r']);
+  assert.deepEqual(terminals[0].written.slice(2), ['/memory', '\r']);
 });
 
 test('终端里的命令还在跑时，卡片发的话等它结束再发，不并发分叉（审查 P1-5）', async t => {
@@ -491,7 +492,7 @@ test('用户本来就开着后台终端：代输入后不把它设成到点收�
   await session.send('/init');
   assert.equal(session.terminalTimer, null, '没设收起计时');
   assert.equal(terminals[0].killed, undefined);
-  assert.deepEqual(terminals[0].written, ['\x15', '/init', '\r']);
+  assert.deepEqual(terminals[0].written, ['/init', '\r']);
 });
 
 

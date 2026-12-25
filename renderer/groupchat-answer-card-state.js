@@ -29,6 +29,7 @@ const failureLabels = {
   recovery_read_failed: '暂时读不到会话记录，请打开成员会话查看',
   answer_recovered_before_retry: '原回答已找回，已撤销未发出的重试',
   auth_required: '登录或授权已失效，请重新登录后重试',
+  welink_page: '这位成员的终端停在 WeLink 连接页，这条没有发出；请点「打开 CLI」按 Esc 回到输入框，再点「重试」',
   cli_choice_pending: '终端里有一个选择框在等人处理，这条没有发出；请点「打开 CLI」在终端里处理完，再点「重试」',
   codex_login_required: '这位成员的 Codex 需要重新登录，这条没有发出；请点「打开 CLI」按提示登录，登录好后再点「重试」',
   kimi_trust_pending: 'Kimi 在等你确认是否信任这个文件夹：点「打开 CLI」确认后，重新发这条消息',
@@ -278,7 +279,7 @@ function plan({ message, opts = {}, state, failureText = '', modelRevoked = fals
   const hasSid = !!message.sid;
   const failureCode = String((message.failure && message.failure.code) || message.statusReason || '');
   const unknown = failureCode === 'submission_unknown';
-  const fallbackUnsent = failureCode.startsWith('card-fallback-') || ['send_not_sent', 'cli_choice_pending', 'model_confirmation_timeout', 'codex_login_required', 'kimi_trust_pending'].includes(failureCode);
+  const fallbackUnsent = failureCode.startsWith('card-fallback-') || ['send_not_sent', 'cli_choice_pending', 'welink_page', 'model_confirmation_timeout', 'codex_login_required', 'kimi_trust_pending'].includes(failureCode);
   // Kimi 在等你确认信任：只给「打开 CLI」，确认后用户重新发一条（新一轮），这里不给「重试」「提取」（负责人 #1730）。
   const kimiTrustPending = failureCode === 'kimi_trust_pending';
   const notReceived = failureCode === 'submission_not_received';
@@ -338,7 +339,7 @@ function plan({ message, opts = {}, state, failureText = '', modelRevoked = fals
     if (readError) exposed.push('recollect');
     if (answerFilePath) exposed.push('openAnswerFile');
     // 没发出去（终端在等人选择、发送时就被拒）：没有可提取的回答，不给「提取」。
-    if (!hasText && !readError && !running && !sendStuck && !dispatched && !['kimi_trust_pending', 'cli_choice_pending', 'send_not_sent', 'card-fallback-member-suspended', 'card-fallback-member-closed', 'model_confirmation_timeout', 'codex_login_required'].includes(message.failure?.code) && message.stopReason !== 'stopped_before_send') exposed.push('extract');
+    if (!hasText && !readError && !running && !sendStuck && !dispatched && !['kimi_trust_pending', 'cli_choice_pending', 'welink_page', 'send_not_sent', 'card-fallback-member-suspended', 'card-fallback-member-closed', 'model_confirmation_timeout', 'codex_login_required'].includes(message.failure?.code) && message.stopReason !== 'stopped_before_send') exposed.push('extract');
     // 启动超时：给「重新发送」（主进程此时已按自检限时改回终端或放弃，重发不会和在途的这条撞车）。
     if (startupTimedOut && !retryQueued && !retryFailed && !modelRevoked && !trustedRepoRequired) exposed.push('resend');
     if (retryFailed) exposed.push(message.failure?.action === 'resume_then_retry' ? 'resumeAndRetry' : 'retryFailed');

@@ -21,11 +21,31 @@ const TERMINAL = {
   'add-dir': '添加工作目录', rewind: '回到更早的一步', usage: '用量与额度', cost: '用量与额度', tasks: '后台任务', todos: '待办列表',
   statusline: '状态栏设置', 'output-style': '输出风格', review: '代码审查', 'security-review': '安全审查', ide: '连接 IDE', feedback: '反馈问题', bug: '反馈问题',
 };
+// 2026-12-24 按公司真机 1.2615.02.03 的完整内置命令表补齐（以前不在表里的会被报成「没有这个命令」）。
+// 只认单独一行的写法：后面带了字的（「/commit 规范是什么」「/docs 目录里有什么」）分不清是命令还是普通的话，照旧发给模型。
+const ADDED = {
+  welink: '连接 WeLink 个人助手', xiaoluban: '连接小鲁班', 'model-config': '模型配置管理', update: '检查并升级 CodeAgent', info: '系统信息（会话、模型、成本、缓存）',
+  credit: '额度用量明细', health: '健康检查', about: '运行环境信息', perf: '性能监控', privacy: '隐私政策', docs: '打开官方文档', guide: '使用指南问答',
+  '12345': '客服与反馈', logger: '上传日志', plugin: '插件管理', 'market-packages': '组件包管理', reload: '重载技能、设置与插件', workflows: '工作流管理',
+  goal: '目标管理', summarize: '摘要', recap: '会话回顾', also: '旁注提问', subtask: '后台子任务', 'resume-subagent': '恢复子 Agent', plan: '计划模式', ultraplan: '计划模式（浏览器里审批）',
+  loop: '按间隔循环执行', optimize: '优化提示词', commit: '创建 git 提交', diff: '查看未提交的改动', 'review-rule-manage': '审查规则管理', files: '上下文里的文件',
+  tags: '会话标签', rename: '重命名 CodeAgent 里的会话', timeline: '提问时间线', copy: '复制回答', insights: '使用情况报告', obs: 'AI 观测平台',
+  command: '命令面板', panel: '右侧面板设置', sandbox: '沙箱设置', keybindings: '快捷键方案', editor: '外部编辑器', 'get-assets-from-oc': '从 OpenCode 迁移',
+};
+Object.assign(TERMINAL, ADDED);
+// 别名（真机同一张表）：按正名说明，代输入时照用户打的原文发。
+const ALIASES = { 'welink-access': 'welink', settings: 'config', 'cache-stats': 'info', btw: 'also', away: 'recap', catchup: 'recap', tag: 'tags', enhance: 'optimize',
+  'user-manual': 'guide', tutorial: 'guide', 'allowed-tools': 'permissions', kb: 'keybindings', profile: 'keybindings', commands: 'command' };
 // 会让 Hub 的会话记录对不上的命令：一律不执行，说明该用哪个入口（/new /clear /fork /resume /login /logout 由 AcpSession 原有逻辑拦）
 const BLOCKED = {
   exit: '会结束这个会话的引擎。要关会话请用会话列表的关闭', quit: '会结束这个会话的引擎。要关会话请用会话列表的关闭',
   branch: '会分叉出另一条对话，Hub 的会话记录会对不上。要分支请用消息菜单里的「从这里分支」',
+  sessions: '会换到另一条对话，Hub 的会话记录会对不上。要打开历史会话请用左侧会话列表', continue: '会换到另一条对话，Hub 的会话记录会对不上。要打开历史会话请用左侧会话列表',
+  cd: '会换掉这个会话的工作目录，Hub 里显示的目录会对不上。要换目录请新建会话；只是多加一个目录请用 /add-dir', abort: '用来中止当前回答，请直接点输入框旁的停止按钮',
 };
+// 「/continue 刚才的话」「/sessions 是什么」这类带字的是普通话，不拦；/cd 带路径才是正常用法，照拦。
+const BLOCKED_BARE = new Set(['sessions', 'continue', 'abort']);
+const ADDED_BLOCKED = new Set([...BLOCKED_BARE, 'cd']);
 // 交给 AcpSession 原有分支处理的命令（/model /status /quota 与换线程类拦截）
 const PASS_THROUGH = new Set(['model', 'status', 'quota', 'new', 'clear', 'fork', 'resume', 'login', 'logout']);
 
@@ -57,6 +77,12 @@ function editDistance(a, b) {
 function engineNames(engine) {
   return (Array.isArray(engine) ? engine : []).map(item => String(typeof item === 'string' ? item : item?.name || '').replace(/^\//, '').toLowerCase()).filter(Boolean);
 }
+// 会被发消息接口展开执行的（skill、自定义命令、插件命令）：清单里 type 为 local / local-jsx 的是终端内置命令，发过去只会变成普通文字。
+function engineRuns(engine, name) {
+  return (Array.isArray(engine) ? engine : []).some(item => engineNames([item])[0] === name && !/^local/.test(String(item?.type || '')));
+}
+const ownTerminal = name => (Object.hasOwn(TERMINAL, name) ? name : Object.hasOwn(ALIASES, name) ? ALIASES[name] : '');
+const WELINK_SHADOWED = '本机装了同名技能「welink」，/welink 执行的是这个技能，不是内置的 WeLink 连接；要连 WeLink 个人助手，请先停用或改名这个技能';
 function nearCommands(name, engine) {
   const all = [...new Set([...Object.keys(HUB), ...Object.keys(TERMINAL), ...engineNames(engine)])];
   return all.map(n => ({ n, d: n.startsWith(name) || name.startsWith(n) ? 0 : editDistance(name, n) }))
@@ -64,6 +90,7 @@ function nearCommands(name, engine) {
 }
 
 // engine：serve 报的命令清单；engineKnown=false 表示清单没读到，这时清单外的照常交给引擎，不误判「没有这个命令」。
+// 返回里带 added 的是 2026-12-24 新补的命令：清单没读到时可能其实是同名技能，由调用方补读一次再定。
 // 返回 null（不是斜杠命令、或交给原有逻辑 / 引擎）或 { action, name, args, ... }。
 function routeLiteSlash(text, { engine = [], engineKnown = true } = {}) {
   if (typeof text !== 'string' || text.trim().includes('\n')) return null;
@@ -75,11 +102,19 @@ function routeLiteSlash(text, { engine = [], engineKnown = true } = {}) {
   if (!/^[a-z0-9][a-z0-9:_.-]*$/i.test(cmd.original)) return null;
   if (PASS_THROUGH.has(name)) return null;
   if (NO_ARGS.has(name) && args) return null;
-  if (BLOCKED[name]) return { ...base, action: 'blocked', reason: BLOCKED[name] };
-  if (HUB[name]) return { ...base, action: name };
+  if (Object.hasOwn(BLOCKED, name) && !(BLOCKED_BARE.has(name) && args) && !(name === 'cd' && args && !/^(?:"[^"]+"|\S*[\\/.~:]\S*)$/.test(args)) && !engineRuns(engine, name)) {
+    return { ...base, action: 'blocked', reason: BLOCKED[name], ...(ADDED_BLOCKED.has(name) ? { added: true } : {}) };
+  }
+  if (Object.hasOwn(HUB, name)) return { ...base, action: name };
   // skill、自定义命令、插件命令：发消息接口会展开执行（真机：/git-ai 跑了技能脚本）
-  if (engineNames(engine).includes(name)) return null;
-  if (TERMINAL[name]) return { ...base, action: 'terminal', reason: TERMINAL[name] };
+  if (engineRuns(engine, name)) return null;
+  const canonical = ownTerminal(name);
+  const added = !!canonical && (name !== canonical || Object.hasOwn(ADDED, canonical));
+  if (canonical && !(args && added)) {
+    // 旧写法 /welink-access：现在的 CodeAgent 只认 /welink，换成它再代输；同名技能占用时代输只会跑到技能，拦下说明。
+    if (name === 'welink-access' && engineRuns(engine, 'welink')) return { ...base, action: 'blocked', message: `/welink-access 没有执行：${WELINK_SHADOWED}。` };
+    return { ...base, ...(canonical === 'welink' ? { name: 'welink', raw: '/welink' } : {}), action: 'terminal', reason: TERMINAL[canonical], ...(added ? { added: true } : {}) };
+  }
   if (!engineKnown) return null;
   // 不认识的词后面还跟着话（「/tmp 满了怎么办」）：是一句普通的话，照常发。
   if (args) return null;
@@ -91,7 +126,9 @@ function helpText(engine = [], { gatewayMcp = false } = {}) {
   const items = (Array.isArray(engine) ? engine : []).filter(item => item && item.name);
   const line = (n, d) => `/${n}  ${d}`;
   const hub = gatewayMcp ? { ...HUB, mcp: '本机工具状态（运行中、按需、起不来的原因；/mcp retry 工具名 立即重试）' } : HUB;
-  const terminal = gatewayMcp ? Object.fromEntries(Object.entries(TERMINAL).filter(([n]) => n !== 'mcp')) : TERMINAL;
+  const terminal = { ...TERMINAL };
+  if (gatewayMcp) delete terminal.mcp;
+  if (engineRuns(engine, 'welink')) terminal.welink = WELINK_SHADOWED;
   const engineLines = items.slice(0, 60).map(item => line(item.name, String(item.description || '').replace(/\s+/g, ' ').slice(0, 60) || 'skill / 自定义命令'));
   return ['在卡片里直接用：', ...Object.entries(hub).map(([n, d]) => line(n, d)),
     '', `技能与自定义命令（${items.length} 个，照常发给 CodeAgent 执行）：`, ...(engineLines.length ? engineLines : ['（这次没读到清单）']),
@@ -151,7 +188,26 @@ function contextText(c) {
   return lines.join('\n');
 }
 
-module.exports = { routeLiteSlash, helpText, unknownText, contextText, fixHint, toolStatusText, thinkingConfigFor, effortConfigOptions, EFFORTS, EFFORT_VALUES, EFFORT_BUDGET, HUB, TERMINAL, BLOCKED };
+// 卡片输入框「/」列表里的内置命令：Hub 自己办的 + 会自动开后台终端的，和 CodeAgent 读出来的清单（可能还没读到）并成一份。
+// 读到过清单时以它为准，清单里没有的终端命令不列（各版本命令不同）；/welink 始终列出。被同名技能占用的不列，免得选错。
+// run：选中就直接执行，不用再按一次回车。
+function pickerCommands(cached = [], { skills = [], card = true } = {}) {
+  const taken = new Set([...skills, ...cached.filter(row => row.kind === 'skill' || row.kind === 'custom-command')].map(row => String(row.name).toLowerCase()));
+  const builtin = cached.filter(row => (row.kind || 'command') === 'command');
+  const known = new Set(builtin.map(row => row.name.toLowerCase()));
+  const out = new Map();
+  const mark = row => (row.name.toLowerCase() === 'welink' ? { ...row, ...(card ? { run: true } : {}), description: '连接 WeLink 个人助手（打开后台终端，选助手或扫码）' } : row);
+  for (const row of builtin) if (!(ownTerminal(row.name.toLowerCase()) && taken.has(row.name.toLowerCase()))) out.set(row.name.toLowerCase(), mark(row));
+  const add = (name, description) => { if (!out.has(name) && !taken.has(name)) out.set(name, mark({ name, aliases: [], description, kind: 'command' })); };
+  if (card) {
+    for (const [name, description] of Object.entries(HUB)) add(name, description);
+    for (const [name, description] of Object.entries(TERMINAL)) if (!known.size || known.has(name)) add(name, description);
+  }
+  add('welink', '');
+  return [...out.values(), ...cached.filter(row => (row.kind || 'command') !== 'command')];
+}
+
+module.exports = { pickerCommands, WELINK_SHADOWED, routeLiteSlash, helpText, unknownText, contextText, fixHint, toolStatusText, thinkingConfigFor, effortConfigOptions, EFFORTS, EFFORT_VALUES, EFFORT_BUDGET, HUB, TERMINAL, BLOCKED };
 
 // 输入框旧的「技能菜单」拦截（composer-codeagent-skills，读屏时代给 PTY 用）：Lite 开了 slashRoute 时只留 /skills 与不带参数的 /model
 // 打开选择框，其余斜杠命令交给 liteSlash（否则 /compact /context /help /undo 会被它截走并强切后台，审查 P1-1）。

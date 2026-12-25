@@ -260,7 +260,7 @@ function headHtml(vm) {
   const feedback = vm.feedback ? btn('反馈', 'feedback', { cls: 'ghost', title: '把这一页的状态附在反馈里一起发送' }) : '';
   const tabs = `<div class="wbb-tabs" role="tablist">${TABS.map(t => `<button type="button" role="tab" data-wbb-tab="${t.id}" aria-selected="${t.id === vm.tab}" class="${t.id === vm.tab ? 'on' : ''}">${esc(t.name)}${t.id === 'events' && vm.available && vm.events.counts.all ? `<em>${num(vm.events.counts.all)}</em>` : ''}</button>`).join('')}</div>`;
   return `<header class="wbb-head">
-    <div class="wbb-title"><h1>WeLink 公共黑板<span class="wbb-beta">Beta</span></h1>${info('本机所有用到 WeLink 的功能共用这块黑板：同一时间只有一个调用方登录或扫码，遇到限流大家一起冷静，避免互相挤掉登录、刷爆额度。')}</div>
+    <div class="wbb-title"><h1>WeLink 公共黑板</h1>${info('本机所有用到 WeLink 的功能共用这块黑板：同一时间只有一个调用方登录或扫码，遇到限流大家一起冷静，避免互相挤掉登录、刷爆额度。')}</div>
     ${vm.tab === 'overview' && vm.advice && vm.advice.title === vm.headline ? '' : `<div class="wbb-status ${tone}"><i aria-hidden="true"></i><span data-slot="headline">${esc(vm.headline)}</span></div>`}
     ${vm.available ? tabs : `<button type="button" class="wbb-btn ghost" data-wbb-tab="${offlineTarget.id}">${esc(offlineTarget.name)}</button>`}
     <div class="wbb-actions">${btn(vm.busy === 'refresh' ? '检测中…' : '刷新状态', 'act:refresh', { cls: 'ghost', disabled: !!vm.busy })}${vm.available && !vm.isOnline ? btn('扫码登录', 'act:start-login', { cls: 'ghost', disabled: !!vm.busy || vm.installing }) : ''}${feedback}</div>
@@ -426,8 +426,8 @@ function createWelinkBlackboardPage({ document, window, ipcRenderer, closeOtherP
     if (!list) return null;
     b = document.createElement('button');
     b.type = 'button'; b.className = 'btn-shell-nav'; b.id = 'btn-welink-blackboard';
-    b.title = 'WeLink 公共黑板 Beta · 登录、限流与调用情况'; b.setAttribute('aria-label', 'WeLink 公共黑板 Beta'); b.setAttribute('aria-controls', 'welink-blackboard-page');
-    b.innerHTML = `<i class="rail-beta" aria-hidden="true">Beta</i><span class="btn-icon" aria-hidden="true">${RAIL_ICON}</span><span class="btn-label">WeLink</span><em class="wbb-dot" hidden></em>`;
+    b.title = 'WeLink 公共黑板 · 登录、限流与调用情况'; b.setAttribute('aria-label', 'WeLink 公共黑板'); b.setAttribute('aria-controls', 'welink-blackboard-page');
+    b.innerHTML = `<span class="btn-icon" aria-hidden="true">${RAIL_ICON}</span><span class="btn-label">WeLink</span><em class="wbb-dot" hidden></em>`;
     const anchor = document.getElementById('btn-community') || document.getElementById('btn-company-forum');
     if (anchor && anchor.parentElement === list) anchor.after(b); else list.append(b);
     // 功能大全 / Ctrl+K 的「去试试」是模拟点击（isTrusted=false）：页面已开着时只留着，不关（2026-12-11 审查 P1-8）。
@@ -441,7 +441,7 @@ function createWelinkBlackboardPage({ document, window, ipcRenderer, closeOtherP
     d.hidden = !tone;
     d.className = 'wbb-dot' + (tone ? ' ' + tone : '');
     const line = summary && summary.headline ? ' · ' + summary.headline : '';
-    nav().title = 'WeLink 公共黑板 Beta' + (tone ? line || ' · 需要处理' : ' · 登录、限流与调用情况');
+    nav().title = 'WeLink 公共黑板' + (tone ? line || ' · 需要处理' : ' · 登录、限流与调用情况');
   }
 
   function build() {

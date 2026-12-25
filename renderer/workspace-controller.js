@@ -2853,6 +2853,14 @@
     lastTuning.remember(localStorage, kind, tuningMemory.get(kind));
     if (permissionModes.supportsSwitch(kind)) setLaunchPermissionDefault(kind, currentPermissionMode());
     require('./launch-last-workspace').remember(localStorage, { mode: workspaceMode, workspace: existingWorkspace });
+    if (companyApiKind(kind) && companyPick[kind] && !companyPick[kind].once) {
+      const saveReq = modelCards.saveRequest(kind, companyProvider[kind], companyPick[kind])
+        || modelCards.launchPickRequest?.(kind, companyProvider[kind], companyPick[kind]);
+      if (saveReq) {
+        const savedPick = await ipcRenderer.invoke('company-api:save', saveReq).catch(() => null);
+        if (savedPick?.ok && savedPick.providers?.[kind]) companyProvider[kind] = savedPick.providers[kind];
+      }
+    }
     paint();
     const available = modelOptionsFor(kind).map(option => option.id);
     if (!available.length) return { ok: true };
@@ -3730,7 +3738,8 @@
         if (plan.companyPick?.personalOnly && (companyProxyStatus?.shared || companyProxyAccountView.personalLoginFailed(companyProxyStatus))) {
           throw new Error('本机个人账号不可用，请重新登录 CodeAgent 后再试。');
         }
-        const request = plan.companyPick?.once ? null : modelCards.saveRequest(plan.kind, companyProvider[plan.kind], plan.companyPick);
+        const request = plan.companyPick?.once ? null : (modelCards.saveRequest(plan.kind, companyProvider[plan.kind], plan.companyPick)
+          || modelCards.launchPickRequest?.(plan.kind, companyProvider[plan.kind], plan.companyPick));
         if (request) {
           showStep('切换模型来源…');
           const saved = await ipcRenderer.invoke('company-api:save', request);
@@ -3907,7 +3916,7 @@
     });
     // 装了 CodeAgent 的电脑（公司内网）：把它排到会话类型第一位，默认选中它（见 renderer/codeagent-preference.js）。
     void require('./codeagent-preference').refresh(ipcRenderer).then(installed => {
-      if (!installed) return;
+      if (!installed || (window.LaunchF1 && menuEl.style.display !== 'none')) return; // 窗口已开着（新布局自己排行序）：不在用户眼前换行
       const grid = menuEl.querySelector('.session-kind-grid');
       const button = grid && grid.querySelector('.new-session-option[data-kind="codeagent"]');
       if (grid && button && grid.firstElementChild !== button) grid.insertBefore(button, grid.firstElementChild);

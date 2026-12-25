@@ -8,9 +8,11 @@ const { createFilelibClient } = require(path.join(ROOT, 'renderer', 'filelib-cli
 const { createMockIpc } = require(path.join(ROOT, 'tests', 'helpers', 'filelib-mock-ipc.js'));
 const { createFakeDocument } = require(path.join(ROOT, 'tests', 'helpers', 'filelib-fake-dom.js'));
 
-function setup(ipc) {
+const FIXED_NOW = () => new Date(2026, 11, 18, 15, 0, 0).getTime();
+
+function setup(ipc, { now = () => Date.now() } = {}) {
   const { document, window, byId } = createFakeDocument();
-  const fl = createFileLibraryPage({ document, window, ipcRenderer: ipc, openNewSession: () => {} });
+  const fl = createFileLibraryPage({ document, window, ipcRenderer: ipc, openNewSession: () => {}, now });
   const page = () => byId('filelib-page');
   return { fl, ipc, byId, page, done: () => { fl.close(); ipc.dispose?.(); } };
 }
@@ -25,8 +27,8 @@ test('左栏挂上「文件库」按钮，紧跟主页', () => {
 });
 
 test('正常态：每页 10 条、按时间分组、不存在的文件灰显；分面与分页正确', async () => {
-  const ipc = createMockIpc();
-  const h = setup(ipc);
+  const ipc = createMockIpc({ now: FIXED_NOW });
+  const h = setup(ipc, { now: FIXED_NOW });
   try {
     await h.fl.open();
     assert.equal(PAGE_SIZE, 10);

@@ -309,6 +309,7 @@ test('#2993 R1 P1-1：后台忙时换模型，空闲后在卡片发 /config 并�
   await until(() => session.client?.busyWithoutPrompt !== true, '服务端空闲');
 
   // 从卡片发终端专用斜杠命令 /config
+  session.welinkHooks = require('./fixtures/codeagent-terminal-screen').hooksFor(session);
   const cmdRes = await session.runInTerminal({ name: 'config', raw: '/config', reason: '配置页' });
   assert.equal(cmdRes.ok, true);
   assert.equal(cmdRes.openBackstage, true);

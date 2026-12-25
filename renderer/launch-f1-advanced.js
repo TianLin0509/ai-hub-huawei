@@ -10,9 +10,15 @@
 const { defaultEffortFor } = require('../core/session-creation-defaults.js');
 
 const OPEN_KEY = 'hub.launch.f1.advOpen';
-// 第一眼只给的关键行；其余都是高级行。
-const KEY_ROWS = Object.freeze(['model', 'dir']);
-const ADV_ROWS = Object.freeze(['task', 'effort', 'tools', 'folder', 'where', 'run', 'perm', 'recent', 'prompt', 'native']);
+const CLASSIC_KEY = 'hub.launch.r2Classic';
+// R2-1 方案 A（2026-12-25）：第一眼只给高频三项（模型、思考深度、工作目录），合并双折叠为单一「更多设置」；
+// localStorage['hub.launch.r2Classic']='1' 可一键回退旧双折叠布局。
+const KEY_ROWS = Object.freeze(['model', 'effort', 'dir']);
+const ADV_ROWS = Object.freeze(['task', 'tools', 'folder', 'where', 'run', 'perm', 'recent', 'prompt', 'native', 'account']);
+const CLASSIC_KEY_ROWS = Object.freeze(['model', 'dir']);
+const CLASSIC_ADV_ROWS = Object.freeze(['task', 'effort', 'tools', 'folder', 'where', 'run', 'perm', 'recent', 'prompt', 'native', 'account']);
+
+function isClassic(storage) { try { return storage?.getItem(CLASSIC_KEY) === '1'; } catch { return false; } }
 
 const TASK_TEXT = { lean: '精简', standard: '标准', native: '原生 CLI' };
 const EFFORT_TEXT = { off: '关', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高', ultra: '极高' };
@@ -79,8 +85,13 @@ function promotedRows({ open, snap, prompt }) {
   return out;
 }
 
-// 挂载：把高级行挪进可折叠容器，插一行「高级设置」开关。返回 { paint(snap, def, extra), open, setOpen }。
+// 挂载：把高级行挪进可折叠容器，插一行「更多设置」开关。返回 { paint(snap, def, extra), open, setOpen }。
 function mountAdvanced({ document, storage, rows, rowsByKey, onToggle = () => {} }) {
+  const classic = isClassic(storage);
+  const keyRows = classic ? CLASSIC_KEY_ROWS : KEY_ROWS;
+  const advRows = classic ? CLASSIC_ADV_ROWS : ADV_ROWS;
+  const keySet = new Set(keyRows);
+  const labelText = classic ? '高级设置' : '更多设置';
   const wrap = document.createElement('div');
   wrap.className = 'lc-f1-adv';
   wrap.id = 'lc-f1-adv';
@@ -89,12 +100,12 @@ function mountAdvanced({ document, storage, rows, rowsByKey, onToggle = () => {}
   toggle.className = 'lc-f1-adv-toggle';
   toggle.id = 'lc-f1-adv-toggle';
   toggle.setAttribute('aria-controls', 'lc-f1-adv');
-  toggle.innerHTML = '<span class="lc-f1-adv-label">高级设置</span><span class="lc-f1-adv-chev" aria-hidden="true"></span><span class="lc-f1-adv-sum" id="lc-f1-adv-sum"></span>';
+  toggle.innerHTML = `<span class="lc-f1-adv-label">${labelText}</span><span class="lc-f1-adv-chev" aria-hidden="true"></span><span class="lc-f1-adv-sum" id="lc-f1-adv-sum"></span>`;
   const sum = toggle.querySelector('.lc-f1-adv-sum');
   // 顺序：关键行在前，然后开关，然后高级容器（高级行保持原来的相对顺序）。
-  for (const key of KEY_ROWS) if (rowsByKey[key]) rows.append(rowsByKey[key]);
+  for (const key of keyRows) if (rowsByKey[key]) rows.append(rowsByKey[key]);
   rows.append(toggle, wrap);
-  for (const key of ADV_ROWS) if (rowsByKey[key]) wrap.append(rowsByKey[key]);
+  for (const key of advRows) if (rowsByKey[key]) wrap.append(rowsByKey[key]);
   let open = readOpen(storage);
   // 本地存储写不进去时，本次运行一直用内存里的展开状态（不再被重画时读到的旧值盖掉，审查 P1-3）。
   let memoryOnly = false;
@@ -102,11 +113,11 @@ function mountAdvanced({ document, storage, rows, rowsByKey, onToggle = () => {}
 
   // 把每个高级行放到该在的位置：要提到关键区的放在开关前，其余按原顺序留在折叠区。只在位置不对时挪节点。
   function place(promoted) {
-    for (const key of ADV_ROWS) {
+    for (const key of advRows) {
       const r = rowsByKey[key];
       if (r && promoted.has(key) && r.parentElement !== rows) toggle.before(r);
     }
-    const want = ADV_ROWS.filter(key => rowsByKey[key] && !promoted.has(key)).map(key => rowsByKey[key]);
+    const want = advRows.filter(key => rowsByKey[key] && !promoted.has(key)).map(key => rowsByKey[key]);
     const have = [...wrap.children];
     if (want.length !== have.length || want.some((r, i) => have[i] !== r)) for (const r of want) wrap.append(r);
   }
@@ -117,15 +128,15 @@ function mountAdvanced({ document, storage, rows, rowsByKey, onToggle = () => {}
     const promoted = promotedRows({ open, snap, prompt: extra.prompt });
     place(promoted);
     // 折叠区里一行都不显示（如 PowerShell）就不出开关。
-    const anyAdv = !!snap && ADV_ROWS.some(key => rowsByKey[key] && !promoted.has(key) && !rowsByKey[key].hidden);
+    const anyAdv = !!snap && advRows.some(key => rowsByKey[key] && !promoted.has(key) && !rowsByKey[key].hidden);
     toggle.hidden = !anyAdv;
     wrap.hidden = !anyAdv || !open;
     toggle.setAttribute('aria-expanded', String(open));
     toggle.classList.toggle('open', open);
-    const items = open ? [] : changedItems(snap, def, extra).filter(i => !promoted.has(i.key));
+    const items = open ? [] : changedItems(snap, def, extra).filter(i => !promoted.has(i.key) && !keySet.has(i.key));
     const text = items.length ? '已改：' + items.map(i => i.text).join(' · ') : '';
     if (sum.textContent !== text) sum.textContent = text;
-    toggle.title = open ? '收起高级设置' : (text || '展开：任务模式、思考深度、运行方式、权限、MCP、初始指令等');
+    toggle.title = open ? `收起${labelText}` : (text || (classic ? '展开：任务模式、思考深度、运行方式、权限、MCP、初始指令等' : '展开：任务模式、运行方式、权限、MCP、账号与初始指令等'));
     toggle.dataset.changed = String(items.length);
   }
   function setOpen(next) {
@@ -138,4 +149,4 @@ function mountAdvanced({ document, storage, rows, rowsByKey, onToggle = () => {}
   return { paint, setOpen, toggle, wrap, get open() { return open; } };
 }
 
-module.exports = { OPEN_KEY, KEY_ROWS, ADV_ROWS, changedItems, wherePlacement, promotedRows, readOpen, writeOpen, mountAdvanced };
+module.exports = { OPEN_KEY, CLASSIC_KEY, KEY_ROWS, ADV_ROWS, CLASSIC_KEY_ROWS, CLASSIC_ADV_ROWS, isClassic, changedItems, wherePlacement, promotedRows, readOpen, writeOpen, mountAdvanced };

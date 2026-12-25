@@ -88,7 +88,8 @@ function readConfigFile(full, fsModule) {
   if (stat.size <= CONFIG_MAX_BYTES) { try { data = JSON.parse(text); } catch { data = null; } }
   if (data) collectModelNames(data, false, names);
   else scanModelNamesInText(text, names);
-  const defaultModel = data && isSafeModelId(data.model) ? String(data.model).trim() : '';
+  const rawDefault = data && isSafeModelId(data.model) ? String(data.model).trim() : '';
+  const defaultModel = /^default$/i.test(rawDefault) ? '' : rawDefault;
   const result = { names: [...names], defaultModel, parsed: !!data, enterprise: data ? enterpriseModels(data) : null,
     enterpriseRank: data ? (enterpriseOptionEntry(data) || { rank: -1 }).rank : -1,
     windows: data ? enterpriseWindows(data) : {} };
@@ -152,7 +153,7 @@ function enterpriseModels(data) {
   const ids = [];
   for (const item of list.slice(0, 100)) {
     const id = clean(typeof item === 'string' ? item : item && (item.value || item.model || item.id));
-    if (!isSafeModelId(id) || OTHER_CLI_MODEL.test(id)) continue;
+    if (!isSafeModelId(id) || /^default$/i.test(id) || OTHER_CLI_MODEL.test(id)) continue;
     if (!ids.some(other => other.toLowerCase() === id.toLowerCase())) ids.push(id);
   }
   return ids.length ? ids : null;
@@ -651,7 +652,7 @@ function settingsProviderModels(configDir, fsModule = fs) {
     const caps = entry.modelCapabilities && typeof entry.modelCapabilities === 'object' && !Array.isArray(entry.modelCapabilities) ? Object.keys(entry.modelCapabilities) : [];
     for (const raw of [...PROVIDER_MODEL_KEYS.map(key => entry[key]), ...caps]) {
       const id = clean(typeof raw === 'string' ? raw : '');
-      if (!isSafeModelId(id) || visionOnly.has(id.toLowerCase()) || out.some(row => row.id.toLowerCase() === id.toLowerCase() && row.providerName === clean(name).slice(0, 60))) continue;
+      if (!isSafeModelId(id) || /^default$/i.test(id) || visionOnly.has(id.toLowerCase()) || out.some(row => row.id.toLowerCase() === id.toLowerCase() && row.providerName === clean(name).slice(0, 60))) continue;
       out.push({ id, providerName: clean(name).slice(0, 60) });
     }
   }

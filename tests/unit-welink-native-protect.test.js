@@ -242,11 +242,11 @@ test('界面一直在刷新时读屏最多顺延 10 秒，不会永远等不到'
   assert.ok(timers.findIndex(Boolean) < 25, '超过 10 秒后不再顺延');
 });
 
-test('只认完整命令：/welcome、/wel 回车不算；方向键序列被剥掉；Tab 提交完整命令也算', () => {
+test('没有完整命令、也没出现连接页：/welcome、/wel 回车不算；方向键序列被剥掉；Tab 提交完整命令也算', () => {
   for (const [input, armed] of [['/welcome\r', false], ['/wel\r', false], ['\x1b[A/welink\r', true], ['\x1bOA/welink\r', true], ['/welink\t', true], ['/welink-access\r', true]]) {
     const { d } = detector();
     d.noteInput('a', input);
-    d.noteOutput('a', MENU + 'WeLink connected');
+    d.noteOutput('a', (armed ? MENU : '') + 'WeLink connected');
     assert.equal(d.isLinked('a'), armed, JSON.stringify(input));
   }
 });

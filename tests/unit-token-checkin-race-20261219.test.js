@@ -165,7 +165,7 @@ test('按钮复核磁盘的免费来源，同时兼容旧的 free 分组和手�
   fs.mkdirSync(folder);
   const put = source => fs.writeFileSync(path.join(folder, 'gateway.json'), JSON.stringify({ ...source, encryptedKey: 'fixture' }));
   const calls = [];
-  const api = createAscendCheckin({ dataDir: dir, logger: {}, account: async q => { calls.push(q.checkin); return done; } });
+  const api = createAscendCheckin({ dataDir: dir, now: () => new Date(2026, 11, 18, 12).getTime(), logger: {}, account: async q => { calls.push(q.checkin); return done; } });
   api.setAuto(false);
   put({ group: 'department' });
   assert.equal((await api.checkinNow()).ok, false);
@@ -196,7 +196,7 @@ test('Windows 带 UTF-8 标记的原配置，默认、另存免费来源均能�
     fs.mkdirSync(path.join(dir, 'token-channels'));
     write(path.join(dir, 'token-channels', 'ascend.json'), { auto: false });
     const calls = [];
-    const api = createAscendCheckin({ dataDir: dir, logger: {}, reachable: () => true, account: async q => { calls.push(q.checkin); return done; } });
+    const api = createAscendCheckin({ dataDir: dir, now: () => new Date(2026, 11, 18, 12).getTime(), logger: {}, reachable: () => true, account: async q => { calls.push(q.checkin); return done; } });
     assert.equal((await api.tick()).skipped, 'off');
     assert.deepEqual(calls, []);
     assert.equal((await api.checkinNow()).ok, true);

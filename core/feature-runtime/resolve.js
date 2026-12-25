@@ -64,7 +64,7 @@ function sourceOf(pref, avail) {
   return avail.company ? 'company' : avail.gateway ? 'gateway' : null;
 }
 function modelOf(pref, source) {
-  if (!pref?.model) return '';
+  if (!pref?.model || /^default$/i.test(String(pref.model).trim())) return '';
   const prefSource = pref.kind === 'api-gateway' || pref.source === 'gateway' ? 'gateway' : 'company';
   return prefSource === source && (!pref.source || ['gateway', 'company'].includes(pref.source)) ? String(pref.model) : '';
 }
@@ -96,7 +96,7 @@ function resolveRuntime(feature, opts = {}) {
   // 设置页第三格直接选的接口来源和模型优先；那个来源此刻用不了（key 删了、没有 CodeAgent）就按原来的规则走。
   let pick = null;
   try { pick = f.settingId && f.settingId !== 'meeting' ? routes.featureInterface?.(dataDir, f.settingId) || null : null; } catch { pick = null; }
-  const picked = pick && deps.pickReady(dataDir, pick, avail) ? pick : null;
+  const picked = pick && !/^default$/i.test(String(pick.model || '').trim()) && deps.pickReady(dataDir, pick, avail) ? pick : null;
   const source = picked ? picked.source : sourceOf(pref, avail);
   const model = picked ? picked.model : source ? modelOf(pref, source) : '';
   const reasons = [];

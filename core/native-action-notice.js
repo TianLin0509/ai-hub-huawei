@@ -15,10 +15,13 @@ const remoteReconnectingNotice = ({ attempt, max, delayMs } = {}) =>
 // 卡片成员：deny 自检还没落定，这条消息先等着（最长约 3 分钟；没确认就改回终端发）。
 const SELFCHECK_WAIT_NOTICE = '正在核对禁用规则（第一次用这版 CodeAgent 时要先确认卡片方式的禁用规则生效，最长约 3 分钟），这条消息核对完就发出。';
 
+// 连着 WeLink 的后台终端不因换模型重开（一重开连接就断），告诉用户里面还是旧设置。
+const WELINK_KEPT_NOTICE = '后台终端可能连着 WeLink，没有为这次改动重开，里面仍按原来的模型和权限运行；要在里面换模型，请在终端输入 /model。';
 const PERMISSION_EXPIRED_NOTICE = '这条授权已失效，请查看会话进度。若任务已停下，发“继续”让它重新申请授权。';
 const INFO = [
   message => message === PERMISSION_EXPIRED_NOTICE,
   message => message === RECONNECTED_NOTICE,
+  message => message === WELINK_KEPT_NOTICE,
   message => message === SELFCHECK_WAIT_NOTICE,
   message => /^当前模型 .*不接受思考强度设置，这条已按不带思考重新发出。$/.test(message),
   message => /^远程连接断开，正在重连（第 \d+\/\d+ 次，\d+ 秒后拨号）…$/.test(message),
@@ -32,4 +35,4 @@ function noticeKind(message) {
   return 'error';
 }
 
-module.exports = { PERMISSION_EXPIRED_NOTICE, RECONNECTED_NOTICE, SELFCHECK_WAIT_NOTICE, thinkingRejectedNotice, remoteReconnectingNotice, noticeKind };
+module.exports = { WELINK_KEPT_NOTICE, PERMISSION_EXPIRED_NOTICE, RECONNECTED_NOTICE, SELFCHECK_WAIT_NOTICE, thinkingRejectedNotice, remoteReconnectingNotice, noticeKind };

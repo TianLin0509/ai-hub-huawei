@@ -24,14 +24,19 @@
     const button = (cls, label, action, value) => {
       const b = document.createElement('button');
       b.type = 'button'; b.className = cls; b.dataset.hit = 'meet'; b.textContent = label; b.dataset.act = action;
-      b.addEventListener('click', e => { e.stopPropagation(); el.buttons.querySelectorAll('button').forEach(x => { x.disabled = true; }); act(action, value); });
+      b.addEventListener('click', e => {
+        e.stopPropagation();
+        el.buttons.querySelectorAll('button').forEach(x => { x.disabled = true; });
+        if (action === 'decline' || action === 'never' || action === 'close') paintCard(null);
+        act(action, value);
+      });
       return b;
     };
     function paintCard(c) {
       if (!c) {
-        if (!cardId) return;
-        cardId = ''; card.classList.remove('in'); card.classList.add('out'); setHit(false);
-        clearTimeout(hideTimer); hideTimer = setTimeout(() => { if (!cardId) { card.hidden = true; card.classList.remove('out'); } }, 320);
+        if (!cardId && card.hidden) return;
+        cardId = ''; clearTimeout(hideTimer); hideTimer = 0;
+        card.hidden = true; card.classList.remove('in', 'out'); setHit(false);
         return;
       }
       if (c.id === cardId) {   // 还是这张卡：只有说明可能后补（全天伴侣比问句晚几秒录起来），按钮和动画不重来
@@ -66,7 +71,7 @@
       if (p.kind === 'rec' && !p.paused && !p.lost) timer = setTimeout(() => { paintPill(cur && cur.pill); layout(); }, 60000 - ((Date.now() - (Number(p.since) || 0)) % 60000) + 50);
     }
     pill.addEventListener('click', e => { e.stopPropagation(); act('pill'); });
-    $('mcard-close').addEventListener('click', e => { e.stopPropagation(); act('close'); });
+    $('mcard-close').addEventListener('click', e => { e.stopPropagation(); paintCard(null); act('close'); });
     return {
       show(meet) { cur = meet || null; paintCard(cur && cur.card); paintPill(cur && cur.pill); },
       card: () => (card.hidden ? null : card), pill: () => (pill.hidden ? null : pill),

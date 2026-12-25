@@ -69,7 +69,7 @@ test('宽导航：导航区不再隐藏滚动条，矮窗分档压行高；面�
   assert.match(css, /\[data-hw-rail="wide"\] body #app-body #scene-rail \.rail-navigation::-webkit-scrollbar \{ width: 6px; \}/);
   assert.match(css, /@media \(max-height: 820px\) \{[\s\S]*?\[data-hw-rail="wide"\][^{]*\{ height: 32px; min-height: 32px; \}/);
   assert.match(css, /@media \(max-height: 760px\) \{[\s\S]*?\[data-hw-rail="wide"\][^{]*\.hw-nav-cap \{ height: 1px;/);
-  assert.match(css, /rail-beta-member:not\(\.rail-beta-first\) \{ margin-top: -2px; \}/, 'Beta 框成员之间抵掉行距，框线连续');
+  assert.doesNotMatch(css, /rail-beta-member/, '取消左栏 Beta 蓝框样式');
   assert.match(css, /#toolbar-crumb:not\(\[data-mode="view"\]\) \{ max-width: none; min-width: 140px; flex: 0 1 auto; \}/);
   assert.match(css, /#hub-identity \{ flex: 0 1 auto; min-width: max-content; \}/);
 });

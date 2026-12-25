@@ -10,7 +10,7 @@ const Board = require('../core/team-board');
 function harness(t) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-team-board-'));
   const w = { clock: { t: 1_800_000_000_000 }, sessions: new Map([['lead-0001', { id: 'lead-0001', title: '评审材料', kind: 'codeagent', cwd: dataDir, status: 'idle' }]]),
-    resumable: new Set(), sent: [] };
+    resumable: new Set(), sent: [], submit: () => ({ ok: true }) };
   let n = 0;
   const svc = createTeamService({
     getHubDataDir: () => dataDir, getConfig: () => ({ team: {} }), now: () => w.clock.t,
@@ -18,7 +18,7 @@ function harness(t) {
     sessionManager: { getSession: id => w.sessions.get(id) || null, isAgentTurnActive: () => false, getGroupChatLastActivity: () => 0, suspendSession: () => ({ ok: true }) },
     logger: { warn() {} },
     createSession: async request => { const id = `member-${++n}xx`; const s = { id, kind: 'codeagent', title: request.opts.title, status: 'idle' }; w.sessions.set(id, s); w.resumable.add(id); return s; },
-    submitPrompt: async (sessionId, text) => { w.sent.push({ sessionId, text }); return { ok: true }; },
+    submitPrompt: async (sessionId, text) => { const r = w.submit(sessionId); if (r.ok) w.sent.push({ sessionId, text }); return r; },
     listAccounts: () => ({ recommendedId: 'acc-a', rows: [{ id: 'acc-a', usable: true, models: ['GLM-5.2'], modelsAuthoritative: true }] }),
     commandPath: () => 'C:/hub/team/hub-team.cmd',
     wakeSession: async () => false,
@@ -266,4 +266,24 @@ test('已交付、负责人没再派活、自己也没在跑的成员不算「�
   assert.equal(me.me.state, 'delivered');
   // 不给运行状态：照旧都算执行
   assert.equal(Board.buildBoard({ sid: 'L', teams: [team], now: at + 60000 }).running.length, 4);
+});
+
+// 2026-12-25：负责人收不进消息时，新消息跟着前一条等；发送方的回执、status 和负责人的团队汇总都要看得出来。
+test('汇报没送进负责人会话：回执和 status 写明在等前一条，团队汇总标「未送到」和重试时刻，送达后消失', async t => {
+  const h = harness(t); await threeMembers(h);
+  let down = true; const submit = h.w.submit; h.w.submit = id => id === 'lead-0001' && down ? { ok: false, notSent: true, code: 'codeagent-input-residual', message: '输入框有未发送内容' } : submit(id);
+  const first = await h.svc.invoke(h.sidOf('m1'), 'send', { to: 'lead', message: '第一件做完了', deliver: true }); await h.settle();
+  assert.doesNotMatch(first.note, /前一条/);
+  const second = await h.svc.invoke(h.sidOf('m2'), 'send', { to: 'lead', message: '第二件有进展', wake: true });
+  assert.match(second.note, new RegExp(`前一条 #${first.seq} 还没送进去，这条排在它后面，约 \\d\\d:\\d\\d 一起重试`));
+  await h.settle();
+  const mine = (await h.svc.invoke(h.sidOf('m2'), 'status', {})).undelivered.find(m => m.id === second.messageId);
+  assert.match(mine.reason, /前一条 #\d+ 还没送进去/); assert.ok(mine.retryAt > h.w.clock.t);
+  const board = () => Board.buildBoard({ sid: 'lead-0001', teams: h.teams(), now: h.w.clock.t });
+  const b = board();
+  assert.equal(b.running.find(r => r.memberId === 'm2').held.to, 'lead'); assert.ok(b.delivered[0].held.at > h.w.clock.t);
+  const View = require('../renderer/team-board-view');
+  assert.match(View.detailHtml(b).body, /tb-held[^>]*>未送到 · \d\d:\d\d 重试</);
+  down = false; h.w.clock.t += 61_000; await h.settle();
+  assert.equal(board().running.some(r => r.held) || board().delivered.some(d => d.held), false);
 });

@@ -1175,7 +1175,7 @@
   "子任务": "Sub-task",
   "子任务：{0}（不在侧栏列出，到派出它的会话里查看）": "Sub-task: {0} (not listed in the sidebar; view it from the session that started it)",
   "（另有子任务 {0}）": " (plus {0} sub-tasks)",
-  "社区 Beta · 广场与排行榜": "Community Beta · Plaza and leaderboard",
+  "社区 · 广场与排行榜": "Community · Plaza and leaderboard",
   "队友在「团队」页": "Teammates are on the Team page",
   "正在设为团队分身…": "Setting as teammate persona…",
   "设为团队分身失败：": "Could not set as teammate persona: ",

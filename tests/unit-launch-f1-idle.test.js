@@ -51,7 +51,7 @@ test('关掉启动中心：收起连接管理并清掉本次打开期间的定�
   const at = src.indexOf("addEventListener('launch-center:closed'");
   assert.ok(at > 0);
   const body = src.slice(at, src.indexOf('});', at));
-  for (const need of ['unqueue()', 'setNotice.timer', 'paintKinds.later', 'installWatches', 'state.conn.close()']) assert.ok(body.includes(need), '关窗时缺少：' + need);
+  for (const need of ['unqueue()', 'setNotice.timer', 'state.arranged = false', 'installWatches', 'state.conn.close()']) assert.ok(body.includes(need), '关窗时缺少：' + need);
   assert.match(src, /function unqueue\(\)[^\n]*clearTimeout\(state\.queueTimer\)/);
 });
 

@@ -78,9 +78,11 @@
 :root[data-hw-shell] body #app-body #scene-rail .hw-nav-cap[data-cap="community"] { order: 20; }
 :root[data-hw-shell] body #app-body #scene-rail #btn-company-forum { order: 21; }
 :root[data-hw-shell] body #app-body #scene-rail #rail-group-rules { order: 22; }
-/* 技能 Tab（B15）：紧跟规则；同为 22，DOM 上排在规则组后面，所以落在规则下方、Beta 区（89/90）上方 */
+/* 技能 Tab（B15）：紧跟规则；同为 22，DOM 上排在规则组后面 */
 :root[data-hw-shell] body #app-body #scene-rail #btn-skill-plaza { order: 22; }
-:root[data-hw-shell] body #app-body #scene-rail .rail-navigation > :not(.hw-nav-cap):not(#btn-home):not(#btn-file-library):not(#btn-rail-accounts):not(#btn-company-assistant):not(#btn-company-meeting):not(#btn-progress):not(#btn-company-ppt):not(#btn-company-rooms):not(#btn-company-forum):not(#btn-community):not(#btn-company-attendance):not(#rail-group-rules):not(#btn-skill-plaza) { order: 30; }
+:root[data-hw-shell] body #app-body #scene-rail .rail-navigation > :not(.hw-nav-cap):not(#btn-home):not(#btn-file-library):not(#btn-rail-accounts):not(#btn-company-assistant):not(#btn-company-meeting):not(#btn-progress):not(#btn-company-ppt):not(#btn-company-rooms):not(#btn-company-forum):not(#btn-company-attendance):not(#rail-group-rules):not(#btn-skill-plaza) { order: 30; }
+:root[data-hw-shell] body #app-body #scene-rail :is(#btn-community, #btn-welink-blackboard) { order: 31; }
+:root[data-hw-shell] body #app-body #scene-rail #btn-qingzhou { order: 32; }
 
 /* 导航行：图标方块 + 文字；选中 = 浅蓝底 + 蓝字，图标方块填模块色 */
 :root[data-hw-shell] body #app-body #scene-rail .btn-shell-nav,
@@ -240,7 +242,6 @@
   :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail :is(.pf-entry-avatar, .pf-entry-avatar .pf-avatar) { width: 24px; height: 24px; }
   :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .pf-entry-name { line-height: 15px; }
   :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .pf-entry-lv { top: 16px; }
-  :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-beta { top: 0; right: 1px; font-size: 8.5px; line-height: 12px; }
 }
 @media (max-height: 840px) {
   :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-drawer-head { height: 18px; }
@@ -256,7 +257,6 @@
   :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail :is(.pf-entry-avatar, .pf-entry-avatar .pf-avatar) { width: 21px; height: 21px; }
   :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .pf-entry-name { font-size: 11px; line-height: 14px; }
   :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .pf-entry-lv { top: 13px; height: 11px; line-height: 11px; font-size: 8px; }
-  :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-beta { top: 0; right: 0; padding: 0 2px; font-size: 8px; line-height: 11px; }
 }
 
 /* ---------- 顶栏（窗口标题栏）：与底色同层，无分隔线 ---------- */
@@ -279,18 +279,6 @@
 /* ---------- 状态栏：说明字号、三级灰字，数字用数字字体 ---------- */
 :root[data-hw-shell] body #hub-system-footer { background: var(--hw-bg) !important; border-top: 0 !important; box-shadow: none !important; color: var(--hw-text-3); font: var(--hw-fs-12)/18px var(--hw-font); }
 :root[data-hw-shell] body #hub-system-footer :is(b, strong, .strip-value, .strip-ip) { color: var(--hw-text-2); font-family: var(--hw-font-num); }
-
-/* 左栏 Beta 入口归拢（2026-11-28，renderer/rail-beta-group.js）：带 Beta 的入口连成一组，
-   外面一圈淡蓝框、框顶一个「Beta」，入口自己的 Beta 角标隐藏。用内阴影画框，不改按钮尺寸。 */
-#scene-rail { --rail-beta-line: color-mix(in srgb, var(--hw-brand, var(--accent-blue)) 50%, transparent); }
-#scene-rail .rail-beta-label { margin: 6px 4px 0; padding: 1px 0 0; border: 1px solid var(--rail-beta-line); border-bottom: 0; border-radius: 8px 8px 0 0;
-  color: var(--hw-brand, var(--accent-blue)); font: 600 9px/13px var(--font-sans, "Segoe UI", sans-serif); letter-spacing: .3px; text-align: center; user-select: none; }
-:root body #app-body #scene-rail .rail-navigation > .btn-shell-nav.rail-beta-member { margin-left: 4px; margin-right: 4px; width: auto;
-  box-shadow: inset 1px 0 0 var(--rail-beta-line), inset -1px 0 0 var(--rail-beta-line); border-radius: 0; }
-:root body #app-body #scene-rail .rail-navigation > .btn-shell-nav.rail-beta-member.rail-beta-last {
-  box-shadow: inset 1px 0 0 var(--rail-beta-line), inset -1px 0 0 var(--rail-beta-line), inset 0 -1px 0 var(--rail-beta-line); border-radius: 0 0 8px 8px; padding-bottom: 3px; }
-:root body #app-body #scene-rail .rail-beta-member > .rail-beta { display: none; }
-#scene-rail.rail-editing .rail-beta-label { display: none; }
 
 /* 标题栏极简（2026-11-28 产品负责人）：只留居中的「logo + 产品名 + 版本号」。
    - 「内测先锋版」标签平时不显示，查到新版本时才以「有新版本 vX」出现（点它打开更新窗），PID 不显示；

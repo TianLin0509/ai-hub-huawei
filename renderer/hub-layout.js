@@ -21,14 +21,25 @@ const OFFICE_TILES = Object.freeze([
 const BETA_IDS = Object.freeze(['btn-avatar', 'btn-teammates', 'btn-weclaw', 'btn-community', 'btn-welink-blackboard', 'btn-qingzhou']);
 const UTILITY_HIDE = Object.freeze(['btn-desktop-organizer']);
 const CACHE_KEY = 'hub.homeLayout';
-// 侧栏偏好独立于首页，默认沿用各个首页原来的布局。只记入口，不改功能开关。
-const RAIL_KEY = 'hub.compactRail.v1';
-const DEFAULT_PINS = Object.freeze(['btn-company-assistant', 'btn-company-meeting', 'btn-company-ppt']);
+// 侧栏模式（2026-12-25）：精简侧栏改为默认，与完整侧栏、6 大类三选一互斥；固定项仍存在 hub.compactRail.v1。
+const {
+  COMPACT_KEY: RAIL_KEY,
+  DEFAULT_PINS,
+  MODES: RAIL_MODES,
+  resolveRailMode,
+  writeRailMode,
+  markNoticeTold,
+  applyRailModeAttrs,
+  readCompactPins,
+  badgeOf,
+} = require('./rail-mode');
 function readCompactRail(storage) {
-  let saved;
-  try { saved = JSON.parse(storage?.getItem(RAIL_KEY)); } catch {}
-  const pins = Array.isArray(saved?.pins) ? saved.pins.filter(id => typeof id === 'string') : DEFAULT_PINS;
-  return { enabled: saved?.enabled === true, pins: new Set(pins) };
+  const resolved = resolveRailMode(storage);
+  return { enabled: resolved.mode === 'compact', mode: resolved.mode, pins: readCompactPins(storage), needsNotice: resolved.needsNotice };
+}
+// 老用户判据（和「清爽界面」「403 升级」共用同一套：本次启动之前留下过历史文件或会话）。
+async function usedBefore() {
+  try { const f = await require('electron').ipcRenderer.invoke('card-view-style:facts'); return !f?.ok || (f.historyFiles || []).length > 0 || Number(f.sessions) > 0; } catch { return true; }
 }
 const LAYOUT_LABEL = Object.freeze({ agent: '精简首页 · 干活', office: '精简首页 · 办公', full: '完整界面' });
 
@@ -63,6 +74,7 @@ function availableEntries(doc, candidates) {
 }
 
 function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultView, distribution = require('../core/distribution'),
+  isOldUser = usedBefore,
   notice = opts => require('./ui-feedback').showHubNotice({ document: doc, ...opts }) } = {}) {
   if (!doc || !ipcRenderer || typeof ipcRenderer.invoke !== 'function') return null;
   if (distribution.target !== 'company') return null;
@@ -70,6 +82,8 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
   let storage;
   try { storage = win?.localStorage; } catch {}
   const compact = readCompactRail(storage);
+  let railMode = compact.mode;
+  let upgradeNoticeShown = !compact.needsNotice;
   let layout = 'full', answered = false, popover = null, homeMenu = null, betaNoted = false, collapsedSidebar = false, sidebarTries = 0, sidebarTimer = null,
     userSidebarAt = 0, userExpanded = false;
 
@@ -79,6 +93,41 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
   }
   const el = (tag, cls, text) => { const n = doc.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 
+  // 汇总「没固定在左栏的功能」上的未读红点或数字（含未固定的规则组里的规则/资源/回顾）。
+  function unpinnedBadgeTargets() {
+    const targets = [];
+    for (const entry of hiddenEntries(doc, layout, { compact: true })) {
+      if (!compact.pins.has(entry.id)) targets.push(entry);
+    }
+    const rules = doc.getElementById('rail-group-rules');
+    if (rules && !compact.pins.has('rail-group-rules') && availableEntries(doc, [rules]).length) {
+      const sub = availableEntries(doc, [...(rules.querySelectorAll?.('.rail-group-menu .btn-shell-nav') || [])]);
+      for (const s of sub) targets.push(s);
+    }
+    return targets;
+  }
+
+  function applyMoreBadge(button) {
+    const badge = button?.querySelector?.('.hub-more-n');
+    if (!badge) return;
+    if (compact.enabled) {
+      const info = badgeOf(unpinnedBadgeTargets(), { allowLive: false });
+      const text = info.on ? info.text : '';
+      const cls = 'hub-more-n' + (info.on ? ' is-unread' + (info.tone ? ' ' + info.tone : '') + (text ? ' is-num' : ' is-dot') : '');
+      if (badge.className !== cls) badge.className = cls;
+      if (badge.textContent !== text) badge.textContent = text;
+      const title = info.on ? (text ? `更多功能 · ${text} 条未读或待处理` : '更多功能 · 有未读或待处理') : '更多功能（可固定到左侧栏）';
+      if (button.title !== title) button.title = title;
+      return;
+    }
+    const n = hiddenEntries(doc, layout).length;
+    const text = n ? String(n) : '';
+    if (badge.className !== 'hub-more-n') badge.className = 'hub-more-n';
+    if (badge.textContent !== text) badge.textContent = text;
+    const title = n ? `还有 ${n} 个功能，点这里打开` : '更多功能';
+    if (button.title !== title) button.title = title;
+  }
+
   function ensureMoreButton() {
     const list = doc.querySelector('#scene-rail .rail-navigation');
     if (!list) return null;
@@ -86,60 +135,71 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
     if (!b) {
       b = el('button', 'btn-shell-nav hub-more'); b.type = 'button'; b.id = 'btn-hub-more';
       b.setAttribute('aria-haspopup', 'true'); b.setAttribute('aria-expanded', 'false');
-      // 结构照其他入口（renderer/company-ppt-page.js）：图标位放 22px 的 svg，文字位写「更多」；还收着几个功能用右上角小角标。
+      // 结构照其他入口（renderer/company-ppt-page.js）：图标位放 22px 的 svg，文字位写「更多」；未读或收起数量用右上角角标。
       b.innerHTML = '<span class="btn-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><path d="M16.75 13.5v6.5M13.5 16.75H20"/></svg></span><span class="btn-label">更多</span><b class="hub-more-n" aria-hidden="true"></b>';
       b.addEventListener('click', event => { event.stopPropagation(); togglePopover(); });
       // 只在创建时放一次，之后不挪位置：Beta 分组（renderer/rail-beta-group.js）会把 Beta 入口挪到末尾，两边抢末尾会来回挪。
       list.append(b);
     }
-    const n = compact.enabled ? 0 : hiddenEntries(doc, layout).length;
-    const badge = b.querySelector('.hub-more-n');
-    const text = n ? String(n) : '';
-    if (badge.textContent !== text) badge.textContent = text;
-    const title = n ? `还有 ${n} 个功能，点这里打开` : '更多功能';
-    if (b.title !== title) b.title = title;
+    applyMoreBadge(b);
     return b;
   }
-  // 固定仅影响这些元素在紧凑模式下能否通过布局过滤。原按钮仍由原模块管理，
+
+  function refreshPopoverBadges() {
+    if (!popover || !compact.enabled) return;
+    for (const item of popover.querySelectorAll?.('.hub-more-item[data-entry-id]') || []) {
+      const target = doc.getElementById(item.dataset.entryId);
+      const b = item.querySelector('.hub-more-badge');
+      if (!target || !b) continue;
+      const info = badgeOf([target], { allowLive: false });
+      const cls = 'hub-more-badge' + (info.on ? ' is-on' + (info.tone ? ' ' + info.tone : '') + (info.text ? ' is-num' : ' is-dot') : '');
+      if (b.className !== cls) b.className = cls;
+      if (b.textContent !== (info.on ? info.text : '')) b.textContent = info.on ? info.text : '';
+    }
+  }
+
+  // 固定仅影响这些元素在精简模式下能否通过布局过滤。原按钮仍由原模块管理，
   // 不移动 DOM，不写 display 或 order，保留原本的长按排序、Beta 分组和版本限制。
   function syncRail() {
-    html.toggleAttribute('data-hub-compact', compact.enabled);
+    compact.enabled = railMode === 'compact';
+    applyRailModeAttrs(html, railMode);
     if (compact.enabled || isSimple(layout)) ensureMoreButton();
     for (const entry of doc.querySelectorAll('#scene-rail .rail-navigation > [id], #scene-rail .rail-utilities > .btn-shell-nav[id]')) {
       entry.toggleAttribute('data-hub-pinned', compact.enabled && compact.pins.has(entry.id));
     }
+    refreshPopoverBadges();
   }
-  function saveRail() {
-    try { storage.setItem(RAIL_KEY, JSON.stringify({ enabled: compact.enabled, pins: [...compact.pins] })); }
-    catch { notice({ text: '这次调整只在当前窗口生效。请检查本机存储空间后重试。', timeoutMs: 5000 }); }
+  function savePins() {
+    try {
+      storage?.setItem(RAIL_KEY, JSON.stringify({ enabled: compact.enabled, pins: [...compact.pins] }));
+    } catch { notice({ text: '这次调整只在当前窗口生效。请检查本机存储空间后重试。', timeoutMs: 5000 }); }
     syncRail();
   }
-  function toggleCompact() {
+  function setRailMode(nextMode, { persist = true, notify = true } = {}) {
+    if (!RAIL_MODES.includes(nextMode)) return false;
     closePopover();
-    compact.enabled = !compact.enabled;
-    doc.getElementById('options-compact-rail')?.setAttribute('aria-checked', String(compact.enabled));
-    saveRail();
+    railMode = nextMode;
+    compact.enabled = nextMode === 'compact';
+    upgradeNoticeShown = true;
+    if (persist) {
+      try { writeRailMode(storage, nextMode, { told: true, pins: compact.pins }); }
+      catch { notice({ text: '这次调整只在当前窗口生效。请检查本机存储空间后重试。', timeoutMs: 5000 }); }
+    }
+    syncRail();
+    if (notify && typeof win?.CustomEvent === 'function' && typeof doc.dispatchEvent === 'function') {
+      doc.dispatchEvent(new win.CustomEvent('hub:rail-mode-changed', { detail: { mode: nextMode } }));
+    }
+    return true;
   }
-  function installRailSettings() {
-    const menu = doc.getElementById('options-menu');
-    if (!menu) return;
-    const anchor = menu.querySelector('#options-rail-wide, .options-divider');
-    // 设置页与旧的命令入口共用同一个开关。个人资料直接用侧栏原按钮，主题由设置页打开。
-    const toggle = el('button', 'options-item hub-rail-action', '精简侧栏');
-    toggle.type = 'button';
-    toggle.id = 'options-compact-rail';
-    toggle.setAttribute('role', 'menuitemcheckbox');
-    toggle.setAttribute('aria-checked', String(compact.enabled));
-    toggle.title = '单独精简左侧导航，首页不变。在「更多」里固定常用功能。';
-    toggle.addEventListener('click', event => {
-      event.stopPropagation();
-      menu.style.display = 'none';
-      toggleCompact();
-    });
-    menu.insertBefore(toggle, anchor);
+  function toggleCompact() {
+    setRailMode(compact.enabled ? 'full' : 'compact');
   }
   function compactMenu(box, entryButton) {
     box.classList.add('hub-compact-pop');
+    const head = el('div', 'hub-compact-head');
+    head.append(el('strong', 'hub-compact-heading', '固定的会放到左侧栏'));
+    head.append(el('span', 'hub-compact-sub', '点功能直接打开，点右侧按钮固定或取消'));
+    box.append(head);
     const pin = (target, label) => {
       const b = el('button', 'hub-rail-pin');
       b.type = 'button'; b.dataset.pin = target.id;
@@ -148,24 +208,26 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
         const on = compact.pins.has(target.id);
         b.setAttribute('aria-checked', String(on));
         b.textContent = on ? '已固定' : '固定';
-        b.title = (on ? '从侧栏移除' : '固定到侧栏') + ' · ' + label;
+        b.title = (on ? '从左侧栏移除' : '固定到左侧栏') + ' · ' + label;
         b.setAttribute('aria-label', b.title);
       };
-      b.addEventListener('click', () => {
+      b.addEventListener('click', event => {
+        event.stopPropagation();
         if (compact.pins.has(target.id)) compact.pins.delete(target.id);
         else compact.pins.add(target.id);
-        paint(); saveRail();
+        paint(); savePins();
       });
       paint();
       return b;
     };
-    const main = [], beta = [];
+    const main = [], extra = [];
     for (const entry of hiddenEntries(doc, layout, { compact: true })) {
-      (BETA_IDS.includes(entry.id) || entry.querySelector(':scope > .rail-beta') ? beta : main).push(entry);
+      (BETA_IDS.includes(entry.id) ? extra : main).push(entry);
     }
+    const allMain = [...main, ...extra];
     // 定时发送是命令，复用原菜单项的语言和事件，不作为可固定的导航页。
     const [scheduled] = availableEntries(doc, [doc.getElementById('options-scheduled-prompts')]);
-    if (scheduled) main.push(scheduled);
+    if (scheduled) allMain.push(scheduled);
     const section = (title, items, group) => {
       if (!items.length) return;
       const h = el('div', 'hub-more-title', title);
@@ -179,10 +241,9 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
       }
       box.append(h, grid);
     };
-    section('更多功能', main);
+    section('常用与工具', allMain);
     const [rules] = availableEntries(doc, [doc.getElementById('rail-group-rules')]);
     if (rules) section('规则与资源', availableEntries(doc, [...rules.querySelectorAll('.rail-group-menu .btn-shell-nav')]), rules);
-    section('Beta', beta);
   }
   function ensureSwitchButton() {
     const bar = doc.getElementById('app-toolbar');
@@ -238,11 +299,17 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
     if (!compact.enabled) popover.append(el('div', 'hub-more-title', '更多功能'));
     const entries = compact.enabled ? [] : hiddenEntries(doc, layout);
     function entryButton(entry, caption = '') {
-      const item = el('button', 'hub-more-item'); item.type = 'button'; item.setAttribute('role', 'menuitem');
-      const icon = entry.querySelector('.btn-icon');
+      const item = el('button', 'hub-more-item' + (entry.classList?.contains('cw-current') ? ' is-current' : ''));
+      item.type = 'button'; item.setAttribute('role', 'menuitem');
+      if (entry.id) item.dataset.entryId = entry.id;
+      const icon = entry.querySelector?.('.btn-icon');
       if (icon) item.append(icon.cloneNode(true));
-      const label = (caption || entry.querySelector('.btn-label')?.textContent || entry.getAttribute('aria-label') || entry.title || '').trim();
+      const label = (caption || entry.querySelector?.('.btn-label')?.textContent || entry.getAttribute?.('aria-label') || entry.title || '').trim();
       item.append(el('span', 'hub-more-label', label));
+      const info = badgeOf([entry], { allowLive: false });
+      const badge = el('i', 'hub-more-badge' + (info.on ? ' is-on' + (info.tone ? ' ' + info.tone : '') + (info.text ? ' is-num' : ' is-dot') : ''), info.on ? info.text : '');
+      badge.setAttribute('aria-hidden', 'true');
+      item.append(badge);
       if (entry.title && entry.title !== label) item.title = entry.title;
       item.addEventListener('click', () => { closePopover(); if (availableEntries(doc, [entry]).length) entry.click(); });
       return item;
@@ -250,8 +317,8 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
     if (compact.enabled) compactMenu(popover, entryButton);
     else if (!entries.length) popover.append(el('div', 'hub-more-empty', '其他功能都已经在左栏了'));
     else for (const entry of entries) popover.append(entryButton(entry));
-    const full = el('button', 'hub-more-full', compact.enabled ? '恢复原侧栏' : '切换到完整界面'); full.type = 'button';
-    full.addEventListener('click', () => { closePopover(); if (compact.enabled) toggleCompact(); else void switchTo('full'); });
+    const full = el('button', 'hub-more-full', compact.enabled ? '用回完整侧栏' : '切换到完整界面'); full.type = 'button';
+    full.addEventListener('click', () => { closePopover(); if (compact.enabled) setRailMode('full'); else void switchTo('full'); });
     popover.append(full);
     doc.body.append(popover);
     const r = button.getBoundingClientRect();
@@ -332,12 +399,45 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
   }
 
   injectStyle();
-  installRailSettings();
   // 首页缓存和状态可以晚到或缺失，不让侧栏偏好等它们，也不代写首页选择。
   let cached;
   try { cached = storage?.getItem(CACHE_KEY); } catch {}
   if (LAYOUTS.includes(cached)) apply(cached);
   else syncRail();
+  // 跨模块同步：设置页单选或 6 大类切换后立刻跟着变。
+  doc.addEventListener('hub:rail-mode-changed', event => {
+    const next = event?.detail?.mode;
+    if (RAIL_MODES.includes(next) && next !== railMode) {
+      railMode = next;
+      upgradeNoticeShown = true;
+      closePopover();
+      syncRail();
+    }
+  });
+  // 升级后首次打开提示一次（新用户不提示；清爽界面等切回经典再提示；启动画面盖着就等画面收起）。
+  const tellUpgrade = () => {
+    if (upgradeNoticeShown || railMode !== 'compact' || html.dataset?.cardStyle === 'clean') return;
+    if (doc.querySelector?.('.boot-splash-layer')) { win?.setTimeout?.(tellUpgrade, 1000); return; }
+    upgradeNoticeShown = true;
+    try { markNoticeTold(storage, 'compact'); } catch {}
+    notice({
+      key: 'hub-compact-rail-upgrade',
+      text: '侧栏换成了精简版，其他功能在「更多」里，可以固定到左侧。',
+      actions: [{ label: '用回完整侧栏', onClick: () => setRailMode('full') }],
+      timeoutMs: 15000,
+    });
+  };
+  if (compact.needsNotice && railMode === 'compact') {
+    void Promise.resolve(isOldUser()).then(old => {
+      if (!old) {
+        upgradeNoticeShown = true;
+        try { markNoticeTold(storage, 'compact'); } catch {}
+        return;
+      }
+      win?.addEventListener?.('hub:card-style-changed', tellUpgrade);
+      win?.setTimeout?.(tellUpgrade, 2500);
+    });
+  }
   ipcRenderer.on('onboarding:changed', (_event, payload) => { answered = true; apply(payload && payload.layout); });
   doc.addEventListener('click', event => {
     if (popover && !popover.contains(event.target) && !event.target.closest?.('#btn-hub-more')) closePopover();
@@ -346,20 +446,22 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
     if (nav && !betaNoted && (BETA_IDS.includes(nav.id) || nav.querySelector(':scope > .rail-beta'))) { betaNoted = true; void ipcRenderer.invoke('onboarding:beta').catch(() => {}); }
   }, true);
   doc.addEventListener('keydown', event => { if (event.key === 'Escape') { closePopover(); closeHomeMenu(); } });
-  // 左栏入口是各页面陆续加进来的、会话列表随时变：变了就重算「更多」的数字和会话栏收起。
+  // 左栏入口、未读角标与会话列表随时变：变了就重算「更多」角标和会话栏收起。
   const list = doc.querySelector('#scene-rail .rail-navigation');
   const sessions = doc.getElementById('session-list');
   if (typeof win?.MutationObserver === 'function') {
-    // 入口增减只看直接子节点；入口自己显示 / 隐藏看子孙的 hidden、style。「更多」按钮自己只改 title 和角标文字，不会触发这两个。
     let queued = false;
-    const recount = () => {
+    const recount = (records) => {
       if (queued || (!compact.enabled && !isSimple(layout))) return;
+      if (Array.isArray(records) && records.length) {
+        const more = doc.getElementById('btn-hub-more');
+        if (more && records.every(r => r.target === more || (r.target?.closest && r.target.closest('#btn-hub-more') === more))) return;
+      }
       queued = true;
       setTimeout(() => { queued = false; syncRail(); }, 50);
     };
     if (list) {
-      new win.MutationObserver(recount).observe(list, { childList: true });
-      new win.MutationObserver(recount).observe(list, { attributes: true, subtree: true, attributeFilter: ['hidden', 'style'] });
+      new win.MutationObserver(recount).observe(list, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'style', 'class'] });
     }
     if (sessions) new win.MutationObserver(() => syncSidebar()).observe(sessions, { childList: true });
     new win.MutationObserver(() => { closePopover(); recount(); }).observe(html, { attributes: true, attributeFilter: ['data-of-nav-hidden'] });
@@ -383,8 +485,16 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
     if (event.isTrusted && (((event.ctrlKey || event.metaKey) && /^b$/i.test(event.key)) || (event.key === 'Enter' && event.target && event.target.closest && event.target.closest('.hub-cmdk-panel')))) userSidebarAt = Date.now();
   }, true);
   void refresh();
-  const api = { apply, switchTo, refresh, get layout() { return layout; } };
-  if (win) win.__hubHomeLayout = api;
+  const railModeApi = {
+    get mode() { return railMode; },
+    setMode: next => setRailMode(next),
+    openMore: () => { if (compact.enabled && !popover) togglePopover(); },
+  };
+  const api = { apply, switchTo, refresh, setRailMode, toggleCompact, get railMode() { return railMode; }, get layout() { return layout; } };
+  if (win) {
+    win.__hubHomeLayout = api;
+    win.__hubRailMode = railModeApi;
+  }
   return api;
 }
 

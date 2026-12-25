@@ -101,6 +101,7 @@ function createGroupChatDispatcher(deps) {
     submitNotReceivedMaxMs = CODEX_PROMPT_SUBMIT_WAIT_MAX_MS,
     // 到点后「还在干活」最多再顺延多久（默认 8 分钟；单测缩短）。小队成员：到时限后静默超过这么久就交回部分结果。
     activeMaxExtraMs = HARD_TIMEOUT_ACTIVE_MAX_EXTRA_MS,
+    squadBackgroundTiming = {},   // 只给测试缩短等待：{ graceMs, checkMs }
     // 多久内有输出算「最近还在干活」（默认 150 秒；单测缩短）。
     activeGraceMs = HARD_TIMEOUT_ACTIVE_GRACE_MS,
     onAnswerFileRegistered = null,
@@ -629,11 +630,43 @@ function createGroupChatDispatcher(deps) {
     queueMicrotask(check);
   }
 
+  // 小队派给成员的这一棒：自己开的后台任务没回来就先不算交回（#3144）。其他场景返回 null，照旧。
+  function squadBackgroundOf(opts, { sid, label }, startedAt) {
+    if (opts.squadMember !== true || opts.silent) return null;
+    const limitMs = opts.disableHardTimeout !== true && Number(opts.hardTimeoutMs) > 0 ? Number(opts.hardTimeoutMs) : RT_TRANSITIONAL_HARD_TIMEOUT_MS;
+    // 在等的名单记进这一棒的记录：等到一半 Hub 关闭（突然断电或正常退出都算），再打开时据此在群里写明，不悄悄算完成。
+    // 等待一停不马上清：答完了、用户停下时由 clearBackgroundMark 清；没等到的，等小队把「没等到哪几件」写进群里才清。
+    let saved = '';
+    const remember = tasks => {
+      if (!tasks.length || !opts.meetingId || !opts.attemptId || saved === tasks.join('\n')) return;
+      saved = tasks.join('\n');
+      try { orchestratorFor(opts.meetingId).updateAttempt(opts.attemptId, { backgroundWaiting: tasks }, 'attempt_background_wait'); }
+      catch (error) { warn('[group-chat] background wait save failed:', error && error.message); }
+    };
+    return { ...squadBackgroundTiming, runKey: opts.squadRunKey || '', commandLimitAt: startedAt + limitMs, onLate: tasks => {
+      try { opts.onBackgroundLate?.({ sid, label, memberId: opts.memberId, tasks }); }
+      catch (error) { warn('[group-chat] late background notify failed:', error && error.message); }
+    }, onUpdate: info => {
+      remember(info?.tasks || []);
+      try { opts.onBackgroundWait?.({ sid, label, memberId: opts.memberId, wait: info }); }
+      catch (error) { warn('[group-chat] background wait notify failed:', error && error.message); }
+    } };
+  }
+
+  function clearBackgroundMark(opts, status, reason) {
+    if (opts.squadMember !== true || !opts.meetingId || !opts.attemptId || status === 'errored' || reason === 'hub_restart') return;
+    const orch = orchestratorFor(opts.meetingId);
+    if (orch.getAttempt(opts.attemptId)?.backgroundWaiting) orch.updateAttempt(opts.attemptId, { backgroundWaiting: null }, 'attempt_background_wait');
+  }
+
+  const pickSquadNote = r => Object.fromEntries(['stillRunning', 'backgroundPending', 'residents'].filter(k => r?.[k]).map(k => [k, r[k]]));
+
   function waitNativeClaude(sid, label, opts) {
     const native = sessionManager.getNativeClaude(sid);
     const dispatchEpoch = Number(native?.runtime?.epoch);
     const watcher = require('../../core/claude-native-watcher').createClaudeNativeWatcher(native, {
       sid, label, submissionId: opts.attemptId, attemptId: opts.attemptId, runId: opts.runId, onPartial: opts.onPartial,
+      squadBackground: squadBackgroundOf(opts, { sid, label }, Date.now()),
       onProgress: progress => {
         if (!opts.meetingId || !opts.attemptId) return;
         const orch = orchestratorFor(opts.meetingId);
@@ -679,11 +712,13 @@ function createGroupChatDispatcher(deps) {
       clearTimeout(legTimer);
       overrun?.end();
       // 到总上限 / 静默超宽限时仍在跑：交回的是部分结果，小队不把它记为失败（#1155）。
-      if (partialHandback && result?.reason === 'response_timeout') result.stillRunning = partialHandback;
+      if (partialHandback && !result?.stillRunning && result?.reason === 'response_timeout') result.stillRunning = partialHandback;
       // 到了时限先交回，引擎这一轮还在跑：它答完后把回答补回卡片（与卡片成员「迟到的回答补回」一致）。
-      if (overrun && result?.reason === 'response_timeout' && native && opts.meetingId && !opts.silent && opts.turnNum) recoverLateClaudeAnswer(native, opts);
-      result = projectNativeOutcome(result, { ...opts, sid });
-      if (partialHandback && result.reason === 'response_timeout') result.stillRunning = partialHandback;
+      if (overrun && result?.reason === 'response_timeout' && !String(result.stillRunning || '').startsWith('background') && native && opts.meetingId && !opts.silent && opts.turnNum) recoverLateClaudeAnswer(native, opts);
+      const squadNote = pickSquadNote(result);
+      clearBackgroundMark(opts, result?.status, result?.reason);
+      result = Object.assign(projectNativeOutcome(result, { ...opts, sid }), squadNote);
+      if (partialHandback && !squadNote.stillRunning && result.reason === 'response_timeout') result.stillRunning = partialHandback;
       result.thinkSec = Math.round((Date.now() - startedAt) / 100) / 10;
       let published = false;
       if (!opts.silent && opts.meetingId && opts.turnNum) {
@@ -763,6 +798,40 @@ function createGroupChatDispatcher(deps) {
     try { transcriptTap.clearLastTokens(sid); }
     catch (error) { warn('[group-chat] clearLastTokens failed:', error && error.message); }
 
+    // 小队成员说完了、后台任务没回来：等后台回来、它接着答完再交（#3144）。只管卡片成员；终端成员没有可靠的后台记录，照旧。
+    const squadWait = acpCard ? squadBackgroundOf(opts, { sid, label }, startTs) : null;
+    let squadHold = null, squadNote = {};
+    const holdCompletion = (event, decision) => {
+      if (squadHold) return squadHold.active;
+      if (decision.status !== 'completed' || typeof event.answerText !== 'string') return false;
+      const bg = require('../../core/squad-background-wait');
+      const turnId = event.turnId || boundTurnId();
+      const source = bg.serveSource(native, { turnId, legStartedAt: Number(opts.promptSubmittedAt) || promptSubmitSinceTs, runKey: squadWait.runKey });
+      const said = (native.recordedTurn?.(turnId)?.items || []).filter(item => item.type === 'agentMessage' && item.text && !item.hubFailureNotice)
+        .map(item => item.text).filter(text => !event.answerText.includes(text.trim()));
+      const first = bg.withFullerAnswer(said, event.answerText);
+      const settleWith = text => watcher.observeNativeOutcome({ ...event, status: 'completed', signalSource: 'acp', turnId, text, answerText: text });
+      squadHold = bg.createBackgroundWait({ firstText: first, ...source, ...squadWait,
+        onSettle: ({ text, pending, failed, late, residents }) => {
+          squadNote = residents.length ? { residents } : {};
+          if (pending.length || failed) {
+            partialHandback = late ? 'background-late' : 'background'; squadNote.backgroundPending = pending;
+            watcher.markErrored('response_timeout', { signalSource: 'hard_timeout', ...(text ? { text } : {}) });
+          } else settleWith(text);
+        } });
+      if (squadHold.start()) {
+        // 这一轮已经答完，之前断流时起的「核对」计时作废，免得等到一半被当成结果不明。
+        clearTimeout(nativeRecoveryTimer); nativeRecoveryTimer = null;
+        return true;
+      }
+      if (watcher.isSettled()) return true;
+      squadHold.cancel();
+      const residents = bg.residentLabels(source.readTasks());
+      if (residents.length) squadNote = { residents };
+      if (first === event.answerText) return false;
+      settleWith(first);
+      return true;
+    };
     const watcher = createTurnCompletionWatcher({
       transcriptTap,
       hubSessionId: sid,
@@ -770,6 +839,7 @@ function createGroupChatDispatcher(deps) {
       kind: waitKind,
       nativeOnly: !!native,
       codeagentCard: nativeAcp,
+      ...(squadWait ? { holdCompletion } : {}),
       directAnswer,
       attempt,
       // DSH 终端没有开工回报：贴进去 30 秒还没结束就先提示「等待中，可打开 CLI 看一眼」，不静等 90 秒（负责人 #799）。
@@ -1301,6 +1371,7 @@ function createGroupChatDispatcher(deps) {
       clearTimeout(nativeStreamTimer);
       clearTimeout(nativeRecoveryTimer);
       clearTimeout(nativeLegTimer);
+      squadHold?.cancel();
       if (hardTimeout) clearTimeout(hardTimeout);
       overrun.end();
       clearInterval(hostShellHeartbeat);
@@ -1410,6 +1481,7 @@ function createGroupChatDispatcher(deps) {
       const replay = async () => {
         publishNativeProgress();
         if (watcher.isSettled()) return;
+        if (squadHold?.active) { squadHold.check(); return; }
         if (nativeAcp && !boundTurnId() && native.promptQueue?.records.some(record =>
           record.id === opts.attemptId && record.status === 'held')) {
           try {
@@ -1429,7 +1501,7 @@ function createGroupChatDispatcher(deps) {
         try {
           const outcome = await native.readOutcome(boundTurnId());
           if (outcome && watcher.observeNativeOutcome(outcome)) return;
-          if (watcher.isSettled()) return;
+          if (watcher.isSettled() || squadHold?.active) return;
           const unknown = projectNativeOutcome({ status: 'errored' }, { ...opts, sid, attempt });
           const liveUnknown = acpCard && activeUnknownCardTurn(native, opts.attemptId);
           if (recoveringThisTurn() || liveUnknown) {
@@ -1515,16 +1587,19 @@ function createGroupChatDispatcher(deps) {
               return;
             }
             const ownsActive = native.active?.id === opts.attemptId;
-            if (allowActiveExtend && (readAttempt()?.status === 'waiting' || (ownsActive && native.runtime?.state === 'waiting'))) { overrun.touch(); armNativeLeg(HARD_TIMEOUT_ACTIVE_EXTEND_MS); return; }
+            if (allowActiveExtend && (readAttempt()?.status === 'waiting' || ((ownsActive || squadHold?.active) && native.runtime?.state === 'waiting'))) { overrun.touch(); armNativeLeg(HARD_TIMEOUT_ACTIVE_EXTEND_MS); return; }
             // 出内容、走会话记录跟进（liteActivity）、连接正常且这一轮还在跑（静默的慢工具）：都算活跃，有界顺延（三审 10399a2f0 P1-2）。
             const lastEventAt = Math.max(ownsActive ? Number(native.client?.pending?.lastEventAt) || 0 : 0,
               ownsActive ? Number(native.liteActivity?.eventAt) || 0 : 0, lastNativeActivityAt);
-            const nativeRunning = ownsActive && native.runtime?.connection === 'connected' && native.runtime?.state === 'running';
+            const waitingAgents = !!squadHold?.waitingOnAgents();
+            const nativeRunning = ownsActive && native.runtime?.connection === 'connected' && native.runtime?.state === 'running'
+              || waitingAgents;
             if (allowActiveExtend) {
-              const d = overrun.decide({ lastAt: lastEventAt, running: nativeRunning });
+              const d = overrun.decide({ lastAt: waitingAgents ? Date.now() : lastEventAt, running: nativeRunning });
               if (d.wait) { armNativeLeg(d.wait); return; }
               if (d.end === 'partial') partialHandback = d.kind;
             }
+            if (squadHold?.active) { squadHold.expire(); return; }
             finishNativeTimedOut();
           }, delay);
           nativeLegTimer.unref?.();
@@ -1579,7 +1654,8 @@ function createGroupChatDispatcher(deps) {
           // 「强制结束」：不论之前有没有点过停止，都按已流出的半截立刻同步结算（复核 f70cdd5b0 P1-1、b3e000f83 P1-2：
           // 走异步分支时抢救那边看到 watcher 还没结算会改走 skip，半截正文就丢了）；没停过的顺手在后台发一次停止。
           if (reason === 'force_settle' && !watcher.isSettled?.()) {
-            const partialNow = ownsActive() ? native.answerText?.() || '' : '';
+            if (signal && squadHold?.active && native.active?.externalPrompt) void Promise.resolve().then(() => native.interrupt()).catch(error => warn('[groupchat] background follow-up interrupt failed:', error.message));
+            const partialNow = squadHold?.active ? squadHold.text() : ownsActive() ? native.answerText?.() || '' : '';
             if (!interruptRequested && signal && ownsActive()) {
               interruptRequested = true;
               void Promise.resolve().then(() => native.interrupt()).catch(error => warn('[groupchat] ACP interrupt failed:', error.message));
@@ -1598,8 +1674,11 @@ function createGroupChatDispatcher(deps) {
               if (outcome?.clientSubmissionId === opts.attemptId) available = outcome.answerText ?? partial;
               else if (ownsActive()) available = native.answerText?.() || partial;
             } catch (readError) { warn('[groupchat] ACP interrupt outcome read failed:', readError.message); }
-            stop(available, reason);
+            // 在等后台：正文是第一次说的加上已经接着答的，不只是这一轮。
+            stop(squadHold?.active ? squadHold.text() : available, reason);
           };
+          // 在等后台：正在跑的是它自己接着答的那一轮，点停止时一并停下。
+          if (signal && squadHold?.active && native.active?.externalPrompt) void Promise.resolve().then(() => native.interrupt()).catch(error => warn('[groupchat] background follow-up interrupt failed:', error.message));
           interruptRequested = signal && ownsActive();
           // 卡片成员：发出停止后先等 serve 确认停下（这一轮离开 active：确认、prompt 返回或停止期限到了断线收尾），
           // 期间卡片显示「正在停止…」（会话的 cancellation=pending），这一轮不结算，房间里新来的消息排在后面，不和没停住的旧轮并发。
@@ -1657,8 +1736,16 @@ function createGroupChatDispatcher(deps) {
       watcher.isRecoveringNative = () => recoveringThisTurn() || !!nativeRecoveryTimer;
     }
     return waiting.then(result => {
+      clearBackgroundMark(opts, result?.status, result?.reason);
       result = projectNativeOutcome(result, { ...opts, sid, attempt });
       // 到总上限 / 静默超宽限时仍在跑（#1155）：交回的是部分结果，已流出的正文保留，小队不记失败。
+      Object.assign(result, squadNote);
+      if (!native && opts.squadMember === true && !opts.silent && result.status === 'completed') {
+        const since = Number(String(opts.squadRunKey || '').split(':').at(-1)) || startTs;
+        const left = require('../../core/squad-background-wait').terminalBackground(sessionManager.getSession(sid), since);
+        if (left.open.length) Object.assign(result, { stillRunning: 'background-terminal', backgroundPending: left.open });
+        if (left.residents.length) result.residents = left.residents;
+      }
       if (partialHandback && result.reason === 'response_timeout') result.stillRunning = partialHandback;
       else if (directAnswer && result.status === 'errored') result.text = '';
       cleanupWaitResources();
@@ -1769,7 +1856,7 @@ function createGroupChatDispatcher(deps) {
       const dupSuffix = kindCounts[kind] > 1 ? String(seenKind[kind]) : '';
       const displayName = s.title || `${kindLabel}${dupSuffix ? ' ' + dupSuffix : ''}`;
       const memberId = orch
-        ? orch.ensureMemberIdentity(sid, spec.memberId || `m${idx + 1}`, { source: spec.memberId ? 'slot_spec' : 'legacy_slot' })
+        ? orch.ensureMemberIdentity(sid, spec.memberId || `m${idx + 1}`, { source: spec.memberId ? 'slot_spec' : 'legacy_slot', currentSids: subSids })
         : (spec.memberId || `m${idx + 1}`);
       const model = (s.currentModel && s.currentModel.id) || spec.model || null;
       const aliases = [
@@ -1812,7 +1899,7 @@ function createGroupChatDispatcher(deps) {
       const kindLabel = kindLabels[kind] || kind || 'AI';
       const displayName = meta.title || meta.name || kindLabel;
       const memberId = orch
-        ? orch.ensureMemberIdentity(sid, spec.memberId || `m${idx + 1}`, { source: spec.memberId ? 'slot_spec' : 'legacy_slot' })
+        ? orch.ensureMemberIdentity(sid, spec.memberId || `m${idx + 1}`, { source: spec.memberId ? 'slot_spec' : 'legacy_slot', currentSids: subs })
         : (spec.memberId || `m${idx + 1}`);
       extra.push({ sid, index: idx, memberId, kind, model: spec.model || null, displayName,
         aliases: [...new Set([memberId, displayName, kindLabel, kind].filter(Boolean).map(String))] });
@@ -2403,6 +2490,9 @@ function createGroupChatDispatcher(deps) {
     squadMember,
     onAutoExtend,
     onAutoExtendEnd,
+    onBackgroundWait,
+    onBackgroundLate,
+    squadRunKey,
   } = {}) {
     if (shouldDispatch && !shouldDispatch()) return { status: 'error', cancelledBeforeDispatch: true, reason: '文件进度已变化或用户已停止', turnNum: null };
     const turnStartedAt = Date.now();
@@ -2822,6 +2912,9 @@ function createGroupChatDispatcher(deps) {
           squadMember: squadMember === true,
           onAutoExtend,
           onAutoExtendEnd,
+          onBackgroundWait,
+          onBackgroundLate,
+          squadRunKey,
           silent,
           onPartial: silent ? null : (partial) => {
             // 抢占结算的 superseded 是内部信号，不推 partial-update：此刻新一轮已乐观清空
@@ -3351,6 +3444,15 @@ function createGroupChatDispatcher(deps) {
       ? 'settled' : 'ignored';
   }
 
+  // 小队成员说完了、还在等后台任务时 Hub 关闭：后台没人等了，会话记录里这一轮却是「已答完」。再打开时群里写明没等到哪几件（#3144）。
+  function noteBackgroundLostByRestart(meeting, orch, attempt) {
+    const tasks = attempt.backgroundWaiting;
+    if (!Array.isArray(tasks) || !tasks.length) return;
+    orch.appendSystemNote(attempt.turnNum, `@${attempt.label || attempt.memberId} 还在等后台任务时 Hub 关闭了，没等到这些任务的结果：${require('../../core/squad-protocol').nameTasks(tasks)}。群里只有它在那之前的回答，这件事可能还没做完；回话给负责人可以接着安排。`, { kind: 'squad', runId: attempt.runId });
+    orch.updateAttempt(attempt.attemptId, { backgroundWaiting: null, backgroundLost: null }, 'attempt_background_wait');
+    emitGroupChat('groupchat:room-state', { meetingId: meeting.id, revision: orch.state.revision });
+  }
+
   async function recoverPendingAttempts(options = {}) {
     const meetings = options.meetingId
       ? [meetingManager.getMeeting(options.meetingId)].filter(Boolean)
@@ -3359,6 +3461,10 @@ function createGroupChatDispatcher(deps) {
     for (const meeting of meetings) {
       if (!meeting || !meeting.groupChat) continue;
       const orch = orchestratorFor(meeting.id);
+      for (const attempt of Object.values(orch.state.attempts || {})) if (attempt?.backgroundLost) {
+        try { noteBackgroundLostByRestart(meeting, orch, attempt); }
+        catch (error) { warn('[groupchat] lost background note failed:', error && error.message); } // 这一条没写成不影响别的群恢复，名单留着下次再写
+      }
       const recoverable = orch.listRecoverableAttempts({ sid: options.sid || null, recoveryOnly: true });
       const touchedRuns = new Set();
       const restartRunId = orch.state.activeRun && orch.state.activeRun.status === 'recovering'

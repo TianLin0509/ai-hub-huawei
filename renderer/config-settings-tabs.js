@@ -70,7 +70,7 @@ function createSettingsTabs({ document, window }) {
   let active = 'general', applying = false;
 
   const workspace = require('./settings-workspace').mount({ document, window, view, modal, bar, activate });
-  const shared = { agents:'ppt', resources:'background' };
+  const shared = { agents:'ppt' };
   function place() {
     if (workspace) return workspace.place();
     const search = view.querySelector(':scope > .hub-feature-search');
@@ -115,6 +115,7 @@ function createSettingsTabs({ document, window }) {
   }
 
   function activate(id) {
+    if (id === 'background') id = 'resources';
     if (!TABS.some(t => t.id === id)) return false;
     active = id; apply();
     return active === id;
@@ -128,7 +129,6 @@ function createSettingsTabs({ document, window }) {
     if (!node) return false;
     if (!node.dataset.cfgTab) apply();
     let tab = node.dataset.cfgTab;
-    if (tab === 'resources' && el.closest?.('table')) tab = 'background';
     if (tab === 'agents' && el.closest?.('[data-fa-row^="ppt"]')) tab = 'ppt';
     const details = el.closest?.('details');
     if (details) details.open = true;

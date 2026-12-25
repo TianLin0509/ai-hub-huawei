@@ -8,7 +8,6 @@
 #btn-teammates .tmx-unread{position:absolute;right:4px;bottom:16px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--hw-red);color:var(--hw-text-on);font:600 10px/16px var(--font-sans, "Segoe UI",sans-serif);font-style:normal;text-align:center}
 #btn-teammates .tmx-unread[hidden]{display:none}
 .tmx-root{position:relative;display:flex;flex-direction:column;height:100%;overflow:hidden;--b:var(--hw-brand);--bs:var(--hw-brand-soft);--t2:var(--hw-text-2);--t3:var(--hw-text-3);--ln:var(--hw-line);--sf:var(--hw-surface);--sf2:var(--hw-surface-2);--sf3:var(--hw-surface-3,var(--hw-surface-2))}
-.tmx-beta{padding:0 6px;border-radius:5px;background:var(--bs);color:var(--b);font:600 12px/18px var(--font-sans, "Segoe UI",sans-serif)}
 .tmx-btn{padding:5px 12px;border:1px solid var(--hw-line-strong,var(--ln));border-radius:7px;background:var(--sf);color:var(--hw-text-1);font:inherit;font-size:13px;line-height:1.5;white-space:nowrap;cursor:pointer}
 .tmx-btn:hover{background:var(--sf2)}
 .tmx-btn.p{background:var(--b);border-color:var(--b);color:var(--hw-text-on)}

@@ -2384,6 +2384,7 @@ class SessionManager extends EventEmitter {
   onData = (sessionId, data) => {};
   onInput = null;
   welinkLinkedLookup = null;
+  welinkDetector = null;
   onSessionClosed = (sessionId) => {};
   onSessionSuspended = (sessionId) => {};
 
@@ -4549,6 +4550,13 @@ class SessionManager extends EventEmitter {
         publish();
       });
       // CodeAgent 卡片中途换模型（/model 或下拉）：模型和线路成对写回档案，重建会话时按新模型和它的线路起（#2997/#2998）。
+      // 卡片会话的后台终端：Hub 代输 /welink 不经过 write()，由会话自己登记；终端关了连接就没了，立刻清除「已连」。
+      if (isCodeAgentServe) ptyProcess.welinkHooks = {
+        arm: () => this.welinkDetector?.arm(id),
+        status: () => this.welinkDetector?.status(id) || null,
+        closed: () => this.welinkDetector?.noteExit(id, 'terminal-closed'),
+        readScreen: () => require('./welink-native/screen').renderScreenLines({ text: this.getSessionBuffer(id) || '', cols: ptyProcess.cols, rows: ptyProcess.rows }),
+      };
       if (isCodeAgentServe) ptyProcess.on('model-changed', change => {
         if (this.sessions.get(id)?.pty !== ptyProcess || !change?.model) return;
         // 自动改正线路（auto）：只换线路，模型和「用户选择」标记都不动。
@@ -7345,6 +7353,12 @@ ${treeKill}
 
   // Returns the ring-buffer string for a session, '' if exists but empty,
   // null if session not found.
+  // 终端方式的 CodeAgent：发消息前看一眼是不是停在 WeLink 连接页。没用过 /welink 的会话直接放行，不读屏。
+  async welinkAtPage(sessionId) {
+    const s = this.sessions.get(sessionId);
+    return require('./welink-native/link-detector').atWelinkPage(this.welinkDetector?.status(sessionId) || null,
+      () => require('./welink-native/screen').renderScreenLines({ text: this.getSessionBuffer(sessionId) || '', cols: Number(s?.pty?.cols), rows: Number(s?.pty?.rows) }));
+  }
   getSessionBuffer(sessionId) {
     const s = this.sessions.get(sessionId);
     if (!s) return null;

@@ -141,10 +141,19 @@ async function run() {
     await checkScrim('group', '#meeting-create-modal', () => cdp.eval("window.openMeetingCreateModal('general')"));
     await click('#home-create-group');
     await wait(() => cdp.eval("!!document.querySelector('.mcm-dialog')"), 'group modal');
+    await wait(() => cdp.eval("document.querySelectorAll('#meeting-create-modal .mcm-slot').length===2"), 'group slots');
     ok('建群弹窗只留普通群聊：负责人开关和场景均不可见', await cdp.eval("['#mcm-orch-row','#mcm-scene-row'].every(s=>{const e=document.querySelector(s);return !e||!e.getBoundingClientRect().height})"));
-    ok('公司群聊只展示 CodeAgent 成员', await cdp.eval("(()=>{const s=[...document.querySelectorAll('.mcm-ai-select')];return s.length===2 && s.every(e=>e.options.length===1 && e.options[0].value==='codeagent')})()"));
+    ok('公司群聊默认使用两位 CodeAgent 成员卡', await cdp.eval("(()=>{const s=[...document.querySelectorAll('#meeting-create-modal .mcm-slot')];return s.length===2 && s.every(e=>e.dataset.kind==='codeagent')})()"));
     await shot('01-company-plain-group');
-    await cdp.eval(`(()=>{for(const e of document.querySelectorAll('.mcm-model-select')){e.value=${JSON.stringify(glm)};e.dispatchEvent(new Event('change',{bubbles:true}))}document.querySelector('#mcm-title-input').value='普通群聊精简验收';})()`);
+    // F2 成员配置改由成员卡弹窗（#group-member-dialog）设置模型；逐位选定夹具模型后填写群名。
+    for (let i = 0; i < 2; i++) {
+      await click(`#meeting-create-modal .mcm-slot[data-slot="${i}"] .mcm-f2-card`);
+      await wait(() => cdp.eval("(()=>{const d=document.getElementById('group-member-dialog');return !!d&&!d.hidden&&!!d.querySelector('[data-gmd-key=\"model\"]')})()"), `member ${i} model control`);
+      await cdp.eval(`(()=>{const c=document.querySelector('#group-member-dialog [data-gmd-key="model"]');if(c.tagName==='SELECT'){c.value=${JSON.stringify(glm)};c.dispatchEvent(new Event('change',{bubbles:true}));}else{const b=c.querySelector('[data-gmd-value=${JSON.stringify(glm)}]');if(b)b.click();}})()`);
+      await click('#group-member-dialog .gmd-done');
+      await wait(() => cdp.eval("(()=>{const d=document.getElementById('group-member-dialog');return !d||d.hidden})()"), `member ${i} dialog closed`);
+    }
+    await cdp.eval(`(()=>{const t=document.querySelector('#mcm-title-input');t.value='普通群聊精简验收';t.dispatchEvent(new Event('input',{bubbles:true}));})()`);
     await wait(() => cdp.eval("!document.querySelector('.mcm-create').disabled"), 'group create ready');
     await click('.mcm-create');
     const plain = await wait(async () => (await invoke('get-meetings')).find(m => m.title === '普通群聊精简验收'), 'plain group created', 60000);
@@ -235,7 +244,8 @@ async function run() {
     ok('成员直连保持负责人审批边界', /负责人先开放/.test(await command(m1, ['send', '--to', 'm2', '--message', 'peer'], true)));
     await command(lead.id, ['send', '--to', 'm1', '--message', '负责人发来的验收消息-m4']);
     await wait(() => nativeReceived(m1, '负责人发来的验收消息-m4'), 'lead to member delivered', 60000);
-    await command(m1, ['send', '--to', 'lead', '--message', '成员返回的验收回执-m4']);
+    // 负责人减噪（2026-11-23）后成员普通留言默认攒批，实时回执需带 --wake（不带 --deliver，免触发交付自动休眠）。
+    await command(m1, ['send', '--to', 'lead', '--wake', '--message', '成员返回的验收回执-m4']);
     await wait(() => nativeReceived(lead.id, '成员返回的验收回执-m4'), 'member to lead delivered', 60000);
     ok('负责人和成员 CLI send 双向消息进入对方原生记录');
     await wait(() => cdp.eval(`document.querySelectorAll('[data-sidebar-render-key="team:${lead.id}"] .session-item.child').length===2`), 'nested sidebar');
@@ -266,7 +276,11 @@ async function run() {
     await wait(()=>cdp.eval(`document.querySelectorAll(${JSON.stringify(children)}).length===2`),'expand members');
     ok('再次点击可展开成员编号', await cdp.eval(`document.querySelectorAll(${JSON.stringify(children+' .team-member-tag')}).length===2`));
     await click(toggle);
-    await click('#btn-global-search');
+    // 统一顶栏搜索（2026-12-21）移除了侧栏 #btn-global-search，改为从顶栏搜索进入「会话筛选」。
+    await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    await click('#unisearch-input');
+    await wait(() => cdp.eval("!!document.querySelector('#unisearch-drop [data-us=\"dedicated\"][data-src=\"sessions\"]')?.getBoundingClientRect().width"), 'unisearch sessions button');
+    await click('#unisearch-drop [data-us="dedicated"][data-src="sessions"]');
     await wait(()=>cdp.eval("!!document.querySelector('#search-query')?.getBoundingClientRect().width"),'search input');
     // 搜索默认只看「我的提问 + 最近 7 天」，按成员标题找要切到全部内容、全部时间。
     await cdp.eval("document.querySelector('#session-search-scope-tabs [data-scope=\"all\"]').click()");

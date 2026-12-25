@@ -549,10 +549,11 @@ function createTeamService(deps) {
   const lockOf = (team, to) => { const sid = memberById(team, to)?.sid; return sid ? 'sid:' + sid : team.leadSid + ':' + to; };
   // 发件方身份（多级树）：中层既是自己队的负责人、又是上级队的成员。
   // --to lead 指「我的上级」（走上级队，我是成员）；--to mN 指「我的成员」（走本队，我是负责人）。不是中层时与旧口径相同。
+  // 名下尚无任何成员（如招人计划待批或被驳回）时仍按上级队成员处理，不遮蔽同队兄弟通信与审批边界。
   // viaUp：中层发给上级队兄弟（hub session send 按会话路由时传入），--to mN 走上级队而不是本队。
   function callerCtx(callerSid, toId = null, viaUp = false) {
     const own = teamOfLead(callerSid), up = teamOfMember(callerSid);
-    if (own && up && (toId === LEAD || viaUp)) return up;
+    if (own && up && (toId === LEAD || viaUp || !(own.members || []).length)) return up;
     return own ? { team: own, member: { memberId: LEAD, sid: callerSid } } : up;
   }
   // 查消息类动作（read / cancel）：本队、上级队都可能有，按「本队 → 上级队」顺序找。
@@ -861,6 +862,8 @@ function createTeamService(deps) {
       let result;
       try { result = await decide({ leadSid: callerSid, planId: item.id, approve: true, note: '', byRule: true }); }
       catch (error) { throw Error(`${error.message || error}（未自动批准：计划留在侧栏「待批准」，可修改后重新提交，或由${approver}在界面处理）`); }
+      // 界面批准由 team:decide 的 IPC 记入个人足迹；自动批准不经过 IPC，在这里补记（#3145）。记不上不影响组队。
+      try { deps.onAutoApproved?.(); } catch (error) { logger.warn?.('[team] 足迹没记上：', error.message); }
       if (midRecruit) recruitCopy(midRecruit, team, item, result);
       return reuse({ ...result, planId: item.id, note: `已按规则自动批准；账号与模型已按号池校验。设置里可关掉「负责人组队自动批准」改回人工批准。${result.sharedAccountNote || ''}` });
     }
@@ -1940,7 +1943,8 @@ function createTeamService(deps) {
     const briefStillHeld = holdSelfReport && (team.pendingBriefings || []).some(h => h.id === briefHold.id);
     if (peer) enqueue(team, caller.memberId, LEAD, `（抄送）${caller.memberId} → ${target.memberId}：${text.slice(0, 160)}${text.length > 160 ? '…（摘要，原文见消息编号）' : ''}`, { wake: false, copy: true, sourceId: id, sourceSeq: seq, copyTo: target.memberId });
     const back = rejoined ? '你交付后曾被 Hub 收工，这次已自动重新归队。' : '';
-    return hints({ messageId: item.id, seq: item.seq, bodyPath, status: 'queued', note: back + (target.memberId === LEAD
+    const front = leadNote ? null : blockedBy(team, target.memberId, item);
+    return hints({ messageId: item.id, seq: item.seq, bodyPath, status: 'queued', note: back + (front ? `${waitText(front)}；对方提前恢复且有新消息时会早些送达。不用重发，可用 status 查看。` : '') + (target.memberId === LEAD
       ? (briefStillHeld ? `已收到你的自述；新负责人还在等其他子会话自述到齐（最多 ${Math.max(1, Math.round(briefWaitMs() / 60000))} 分钟），到齐后合并一次送达。`
         : deliver ? (antiStall() ? '已作为交付发给负责人（会叫醒它）。负责人收到并处理完后，Hub 让你离队休眠；要返工它会直接叫醒你。' : '已作为交付发给负责人（会叫醒它）。')
         : wake ? '已排队，负责人空闲时送达（会叫醒它）。' : '已留言，负责人下次被叫醒时一起送达。')
@@ -2085,8 +2089,9 @@ function createTeamService(deps) {
     settleBriefHolds(team);
     // 接管简报合批期间（自述还没到齐、没到最长等待），简报和已到的自述先不送。
     const activeHolds = new Set((team.pendingBriefings || []).map(h => h.id));
-    const ready = m => (m.state === 'queued' || (m.state === 'waiting-model' && (m.modelWait?.recovered || m.modelWait?.confirmed))) && !(m.retryAt > now())
+    const sendable = m => (m.state === 'queued' || (m.state === 'waiting-model' && (m.modelWait?.recovered || m.modelWait?.confirmed)))
       && !(m.holdBriefId && activeHolds.has(m.holdBriefId));
+    const ready = m => sendable(m) && !(m.retryAt > now());
     const queued = (team.messages || []).filter(ready);
     const targets = [...new Set(queued.map(m => m.to))];
     for (const to of targets) {
@@ -2184,8 +2189,10 @@ function createTeamService(deps) {
       sending.add(lock);
       if (target.account === PERSONAL_ACCOUNT_ID) personalClaims.set(target.sid, now());
       // 成员侧：开工任务书单独送；其余每次送到第一条正式消息为止，前面攒着的旁听留言随它搭车。
-      const kick = to === LEAD ? null : items.find(m => m.kickoff);
-      const batch = to === LEAD ? items : kick ? [kick] : items.slice(0, items.findIndex(m => !m.passive) + 1);
+      // 前面有消息在等重发时，新消息不越过它：借这次机会按原顺序从最早的那条送起（2026-12-25，以前会先送新的）。
+      const inOrder = (team.messages || []).filter(m => m.to === to && (items.includes(m) || (m.retryAt > now() && sendable(m))));
+      const kick = to === LEAD ? null : inOrder.find(m => m.kickoff);
+      const batch = to === LEAD ? inOrder : kick ? [kick] : inOrder.slice(0, inOrder.findIndex(m => !m.passive) + 1);
       const submissionId = batch.map(item => item.id).join(':').slice(0, 160);
       let confirmedNotSent = false;
       try {
@@ -2282,13 +2289,33 @@ function createTeamService(deps) {
   async function retryLater(team, items, to, target, result) {
     const reason = String(result.message || result.error || '未发送').slice(0, 160);
     const tries = Math.max(...items.map(m => m.retries || 0));
-    if (tries < RETRY_BACKOFF_MS.length) {
-      for (const m of items) {
-        m.retries = tries + 1; m.state = 'queued'; m.retryAt = now() + RETRY_BACKOFF_MS[tries];
-        m.error = `${reason}；第 ${tries + 1} 次自动重发排在 ${Math.round(RETRY_BACKOFF_MS[tries] / 60000)} 分钟后`;
-      }
+    // 排在后面的一起等到同一时刻，保持先后；它们自己的重试次数不变。
+    const holdRest = at => { for (const m of team.messages || []) if (m.to === to && ['queued', 'waiting-model'].includes(m.state) && !items.includes(m) && !(m.retryAt >= at)) m.retryAt = at; };
+    // 新消息带着提前试的这一次没成：不算进重试次数，仍按原定时间重发。
+    const due = Math.max(...items.map(m => m.retryAt || 0));
+    if (due > now()) {
+      for (const m of items) { m.state = 'queued'; m.retryAt = due; m.error ||= reason; }
+      holdRest(due);
       return true;
     }
+    // 停在 WeLink 连接页：第一次就告诉负责人，不让他等到重发次数用完才知道；也绝不自动重启（重启会断开正在扫的码或已有连接）。
+    const welinkPage = [result.code, result.error].includes('welink-page');
+    if (welinkPage && tries === 0 && to !== LEAD) enqueue(team, 'hub', LEAD, `${to} 的终端停在 WeLink 连接页，发给它的消息还没送出。Hub 会在 1、3、10 分钟后各重试一次；要马上送达，请到该成员终端按 Esc 回到输入框。`);
+    if (tries < RETRY_BACKOFF_MS.length) {
+      for (const m of items) {
+        m.retries = (to === LEAD ? m.retries || 0 : tries) + 1; m.state = 'queued'; m.retryAt = now() + RETRY_BACKOFF_MS[tries];
+        m.error = `${reason}；第 ${tries + 1} 次自动重发排在 ${Math.round(RETRY_BACKOFF_MS[tries] / 60000)} 分钟后`;
+      }
+      holdRest(now() + RETRY_BACKOFF_MS[tries]);
+      return true;
+    }
+    // 负责人一次收一整批，各条次数不同：只有用完的判失败，后来的继续按自己的次数重发。
+    const rest = to === LEAD ? items.filter(m => (m.retries || 0) < RETRY_BACKOFF_MS.length) : [];
+    if (rest.length) {
+      for (const m of items) if (!rest.includes(m)) { m.state = 'failed'; m.error = reason; }
+      return retryLater(team, rest, to, target, result);
+    }
+    if (welinkPage) throw Error('终端停在 WeLink 连接页，未自动重启（重启会断开 WeLink 连接）；请到该成员终端按 Esc 回到输入框后重发');
     // 重启会清空终端草稿；输入保护回执只通知负责人，也兼容旧入口仅返回文字的回执。
     if ([result.code, result.error].includes('codeagent-input-residual')
         || /终端输入框有未发送内容|尚未确认终端输入已清空|终端输入已变化或无法确认/.test(String(result.message || result.error || ''))) {
@@ -2309,6 +2336,7 @@ function createTeamService(deps) {
     }
     if (!target.autoRestartConfirmed) return false;
     for (const m of items) { m.restarted = true; m.retries = 0; m.state = 'queued'; m.retryAt = now() + RETRY_BACKOFF_MS[0]; m.error = `${reason}；已自动重启 ${to}，1 分钟后重发`; }
+    holdRest(now() + RETRY_BACKOFF_MS[0]);
     return true;
   }
   function lastOutputAt(sid) {
@@ -2550,6 +2578,13 @@ function createTeamService(deps) {
   }
 
   // ---- 其他动作 ----
+  // 这条前面有没有同一收件人、还在等重发的消息（新消息不越过它）。
+  const blockedBy = (team, to, m = null) => {
+    const all = team.messages || [], end = m ? all.indexOf(m) : all.length;
+    return all.slice(0, end < 0 ? all.length : end).find(x => x.to === to && x.state === 'queued' && x.retryAt > now()) || null;
+  };
+  const waitText = front => { const d = new Date(front.retryAt); const at = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    return `前一条${front.seq ? ` #${front.seq}` : ''} 还没送进去，这条排在它后面，约 ${at} 一起重试`; };
   function deliveryView(team, m) {
     const target = memberById(team, m.to);
     const waitedMs = Math.max(0, (m.sentAt || now()) - m.at);
@@ -2568,6 +2603,8 @@ function createTeamService(deps) {
         : state === 'running' ? (m.waitReason || '等待对方回合结束') : state === 'dormant' ? '等待唤醒会话' : state === 'missing' ? '目标会话不可用' :
         m.to === LEAD && m.wake === false ? '留言等待负责人唤醒或批量送达' : m.passive && m.to !== LEAD ? '留言，随下一条正式消息一起送达' : '等待投递';
     }
+    const front = m.state === 'queued' ? blockedBy(team, m.to, m) : null;
+    if (front) reason = waitText(front);
     if (wait) reason = wait.reason;
     return { id: m.id, ...(m.seq ? { seq: m.seq } : {}), from: m.from, to: m.to, targetSessionId: target?.sid || null, state: m.state, stage,
       label: ({ 'waiting-model': '等待模型确认', queued: '排队', sending: '发送中', sent: '已送', failed: '提交失败', unconfirmed: '送达结果待核对', cancelled: '已撤回', returned: '已退回' })[stage] || stage,

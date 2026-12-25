@@ -167,27 +167,54 @@ function memberPrompt(task, { leaderLabel = '负责人', mode = 'sequential', in
   if (mode === 'parallel' && others.length) {
     lines.push(`本轮同时开工的还有：${others.join('、')}。你只做派给你的这项。`);
   }
-  lines.push('做完直接给出结果：先写结论，再写依据。不需要 @ 别人，Hub 会把你的回答自动交回负责人。');
+  lines.push('做完直接给出结果：先写结论，再写依据。不需要 @ 别人，Hub 会把你的回答自动交回负责人。没做完就写明还差什么。');
   return lines.join('\n');
 }
 
 // 成员仍在跑、已交回部分结果的说法（#1155）。kind：cap = 到了时限的 3 倍总上限；silent = 超过时限后长时间没有新输出但仍在运行。
-function partialText(kind) {
+const nameTasks = tasks => tasks.slice(0, 5).map(t => `「${String(t).slice(0, 60)}」`).join('、') + (tasks.length > 5 ? ` 等 ${tasks.length} 项` : '');
+function partialText(kind, tasks = []) {
+  // #3144：说完了，但自己开的后台任务到时限仍没回来；或后台回来了，它接着答时出错。
+  if (kind === 'background-late') return '后台任务都已回来，但到时限时它还在接着答，已交回已有的部分结果（见上方群聊记录），它还没答完';
+  if (kind === 'background-terminal') return `说完了，但还有后台任务没回来：${nameTasks(tasks)}。它用的是终端方式，Hub 没有等，先交回了现有的回答（见上方群聊记录），这件事还没做完`;
+  if (kind === 'background') {
+    return tasks.length
+      ? `到时限时后台任务还没回来：${nameTasks(tasks)}。已交回已有的部分结果（见上方群聊记录），它还没做完`
+      : '后台任务已回来，但它接着答时出错或没收到内容，已交回已有的部分结果（见上方群聊记录），它可能还没做完';
+  }
   return kind === 'silent'
     ? '超过每棒时限后长时间没有新输出，但仍在运行，已交回已有的部分结果（见上方群聊记录），它可能还没做完'
     : '到总上限仍在干活，已交回已有的部分结果（见上方群聊记录），它可能还没做完';
 }
 
-function handbackPrompt(outcomes, { round = 1, maxRounds = DEFAULT_MAX_ROUNDS } = {}) {
+// 派工里的 @ 对不上人（#3182）：以前只在群里留一行，负责人不知道，这一轮就静悄悄结束。
+function unmatchedLines(skipped, members, leaderMemberId) {
+  const known = new Set(members.map(m => String(m.memberId)));
+  const gone = skipped.filter(token => /^m\d+$/i.test(token) && !known.has(token.toLowerCase()));
+  const other = skipped.filter(token => !gone.includes(token));
+  return [
+    ...(gone.length ? [`- @${gone.join('、@')} 不在群里（可能已被移除）`] : []),
+    ...(other.length ? [`- @${other.join('、@')} 没对上唯一一位成员、没写要做的事，或一次派得太多`] : []),
+    '现在能派的成员：', ...(rosterLines(members, leaderMemberId).length ? rosterLines(members, leaderMemberId) : ['（没有其他成员）']),
+  ];
+}
+function unmatchedPrompt(skipped, { members = [], leaderMemberId = '', round = 1, maxRounds = DEFAULT_MAX_ROUNDS } = {}) {
+  return [`【Hub 交回 · 第 ${round}/${maxRounds} 轮】这次派工没有发出去：`, ...unmatchedLines(skipped, members, leaderMemberId), '',
+    round >= maxRounds ? '已到连续派工上限，请直接告诉用户哪些事没派出去。' : '请按上面的编号重新写一个派工块；没有合适的人就自己做，或告诉用户缺谁。'].join('\n');
+}
+
+function handbackPrompt(outcomes, { round = 1, maxRounds = DEFAULT_MAX_ROUNDS, skipped = [], members = [], leaderMemberId = '' } = {}) {
   const atLimit = round >= maxRounds;
   const lines = [`【Hub 交回 · 第 ${round}/${maxRounds} 轮】`];
   for (const item of outcomes) {
     // 到总上限 / 静默超宽限时仍在跑（#1155）：交回的是部分结果，不是失败。
-    if (item.partial) { lines.push(`- @${item.memberId} ${item.label}：${partialText(item.partial)}`); continue; }
-    lines.push(item.ok
+    const open = item.residents?.length ? `；它还开着常驻的后台命令${nameTasks(item.residents)}，Hub 没有等` : '';
+    if (item.partial) { lines.push(`- @${item.memberId} ${item.label}：${partialText(item.partial, item.pendingTasks)}${open}`); continue; }
+    lines.push((item.ok
       ? `- @${item.memberId} ${item.label}：已交回（回答见上方群聊记录）`
-      : `- @${item.memberId} ${item.label}：没有完成（${reasonText(item.reason)}）`);
+      : `- @${item.memberId} ${item.label}：没有完成（${reasonText(item.reason)}）`) + open);
   }
+  if (skipped.length) lines.push('', '另有派工没有发出去：', ...unmatchedLines(skipped, members, leaderMemberId));
   lines.push('');
   lines.push(atLimit
     ? `已连续派工 ${maxRounds} 轮，到达本次上限，这次不能再派工。请直接给用户汇报：完成了什么、还差什么、建议下一步；用户回话后可以继续。`
@@ -323,10 +350,12 @@ module.exports = {
   normalizeConfig,
   conflict,
   parseDispatch,
+  unmatchedPrompt,
   leaderPrompt,
   memberPrompt,
   handbackPrompt,
   partialText,
+  nameTasks,
   leaderNeedsRestart,
   leaderInputResidual,
   leaderRecoverMode,

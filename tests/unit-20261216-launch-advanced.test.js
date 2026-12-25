@@ -29,13 +29,13 @@ function fakeDocument() {
   return { createElement: tag => new El(tag), El };
 }
 function memoryStorage(init = {}) { const m = new Map(Object.entries(init)); return { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), map: m }; }
-const ROW_KEYS = ['model', 'task', 'effort', 'tools', 'dir', 'folder', 'where', 'run', 'perm', 'recent', 'prompt', 'native'];
+const ROW_KEYS = ['model', 'task', 'effort', 'tools', 'dir', 'folder', 'where', 'run', 'perm', 'recent', 'prompt', 'native', 'account'];
 function setup(storage = memoryStorage()) {
   const document = fakeDocument();
   const rows = document.createElement('div');
   const rowsByKey = {};
   for (const key of ROW_KEYS) { const r = document.createElement('div'); r.key = key; rows.append(r); rowsByKey[key] = r; }
-  rowsByKey.folder.hidden = true; rowsByKey.native.hidden = true; rowsByKey.recent.hidden = true;
+  rowsByKey.folder.hidden = true; rowsByKey.native.hidden = true; rowsByKey.recent.hidden = true; rowsByKey.account.hidden = true;
   const panel = adv.mountAdvanced({ document, storage, rows, rowsByKey });
   // 看得见 = 自己和所有祖先都没 hidden。
   const visible = el => { for (let n = el; n; n = n.parentElement) if (n.hidden) return false; return true; };
@@ -46,14 +46,18 @@ const CA = { kind: 'codeagent', taskMode: 'lean', effort: 'low', effortTouched: 
 const CA_DEF = { kind: 'codeagent', taskMode: 'lean', effort: 'high', permission: 'default', mcpProfile: '' };
 const SHOWN = { effortShown: true, toolsShown: true, runShown: true, permShown: true, mcpShown: false, runDefault: 'serve' };
 
-test('收起状态（新用户默认）只显示关键行：模型、工作目录；其余在「高级设置」里', () => {
+test('收起状态（R2-1 方案 A 默认）只显示高频三项：模型、思考深度、工作目录；其余在单层「更多设置」里；classic 开关可回退', () => {
   const t = setup();
   t.panel.paint(CA, CA_DEF, SHOWN);
-  assert.deepEqual(t.shownRows(), ['model', 'dir']);
+  assert.deepEqual(t.shownRows(), ['model', 'effort', 'dir']);
   assert.equal(t.panel.toggle.hidden, false, '有高级行时显示开关');
   assert.equal(t.panel.toggle.getAttribute('aria-expanded'), 'false');
-  assert.deepEqual(t.rows.children.map(c => c.key || c.id), ['model', 'dir', 'lc-f1-adv-toggle', 'lc-f1-adv'], '顺序：关键行、开关、高级区');
+  assert.deepEqual(t.rows.children.map(c => c.key || c.id), ['model', 'effort', 'dir', 'lc-f1-adv-toggle', 'lc-f1-adv'], '顺序：关键三项、开关、折叠区');
   assert.equal(t.panel.toggle.querySelector('.lc-f1-adv-sum').textContent, '', '没改过时开关后面不写字（正常状态不显示）');
+  // 一键回退到旧双折叠关键两项布局
+  const classic = setup(memoryStorage({ [adv.CLASSIC_KEY]: '1' }));
+  classic.panel.paint(CA, CA_DEF, SHOWN);
+  assert.deepEqual(classic.shownRows(), ['model', 'dir']);
 });
 
 test('点开后全部高级行出现，并记在本地；重新挂载沿用上次的展开', () => {
@@ -68,7 +72,7 @@ test('点开后全部高级行出现，并记在本地；重新挂载沿用上�
   assert.ok(again.visible(again.rowsByKey.perm), '下次打开沿用展开');
   again.panel.toggle.click();
   assert.equal(again.storage.getItem(adv.OPEN_KEY), '0');
-  assert.deepEqual(again.shownRows(), ['model', 'dir']);
+  assert.deepEqual(again.shownRows(), ['model', 'effort', 'dir']);
 });
 
 test('收起时改过的高级项一行小字列出：运行方式终端、权限自动编辑', () => {
@@ -97,7 +101,7 @@ test('选了服务器：收起时「运行在」提到关键区（远端目录�
   const t = setup();
   t.rowsByKey.dir.hidden = true; // 选服务器时 F1 把本机工作目录行藏起来
   t.panel.paint({ ...CA, remote: true }, CA_DEF, SHOWN);
-  assert.deepEqual(t.shownRows(), ['model', 'where']);
+  assert.deepEqual(t.shownRows(), ['model', 'effort', 'where']);
   t.panel.toggle.click();
   assert.equal(t.rowsByKey.where.parentElement, t.panel.wrap);
   assert.equal(t.panel.wrap.children.indexOf(t.rowsByKey.where) + 1, t.panel.wrap.children.indexOf(t.rowsByKey.run), '回到运行方式前面');
@@ -164,12 +168,12 @@ test('思考深度与用户设的默认比（审查 P1-5）：设成默认后不
   assert.deepEqual(adv.changedItems({ ...CA, taskMode: 'standard', effort: 'medium', effortTouched: true, codeagentTools: 'all' }, saved, x).map(i => i.text), ['任务模式 标准', '思考 中']);
 });
 
-test('F1 里建的每一行都归了类：关键行只有模型、工作目录，其余全在高级区', () => {
+test('F1 里建的每一行都归了类：关键行是模型、思考深度、工作目录，其余全在折叠区', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'launch-f1.js'), 'utf8');
   const made = [...src.matchAll(/\brow\('([a-z]+)',/g)].map(m => m[1]);
   const mountTaskMode = /mountTaskMode\(row\('task'/.test(src) ? ['task'] : [];
   const all = new Set([...made, ...mountTaskMode]);
-  assert.deepEqual([...adv.KEY_ROWS], ['model', 'dir']);
+  assert.deepEqual([...adv.KEY_ROWS], ['model', 'effort', 'dir']);
   for (const key of all) assert.ok(adv.KEY_ROWS.includes(key) || adv.ADV_ROWS.includes(key), `新行 ${key} 没归类：要么放进 KEY_ROWS，要么 ADV_ROWS`);
   // 挂载时把每一行都交给了折叠模块。
   const call = src.slice(src.indexOf('mountAdvanced('), src.indexOf('onToggle:', src.indexOf('mountAdvanced(')));

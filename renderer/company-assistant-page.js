@@ -1503,7 +1503,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
         <label><input type="checkbox" data-f="phone-pushStuck"${st.pushStuck ? ' checked' : ''}>其他会话卡住等你时也推到手机（电脑前 5 分钟内有人操作就不推）</label>
         <label title="不勾：先说结论、300 字以内（默认）。勾上：先说结论，再把理由和细节讲完整。手机上可发 /help 看命令"><input type="checkbox" data-f="phone-fullAnswer"${st.style === 'full' ? ' checked' : ''}>手机上要完整回答（默认简洁）</label></fieldset>
       <div class="ca-row end"><button type="button" class="ca-btn" data-x="phone-test"${(viaBot ? bot.talked : st.groupId) ? '' : ' disabled'}>发一条测试消息</button><button type="button" class="ca-btn primary" data-x="phone-save">保存</button></div>
-      <details class="ca-bot-box"${botOpen ? ' open' : ''}><summary class="ca-note">WeLink 私聊助理（beta，可选，不用建群）</summary><div data-slot="phone-bot">${botBlock()}</div></details>`;
+      <details class="ca-bot-box"${botOpen ? ' open' : ''}><summary class="ca-note">WeLink 私聊助理（可选，不用建群）</summary><div data-slot="phone-bot">${botBlock()}</div></details>`;
   }
   async function mountPhoneTab(panel) {
     const tabBody = panel.querySelector('.ca-tab-body');

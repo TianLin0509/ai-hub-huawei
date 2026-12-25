@@ -1039,10 +1039,12 @@ function createSquare({
 
     const actionsEl = $('actions');
     if (actionsEl) {
+      const hideDupSkillCorner = typeof document !== 'undefined' && !!document.getElementById?.('btn-skill-plaza')
+        && !(typeof localStorage !== 'undefined' && localStorage?.getItem?.('hub.r2.keepDupSkillEntries') === '1');
       actionsEl.innerHTML = `<button class="sq-hud-btn sq-status-btn${statusOpen ? ' on' : ''}${prefs.manualStatus || fMins ? ' manual' : ''}${isAutoFollow && !fMins ? ' auto-on' : ''}" data-sq-act="togglestatus" title="${esc(statusTip)}">
           ${isAutoFollow && !fMins ? '<i class="sq-auto-dot" aria-hidden="true"></i>' : ''}<span>${esc(myLabel)}</span><span class="sq-caret">▾</span>
         </button>
-        <button class="sq-hud-btn${tipsOpen ? ' on' : ''}" data-sq-act="toggletips" title="公司内部 Skill 角：自动发现员工助手高频办公技能与 AgentCenter 研发套件">
+        <button class="sq-hud-btn${tipsOpen ? ' on' : ''}" data-sq-act="toggletips"${hideDupSkillCorner ? ' hidden' : ''} title="公司内部 Skill 角：自动发现员工助手高频办公技能与 AgentCenter 研发套件">
           <span>🧰 Skill 角</span>${skillLoaded && skillItems.length > 0 ? `<span class="sq-sub-num">${num(skillItems.length)}</span>` : ''}
         </button>
         <button class="sq-hud-btn${inboxOpen ? ' on' : ''}" data-sq-act="toggleinbox" title="查看今天收到的轻问候">

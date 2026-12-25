@@ -103,7 +103,7 @@ const ACHIEVEMENTS = [
   { id: 'rooms-1', group: 'explore', icon: 21, tier: 'bronze', name: '有会议室了', desc: '用抢会议室发起一次预订', goal: 1, metric: f('rooms'), need: 'rooms' },
   { id: 'meeting-1', group: 'explore', icon: 22, tier: 'bronze', name: '会议有记录', desc: '录制一场会议', goal: 1, metric: f('meeting'), need: 'meeting' },
   { id: 'ppt-1', group: 'explore', icon: 23, tier: 'bronze', name: '找页高手', desc: '用一次 PPT 找页或制作', goal: 1, metric: f('ppt'), need: 'ppt' },
-  { id: 'team-1', group: 'explore', icon: 24, tier: 'silver', name: '组队出击', desc: '批准一次多会话组队', goal: 1, metric: f('team'), need: 'team' },
+  { id: 'team-1', group: 'explore', icon: 24, tier: 'silver', name: '组队出击', desc: '完成一次多会话组队', goal: 1, metric: f('team'), need: 'team' },
   { id: 'roundtable-1', group: 'explore', icon: 25, tier: 'bronze', name: '圆桌会议', desc: '开一次圆桌或群聊', goal: 1, metric: f('roundtable'), need: 'roundtable' },
   { id: 'skill-5', group: 'explore', icon: 26, tier: 'bronze', name: '技能拼图', desc: '带技能发出 5 条消息', goal: 5, metric: f('skill'), need: 'skill' },
   { id: 'rules-1', group: 'explore', icon: 27, tier: 'bronze', name: '定制规则', desc: '保存一次自己的规则', goal: 1, metric: f('rules'), need: 'rules' },

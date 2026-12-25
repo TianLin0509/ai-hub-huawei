@@ -318,40 +318,67 @@ function createSessionListRenderer(options = {}) {
     const saved = JSON.parse(storage.getItem(AUTO_COLLAPSED_KEY) || '[]');
     if (Array.isArray(saved)) collapsedAuto = new Set(saved.filter(key => typeof key === 'string'));
   } catch { /* 偏好读不出来按默认 */ }
+  const AUTO_GROUP_SNAP_KEY = 'hubSidebarAutoGroupSnap.v1';
   const autoGrouper = require('./sidebar-auto-groups').createAutoGrouper();
-  let autoSourcesLoaded = false, autoSourcesSettled = false, autoProjectsAt = 0;
+  let autoSourcesLoaded = false, autoSourcesSettled = false, autoProjectsAt = 0, autoSourcesPromise = null;
+  let hasRenderedOnce = false;
   // 工作根：本进程环境变量（与主进程同源）+ 设置里生效的目录；项目库：与「项目」筛选同一个接口。
-  // 第一次画目录视图时取；之后窗口回到前台且距上次超过 5 分钟再取一次项目库（新登记的项目能归进去）。
+  // 首帧先用上次落盘的轻量快照同步注水，消除异步 IPC 返回后插入分组头造成的 +28px 二次下跳（CLS）。
   function loadAutoGroupSources() {
-    if (autoSourcesLoaded) return;
+    if (autoSourcesLoaded) return autoSourcesPromise || Promise.resolve();
     autoSourcesLoaded = true;
     const envRoots = () => {
       try { const roots = require('../core/storage-roots'); const current = roots.workspaceRoot(); return [current, ...roots.legacyWorkspaceRoots({ current })].filter(Boolean); }
       catch { return []; }
     };
-    let configured = '', configSeq = 0;
-    const apply = () => { if (autoGrouper.setRoots([...envRoots(), configured].filter(Boolean))) renderSessionList(); };
-    autoGrouper.setRoots(envRoots());
+    let configured = '', cachedProjects = [], configSeq = 0;
+    try {
+      const snap = JSON.parse(storage?.getItem?.(AUTO_GROUP_SNAP_KEY) || 'null');
+      if (snap && typeof snap === 'object') {
+        if (typeof snap.configured === 'string') configured = snap.configured;
+        if (Array.isArray(snap.projects)) cachedProjects = snap.projects;
+      }
+    } catch { /* 快照损坏忽略，由异步真值覆盖 */ }
+    const writeSnap = () => {
+      try {
+        storage?.setItem?.(AUTO_GROUP_SNAP_KEY, JSON.stringify({
+          configured,
+          projects: cachedProjects.slice(0, 120).map(p => ({
+            name: p.name, path: p.path, ...(Array.isArray(p.searchRoots) ? { searchRoots: p.searchRoots } : {}),
+          })),
+        }));
+      } catch { /* 存储配额满不挡主流程 */ }
+    };
+    const apply = () => { if (autoGrouper.setRoots([...envRoots(), configured].filter(Boolean)) && hasRenderedOnce) renderSessionList(); };
+    autoGrouper.setRoots([...envRoots(), configured].filter(Boolean));
+    if (cachedProjects.length) autoGrouper.setProjects(cachedProjects);
     let ipc = options.ipcRenderer || null;
     if (!ipc) { try { ipc = require('electron').ipcRenderer; } catch { ipc = null; } }
-    if (!ipc?.invoke) { autoSourcesSettled = true; return; }
+    if (!ipc?.invoke) { autoSourcesSettled = true; autoSourcesPromise = Promise.resolve(); return autoSourcesPromise; }
     const firstSeq = ++configSeq;
     const config = Promise.resolve(ipc.invoke('get-hub-config-raw')).then(value => {
       if (firstSeq !== configSeq) return; // 启动时的读取比用户改设置晚回来：不覆盖新的
-      configured = String(value?.workspaceRootEffective || ''); apply();
+      configured = String(value?.workspaceRootEffective || '');
+      writeSnap();
+      apply();
     }).catch(() => {});
-    ipc.on?.('workspace-root-changed', (_event, form) => { configSeq++; configured = String(form?.workspaceRootEffective || ''); apply(); });
+    ipc.on?.('workspace-root-changed', (_event, form) => { configSeq++; configured = String(form?.workspaceRootEffective || ''); writeSnap(); apply(); });
     const loadProjects = () => {
       autoProjectsAt = Date.now();
       return Promise.resolve(ipc.invoke('workspace:prepared-projects', { searchRoots: true })).then(response => {
-        if (Array.isArray(response?.items) && autoGrouper.setProjects(response.items)) renderSessionList();
+        if (Array.isArray(response?.items)) {
+          cachedProjects = response.items;
+          writeSnap();
+          if (autoGrouper.setProjects(response.items) && hasRenderedOnce) renderSessionList();
+        }
       }).catch(() => {});
     };
-    Promise.all([config, loadProjects()]).finally(() => { autoSourcesSettled = true; renderSessionList(); });
+    autoSourcesPromise = Promise.all([config, loadProjects()]).finally(() => { autoSourcesSettled = true; if (autoFocus && hasRenderedOnce) renderSessionList(); });
     try {
       const win = typeof window !== 'undefined' ? window : null;
       win?.addEventListener?.('focus', () => { if (Date.now() - autoProjectsAt > 5 * 60000) void loadProjects(); });
     } catch { /* 没有窗口（单测）就不刷新 */ }
+    return autoSourcesPromise;
   }
   const saveCollapsedAuto = () => savePreference(AUTO_COLLAPSED_KEY, JSON.stringify([...collapsedAuto]));
   // 设置入口只在 S2 的「⋯」菜单里：没开 S2 的用户照旧（不归组、休眠照常显示），免得改了默认却没处改回（审查 P1-5）。
@@ -1058,6 +1085,51 @@ function _sessionWarningText(session) {
     }
   }
 
+  // 鼠标左键按住侧栏期间冻结外部后台触发的重排/重绘，松开并完成本次点击后再补刷，防止按下到松开之间列表跳位点空。
+  let pointerPressActive = false;
+  let deferredDuringPointer = false;
+  let pointerPressSafetyTimer = null;
+  let pointerReleaseFlushTimer = null;
+  const hostWin = doc.defaultView || (typeof window !== 'undefined' ? window : null);
+  const setTimer = typeof hostWin?.setTimeout === 'function' ? hostWin.setTimeout.bind(hostWin) : setTimeout;
+  const clearHostTimer = typeof hostWin?.clearTimeout === 'function' ? hostWin.clearTimeout.bind(hostWin) : clearTimeout;
+  function flushDeferredPointerRender() {
+    pointerReleaseFlushTimer = null;
+    if (!pointerPressActive && deferredDuringPointer) {
+      deferredDuringPointer = false;
+      renderSessionListImmediate();
+    }
+  }
+  function beginPointerPressFreeze(event) {
+    if (event && typeof event.button === 'number' && event.button !== 0) return;
+    pointerPressActive = true;
+    if (pointerReleaseFlushTimer) { clearHostTimer(pointerReleaseFlushTimer); pointerReleaseFlushTimer = null; }
+    if (pointerPressSafetyTimer) clearHostTimer(pointerPressSafetyTimer);
+    pointerPressSafetyTimer = setTimer(() => {
+      pointerPressSafetyTimer = null;
+      pointerPressActive = false;
+      flushDeferredPointerRender();
+    }, 1500);
+    pointerPressSafetyTimer?.unref?.();
+  }
+  function endPointerPressFreeze() {
+    if (!pointerPressActive) return;
+    pointerPressActive = false;
+    if (pointerPressSafetyTimer) { clearHostTimer(pointerPressSafetyTimer); pointerPressSafetyTimer = null; }
+    if (deferredDuringPointer && !pointerReleaseFlushTimer) {
+      // 等紧随 pointerup/mouseup 的同轮 click 先执行完，避免在 pointerup 与 click 之间拆除目标按钮节点。
+      pointerReleaseFlushTimer = setTimer(flushDeferredPointerRender, 32);
+      pointerReleaseFlushTimer?.unref?.();
+    }
+  }
+  sessionListEl.addEventListener('pointerdown', beginPointerPressFreeze, { capture: true });
+  sessionListEl.addEventListener('mousedown', beginPointerPressFreeze, { capture: true });
+  for (const relEv of ['pointerup', 'mouseup', 'pointercancel', 'dragend']) {
+    sessionListEl.addEventListener(relEv, endPointerPressFreeze, { capture: true });
+    doc.addEventListener?.(relEv, endPointerPressFreeze, { capture: true });
+  }
+  hostWin?.addEventListener?.('blur', endPointerPressFreeze);
+
   sessionListEl.addEventListener('pointerdown', (event) => {
     if (event.button !== 0) return;
     const rawIntent = navigationIntentFromTarget(event.target);
@@ -1457,12 +1529,21 @@ sessionListEl.addEventListener('keydown', event => {
     if (picked === 'time' || picked === 'folder') return;
     groupMode = doc.documentElement?.dataset?.cardStyle === 'clean' ? 'time' : 'folder';
   }
-  function renderSessionList() {
+  function renderSessionListImmediate() {
+    hasRenderedOnce = true;
+    deferredDuringPointer = false;
     syncCleanGroupMode();
     try { return renderSessionListInner(); } finally {
       if (s2 && sidebarFolders && layoutV3) paintS2SegTools(groupMode);
       syncClockTimer();
     }
+  }
+  function renderSessionList() {
+    if (pointerPressActive) {
+      deferredDuringPointer = true;
+      return;
+    }
+    return renderSessionListImmediate();
   }
   function renderSessionListInner() {
     // One clock and one classification per item for the whole render: the
@@ -2858,7 +2939,7 @@ sessionListEl.addEventListener('mousedown', (e) => {
       onReject: text => options.notifyInfo?.(text), isBusy: () => !!options.isMultiBusy?.(),
       getInfo: id => s2Info.get(id) || null,
       openMenu: (id, x, y) => openRowMenu(id, x, y),
-      onMultiChange: ids => { s2Multi = ids; renderSessionList(); options.onMultiChange?.(ids); },
+      onMultiChange: ids => { s2Multi = ids; renderSessionListImmediate(); options.onMultiChange?.(ids); },
       // ←→ 收起 / 展开：负责人走 team-ui 的折叠记录，群聊走「展开的群」记录。
       onToggle: (id, expand) => {
         const teamUi = typeof window !== 'undefined' ? window.__teamUi : null;
@@ -2876,6 +2957,11 @@ sessionListEl.addEventListener('mousedown', (e) => {
 
   return {
     renderSessionList,
+    whenAutoSourcesReady: () => {
+      if (autoGroupActive() && sidebarFolders && layoutV3) return loadAutoGroupSources();
+      return Promise.resolve();
+    },
+    isPointerPressActive: () => pointerPressActive,
     revealSearchItem,
     revealCreatedItem,
     // 删群时把它从「展开的群」记录里去掉（集合是本模块私有的，renderer.js 直接引用会抛 ReferenceError）。

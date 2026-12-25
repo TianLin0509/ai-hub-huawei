@@ -98,3 +98,33 @@ test('同一条消息里先说一段、跑命令、又说一段：按第一段�
     ['a', frame('a', [{ type: 'text', text: '先说' }])], ['b', frame('b', [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }])], ['c', frame('c', [{ type: 'text', text: '再说' }])]]) };
   assert.equal(claudeDisplayMessages(record).find(m => m.text.includes('先说')).toolsBefore, 0);
 });
+test('记录文件：续跑里才给出的完整答复也留在回答里；已露出的答复不因后来的话再收回去', () => {
+  const NEXT = '后台跑完了，三个扇区的结果如下，吞吐差异来自天线配置，建议下一步先补测。'.repeat(7);
+  const seen = card => card.replySegments.map(s => s.text), tail = [['tool', 'ToolSearch'], ['tool', 'TaskUpdate'], ['end', '待办已更新。']];
+  assert.deepEqual(seen(native(['user', '问'], ['tool', 'Bash'], ['end', '已派到后台。'], ['back'], ['mid', NEXT], ...tail)), ['已派到后台。', NEXT, '待办已更新。']);
+  assert.deepEqual(seen(native(['user', '问'], ['tool', 'Bash'], ['end', ANSWER], ['back'], ['mid', NEXT], ...tail)), [ANSWER, NEXT, '待办已更新。']);
+  assert.deepEqual(seen(native(['user', '问'], ['mid', ANSWER], ...tail, ['back'], ['end', NEXT])), [ANSWER, '待办已更新。', NEXT]);
+  assert.deepEqual(seen(native(['user', '问'], ['mid', ANSWER], ...tail, ['back'], ['mid', NEXT], ['tool', 'Bash'], ['end', '好了。'])), [ANSWER, '待办已更新。', '好了。']);
+  const failed = seen(native(['user', '问'], ['mid', ANSWER], ...tail, ['back'], ['error', 'API Error: 500']));
+  assert.deepEqual(failed.slice(0, 2), [ANSWER, '待办已更新。'], '续跑报错，先前的答复不收回'); assert.match(failed.at(-1), /API Error/);
+});
+test('答复之后只有后台子 Agent 还在用工具：不算又去干活', () => {
+  const sub = tool('Bash'); sub.toolCalls[0].parentToolUseId = 'agent1';
+  assert.ok(show(say(ANSWER, { itemOrder: sub.itemOrder - 1 }), sub, say('完成。')).text.includes(ANSWER));
+});
+test('续跑里出现 📌 回答：先前没带 📌 的完整答复不收回', () => {
+  const card = native(['user', '问'], ['mid', ANSWER], ['tool', 'TodoWrite'], ['end', '待办已更新。'], ['back'], ['mid', '📌 **后台跑完**'], ['tool', 'Bash'], ['end', '📌 全部完成']);
+  assert.deepEqual(card.replySegments.map(s => s.text), [ANSWER, '待办已更新。', '📌 **后台跑完**', '📌 全部完成']);
+});
+test('卡片会话一轮失败、没有报错文字：完整答复照样露出', () => {
+  const failed = { stopReason: 'failed' };
+  assert.ok(show(say(ANSWER, failed), tool(), say('待办已更新。', failed)).text.includes(ANSWER));
+});
+test('实时会话续跑失败又没说话：上一次的完整答复不收回', () => {
+  const { claudeTranscriptTurns } = require('../core/claude-native-transcript');
+  const frame = (id, content) => ({ type: 'assistant', uuid: id, hubObservedAt: 1, message: { id, role: 'assistant', stop_reason: null, content } });
+  const record = (id, at, status, finalText, frames, extra) => ({ userMessageId: id, status, createdAt: at, completedAt: at + 1, content: [{ type: 'text', text: '问' }], text: '问', finalText, messages: new Map(frames.map(f => [f.uuid, f])), streams: new Map(), ...extra });
+  const head = record('h', 1, 'completed', '待办已更新。', [frame('a', [{ type: 'text', text: ANSWER }]), frame('b', [{ type: 'tool_use', id: 't1', name: 'TodoWrite', input: {} }]), frame('c', [{ type: 'text', text: '待办已更新。' }])]);
+  const card = status => displayChatTurns(claudeTranscriptTurns([head, record('n', 10, status, '', [], { nativeActivity: true, origin: { kind: 'task-notification' } })]).map(t => ({ ...t, sessionId: 's' }))).filter(x => x.role === 'assistant').at(-1);
+  for (const status of ['running', 'failed', 'interrupted']) assert.ok(card(status).text.includes(ANSWER), status);
+});

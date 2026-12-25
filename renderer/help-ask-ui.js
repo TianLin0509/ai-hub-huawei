@@ -120,9 +120,12 @@ function attachHelpAsk({ document: doc, ipcRenderer, openPath = p => doc.default
   function setupBox() {
     const boxEl = el('div', 'ha-setup');
     boxEl.dataset.ha = 'setup';
-    boxEl.append(el('p', '', '这台电脑上还没有能用的 AI 命令行。问问 Hub 需要 CodeAgent、Claude Code、Codex 其中一个：公司电脑装好并登录 CodeAgent 就行。'));
+    boxEl.append(el('p', '', '这台电脑上还没有能用的 AI 命令行。问问 Hub 需要 CodeAgent、Claude Code、Codex 其中一个：公司电脑装好并登录 CodeAgent 就行，也可直接选已配置的模型来源。'));
     const actions = el('div', 'ha-actions');
+    const choose = btn('btn', '选模型', () => {});
+    choose.dataset.featureAgent = 'help';
     actions.append(
+      choose,
       btn('btn', '功能体检与一键安装', () => { doc.getElementById('options-env-check')?.click(); }),
       btn('btn', '去 Token 页登录 CodeAgent', () => { close(); void (doc.defaultView && doc.defaultView.__hubTokenOpen ? doc.defaultView.__hubTokenOpen('codeagent') : doc.getElementById('btn-rail-accounts')?.click()); }),
       btn('btn', '装好了，重新检测', () => void refresh()),
@@ -351,6 +354,8 @@ function attachHelpAsk({ document: doc, ipcRenderer, openPath = p => doc.default
   });
   doc.addEventListener('keydown', event => { if (event.key === 'Escape' && state.open && panel.contains(doc.activeElement)) close(); });
   doc.defaultView?.addEventListener('resize', place);
+  ipcRenderer.on?.('feature-agents:changed', () => { if (state.open) void refresh(); });
+  ipcRenderer.on?.('company-api:changed', () => { if (state.open) void refresh(); });
   return { open, close, cancel, ask, isOpen: () => state.open, panel, submit };
 }
 

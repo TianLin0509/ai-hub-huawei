@@ -40,6 +40,8 @@ function createSidebarProjectFilter({ document: doc, storage, ipcRenderer, onCha
   }
   function refresh() {
     if (pending) return pending;
+    const prevNoteHidden = !note || !!note.hidden;
+    const prevNoteText = note ? note.textContent : '';
     control.setAttribute('aria-busy', 'true');
     pending = (async () => {
       try {
@@ -57,7 +59,8 @@ function createSidebarProjectFilter({ document: doc, storage, ipcRenderer, onCha
         renderOptions();
         control.removeAttribute('aria-busy');
         pending = null;
-        onChange();
+        const noteChanged = !!note && (!!note.hidden !== prevNoteHidden || note.textContent !== prevNoteText);
+        if (selected !== 'all' || noteChanged) onChange();
       }
     })();
     return pending;

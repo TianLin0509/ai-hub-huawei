@@ -52,7 +52,10 @@ const CODEAGENT_HUB = {
 const CODEAGENT_TERMINAL = {
   themes: '主题', editor: '外部编辑器', sessions: '会话列表', share: '分享会话', unshare: '取消分享', undo: '撤销上一步', redo: '重做上一步',
   export: '导出对话', details: '工具详情开关', connect: '连接服务商', login: '登录账号', config: '设置界面',
+  welink: '连接 WeLink 个人助手', 'welink-access': '连接 WeLink 个人助手（旧写法）', xiaoluban: '连接小鲁班', 'model-config': '模型配置管理', update: '检查并升级 CodeAgent',
 };
+// 装了同名 skill 时让 skill 先执行（CodeAgent 自己也是这样）；其余终端命令照旧。
+const CODEAGENT_SKILL_FIRST = new Set(['welink', 'welink-access', 'xiaoluban', 'model-config', 'update']);
 
 const AGY_HUB = { model: '切换模型（不带参数打开模型选择框）', help: '列出本会话可用的命令', status: '会话状态', quota: '额度' };
 const AGY_TERMINAL = { login: '登录账号', auth: '认证' };
@@ -184,8 +187,8 @@ function routeSlash({ kind, text, engineCommands = [], engineKnown = engineComma
     if (CLAUDE_TERMINAL[name]) return { ...base, action: 'terminal', reason: CLAUDE_TERMINAL[name] + '要在终端里交互' };
     if (!engineKnown) return { ...base, action: 'engine', send: cmd.raw };
   } else if (family === 'codeagent') {
-    if (CODEAGENT_TERMINAL[name]) return { ...base, action: 'terminal', reason: CODEAGENT_TERMINAL[name] + '只在终端界面里有，结果不保证回到卡片' };
-    if (CODEAGENT_HUB[name] || engine.has(name) || !engineKnown) return { ...base, action: 'engine', send: cmd.raw };
+    if (CODEAGENT_TERMINAL[name] && !(CODEAGENT_SKILL_FIRST.has(name) && (engine.has(name) || args))) return { ...base, action: 'terminal', reason: CODEAGENT_TERMINAL[name] + '只在终端界面里有，结果不保证回到卡片' };
+    if (CODEAGENT_HUB[name] || engine.has(name) || !engineKnown || (args && CODEAGENT_SKILL_FIRST.has(name))) return { ...base, action: 'engine', send: cmd.raw };
   } else if (family === 'codex') {
     if (CODEX_TERMINAL[name]) return { ...base, action: 'terminal', reason: CODEX_TERMINAL[name] + '要在终端里交互' };
     if (CODEX_HUB[name] || engine.has(name) || !engineKnown) return { ...base, action: 'engine', send: cmd.raw };

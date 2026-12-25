@@ -56,67 +56,92 @@
 :root[data-hub-compact]:not([data-hub-probe]) #scene-rail .rail-utilities > #btn-desktop-organizer:not([data-hub-pinned]),
 :root[data-hub-compact]:not([data-hub-probe]) #scene-rail #btn-theme { display: none !important; }
 :root[data-hub-compact] #scene-rail #btn-hub-more { order: 95 !important; }
-:root[data-hub-compact] body #app-body #scene-rail .rail-navigation > .btn-shell-nav.rail-beta-member {
-  border-width: 1px !important; border-radius: var(--hw-r-sm) !important;
+:root[data-hub-compact] #scene-rail #btn-hub-more[aria-expanded="true"] {
+  background: var(--hw-brand-soft) !important; color: var(--hw-brand) !important; font-weight: 600;
 }
-/* 只管原来的侧栏：6 大类侧栏（data-rail-groups）有自己的底板。
-   精简侧栏：图钉与导航同底，个人、Token、设置沉底。中间保留鼠标感应区，取消固定后移入仍能展开。 */
-:root[data-hw-shell][data-hub-compact]:is(:not([data-rail-groups]), [data-card-style="clean"]):not([data-display-mode="phone"]) #app-container #app-body #scene-rail {
-  --rail-pad: 1px;
-  background: transparent !important; box-shadow: none !important; padding: 0; gap: 0;
+:root[data-hub-compact][data-hw-rail="narrow"] body #app-body #scene-rail #btn-hub-more[aria-expanded="true"] > .btn-icon,
+:root[data-hub-compact][data-hw-rail="narrow"] body #app-body #scene-rail #btn-hub-more[aria-expanded="true"] > .btn-label {
+  color: var(--hw-brand) !important;
 }
-:root[data-hw-shell][data-hub-compact]:is(:not([data-rail-groups]), [data-card-style="clean"])[data-hw-rail="wide"] #app-container #app-body #scene-rail { --rail-pad: 10px; }
-:root[data-hw-shell][data-hub-compact]:is(:not([data-rail-groups]), [data-card-style="clean"]):not([data-display-mode="phone"]) #app-container #app-body #scene-rail > .rail-drawer-head {
-  height: 30px; padding-inline: var(--rail-pad); background: var(--hw-surface);
-  border-radius: var(--fd-r, 12px) var(--fd-r, 12px) 0 0; box-shadow: 0 0 0 1px var(--hw-line);
+/* 精简侧栏一整条（2026-12-25）：图钉、导航、中间留白、头像、Token、设置同在 hw-float.css 的一整块连续圆角底板上，
+   窄栏/宽栏、亮色/暗色一致；固定多到放不下时中间导航区滚动，头像、Token、设置始终可见。 */
+:root[data-hw-shell][data-hub-compact]:not([data-rail-groups]):not([data-card-style="clean"]):not([data-display-mode="phone"]) body #app-body #scene-rail > .rail-navigation {
+  flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; gap: 2px; padding-top: 2px; padding-bottom: 6px;
 }
-:root[data-hw-shell][data-hub-compact]:is(:not([data-rail-groups]), [data-card-style="clean"]):not([data-display-mode="phone"]) #app-container #app-body #scene-rail > .rail-navigation {
-  flex: 0 1 auto; margin: 0 0 10px; padding: 0 var(--rail-pad) 6px; gap: 2px; background: var(--hw-surface);
-  border-radius: 0 0 var(--fd-r, 12px) var(--fd-r, 12px); box-shadow: 0 1px 0 1px var(--hw-line);
+:root[data-hw-shell][data-hub-compact]:not([data-rail-groups]):not([data-card-style="clean"]):not([data-display-mode="phone"]) body #app-body #scene-rail > .rail-spacer {
+  display: none !important;
 }
-:root[data-hw-shell][data-hub-compact]:is(:not([data-rail-groups]), [data-card-style="clean"]):not([data-display-mode="phone"]) #app-container #app-body #scene-rail > .rail-utilities {
-  flex: none; margin: auto 0 0; gap: 2px; padding: 6px var(--rail-pad); border: 0;
-  background: var(--hw-surface); border-radius: var(--fd-r, 12px); box-shadow: 0 0 0 1px var(--hw-line);
+:root[data-hw-shell][data-hub-compact]:not([data-rail-groups]):not([data-card-style="clean"]):not([data-display-mode="phone"]) body #app-body #scene-rail > .rail-utilities {
+  flex: 0 0 auto; position: relative; z-index: 1; background-color: var(--hw-surface); border-radius: 0 0 var(--hw-r-lg) var(--hw-r-lg);
 }
-:root[data-hw-shell][data-hub-compact]:is(:not([data-rail-groups]), [data-card-style="clean"]) #app-container #app-body #scene-rail #btn-profile {
+:root[data-hw-shell][data-hub-compact]:not([data-rail-groups]):not([data-card-style="clean"])[data-hw-rail="narrow"] body #app-body #scene-rail > .rail-utilities {
+  padding: 6px 0 2px; gap: 2px;
+}
+/* 精简侧栏窄栏入口保持舒适的 44px 行高，不被完整侧栏 17 项的 36px 压缩规则（含 :has(#btn-qingzhou)）挤扁；固定多时由导航区滚动。 */
+:root[data-hw-shell][data-hub-compact]:not([data-rail-groups]):not([data-card-style="clean"])[data-hw-rail="narrow"] body #app-body #scene-rail :is(.rail-navigation > .btn-shell-nav, .rail-group-trigger, .rail-utilities > #btn-rail-accounts, .rail-utilities #btn-options) {
+  height: 44px !important; min-height: 44px !important;
+}
+:root[data-hw-shell][data-hub-compact]:not([data-rail-groups]):not([data-card-style="clean"])[data-hw-rail="narrow"] body #app-body #scene-rail .rail-utilities #btn-options {
+  padding: 0 0 3px;
+}
+:root[data-hw-shell][data-hub-compact]:not([data-rail-groups]):not([data-card-style="clean"])[data-hw-rail="narrow"] body #app-body #scene-rail .rail-utilities #btn-options::after {
+  top: 5px; width: 20px; height: 20px; margin: 0 0 0 -10px;
+}
+:root[data-hw-shell][data-hub-compact]:not([data-rail-groups]):not([data-card-style="clean"])[data-hw-rail="narrow"] body #app-body #scene-rail .btn-profile-entry {
+  height: 44px; min-height: 44px;
+}
+:root[data-hw-shell][data-hub-compact]:not([data-rail-groups]):not([data-card-style="clean"]) body #app-body #scene-rail #btn-profile {
   position: relative; margin-bottom: 5px;
 }
-:root[data-hw-shell][data-hub-compact]:is(:not([data-rail-groups]), [data-card-style="clean"]) #app-container #app-body #scene-rail #btn-profile::after {
-  content: ''; position: absolute; bottom: -4px; left: 18%; right: 18%; height: 1px; background: var(--hw-line);
+:root[data-hw-shell][data-hub-compact]:not([data-rail-groups]):not([data-card-style="clean"]) body #app-body #scene-rail #btn-profile::after {
+  content: ''; position: absolute; bottom: -3px; left: 18%; right: 18%; height: 1px; background: var(--hw-line);
 }
-:root[data-hw-shell][data-hub-compact]:is(:not([data-rail-groups]), [data-card-style="clean"])[data-hw-rail="narrow"] #app-container #app-body #scene-rail #btn-profile {
+:root[data-hw-shell][data-hub-compact]:not([data-rail-groups]):not([data-card-style="clean"])[data-hw-rail="narrow"] body #app-body #scene-rail #btn-profile {
   width: var(--hw-rail-control-width);
 }
 #options-menu .hub-rail-action { display: block; width: calc(100% - 16px); text-align: left; background: none; font-family: inherit; border: 0; cursor: pointer; }
-#options-compact-rail::before { content: '▥  '; }
 #options-menu .hub-rail-action[hidden] { display: none; }
 #options-menu .hub-rail-action:hover { background: var(--hw-surface-2); }
-#options-compact-rail[aria-checked=true]::after { content: ' ✓'; color: var(--hw-brand); }
-/* 「更多」右上角的小角标：还收着几个功能（11）。 */
+/* 「更多」角标：精简首页显示收起个数；精简侧栏只在未固定功能有未读/待处理时显示红点或红数字。 */
 .hub-more-n { position: absolute; top: 1px; right: 1px; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 8px; font-size: 10px; font-weight: 600; line-height: 15px; text-align: center;
-  color: var(--hw-text-on, #fff); background: var(--hw-brand, #0A59F7); pointer-events: none; }
-.hub-more-n:empty { display: none; }
+  color: var(--hw-text-on, #fff); background: var(--hw-brand, #0A59F7); pointer-events: none; box-sizing: border-box; }
+.hub-more-n:empty:not(.is-dot) { display: none; }
+.hub-more-n.is-unread { background: var(--hw-red, #CF0A2C); color: var(--hw-on-tint, #fff); box-shadow: 0 0 0 2px var(--hw-surface, #fff); }
+.hub-more-n.is-unread.warn { background: var(--hw-amber, #A85000); }
+.hub-more-n.is-unread.busy { background: var(--hw-brand, #0A59F7); }
+.hub-more-n.is-unread.is-dot { top: 4px; right: 5px; width: 8px; min-width: 8px; height: 8px; padding: 0; border-radius: 50%; }
+:root[data-hw-shell][data-hw-rail="wide"] body #app-body #scene-rail #btn-hub-more > .hub-more-n.is-unread { position: static; margin-left: auto; box-shadow: none; }
+:root[data-hw-shell][data-hw-rail="wide"] body #app-body #scene-rail #btn-hub-more > .hub-more-n.is-unread.is-num { min-width: 18px; height: 18px; line-height: 18px; padding: 0 5px; border-radius: var(--hw-r-sm); font-size: 11px; }
 
 /* 「更多」弹层与首页样式菜单 */
 .hub-more-pop { position: fixed; z-index: 9500; width: 236px; max-height: calc(100vh - 16px); overflow: auto; padding: 8px; background: var(--hw-surface, #fff); color: var(--hw-text-1, #182431);
-  border-radius: var(--hw-r-md, 16px); box-shadow: var(--hw-e3); }
+  border: 1px solid var(--hw-line, rgba(24,36,49,.08)); border-radius: var(--hw-r-md, 16px); box-shadow: var(--hw-e3); }
+.hub-compact-head { display: flex; flex-direction: column; gap: 2px; padding: 4px 6px 10px; margin-bottom: 4px; border-bottom: 1px solid var(--hw-line, rgba(24,36,49,.08)); }
+.hub-compact-heading { font-size: 14px; font-weight: 600; color: var(--hw-text-1, #182431); line-height: 1.4; }
+.hub-compact-sub { font-size: 12px; color: var(--hw-text-3); line-height: 1.4; }
 .hub-more-title { padding: 4px 10px 6px; font-size: 12px; color: var(--hw-text-3); }
 .hub-more-empty { padding: 6px 10px; font-size: 12.5px; color: var(--hw-text-2); }
 .hub-more-item, .hub-more-full { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 10px; border: 0; border-radius: var(--hw-r-sm, 10px); background: none;
   font: inherit; font-size: 13.5px; color: inherit; text-align: left; cursor: pointer; }
 .hub-more-item:hover, .hub-more-full:hover { background: var(--hw-surface-2, #F7F8FA); }
-.hub-more-item.is-current { color: var(--hw-brand, #0A59F7); font-weight: 600; }
+.hub-more-item.is-current { color: var(--hw-brand, #0A59F7); font-weight: 600; background: var(--hw-brand-soft, #E7EFFE); }
 .hub-more-item .btn-icon { display: grid; place-items: center; width: 22px; height: 22px; flex: none; }
 .hub-more-item .btn-icon :is(img, svg) { width: 20px; height: 20px; }
-.hub-more-item .rail-beta { display: none; }
-.hub-more-full { margin-top: 6px; border-top: 1px solid var(--hw-line, rgba(24,36,49,.08)); border-radius: 0 0 var(--hw-r-sm, 10px) var(--hw-r-sm, 10px); color: var(--hw-brand, #0A59F7); }
-.hub-more-pop.hub-compact-pop { width: min(438px, 100% - 24px); box-sizing: border-box; padding: 12px; }
+.hub-more-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hub-more-badge { display: none; flex: none; margin-left: auto; }
+.hub-more-badge.is-on { display: inline-flex; align-items: center; justify-content: center; background: var(--hw-red, #CF0A2C); color: var(--hw-on-tint, #fff); font-style: normal; }
+.hub-more-badge.is-on.warn { background: var(--hw-amber, #A85000); }
+.hub-more-badge.is-on.busy { background: var(--hw-brand, #0A59F7); }
+.hub-more-badge.is-on.is-dot { width: 7px; height: 7px; border-radius: 50%; }
+.hub-more-badge.is-on.is-num { min-width: 17px; height: 17px; padding: 0 5px; border-radius: 9px; font-size: 11px; font-weight: 600; line-height: 17px; box-sizing: border-box; }
+.hub-more-full { margin-top: 8px; padding-top: 9px; border-top: 1px solid var(--hw-line, rgba(24,36,49,.08)); border-radius: 0 0 var(--hw-r-sm, 10px) var(--hw-r-sm, 10px); color: var(--hw-brand, #0A59F7); font-weight: 500; }
+.hub-more-pop.hub-compact-pop { width: min(464px, 100% - 24px); box-sizing: border-box; padding: 12px; }
 .hub-compact-pop .hub-more-title, .hub-rail-row { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
-.hub-compact-pop .hub-more-title { padding: 6px; }
-.hub-rail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 4px 16px; }
-.hub-rail-grid + .hub-more-title { margin-top: 8px; border-top: 1px solid var(--hw-line); }
-.hub-rail-row .hub-more-item { flex: 1; min-width: 0; padding: 6px; gap: 7px; }
-.hub-rail-pin { flex: none; padding: 5px 8px; border: 0; border-radius: var(--hw-r-sm); background: var(--hw-surface-2); color: var(--hw-text-2); cursor: pointer; font-size: 12px; }
+.hub-compact-pop .hub-more-title { padding: 6px 6px 4px; font-weight: 500; }
+.hub-rail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 4px 14px; }
+.hub-rail-grid + .hub-more-title { margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--hw-line); }
+.hub-rail-row .hub-more-item { flex: 1; min-width: 0; padding: 6px 8px; gap: 7px; }
+.hub-rail-pin { flex: none; padding: 4px 9px; border: 0; border-radius: var(--hw-r-sm); background: var(--hw-surface-2); color: var(--hw-text-2); cursor: pointer; font-size: 12px; font-weight: 500; }
 .hub-rail-pin:hover, .hub-rail-pin[aria-checked=true] { color: var(--hw-brand); background: var(--hw-brand-soft, var(--hw-surface-3)); }
 
 /* 工具栏右侧「切换到完整界面」：只在精简首页出现 */

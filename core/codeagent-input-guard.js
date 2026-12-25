@@ -10,6 +10,8 @@ const CODEAGENT_MENU_CLOSE_WAIT_MS = 1000;
 // 选了「Yes, I accept」后 CLI 要再过一会儿才画出输入框。
 const CODEAGENT_BYPASS_ACCEPT_WAIT_MS = 5000;
 const CODEAGENT_INPUT_RESIDUAL = 'codeagent-input-residual';
+const WELINK_PAGE_MESSAGE = '终端正停在 WeLink 连接页，这条没有发出。请先点「后台」，按 Esc 回到输入框再发；已经在输入框的，过 1 分钟再发一次即可。';
+const welinkPageRefusal = () => ({ ok: false, notSent: true, code: 'welink-page', error: 'welink-page', reason: WELINK_PAGE_MESSAGE, message: WELINK_PAGE_MESSAGE });
 const USER_TYPING_MESSAGE = '终端里刚有手动输入，本条消息未发送；处理完再发送';
 const CODEAGENT_CLEAR_CONFIRM_MS = 2000;
 const CODEAGENT_CLEAR_ROUNDS = 5;
@@ -139,7 +141,7 @@ function createCodeAgentInputGuard(manager, {
         screen = given || await openScreen(sid); reason = 'screen-read-failed';
         if (expired) { if (!given) screen.dispose(); throw new Error('input-read-timeout'); }
         const lines = await screen.lines(); reason = 'frame-inspection-failed'; const input = inputSnapshot(lines);
-        return inspectScreen ? { ...input, rows: inputRows(lines), menu: choiceMenuOpen(lines), rewind: lines.some(line => REWIND_MENU_RE.test(line)), modelMenu: require('./codeagent-model-picker').modelDialogVisible(lines), bypass: require('./claude-trust-dialog').detectBypassWarningInLines(lines),
+        return inspectScreen ? { ...input, rows: inputRows(lines), menu: choiceMenuOpen(lines), welinkMenu: require('./welink-native/link-detector').isWelinkMenu(lines), rewind: lines.some(line => REWIND_MENU_RE.test(line)), modelMenu: require('./codeagent-model-picker').modelDialogVisible(lines), bypass: require('./claude-trust-dialog').detectBypassWarningInLines(lines),
           screenState: require('./terminal-runtime-state').classifyTerminalRuntime(session(sid).kind, lines).state } : input;
       })();
       const snapshot = await Promise.race([operation, new Promise((_, reject) => {
@@ -293,8 +295,12 @@ function createCodeAgentInputGuard(manager, {
     diagnose,
     async inspect(sid) { return describe(sid, await read(sid)); },
     async check(sid, options = {}) {
+      // 终端停在 WeLink 连接页：回车等于替用户确认，空格会断开已连的助手，Esc 会关掉他正在扫的码。所以排在一切按键之前，
+      // 用户发送、选完模型后补查、群聊和组队派工都经过这里。认不出的画面最多拦 1 分钟（link-detector UNSURE_MAX_MS），当场返回原因，不等。
+      if (typeof manager.welinkAtPage === 'function' && await manager.welinkAtPage(sid)) return welinkPageRefusal();
       if (options.preserveInput === true) {
         const frame = await read(sid, CODEAGENT_INPUT_READ_WAIT_MS, true, 'check-preserve-input', true);
+        if (frame.menu && frame.welinkMenu) return welinkPageRefusal();
         // Early checks may precede the first editor frame. Only the existing
         // readiness wait may pass this state; the final pre-write check cannot.
         if (options.allowUnready === true && frame.state === 'unknown' && !frame.readFailed && !frame.menu)
@@ -308,6 +314,8 @@ function createCodeAgentInputGuard(manager, {
       let snapshot;
       if (!options.skipMenuClose) {
         const frame = await read(sid, CODEAGENT_INPUT_READ_WAIT_MS, true, 'check');
+        // 没记到打开过程（如鼠标点选补全）的 WeLink 首次菜单：同样不替用户按 Esc 关掉。
+        if (frame.menu && frame.welinkMenu) return welinkPageRefusal();
         // 模型菜单（含「Switch model?」）交给发送前检查（codeagent-model-picker beforePrompt）统一处理：那里有
         // 「用户 5 秒内按过键不碰」、运行态与代次守卫、多次 Esc 补救和进度显示（审查 P1-1：这里先按一下 Esc、1 秒没关就拒发，截胡了它）。
         if (frame.menu && frame.modelMenu && !frame.bypass) snapshot = frame;
@@ -445,5 +453,5 @@ function codeAgentInputGuard(manager) {
   return controllers.get(manager);
 }
 
-module.exports = { codeAgentInputGuard, createCodeAgentInputGuard, inputSnapshot, inputRows, recoveryText,
+module.exports = { WELINK_PAGE_MESSAGE, welinkPageRefusal, codeAgentInputGuard, createCodeAgentInputGuard, inputSnapshot, inputRows, recoveryText,
   CODEAGENT_STOP_ESC_GAP_MS, CODEAGENT_RECOVER_WAIT_MS, CODEAGENT_INPUT_RESIDUAL };

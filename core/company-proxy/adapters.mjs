@@ -63,7 +63,7 @@ function normalizeClaudeMessages(messages,images=false){
 // 客户端选的思考档位照传给上游（2026-11-27 黄区实测：CodeAgent --effort low 比 high 输出少约 30%、同任务通过；以前一律改成 high，
 // 用户在 Claude Code / DSH 里调低档位不生效）。上游认 low / medium / high，更高的档位都按 high。
 export function upstreamEffort(value){const v=String(value||'').toLowerCase();return v==='low'||v==='medium'?v:'high';}
-export function createClaudeAdapter({defaultModel,resolve=null,maxTokensCap=32768,onRequest=()=>{},companyImages=()=>false}){
+export function createClaudeAdapter({defaultModel,resolve=null,maxTokensCap=32768,onRequest=()=>{},companyImages=()=>false,onStreamFailure=null}){
   return {
     convertRequest(body){
       body.model=resolve?resolve(body.model):resolveModel(body.model,defaultModel);
@@ -88,7 +88,7 @@ export function createClaudeAdapter({defaultModel,resolve=null,maxTokensCap=3276
       onRequest({kind:'claude',model:converted.model,thinking:thinkingOn});
       return tag(converted,'claude');
     },
-    convertResponse(response,options){return convertChatResponse(response,options);},
+    convertResponse(response,options){return convertChatResponse(response,{...options,onStreamFailure});},
   };
 }
 // Collect the converted Anthropic SSE into one non-streaming Message JSON.
@@ -199,7 +199,7 @@ function normalizeCodexTools(tools){
   }
   return out;
 }
-export function createCodexAdapter({defaultModel,resolve=null,maxTokensCap=32768,maxReasoningItems=4096,maxReasoningBytes=64*1024*1024,onRequest=()=>{},keepImages=false,companyImages=false,requireUpstreamModel=true,failureWho='',onModelAlias=null}){
+export function createCodexAdapter({defaultModel,resolve=null,maxTokensCap=32768,maxReasoningItems=4096,maxReasoningBytes=64*1024*1024,onRequest=()=>{},keepImages=false,companyImages=false,requireUpstreamModel=true,failureWho='',onModelAlias=null,onStreamFailure=null}){
   const store=new Map();let bytes=0;
   const toolArgs=new Map(); // call id -> original custom-tool argument text, newest maxReasoningItems kept
   const rememberToolArguments=(id,value)=>{toolArgs.delete(id);toolArgs.set(id,value);while(toolArgs.size>maxReasoningItems)toolArgs.delete(toolArgs.keys().next().value);};
@@ -245,7 +245,7 @@ export function createCodexAdapter({defaultModel,resolve=null,maxTokensCap=32768
       onRequest({kind:'codex',model:converted.model,thinking:true});
       return tag(converted,'codex');
     },
-    convertResponse(response,options){return convertChatToResponses(response,{...options,rememberReasoning:remember,rememberToolArguments,requireUpstreamModel,failureWho,onModelAlias});},
+    convertResponse(response,options){return convertChatToResponses(response,{...options,rememberReasoning:remember,rememberToolArguments,requireUpstreamModel,failureWho,onModelAlias,onStreamFailure});},
     stats:()=>({reasoningItems:store.size,reasoningBytes:bytes}),
   };
 }

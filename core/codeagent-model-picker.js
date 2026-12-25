@@ -1648,6 +1648,7 @@ module.exports = {
   waitForInput,
   noteUserInput,
   userInputSince,
+  userInputSeq,
   strictModelMenu,
   menuBuriedInOutput,
   statusModel,

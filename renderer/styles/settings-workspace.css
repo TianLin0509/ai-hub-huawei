@@ -55,6 +55,17 @@
 #config-main-view[data-settings-page=general]>.config-field>select{grid-column:2;grid-row:1/3}
 #config-main-view .cfg-layout select{border:1px solid var(--cfg-line);border-radius:8px;background:var(--cfg-base);font:inherit;font-size:13px;color:inherit;height:36px;padding:0 8px}
 #config-main-view>.cfg-action:is([data-settings-page=general],[data-settings-page=theme]){order:-2}
+#config-main-view>.cfg-action.cfg-rail-mode{order:-3;flex-direction:column;align-items:stretch;gap:12px;min-height:0;padding:12px 0 16px}
+.cfg-rail-mode-head{display:flex;align-items:center;gap:12px}
+.cfg-rail-mode-group{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.cfg-rail-mode-opt{display:flex;align-items:flex-start;gap:9px;padding:11px 12px;border:1px solid var(--cfg-line);border-radius:10px;background:var(--cfg-base);cursor:pointer;transition:border-color .15s,background .15s}
+.cfg-rail-mode-opt:hover{border-color:color-mix(in srgb,var(--cfg-blue) 45%,var(--cfg-line));background:var(--cfg-side)}
+.cfg-rail-mode-opt.is-selected{border-color:var(--cfg-blue);background:var(--cfg-wash)}
+.cfg-rail-mode-opt input{margin:3px 0 0;flex:none;accent-color:var(--cfg-blue);cursor:pointer}
+.cfg-rail-mode-copy{display:flex;flex-direction:column;gap:3px;min-width:0}
+.cfg-rail-mode-copy strong{font-size:13.5px;font-weight:600;line-height:1.35}
+.cfg-rail-mode-copy small{font-size:12px;line-height:1.45;color:var(--cfg-mute);font-weight:400}
+@media(max-width:960px){.cfg-rail-mode-group{grid-template-columns:1fr}}
 #config-main-view>.config-language-field{order:2}
 #config-main-view>.config-hint{display:none}
 #config-main-view[data-settings-page=accounts] .company-api-settings-entry{background:transparent;border:none;border-bottom:1px solid var(--cfg-line);border-radius:0;margin:0 0 12px;padding:10px 0 14px}
@@ -66,8 +77,8 @@
 #config-main-view>.config-check-grid{padding:10px 0}
 #config-main-view #cfg-composer-enter-field{order:-1}
 #config-main-view #cfg-boot-splash-field{margin-top:18px}
-#config-main-view[data-settings-page=resources] #cfg-background-section table,
-#config-main-view[data-settings-page=background] #cfg-background-section :is(.bg-tier,.bg-mode,.bg-keep),
+/* R2-2 方案 A（2026-12-25）：运行负载与后台功能同源合一，同屏展示档位、低开销总开关、各后台功能内存/CPU实时表与自动休眠 */
+#config-main-view[data-settings-page=resources] #cfg-background-section table :is(th,td){padding-block:5px}
 #config-main-view #cfg-feature-agents [data-fa-group]{display:none}
 #config-main-view #cfg-feature-agents .fa-group-tabs{margin-bottom:4px}
 #config-main-view #cfg-feature-agents .fa-row{min-width:0}

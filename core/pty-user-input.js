@@ -23,4 +23,4 @@ function hasPtyTakeoverInput(data) {
   return hasRealPtyUserInput(data) || hasPtyMouseAction(data);
 }
 
-module.exports = { hasRealPtyUserInput, hasPtyTakeoverInput };
+module.exports = { PTY_PROTOCOL_REPLY_RE, hasRealPtyUserInput, hasPtyTakeoverInput };

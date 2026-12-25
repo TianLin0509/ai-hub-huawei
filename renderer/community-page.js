@@ -126,7 +126,7 @@ function trendSvg(daily) {
 const OFFLINE_LINE = '已开启纯离线模式，社区页不可用。可在「设置 → 会话与文件 → 组队与隐私 → 隐私」中关闭';
 
 function headHtml(vm) {
-  const title = '<h1>AI HUB 社区<span class="cmy-beta">Beta</span></h1>';
+  const title = '<h1>AI HUB 社区</h1>';
   if (vm.state === 'disabled') return `<div class="cmy-head"><div>${title}</div></div>`;
   const meta = ['匿名统计', '每小时更新', vm.updated ? `更新于 ${vm.updated}` : '', vm.refreshing ? '更新中…' : ''].filter(Boolean).map(t => `<span>${esc(t)}</span>`).join(' · ');
   const nick = vm.nick ? `<div class="cmy-nickpill">${petImg(vm.nickThumb, vm.nick, 'cmy-nickpet')}<span><span>上榜昵称</span> <b data-slot="nick" data-i18n-skip>${esc(vm.nick)}</b></span><button type="button" class="cmy-edit" data-cmy="rename" title="榜单上显示的匿名昵称，最多 12 个字">改名</button></div>` : '';
@@ -320,9 +320,8 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     if (!anchor && !list) return null;
     btn = document.createElement('button');
     btn.type = 'button'; btn.className = 'btn-shell-nav'; btn.id = 'btn-community';
-    btn.title = '社区 Beta · 广场与排行榜'; btn.setAttribute('aria-label', '社区 Beta'); btn.setAttribute('aria-controls', 'community-page');
+    btn.title = '社区 · 广场与排行榜'; btn.setAttribute('aria-label', '社区'); btn.setAttribute('aria-controls', 'community-page');
     btn.innerHTML = '<span class="btn-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 21V11M12 21V5M17 21v-7"/><path d="M4 21h16"/></svg></span><span class="btn-label">社区</span><em class="cmy-live" hidden></em><em class="cmy-unread" hidden></em>';
-    btn.insertAdjacentHTML('afterbegin', '<i class="rail-beta" aria-hidden="true">Beta</i>');
     if (anchor) anchor.after(btn); else list.append(btn);
     // 功能大全 / Ctrl+K 的「去试试」是模拟点击（isTrusted=false）：页面已开着时只留着，不关（2026-12-11 审查 P1-8）。
     btn.addEventListener('click', event => { if (page && !page.hidden) { if (event.isTrusted !== false) close(); } else void open(); });
@@ -362,7 +361,7 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
   function build() {
     if (page) return;
     page = document.createElement('section'); page.className = 'community-page'; page.id = 'community-page'; page.hidden = true; page.setAttribute('aria-label', '社区');
-    page.innerHTML = `<div class="cmy-shell"><div class="cmy-subbar"><h1>AI HUB 社区<span class="cmy-beta">Beta</span></h1>
+    page.innerHTML = `<div class="cmy-shell"><div class="cmy-subbar"><h1>AI HUB 社区</h1>
         <div class="cmy-subtabs" role="tablist">${SUBS.map(x => `<button type="button" role="tab" data-cmy-sub="${x.id}">${esc(x.name)}${x.id === 'square' ? '<em class="cmy-tab-dot" data-slot="greet-dot" hidden></em>' : ''}</button>`).join('')}</div>
         <span class="sp"></span><button type="button" class="cc-btn ghost" data-cmy="refresh">刷新</button></div>
       <div class="cmy-sub" data-sub="board"><div class="cmy-page"></div></div></div>`;

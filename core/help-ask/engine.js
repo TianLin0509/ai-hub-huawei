@@ -240,7 +240,8 @@ function createHelpAskEngine({ dataDir, edition = 'public', company = false, env
     if (!readOnlyCapable(help)) throw new Error('Claude Code 没探测到只读参数（--tools），为安全起见这次不用它答');
     let settingsFile = '';
     try { settingsFile = path.join(dataDir, 'help-ask', 'claude-settings.json'); fs.writeFileSync(settingsFile, JSON.stringify({ outputStyle: 'default' })); } catch { settingsFile = ''; }
-    const model = defaultModel('claude') || String(env.AI_HUB_HELP_ASK_CLAUDE_MODEL || '').trim();
+    const envModel = String(env.AI_HUB_HELP_ASK_CLAUDE_MODEL || '').trim();
+    const model = defaultModel('claude') || (modelChoice.isPlaceholderModel(envModel) ? '' : envModel);
     const args = claudeArgs(help, { model, settingsFile });
     const r = await runOnce({ command, args, input: prompt, cwd, env: e, timeoutMs: left(ctx), signal: ctx.signal, onActivity: ctx.onActivity });
     if (stopped(r, ctx)) throw Object.assign(new Error('stopped'), { stopped: true });
@@ -304,7 +305,7 @@ function createHelpAskEngine({ dataDir, edition = 'public', company = false, env
     const file = manualPath();
     if (!file) return { ok: false, error: '安装包里缺少使用说明书，请升级到最新版本' };
     const engines = detect().filter(e => e.available);
-    const selection = require('../feature-agent-choice').resolve(dataDir, 'help');
+    const selection = require('../feature-agent-choice').resolve(dataDir, 'help', { env, findCommand, resolveCodeAgent });
     // 选了 DSH（不在命令行检测表里）时，只装了 DSH 也照所选作答。
     if (!engines.length && !selection.selected) return { ok: false, needSetup: true, error: '这台电脑上还没有可用的 AI 命令行（CodeAgent、Claude Code 或 Codex）' };
     const prompt = buildPrompt({ manual: readManual(file), question: q, history });
@@ -320,8 +321,9 @@ function createHelpAskEngine({ dataDir, edition = 'public', company = false, env
       try {
         const answer = await require('../feature-agent-run').run(next, prompt,
           { dataDir, env, signal: ctx.signal, onActivity: ctx.onActivity, runOnce, findCommand, timeoutMs: left(ctx) });
+        const switchedLabel = next.kind !== failed.kind ? `${LABEL[next.kind] || next.kind}${next.model ? ' · ' + next.model : ''}` : next.model;
         return { ok: true, answer, engine: next.kind, engineLabel: LABEL[next.kind], model: next.model,
-          warning: `已改用 ${next.model}`, tried, ms: now() - t0 };
+          warning: `已改用 ${switchedLabel}`, tried, ms: now() - t0 };
       } catch (retryError) {
         if (ctx.signal.aborted || retryError.stopped || retryError.aborted || retryError.timedOut) throw retryError;
         tried.push({ engine: next.kind, model: next.model, error: String(retryError.message || retryError) });
@@ -332,8 +334,10 @@ function createHelpAskEngine({ dataDir, edition = 'public', company = false, env
       return await withDeadline(async ({ signal: requestSignal, onActivity }) => {
         const ctx = { signal: requestSignal, onActivity, deadline: t0 + totalMs };
         if (selection.selected) {
+          const cleanSelModel = modelChoice.isPlaceholderModel(selection.selected.model) ? '' : selection.selected.model;
+          const baseSel = cleanSelModel === selection.selected.model ? selection.selected : { ...selection.selected, model: '' };
           // 带来源的外壳选择（部门 key / 自有接口等）空模型 = 用来源自己的默认模型，不套 CLI 默认。
-          const selected = selection.selected.model || selection.selected.source ? selection.selected : { ...selection.selected, model: defaultModel(selection.selected.kind) };
+          const selected = baseSel.model || baseSel.source ? baseSel : { ...baseSel, ...modelChoice.defaultChoice(dataDir, baseSel.kind, { config: getConfig(), env, resolveCodeAgent }) };
           try {
             const answer = await require('../feature-agent-run').run(selected, prompt,
               { dataDir, env, signal: requestSignal, onActivity, runOnce, findCommand, timeoutMs: left(ctx) });
@@ -348,17 +352,21 @@ function createHelpAskEngine({ dataDir, edition = 'public', company = false, env
         for (const e of engines) {
           if (requestSignal.aborted) break;
           let harness = null;
+          let caChoice = null;
           try {
             // 公司版外壳：先走部门 API key / 公司模型（和启动中心同一份来源）；都没有才沿用本机 CLI 自己的配置。
             harness = e.id !== 'codeagent' ? require('../feature-agent-choice').harnessDefault(dataDir, e.id, { env, findCommand }) : null;
+            caChoice = e.id === 'codeagent' ? modelChoice.defaultChoice(dataDir, 'codeagent', { config: getConfig(), env, resolveCodeAgent }) : null;
             const r = harness ? { answer: await require('../feature-agent-run').run(harness, prompt,
               { dataDir, env, signal: requestSignal, onActivity, runOnce, findCommand, timeoutMs: left(ctx) }), model: harness.model }
-              : e.id === 'codeagent' ? await runCodeAgent(e.command, prompt, ctx)
-                : e.id === 'claude' ? await runClaude(e.command, prompt, ctx) : await runCodex(e.command, prompt, ctx);
+              : caChoice?.codeagentModelProvider ? { answer: await require('../feature-agent-run').run(caChoice, prompt,
+                { dataDir, env, signal: requestSignal, onActivity, runOnce, findCommand, timeoutMs: left(ctx) }), model: caChoice.model }
+                : e.id === 'codeagent' ? await runCodeAgent(e.command, prompt, ctx)
+                  : e.id === 'claude' ? await runClaude(e.command, prompt, ctx) : await runCodex(e.command, prompt, ctx);
             return { ok: true, answer: r.answer, engine: e.id, engineLabel: e.label, model: r.model, warning, ms: now() - t0, tried };
           } catch (error) {
             if (error && error.stopped) break;
-            if (!requestSignal.aborted && !error?.timedOut && modelChoice.modelUnavailable(error)) return await retryModel({ kind: e.id, model: harness?.model || error.model || defaultModel(e.id), ...(harness ? { source: harness.source } : {}) }, error, ctx);
+            if (!requestSignal.aborted && !error?.timedOut && modelChoice.modelUnavailable(error)) return await retryModel({ kind: e.id, model: harness?.model || caChoice?.model || error.model || defaultModel(e.id), ...(harness ? { source: harness.source } : {}) }, error, ctx);
             tried.push({ engine: e.id, label: e.label, error: String(error && error.message || error), ...(notLoggedIn(error) ? { auth: true } : {}) });
             if (error && error.timedOut) throw error; // 超时不再换下一个引擎
           }

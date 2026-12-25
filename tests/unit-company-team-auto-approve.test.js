@@ -80,3 +80,19 @@ test('设置开关读写 team.autoApproveLeads，且保留 team 下其他字段'
   assert.equal(on.team.autoApproveLeads,true);
   assert.deepEqual(buildConfigJsonUpdate({team:{autoApproveLeads:false}},{proxy:''}).team,{autoApproveLeads:false});
 });
+// 2026-12-25（#3145）：自动批准不经过 team:decide 的 IPC，个人足迹的「组队协作」一直不计。
+test('自动批准成功记一次足迹；没批准成功、关掉自动批准时不记；记不上不影响组队',async t=>{
+  let n=0;const on={autoApproveLeadsDefault:true,onAutoApproved:()=>{n++;}};
+  const h=harness(t,{},on);
+  await h.service.invoke('lead-0001','propose',{goal:'目标',members:[member()]});
+  assert.equal(n,1);
+  await assert.rejects(harness(t,{},on).service.invoke('lead-0001','propose',{goal:'目标',members:[member('missing')]}));
+  assert.equal(n,1);
+  await harness(t,{team:{autoApproveLeads:false}},on).service.invoke('lead-0001','propose',{goal:'目标',members:[member()]});
+  assert.equal(n,1);
+  const bad=harness(t,{},{...on,onAutoApproved:()=>{throw Error('写不进');},logger:{warn(){},error(){},info(){},log(){}}});
+  assert.equal((await bad.service.invoke('lead-0001','propose',{goal:'目标',members:[member()]})).status,'approved');
+  // 主进程真的接上了个人页（只改组队服务、没接线时照样不计）。
+  const main=fs.readFileSync(path.join(__dirname,'..','main.js'),'utf8');
+  assert.match(main,/onAutoApproved: \(\) => profileController\?\.noteFeature\('team'\)/);
+});

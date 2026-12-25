@@ -301,6 +301,10 @@ function classifyProviderFailure(input = {}) {
     return { code: 'codex_login_required', category: 'runtime', retryable: true, autoRetry: false,
       action: 'open_cli_then_retry', summary: '这位成员的 Codex 需要重新登录，这条没有发出', detail: compactRaw(raw, 300) };
   }
+  if (input.code === 'welink-page' && input.fromAssistantText !== true) {
+    return { code: 'welink_page', category: 'runtime', retryable: true, autoRetry: false,
+      action: 'open_cli_then_retry', summary: '这位成员的终端停在 WeLink 连接页，这条没有发出', detail: compactRaw(raw, 300) };
+  }
   if (input.code === 'cli-choice-pending' && input.fromAssistantText !== true) {
     return { code: 'cli_choice_pending', category: 'runtime', retryable: true, autoRetry: false,
       action: 'open_cli_then_retry', summary: '终端里有一个选择框在等人处理，这条没有发出', detail: compactRaw(raw, 300) };

@@ -171,6 +171,7 @@ async function openTerminalCommand({ session, state, text, openTerminal, send, n
     const result = await send(text);
     if (result?.code === 'codeagent-input-residual') return result;
     if (!result?.ok || result.notSent || result.sendStatus === 'stuck') throw new Error(result?.message || result?.error || '命令提交未确认，请在终端核对');
+    if (result.unconfirmed) notify(result.message || '没确认执行，请到终端看一眼', 'warning'); // 终端已经打开着，不用再给按钮
     return result;
   } catch (error) { notify(`终端命令未发送：${error.message}`, 'error'); return { ok: false }; }
 }
@@ -207,7 +208,7 @@ const CSS = `
 `;
 
 function mountCodeAgentSkillPicker({ document, window, input, host, before, sessionId, getSession, ipcRenderer,
-  readText, replaceText, saveDraft, openModel, storage, notify = () => {}, setTimer = setTimeout, clearTimer = clearTimeout, now = Date.now }) {
+  readText, replaceText, saveDraft, openModel, submit = null, storage, notify = () => {}, setTimer = setTimeout, clearTimer = clearTimeout, now = Date.now }) {
   if (!isCodeAgentKind(getSession()?.kind)) return null;
   if (!document.getElementById('fi-codeagent-skills-style')) {
     const style = document.createElement('style'); style.id = 'fi-codeagent-skills-style'; style.textContent = CSS; document.head.appendChild(style);
@@ -232,7 +233,7 @@ function mountCodeAgentSkillPicker({ document, window, input, host, before, sess
   add = document.createElement('button'); add.type = 'button'; add.className = 'fi-skill-add'; add.textContent = '添加技能';
   footer.append(add);
   popup.append(search, list, footer, keys); list.appendChild(note); document.body.appendChild(popup);
-  let skills = [], commands = [], commandsProbe = null, choices = [], index = 0, composing = false, mode = 'button', query = '', disposed = false, request = 0, opened = false, warnings = '', error = '', loading = false;
+  let skills = [], commands = [], commandsRead = false, commandsProbe = null, choices = [], index = 0, composing = false, mode = 'button', query = '', disposed = false, request = 0, opened = false, warnings = '', error = '', loading = false;
   let pollTimer = null, pollUntil = 0, pendingSelect = null;
   function stopPolling() { if (pollTimer !== null) clearTimer(pollTimer); pollTimer = null; }
   function schedulePoll() {
@@ -246,7 +247,19 @@ function mountCodeAgentSkillPicker({ document, window, input, host, before, sess
   }
   function close() { stopPolling(); opened = false; popup.hidden = true; button.setAttribute('aria-expanded', 'false'); request += 1; }
   function changed() { saveDraft(); input.dispatchEvent(new window.Event('input', { bubbles: true })); }
-  function choose(row) {
+  // Hub 知道的内置命令并进来：清单还没读到、或读不到时，/welink 等也能在「/」里点出来（2026-12-24）。
+  function withHubCommands(list) {
+    const current = getSession(), card = current?.codeagentRunMode === 'serve';
+    if (card ? current.nativeRuntime?.liteParity?.slashRoute === false : current?.codeagentRunMode !== 'pty') return list;
+    return require('../core/codeagent-lite-commands').pickerCommands(list, { skills, card });
+  }
+  // 卡片会话里把 Hub 能执行的内置命令完整打出来了（/model、/skills 要开选择框，仍走列表）。
+  function typedWhole() {
+    const row = choices[index];
+    return mode === 'slash' && getSession()?.codeagentRunMode === 'serve' && row?.type === 'command' && (row.command.kind || 'command') === 'command'
+      && !['model', 'skills'].includes(row.command.name.toLowerCase()) && readText().trim().toLowerCase() === '/' + row.command.name.toLowerCase();
+  }
+  function choose(row, { insertOnly = false } = {}) {
     if (!row) return;
     if (row.type === 'add') {
       close();
@@ -263,7 +276,10 @@ function mountCodeAgentSkillPicker({ document, window, input, host, before, sess
       const name = row.command.name.toLowerCase();
       if (name === 'skills') { replaceText(''); changed(); open('button'); return; }
       if (name === 'model') { close(); replaceText(''); changed(); openModel(); return; }
-      replaceText(readText().replace(/^(?:\/\S*|、)\s?/, '/' + row.command.name + ' ')); close(); changed(); input.focus(); return;
+      replaceText(readText().replace(/^(?:\/\S*|、)\s?/, '/' + row.command.name + ' ')); close(); changed(); input.focus();
+      // /welink 选中就执行（Tab 只补全）；后面还写着别的字时照旧只补全，由用户自己发。
+      if (row.command.run && !insertOnly && submit && readText().trim() === '/' + row.command.name) { close(); submit(); }
+      return;
     }
     if (mode === 'slash') replaceText(readText().replace(/^(?:\/\S*|、)\s?/, ''));
     insertSkillTag(input, row.skill, { document, window, session: getSession(), onChange: changed });
@@ -291,7 +307,7 @@ function mountCodeAgentSkillPicker({ document, window, input, host, before, sess
     if (!loading) pendingSelect = null;
     index = Math.max(0, Math.min(index, choices.length - 1));
     list.replaceChildren();
-    if (mode === 'slash' && commandsProbe?.state !== 'ready' && (commandsProbe?.state === 'reading' || commandsProbe?.state === 'failed' || !commands.some(command => command.kind !== 'skill'))) {
+    if (mode === 'slash' && commandsProbe?.state !== 'ready' && (commandsProbe?.state === 'reading' || commandsProbe?.state === 'failed' || !commandsRead)) {
       commandStatusText.textContent = commandProbeText(commandsProbe, now()); retry.disabled = loading || commandsProbe?.state === 'reading';
       list.appendChild(commandStatus);
     }
@@ -324,9 +340,9 @@ function mountCodeAgentSkillPicker({ document, window, input, host, before, sess
       const result = await ipcRenderer.invoke('codeagent:skills', { sessionId, ...(!poll ? { probeCommands: true } : {}), ...(force ? { retryCommands: true } : {}) });
       if (disposed || generation !== request) return;
       if (!result?.ok) throw new Error(result?.error || '读取技能失败');
-      skills = result.skills || []; commands = result.commands || []; commandsProbe = result.commandsProbe; warnings = (result.warnings || []).join('\n'); error = '';
+      skills = result.skills || []; commands = withHubCommands(result.commands || []); commandsRead = (result.commands || []).some(command => command.kind !== 'skill'); commandsProbe = result.commandsProbe; warnings = (result.warnings || []).join('\n'); error = '';
       loading = false; if (opened) paint({ preserveSelection: poll || force }); schedulePoll(); return result;
-    } catch (reason) { if (disposed || generation !== request) return; error = reason.message; skills = []; }
+    } catch (reason) { if (disposed || generation !== request) return; error = reason.message; skills = []; if (!commands.length) commands = withHubCommands([]); }
     loading = false; if (opened) paint({ preserveSelection: poll || force }); schedulePoll();
   }
   function open(nextMode, nextQuery = '') {
@@ -358,7 +374,8 @@ function mountCodeAgentSkillPicker({ document, window, input, host, before, sess
     else if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && mode === 'slash' && index === 0 && isSkillsMenuCommand(getSession(), readText())) { replaceText(''); changed(); open('button'); }
     else if (['ArrowDown', 'ArrowUp'].includes(event.key) && choices.length && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
       index = (index + (event.key === 'ArrowDown' ? 1 : choices.length - 1)) % choices.length; paint();
-    } else if ((event.key === 'Enter' || (event.key === 'Tab' && mode === 'slash')) && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && choices.length) choose(choices[index]);
+    } else if (event.key === 'Enter' && typedWhole()) { close(); return false; // 命令已经打全：这一下回车就是发送，不先补全再要一次
+    } else if ((event.key === 'Enter' || (event.key === 'Tab' && mode === 'slash')) && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && choices.length) choose(choices[index], { insertOnly: event.key === 'Tab' });
     else return false;
     event.preventDefault(); return true;
   }

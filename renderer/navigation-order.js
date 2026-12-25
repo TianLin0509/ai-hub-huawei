@@ -6,15 +6,33 @@ const HW_STORAGE_KEY = 'hub.navigationOrder.hw.v1';
 // 的后一个按钮前面，默认排在最后的新按钮仍然接在末尾。
 // 改过名的入口：旧顺序里的旧 id 换成新 id，留在原位置（2026-10-27「开发」换成「进展」）。
 const RENAMED = { 'btn-ran': 'btn-progress' };
+// 2026-12-25：原 Beta 入口取消特殊分组后变为普通入口，支持长按拖动与键盘排序；
+// 老用户已保存过顺序且不含这些入口时，首次仍排在末尾原位置，不打乱已有排序。
+const TAIL_DEFAULT_ORDER = Object.freeze([
+  'btn-avatar',
+  'btn-teammates',
+  'btn-weclaw',
+  'btn-community',
+  'btn-welink-blackboard',
+  'btn-qingzhou',
+]);
+function defaultAvailableOrder(ids) {
+  const rank = id => TAIL_DEFAULT_ORDER.indexOf(id);
+  return ids
+    .map((id, i) => ({ id, i, tail: rank(id) }))
+    .sort((a, b) => (a.tail >= 0) - (b.tail >= 0) || a.tail - b.tail || a.i - b.i)
+    .map(x => x.id);
+}
 function normalizeNavigationOrder(saved, available) {
-  const allowed = new Set(available), seen = new Set();
+  const orderedAvailable = defaultAvailableOrder(available);
+  const allowed = new Set(orderedAvailable), seen = new Set();
   const order = (Array.isArray(saved) ? saved : []).map(id => RENAMED[id] || id).filter(id => {
     if (!allowed.has(id) || seen.has(id)) return false;
     seen.add(id); return true;
   });
-  const missing = available.filter(id => !seen.has(id));
+  const missing = orderedAvailable.filter(id => !seen.has(id));
   for (const id of missing.reverse()) {
-    const next = available.slice(available.indexOf(id) + 1).find(other => order.includes(other));
+    const next = orderedAvailable.slice(orderedAvailable.indexOf(id) + 1).find(other => order.includes(other));
     order.splice(next ? order.indexOf(next) : order.length, 0, id);
   }
   return order;
@@ -33,13 +51,9 @@ function installNavigationOrder(doc = globalThis.document) {
   // 2026-12-08 #71：HUB-H 的大部分入口（助理、会议、论坛、考勤、PPT、会议室……）是各页面模块在这之后
   // 才插进导航的。原来只登记安装那一刻已有的入口，后插的既拖不动、也不能当落点，看起来就是「有框线拖不动」，
   // 顺序也存不下。现在入口一律按导航里的实时内容判断，后插的入口按已保存的顺序归位。
-  // Beta 入口（社区、WeLink、分身、员工助手……）由 rail-beta-group.js 统一归拢到导航末尾、加一圈框，
-  // 它是这几个入口位置的唯一主人：这里不排、不拖、不写它们的 order，也不当落点。两边都挪同一批节点、
-  // 又都观察 childList，会互相挪动到渲染进程卡死（r7 审查 P0）。
-  const isBeta = el => !!(el && (el.classList.contains('rail-beta-member') || el.classList.contains('rail-beta-label') || el.querySelector?.(':scope > .rail-beta')));
-  // 精简侧栏的「更多」始终在 Beta 后面，位置交给样式表。退出后继续用原先的自定义顺序。
+  // 精简侧栏的「更多」始终在最后，位置交给样式表。退出后继续用原先的自定义顺序。
   const isCompactMore = el => el.id === 'btn-hub-more' && doc.documentElement?.dataset?.hubCompact !== undefined;
-  const isEntry = el => !!(entryOf(el) && entryId(el) && !isBeta(el) && !isCompactMore(el));
+  const isEntry = el => !!(entryOf(el) && entryId(el) && !isCompactMore(el));
   const entries = () => [...list.children].filter(isEntry);
   // 公司版外壳（hw-shell）用 CSS order 把每个入口钉在固定位置，挪 DOM 看不出变化——这是 #71「拖不动」的主因。
   // 用户排过序后，给每个子节点写上和 DOM 位置一致的内联 order，屏幕顺序才跟着变；分组小标题此时不再有意义，隐藏。
@@ -59,7 +73,7 @@ function installNavigationOrder(doc = globalThis.document) {
     // 只动自己写过的 order（dataset.navOrder 记号），值没变就不写，免得触发别人的样式观察器。
     [...list.children].forEach((el, i) => {
       if (!el.style) return;
-      if (custom && !isBeta(el) && !isCompactMore(el)) {
+      if (custom && !isCompactMore(el)) {
         if (el.style.getPropertyValue?.('order') !== String(i) || !el.dataset.navOrder) { el.style.setProperty('order', String(i), 'important'); el.dataset.navOrder = '1'; }
       } else if (el.dataset.navOrder) { el.style.removeProperty('order'); delete el.dataset.navOrder; }
     });
@@ -81,12 +95,6 @@ function installNavigationOrder(doc = globalThis.document) {
       return;
     }
     if (!node || node.dataset.titleSuffix) return;
-    if (isBeta(button)) {
-      // 界面上写明：Beta 入口固定排在导航末尾，不参与长按调整顺序。
-      node.dataset.titleSuffix = ' · Beta 入口固定在末尾，不参与调整顺序';
-      node.title += node.dataset.titleSuffix;
-      return;
-    }
     node.dataset.orderHint = node.title;
     node.dataset.titleSuffix = ' · 长按调整顺序';
     if (!node.classList.contains('rail-group-trigger')) node.title += ' · 长按调整顺序';
@@ -176,7 +184,8 @@ function installNavigationOrder(doc = globalThis.document) {
     if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();setEditing(false);return;}
     if(!button||!e.altKey||!['ArrowUp','ArrowDown'].includes(e.key))return;
     e.preventDefault();
-    const order=entries(),i=order.indexOf(button);
+    const visible = entries().filter(n => !win.getComputedStyle || win.getComputedStyle(n).display !== 'none');
+    const order = visible.length ? visible : entries(), i = order.indexOf(button);
     if(e.key==='ArrowUp'&&i>0)list.insertBefore(button,order[i-1]);
     if(e.key==='ArrowDown'&&i>=0&&i<order.length-1)list.insertBefore(button,order[i+1].nextSibling);
     paint();titleNode(button)?.focus();persist();

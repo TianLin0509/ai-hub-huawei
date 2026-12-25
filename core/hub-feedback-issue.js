@@ -279,7 +279,7 @@ function cleanForTitle(text) {
     if (/^【(?:补充|原始报错上下文|原始报错)】/.test(line)) continue;
     if (/^——.*——$/.test(line)) continue;
     const stripped = line
-      .replace(/^【(?:现象|出错的功能区|Agent 排查结果|排查结论|界面提示|分身 Beta 反馈)】\s*/g, '')
+      .replace(/^【(?:现象|出错的功能区|Agent 排查结果|排查结论|界面提示|分身(?:\s*Beta)?\s*反馈)】\s*/g, '')
       .replace(/（(?:来自排查会话|可以在这里补一句)[^）]*）/g, '')
       .replace(/^[-*]\s*(?:现象|出错的功能区)[：:]\s*/, '')
       .trim();

@@ -27,7 +27,7 @@
 @keyframes w3-spin { to { transform: rotate(360deg); } }
 
 .w3-panel {
-  position: fixed; z-index: 950; width: 420px; max-height: calc(100vh - 60px); overflow: hidden;
+  position: fixed; z-index: 950; width: 420px; max-height: calc(100vh - 60px); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain;
   background: var(--hw-surface, #fff); color: var(--hw-text-1, #182431); border-radius: 16px;
   box-shadow: 0 4px 12px rgba(24,36,49,.08), 0 24px 56px rgba(24,36,49,.18); font-size: 13px; line-height: 1.5;
 }

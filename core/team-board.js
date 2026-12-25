@@ -103,11 +103,14 @@ function buildBoard(input = {}) {
   const closedAt = num(team.boardClosedAt);
   const since = Math.max(now - RECENT_MS, closedAt);
 
+  // 还没送进对方会话、正在等重试的消息：{ at 下次重试时刻 }。
+  const heldOf = x => (x && x.state === 'queued' && num(x.retryAt) > now ? { at: num(x.retryAt) } : null);
+
   // 交付：成员 --deliver 的消息（成员离队后仍在，直到负责人「收尾本轮」或超过 24 小时）。
   const delivered = messages
     .filter(x => x.deliver && x.from !== 'lead' && x.from !== 'hub' && num(x.at) > since)
     .sort((a, b) => num(b.at) - num(a.at)).slice(0, MAX_DELIVERED)
-    .map(x => ({ id: x.id, memberId: x.from, title: clip(withoutPath(x.brief, x.path) || '交付', 60), path: x.path || x.bodyPath || '', at: num(x.at) }));
+    .map(x => ({ id: x.id, memberId: x.from, title: clip(withoutPath(x.brief, x.path) || '交付', 60), path: x.path || x.bodyPath || '', at: num(x.at), ...(heldOf(x) ? { held: { ...heldOf(x), to: 'lead' } } : {}) }));
 
   // 共识：用户拍板时记下的（不猜自由文本）。
   const decided = (Array.isArray(team.consensus) ? team.consensus : [])
@@ -135,7 +138,9 @@ function buildBoard(input = {}) {
     else if (toLead && toLead.brief && num(toLead.at) > since) { line = clip(toLead.brief, 60); at = num(toLead.at); source = 'message'; }
     else if (pin) { line = pin; at = activityOf(m.sid); source = 'pin'; }
     else { state = 'unknown'; at = activityOf(m.sid); source = 'none'; }
-    return { memberId: m.memberId, sid: m.sid, title: titleOf(m.sid) || m.role || m.memberId, line, state, at, source };
+    const out = heldOf(toLead), down = heldOf(fromLead);
+    const held = out ? { ...out, to: 'lead' } : down ? { ...down, to: 'member' } : null;
+    return { memberId: m.memberId, sid: m.sid, title: titleOf(m.sid) || m.role || m.memberId, line, state, at, source, ...(held ? { held } : {}) };
   });
   // 已交付、负责人之后没再派活、自己也没在跑（busyOf 明确给 false）的成员只算「交付」，不再占「执行」：
   // Hub 要等负责人这一轮结束再过 1 分钟才让它离队休眠，这段时间里它已经收工了。拿不到运行状态（undefined）时照旧算执行，宁可多列不漏列。

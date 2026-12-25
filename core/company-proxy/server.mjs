@@ -754,8 +754,8 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
     // 网关会话但源不在（已删、没配 key）：模型名原样放过去，到 gated.complete 再说人话，不当成公司模型名校验失败。
     resolve: name => { if (!als.getStore()?.gateway) return resolveCompanyModel(name); const g = gatewayConfigNow(); return g ? gatewayModel(g, name) : (String(name || '').trim() || 'unknown'); } };
   const imagesFor = model => keepsImages(catalog.models, model, { gateway: !!als.getStore()?.gateway });
-  const claude = createClaudeAdapter({ ...common, companyImages: imagesFor }), codex = createCodexAdapter({ ...common, companyImages: true,
-    keepImages: imagesFor, onModelAlias: ({ requested, upstream }) => log(`[codex] upstream-model-alias requested=${requested} upstream=${upstream}`) }), dsh = createDshAdapter({ ...common, keepTemplateKwargs: () => !!gatewayConfigNow(), companyImages: imagesFor,
+  const claude = createClaudeAdapter({ ...common, companyImages: imagesFor, onStreamFailure: line => log(`[claude] stream failed ${line}`) }), codex = createCodexAdapter({ ...common, companyImages: true,
+    keepImages: imagesFor, onStreamFailure: line => log(`[codex] stream failed ${line}`), onModelAlias: ({ requested, upstream }) => log(`[codex] upstream-model-alias requested=${requested} upstream=${upstream}`) }), dsh = createDshAdapter({ ...common, keepTemplateKwargs: () => !!gatewayConfigNow(), companyImages: imagesFor,
     keepImages: () => VISION_TAG.test(als.getStore()?.sessionTag || '') });
   // Claude 会话 + 网关目录声明支持 anthropic 的模型：请求体只改模型名和输出上限，原样直通网关 /v1/messages，回包也原样交回。
   const claudeRoute = adapter => ({
@@ -827,7 +827,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
   } });
   claudeGateway = claudeRoute(logged('claude', claude));
   const proxy = createProxy({ provider: gated, accessKey: key, timeoutMs: opts.timeoutMs, maxBodyBytes: 64 * 1024 * 1024,
-    onEvent: e => { if (e.type !== 'request_finished') log(`proxy event ${e.type}`); else if (e.detail) log(`upstream HTTP ${e.status} reason: ${e.detail}`); },
+    onEvent: e => { if (e.type !== 'request_finished') log(`proxy event ${e.type}${e.stream ? ' ' + e.stream : ''}`); else if (e.detail) log(`upstream HTTP ${e.status} reason: ${e.detail}`); },
     protocolAdapters: { '/v1/messages': claudeGateway, '/v1/responses': logged('codex', codex), '/v1/chat/completions': logged('dsh', dsh) },
     // DSH 走公司模型：出字前的失败反代已经重试过，交回时用 DSH 不会再重试的状态码（transport.mjs clientStatus）。
     // 网关会话不动：网关有自己的首包等待和重试，DSH 网关路线的客户端重试是 0 次。

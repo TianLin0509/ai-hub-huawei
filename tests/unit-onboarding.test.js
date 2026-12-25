@@ -203,12 +203,13 @@ test('续跑：选了干活 / 办公、精简准备没跑完就关窗，下次�
   assert.equal(onboarding.resumeRoute({ state: null, prepMode: 'full' }), '');
 });
 
-test('精简侧栏独立保存：默认不开，允许全部取消，保留暂时未加载的入口', () => {
-  const prefs = raw => layoutUi.readCompactRail({ getItem(key) { assert.equal(key, 'hub.compactRail.v1'); return raw; } });
-  assert.equal(prefs(null).enabled, false);
+test('精简侧栏独立保存：默认开启，明确关闭才关，允许全部取消，保留暂时未加载的入口', () => {
+  const prefs = raw => layoutUi.readCompactRail({ getItem(key) { return key === 'hub.compactRail.v1' ? raw : null; } });
+  assert.equal(prefs(null).enabled, true);
   assert.deepEqual([...prefs('invalid').pins], ['btn-company-assistant', 'btn-company-meeting', 'btn-company-ppt']);
-  assert.equal(layoutUi.readCompactRail(null).enabled, false);
-  assert.equal(prefs('{"enabled":"false"}').enabled, false);
+  assert.equal(layoutUi.readCompactRail(null).enabled, true);
+  assert.equal(prefs('{"enabled":false}').enabled, false);
+  assert.equal(prefs('{"enabled":"false"}').enabled, true);
   assert.equal(prefs('{"enabled":true,"pins":[]}').pins.size, 0);
   const saved = prefs('{"enabled":true,"pins":["btn-community",null,"btn-community","btn-late"]}');
   assert.equal(saved.enabled, true);
@@ -231,7 +232,8 @@ test('无首页缓存也直接应用精简侧栏，首页状态失败后仍保�
   reject(new Error('首页未就绪'));
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(attrs.has('data-hub-compact'));
-  assert.deepEqual(writes, []);
+  // 首次读旧键 hub.compactRail.v1 会一次性落盘新键 hub.railMode.v1，但绝不代写首页选择 hub.layout.v1。
+  assert.deepEqual(writes.filter(k => k !== 'hub.railMode.v1' && k !== 'hub.compactRail.v1'), []);
 });
 
 test('精简侧栏的「更多」也包含版别允许的工具入口，首页模式不影响结果', () => {
@@ -249,26 +251,26 @@ test('精简侧栏的「更多」也包含版别允许的工具入口，首页�
   assert.deepEqual(layoutUi.hiddenEntries(doc, 'full'), []);
 });
 
-test('独立精简只注册一个开关，原个人按钮留在底部，首页切换与关闭精简不丢固定项', async () => {
+test('精简侧栏统一走设置单选切换，不向旧菜单塞开关，原个人按钮留在底部，首页切换与关闭精简不丢固定项', async () => {
   const saved = new Map([['hub.compactRail.v1', '{"enabled":true,"pins":["btn-community"]}']]);
   const attrs = new Set(), added = [], requests = [];
   const menu = { style: {}, querySelector: () => null, insertBefore: n => added.push(n) };
   const doc = {
     documentElement: { dataset: {}, toggleAttribute(k, on) { if (on) attrs.add(k); else attrs.delete(k); } },
-    defaultView: { localStorage: { getItem: key => saved.get(key), setItem: (key, v) => saved.set(key, v) } },
+    defaultView: { localStorage: { getItem: key => saved.get(key) ?? null, setItem: (key, v) => saved.set(key, v) } },
     getElementById: id => id === 'options-menu' ? menu : id === 'onboarding-style' ? {} : added.find(n => n.id === id),
     createElement: () => ({ setAttribute(k, v) { this[k] = v; }, addEventListener(k, fn) { this[k] = fn; } }),
-    querySelector: () => null, querySelectorAll: () => [], addEventListener() {},
+    querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, dispatchEvent() {},
   };
   const ipcRenderer = { on() {}, async invoke(name, arg) { if (name === 'onboarding:state') return null; requests.push(arg.layout); return { ok: true, ...arg }; } };
   const api = layoutUi.mount({ document: doc, distribution: { target: 'company' }, ipcRenderer, notice() {} });
-  assert.deepEqual(added.map(i => i.id), ['options-compact-rail']);
-  assert.equal(added[0]['aria-checked'], 'true');
+  assert.deepEqual(added, []);
+  assert.equal(doc.defaultView.__hubRailMode.mode, 'compact');
   assert.equal(await doc.defaultView.__hubHomeLayout.switchTo('agent'), true);
   assert.equal(api.layout, 'agent');
   assert.deepEqual(requests, ['agent']);
   assert.ok(attrs.has('data-hub-compact'));
-  added[0].click({ stopPropagation() {} });
+  doc.defaultView.__hubRailMode.setMode('full');
   assert.ok(!attrs.has('data-hub-compact'));
   assert.equal(doc.defaultView.__hubHomeLayout.layout, 'agent');
   assert.deepEqual(JSON.parse(saved.get('hub.compactRail.v1')), { enabled: false, pins: ['btn-community'] });

@@ -146,7 +146,7 @@ async function useFreeModelDsh({ ipcRenderer, claimAvailable, onStep, claimUi, t
     gateway = claimed.gateway || gateway;
   }
   if (!shell.installed) {
-    if (!shell.available) return { ok: false, code: 'install-unavailable', error: `这台电脑暂时不能一键安装 ${name}（免费模型靠它作答），可以在「账号 › 连接与安装」里手动装。` };
+    if (!shell.available) return { ok: false, code: 'install-unavailable', error: `这台电脑暂时不能一键安装 ${name}（免费模型靠它作答），可以在「Token › 部门 API › 连接与安装」里手动装。` };
     const installed = await installTool(ipcRenderer, shell.id, name, step, timers);
     if (!installed || !installed.ok) return { ok: false, code: 'install', error: `${name} 没装上：` + ((installed && installed.error) || '未知原因') };
   }

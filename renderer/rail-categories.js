@@ -4,6 +4,7 @@
 //   原来的入口按钮一个不动、只是收起来看不见，点大类和页签都是替用户点它，所以权限、红点、打开与收起仍归各页面自己管。
 //   头像菜单里可以切回原来的侧栏；两套的顺序分开存，互不改写。
 const { availableEntries } = require('./hub-layout');
+const { resolveRailMode, writeRailMode, applyRailModeAttrs, hasDot, badgeOf, DOTS, COUNTS } = require('./rail-mode');
 const i18n = require('../core/i18n');
 const KEY = 'hub.railGroups.v1';
 const OLD_ORDER_KEY = 'hub.navigationOrder.hw.v1';
@@ -18,50 +19,42 @@ const CATS = Object.freeze([
 ]);
 const ME = Object.freeze(['btn-profile', 'btn-rail-accounts']);
 const SKIP = new Set(['btn-hub-more', 'btn-rail-group-rules', 'btn-desktop-organizer', ...ME]);
-const DOTS = '.cmy-unread,.tmx-unread,.wbb-dot,.pf-entry-dot,.pg-nav-count,#accounts-attention';
 const svg = path => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`;
 
 function readState(storage) {
   let v = null;
   try { v = JSON.parse(storage?.getItem(KEY)); } catch { /* 坏记录按没有处理 */ }
   const ids = a => (Array.isArray(a) ? a.filter(x => typeof x === 'string') : []);
-  if (v && typeof v === 'object') return { classic: v.classic === true, last: v.last && typeof v.last === 'object' ? { ...v.last } : {}, order: ids(v.order), told: v.told === true };
-  // 第一次用新侧栏：把老用户长按排过的顺序抄一份当页签顺序，原来那份不动。
+  const resolved = resolveRailMode(storage);
+  const classic = resolved.mode !== 'groups';
+  if (v && typeof v === 'object') return { classic, last: v.last && typeof v.last === 'object' ? { ...v.last } : {}, order: ids(v.order), told: true };
+  // 第一次切进 6 大类：把老用户长按排过的顺序抄一份当页签顺序，原来那份不动。
   let order = [];
   try { order = ids(JSON.parse(storage?.getItem(OLD_ORDER_KEY))); } catch { /* 没排过 */ }
-  return { classic: false, last: {}, order, told: false };
+  return { classic, last: {}, order, told: true };
 }
 // 排过的在前、按排的顺序；没排过的保持默认次序跟在后面。规则组排过就带着组里几项一起走。
 function sortItems(items, order) {
   const rank = id => { const i = order.indexOf(id); return i >= 0 ? i : ['btn-rules', 'btn-rail-capabilities', 'btn-rail-memo'].includes(id) ? order.indexOf('btn-rail-group-rules') : -1; };
   return items.map((id, i) => ({ id, i, r: rank(id) })).sort((a, b) => (a.r < 0) - (b.r < 0) || a.r - b.r || a.i - b.i).map(x => x.id);
 }
-// 角标：数字照原样写出来（没有数字的就是一个点）；颜色也跟原来：红 = 有新消息或要处理，橙 = WeLink 提醒，蓝 = Token 后台配置中，绿 = 社区在线。
-const COUNTS = '.cmy-unread,.tmx-unread,.pg-nav-count,#accounts-attention';
-function badgeOf(buttons) {
-  const shown = (b, sel) => [...b.querySelectorAll(sel)].filter(n => !n.hidden);
-  const hot = buttons.filter(hasDot), red = hot.some(b => /(^|[\s-])has-unread(\s|$)/.test(b.className) || shown(b, DOTS).some(n => !n.classList.contains('wbb-dot') || n.classList.contains('err')));
-  const nums = hot.flatMap(b => shown(b, COUNTS)).map(n => n.textContent.trim()).filter(Boolean), sum = nums.reduce((a, n) => a + (parseInt(n, 10) || 0), 0);
-  const text = !sum ? '' : sum > 99 || nums.some(n => n.endsWith('+')) ? '99+' : String(sum);
-  const tone = hot.length ? (red ? '' : 'warn') : buttons.some(b => b.classList.contains('tkp-rail-running')) ? 'busy' : buttons.length === 1 && shown(buttons[0], '.cmy-live').length ? 'live' : null;
-  return { on: tone !== null, tone: tone || '', text, notes: hot.flatMap(b => shown(b, COUNTS)).map(n => n.getAttribute('title')).filter(Boolean) };
-}
-const hasDot = button => !!button && (/(^|[\s-])has-unread(\s|$)/.test(button.className) || [...button.querySelectorAll(DOTS)].some(n => !n.hidden));
 
-// 老用户 = 这次启动之前就留下过历史文件或会话（和「清爽界面给不给新用户」同一个判据）；查不到按老用户，宁可多说一句。
-// 不能看 localStorage 里有没有别的设置：第一次启动时别的模块已经先写过了。
-async function usedBefore() {
-  try { const f = await require('electron').ipcRenderer.invoke('card-view-style:facts'); return !f?.ok || (f.historyFiles || []).length > 0 || Number(f.sessions) > 0; } catch { return true; }
-}
-
-function installRailCategories(doc = globalThis.document, { target = require('../core/distribution').target,
-  isOldUser = usedBefore, notice = opts => require('./ui-feedback').showHubNotice({ document: doc, ...opts }) } = {}) {
+function installRailCategories(doc = globalThis.document, { target = require('../core/distribution').target } = {}) {
   const rail = doc?.getElementById('scene-rail'), bar = doc?.getElementById('app-toolbar'), list = rail?.querySelector('.rail-navigation');
   if (target !== 'company' || !list || !bar || doc.getElementById('rail-cats')) return null;
   const win = doc.defaultView, root = doc.documentElement;
   let storage; try { storage = win.localStorage; } catch { /* 存不了就只在本窗口生效 */ }
   const state = readState(storage);
-  const save = () => { try { storage.setItem(KEY, JSON.stringify(state)); } catch { /* 同上 */ } };
+  const save = () => {
+    try {
+      let prev = null;
+      try { prev = JSON.parse(storage.getItem(KEY)); } catch {}
+      // 不把从当前模式推导出的 classic 写回旧键，避免覆盖旧状态或误导迁移判据；原记录已有布尔值时原样保留。
+      const out = { last: state.last, order: state.order, told: state.told };
+      if (prev && typeof prev === 'object' && typeof prev.classic === 'boolean') out.classic = prev.classic;
+      storage.setItem(KEY, JSON.stringify(out));
+    } catch { /* 同上 */ }
+  };
   const el = (tag, cls, text) => { const n = doc.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
   const nav = el('div', 'rail-cats'); nav.id = 'rail-cats';
   const me = el('button', 'rail-cat rail-me'); me.type = 'button'; me.id = 'rail-me';
@@ -72,10 +65,9 @@ function installRailCategories(doc = globalThis.document, { target = require('..
 
   let current = 'btn-home', groups = [], menu = null, queued = false;
   const button = id => doc.getElementById(id);
-  const labelOf = b => (b.id === 'btn-team' ? i18n.t('私人团队') : b.id === 'btn-weclaw' && i18n.isEnglish() ? 'WeClaw' : (b.querySelector('.btn-label')?.textContent || b.getAttribute('aria-label') || '').replace(/\s*Beta$/i, '').trim());
+  const labelOf = b => (b.id === 'btn-team' ? i18n.t('私人团队') : b.id === 'btn-weclaw' && i18n.isEnglish() ? 'WeClaw' : (b.querySelector('.btn-label')?.textContent || b.getAttribute('aria-label') || '').trim());
   // 大类名在窄栏里只放得下短词，英文单独给，不走词典。
   const catName = g => (i18n.isEnglish() ? g.en : g.name);
-  const isBeta = b => !!b.querySelector(':scope > .rail-beta');
   // 悬停说明沿用原按钮的：它自己的 title，加功能大全里那句「什么时候用」。
   let whens = null;
   const whenOf = b => {
@@ -83,7 +75,7 @@ function installRailCategories(doc = globalThis.document, { target = require('..
     const w = whens.get('#' + b.id); return w ? i18n.t(w) : '';
   };
   // 去掉原按钮说明后面那句「长按调整顺序」（中英文都有）：这里是拖页签，照抄会说错。
-  const HOLD = / · (?:长按调整顺序|Beta 入口固定在末尾，不参与调整顺序|Hold to reorder|Beta entries stay at the end)/g;
+  const HOLD = / · (?:长按调整顺序|Hold to reorder)/g;
   const titleOf = b => (b.getAttribute('title') || b.getAttribute('data-hub-tip') || labelOf(b)).replace(HOLD, '').split('\n').filter(x => !/什么时候用|When to use/i.test(x)).map(x => i18n.t(x)).join('\n');
   const tipOf = b => [titleOf(b), ...badgeOf([b]).notes, whenOf(b) && i18n.t('什么时候用：') + whenOf(b)].filter(Boolean).join('\n');
   // 悬停卡开着时文字挪在 data-hub-tip 上，这时改 title 会多冒出一张系统提示。
@@ -149,7 +141,6 @@ function installRailCategories(doc = globalThis.document, { target = require('..
       const t = el('button', 'cat-tab'); t.type = 'button'; t.draggable = true; t.setAttribute('role', 'tab'); t.setAttribute('data-i18n-skip', '');
       t.dataset.hubTipFocus = 'keyboard'; t.setAttribute('aria-keyshortcuts', 'Alt+ArrowLeft Alt+ArrowRight');
       t.append(el('span', 'cat-tab-name', labelOf(b)));
-      if (isBeta(b)) t.append(el('small', '', 'Beta'));
       t.append(el('i', 'cat-dot'));
       return t;
     }, (n, { b }) => {
@@ -233,7 +224,8 @@ function installRailCategories(doc = globalThis.document, { target = require('..
     add('btn-theme', '主题', () => button('btn-theme')?.click(), button('btn-theme'));
     add('btn-options', '设置', () => button('options-settings')?.click(), button('btn-options'));
     menu.append(el('hr'));
-    add('classic', '切回原来的侧栏', () => setClassic(true));
+    add('compact', '用回精简侧栏', () => switchMode('compact'));
+    add('classic', '用回完整侧栏', () => switchMode('full'));
     menu.addEventListener('keydown', event => {
       const all = [...menu.querySelectorAll('button')], at = all.indexOf(doc.activeElement);
       const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: all.length - 1 }[event.key];
@@ -251,25 +243,39 @@ function installRailCategories(doc = globalThis.document, { target = require('..
   doc.addEventListener('pointerdown', event => { if (menu && !menu.contains(event.target) && !me.contains(event.target)) closeMenu(); }, true);
   doc.addEventListener('keydown', event => { if (menu && event.key === 'Escape') { event.stopPropagation(); closeMenu(true); } }, true);
 
-  // 「设置」菜单里的开关：切回原来的侧栏后，从这里再切过来（设置页的「通用」也用它）。
-  const options = doc.getElementById('options-menu');
-  let item = null;
-  if (options) {
-    item = el('button', 'options-item hub-rail-action', '左侧功能归成 6 类'); item.type = 'button'; item.id = 'options-rail-groups';
-    item.setAttribute('role', 'menuitemcheckbox');
-    item.addEventListener('click', event => { event.stopPropagation(); options.style.display = 'none'; setClassic(!state.classic); });
-    options.insertBefore(item, options.querySelector('#options-compact-rail, #options-rail-wide, .options-divider'));
-  }
+  // 6 大类只作为「设置 → 界面与侧栏」中的单选可选项保留，不再默认开启、不再弹 403 提示、不再挂进旧菜单。
   function apply() {
-    if (state.classic) delete root.dataset.railGroups; else root.dataset.railGroups = '1';
-    item?.setAttribute('aria-checked', String(!state.classic));
+    if (state.classic) delete root.dataset.railGroups; else applyRailModeAttrs(root, 'groups');
     refresh();
   }
+  function switchMode(nextMode) {
+    closeMenu();
+    if (win.__hubRailMode && typeof win.__hubRailMode.setMode === 'function') {
+      win.__hubRailMode.setMode(nextMode);
+      return;
+    }
+    state.classic = nextMode !== 'groups';
+    state.told = true;
+    try { writeRailMode(storage, nextMode, { told: true }); } catch {}
+    apply();
+    if (typeof win?.CustomEvent === 'function' && typeof doc.dispatchEvent === 'function') {
+      doc.dispatchEvent(new win.CustomEvent('hub:rail-mode-changed', { detail: { mode: nextMode } }));
+    }
+  }
   function setClassic(on) {
-    state.classic = !!on; state.told = true; closeMenu(); save(); apply();
-    if (on) notice({ text: '已切回原来的侧栏，顺序没变。想换回来：设置 → 界面与侧栏 → 侧栏与主页 → 左侧功能归成 6 类。', timeoutMs: 6000 });
+    switchMode(on ? 'full' : 'groups');
   }
 
+  doc.addEventListener('hub:rail-mode-changed', event => {
+    const mode = event?.detail?.mode;
+    if (!mode) return;
+    const nextClassic = mode !== 'groups';
+    if (state.classic !== nextClassic) {
+      state.classic = nextClassic;
+      closeMenu();
+      apply();
+    }
+  });
   doc.addEventListener('hub:nav-current', event => { const id = event.detail || ''; if (id !== current) mark(id); });
   i18n.onLanguageChange(schedule);
   const watch = new win.MutationObserver(schedule);
@@ -278,19 +284,7 @@ function installRailCategories(doc = globalThis.document, { target = require('..
   if (tools) watch.observe(tools, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'class', 'title'] });
   watch.observe(root, { attributes: true, attributeFilter: ['data-of-nav-hidden'] });
   apply();
-  // 清爽界面里没有这个侧栏，先不说，等用户切到经典界面再说；用哪种界面是启动后才定下来的。
-  const tell = () => {
-    if (state.told || root.dataset.cardStyle === 'clean') return;
-    // 机器慢时 5 秒到了启动画面还盖着，提示只留 15 秒，会在它后面悄悄过完：等画面收起再说。
-    if (doc.querySelector?.('.boot-splash-layer')) { win.setTimeout(tell, 1000); return; }
-    state.told = true; save();
-    notice({ text: '左侧功能归成了 6 类，同类功能在窗口顶部切换。想用原来的：点左下角头像 → 切回原来的侧栏。', timeoutMs: 15000 });
-  };
-  if (!state.told) void Promise.resolve(isOldUser()).then(old => {
-    if (!old) { state.told = true; save(); return; }   // 新用户没用过原来的侧栏，不用说，当场记下
-    win.addEventListener('hub:card-style-changed', tell); win.setTimeout(tell, 5000);
-  });
-  return { setClassic, refresh, state: () => ({ ...state, current }) };
+  return { setClassic, switchMode, refresh, state: () => ({ ...state, current }) };
 }
 
 module.exports = { installRailCategories, readState, sortItems, hasDot, badgeOf, CATS, KEY };

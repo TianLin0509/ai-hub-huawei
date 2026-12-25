@@ -350,7 +350,7 @@ function createUnifiedSearch({
     const bottom = footer && footer.offsetParent !== null ? footer.getBoundingClientRect().height : 0;
     Object.assign(page.style, { left: left + 'px', top: top + 'px', bottom: Math.max(0, bottom) + 'px' });
   }
-  function leavePages() { hidePage(); window.hubWorkspaces?.close(); try { window.__fileLibraryHide?.(); } catch { /* 文件库自己的问题 */ } }
+  function leavePages() { hidePage(); hideOtherFullPages(window, '__unisearchPageHide'); window.hubWorkspaces?.close(); try { window.__fileLibraryHide?.(); } catch { /* 文件库自己的问题 */ } }
   function hidePage() {
     if (!page || page.hidden) return;
     page.hidden = true; document.body.classList.remove('unisearch-page-open'); ticker.stop(); clearTimeout(rs.guard);

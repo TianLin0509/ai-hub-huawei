@@ -410,6 +410,16 @@ function codeAgentInputState(lines, prompt) {
   return want && shown && (want.includes(shown) || bare(want).includes(bare(shown))) ? 'pending' : 'other';
 }
 
+// 屏幕上最后一个 CodeAgent 输入框（空闲、忙时占位、有草稿、窄屏折行都算）：{ at 所在行, text 框里首行 }；没有返回 null。
+// 不要求占位原文：改了占位文案、正在回答时也认得出。没有竖线的旧样式只认单独一个「>」，「> 某项」可能是菜单光标。
+function codeAgentInputBox(lines) {
+  if (!Array.isArray(lines)) return null;
+  const at = lines.findLastIndex(line => CODEAGENT_INPUT_ROW.test(String(line || '')));
+  if (at >= 0) return { at, text: codeAgentInputRows(lines, at)[0].trim() };
+  const bare = lines.findLastIndex(line => /^\s*>\s*$/.test(String(line || '')));
+  return bare >= 0 ? { at: bare, text: '' } : null;
+}
+
 function hasPromptInInputLine(lines, prompt) {
   if (typeof prompt === 'string' && prompt.trim() && codeAgentInputState(lines, prompt) === 'pending') return true;
   if (!Array.isArray(lines) || typeof prompt !== 'string' || !prompt.trim() || /[\r\n]/.test(prompt)) return false;
@@ -444,6 +454,7 @@ function pasteStillInInputBox(probeState, prompt) {
 }
 
 module.exports = {
+  codeAgentInputBox,
   BP_START,
   BP_END,
   hasPasteMarkerInLines,

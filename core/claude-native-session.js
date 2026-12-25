@@ -124,6 +124,7 @@ class ClaudeNativeSession extends EventEmitter {
     this.steering = [];
     this.seen = new Set();
     this.tasks = new Map();
+    this.endedTasks = new Map();   // 收到过结束通知的后台任务；断线清空 tasks 不会记进来（#3144）
     this.activities = new ClaudeNativeActivities(options);
     this.activities.recoverTasks(options.restoredRuntime?.backgroundTasks || [], this.runtime.epoch - 1, false);
     this.activities.settleUnknown('hub', { persist: false });
@@ -1048,10 +1049,15 @@ class ClaudeNativeSession extends EventEmitter {
         // 描述和起始时间给侧栏「等后台」用：常驻命令靠描述排除，悬停写出在等什么。
         this.tasks.set(message.task_id, { id: message.task_id, type: message.task_type,
           ...(typeof message.description === 'string' && message.description ? { description: message.description.slice(0, 160) } : {}),
-          startedAt: Date.now(),
+          startedAt: Date.now(), ...(message.tool_use_id ? { toolUseId: message.tool_use_id } : {}),
           submissionId: owner?.submissionId || null, userMessageId: owner?.userMessageId || null });
       } else if (message.subtype === 'task_notification'
           || (message.subtype === 'task_updated' && TASK_TERMINAL.has(message.patch?.status))) {
+        const ended = this.tasks.get(message.task_id);
+        if (ended) {
+          this.endedTasks.set(message.task_id, { ...ended, endedAt: Date.now() });
+          if (this.endedTasks.size > 64) this.endedTasks.delete(this.endedTasks.keys().next().value);
+        }
         this.tasks.delete(message.task_id);
       }
       this.captureSystemFrame(message, outputOwner);

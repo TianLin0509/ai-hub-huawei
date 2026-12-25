@@ -1,8 +1,7 @@
 /* 「社区」页（2026-11-24，按确认过的 mock 1:1）：标题 → 四格 → 收件机本机趋势与版本 → 五榜（领奖台 + 列表）与我的位置。
    颜色、圆角、阴影、字号只引用 hw-tokens.css 的 --hw- 变量，六套主题跟着变量走。 */
 
-/* ---------- 左栏入口：公司外壳里排在「帖子」之后；在线时右上角一个绿点 ---------- */
-:root[data-hw-shell] body #app-body #scene-rail #btn-community { order: 21; }
+/* ---------- 左栏入口：在线时右上角一个绿点 ---------- */
 #btn-community{position:relative}
 #btn-community .cmy-live{position:absolute;left:6px;top:4px;width:7px;height:7px;border-radius:50%;background:var(--hw-green);box-shadow:0 0 0 2px var(--hw-surface)}
 #btn-community .cmy-live[hidden]{display:none}
@@ -126,8 +125,6 @@
 /* 公司外壳的左栏图标是遮罩画的（hw-shell.css），社区用柱状图，模块色取橙色 */
 :root[data-hw-shell] body #app-body #scene-rail #btn-community { --ico: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22%3E%3Cpath d=%22M5 11h3v8H5zM10.5 4h3v15h-3zM16 13h3v6h-3zM3 20h18v1.6H3z%22/%3E%3C/svg%3E"); --tint: var(--hw-tint-ppt); }
 
-/* Beta 标：左栏入口沿用「分身」的 .rail-beta（avatar-page.css）；页标题旁一个小标签 */
-.cmy-beta{display:inline-block;margin-left:8px;padding:0 6px;border-radius:var(--hw-r-xs);background:var(--hw-brand-soft);color:var(--hw-brand);font:600 11px/18px var(--hw-font);vertical-align:3px}
 /* 纯离线模式：社区页只剩一行锁定说明 */
 .cmy-locked{flex-direction:row;justify-content:center;gap:10px;padding:48px 20px;color:var(--hw-text-2);font-size:var(--hw-fs-14)}
 .cmy-locked svg{flex:none;color:var(--hw-text-2)}

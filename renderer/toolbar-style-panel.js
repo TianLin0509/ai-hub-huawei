@@ -33,6 +33,35 @@ function installToolbarStylePanel({ document, window }) {
       // 宽度只在会话卡片视图、两侧确有空位（或已经调宽）时有意义，和原按钮同一条件。
       { label: t('内容宽度'), off: !shown(quick), items: [['standard', t('标准')], ['wide', t('宽')], ['fill', t('铺满')]].map(([v, text]) => ({ v, text, el: width(v), on: width(v)?.getAttribute('aria-pressed') === 'true' })) },
       { label: t('布局'), off: !shown(layout('single')), items: [['single', t('单屏')], ['two', t('双屏')]].map(([v, text]) => ({ v, text, icon: ICON[v], el: layout(v), on: layout(v)?.getAttribute('aria-pressed') === 'true' })) },
+      // R2-2 字号单源化（2026-12-25）：顶栏样式面板与设置「正文字号」(#cfg-card-font-size) 读写同一像素值并立即落盘。
+      ...(() => {
+        const slider = $('#cfg-card-font-size');
+        if (!slider) return [];
+        const cur = Number(document.documentElement?.dataset?.cardFontSize || slider.value) || 15;
+        const choices = [14, 15, 17, 19];
+        const nearest = choices.reduce((best, n) => (Math.abs(n - cur) < Math.abs(best - cur) ? n : best), 15);
+        return [{
+          label: t('正文字号'),
+          items: choices.map(px => ({
+            v: `font-${px}`,
+            text: `${px}px`,
+            on: cur === px || (!choices.includes(cur) && nearest === px),
+            el: {
+              click() {
+                slider.value = String(px);
+                const out = $('#cfg-card-font-size-value');
+                if (out) out.textContent = `${px}px`;
+                require('./card-display-settings').applyCardDisplaySettings(document, {
+                  cardFontSize: px,
+                  cardFontFamily: $('#cfg-card-font-family')?.value,
+                });
+                slider.dispatchEvent(new window.Event('input', { bubbles: true }));
+                try { require('electron')?.ipcRenderer?.invoke?.('save-config', { cardFontSize: px })?.catch?.(() => {}); } catch { /* 单测无 electron 环境 */ }
+              },
+            },
+          })),
+        }];
+      })(),
     ].filter(r => !r.off && r.items.every(i => i.el));
   };
   function paint() {
@@ -78,6 +107,7 @@ function installToolbarStylePanel({ document, window }) {
   document.addEventListener('mousedown', e => { if (panel && !panel.contains(e.target) && !btn.contains(e.target)) close(); }, true);
   document.addEventListener('keydown', e => { if (panel && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); btn.focus(); } }, true);
   window.addEventListener('resize', close);
+  window.addEventListener('hub:card-font-size', paint);
   const mo = new window.MutationObserver(paint);
   mo.observe(bar, { subtree: true, attributes: true, attributeFilter: ['aria-pressed', 'aria-selected', 'hidden'] });
   const width = document.getElementById('card-width-switch');

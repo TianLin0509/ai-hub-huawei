@@ -103,10 +103,13 @@ function bindUndo(document, modal, undo) {
   let replay = null, timer;
   const hide = () => { clearTimeout(timer); undo.hidden = true; replay = null; };
   const remember = el => { if (el) previous.set(el, valueOf(el)); };
+  let prevRailMode = null;
+  const currentRailMode = () => modal.querySelector('input[name="cfg-rail-mode"]:checked')?.value || null;
   const init = () => {
     hide();
     previous = new WeakMap();
     for (const id of instant) remember(document.getElementById(id));
+    prevRailMode = currentRailMode();
   };
   const offer = fn => {
     hide();
@@ -119,11 +122,29 @@ function bindUndo(document, modal, undo) {
   for (const name of ['pointerdown', 'focusin', 'keydown']) {
     modal.addEventListener(name, e => {
       const el = e.target;
+      if (el?.name === 'cfg-rail-mode' || el?.closest?.('#cfg-rail-mode')) prevRailMode = currentRailMode();
       if (instant.has(el.id) || el.matches?.('[data-bg-id], select[data-bg], input[data-bg="mode"]')) remember(el);
     }, true);
   }
   function offerField(el, before) {
-    if (!el || before === undefined || before === valueOf(el)) return;
+    if (!el) return;
+    if (el.name === 'cfg-rail-mode' && el.checked) {
+      const beforeMode = prevRailMode;
+      const afterMode = el.value;
+      prevRailMode = afterMode;
+      if (!beforeMode || beforeMode === afterMode) return;
+      offer(() => {
+        const target = modal.querySelector('input[name="cfg-rail-mode"][value="' + beforeMode + '"]');
+        if (!target || target.disabled) return false;
+        if (currentRailMode() !== afterMode) return true;
+        target.checked = true;
+        prevRailMode = beforeMode;
+        target.dispatchEvent(new document.defaultView.Event('change', { bubbles: true }));
+        return true;
+      });
+      return;
+    }
+    if (before === undefined || before === valueOf(el)) return;
     const after = valueOf(el);
     remember(el);
     const bgId = el.dataset.bgId, bg = el.dataset.bg;

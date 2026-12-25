@@ -1,10 +1,9 @@
 {
   "// WeLink 公共黑板页": "renderer/welink-blackboard-page.js (2026-11-26)",
   "WeLink 公共黑板": "WeLink Blackboard",
-  "WeLink 公共黑板 Beta": "WeLink Blackboard Beta",
-  "WeLink 公共黑板 Beta · 登录、限流与调用情况": "WeLink Blackboard Beta · sign-in, rate limits and calls",
-  "WeLink 公共黑板 Beta · 需要处理": "WeLink Blackboard Beta · needs attention",
-  "WeLink 公共黑板 Beta · {0}": "WeLink Blackboard Beta · {0}",
+  "WeLink 公共黑板 · 登录、限流与调用情况": "WeLink Blackboard · sign-in, rate limits and calls",
+  "WeLink 公共黑板 · 需要处理": "WeLink Blackboard · needs attention",
+  "WeLink 公共黑板 · {0}": "WeLink Blackboard · {0}",
   "本机所有用到 WeLink 的功能共用这块黑板：同一时间只有一个调用方登录或扫码，遇到限流大家一起冷静，避免互相挤掉登录、刷爆额度。": "Every feature on this PC that uses WeLink shares this blackboard: only one caller signs in or scans at a time, and everyone backs off together when rate-limited, so nobody kicks others out or burns the quota.",
   "总览与自救": "Overview & fixes",
   "调用流水": "Call log",

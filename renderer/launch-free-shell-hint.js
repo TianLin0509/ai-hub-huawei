@@ -65,7 +65,7 @@ function hintHtml({ available = true, busy = '', error = '' } = {}, esc = s => S
   const why = error ? `<p class="lfsh-error" role="status">${esc(error)}</p>` : '';
   const [first, second] = preferredOrder().map(id => CHOICES[id]);
   if (!available) {
-    return `<div class="lfsh-text"><b>免费模型推荐用 ${first.name}</b>：这台电脑还没有 DSH 和 Claude Code，暂时不能一键安装，可以在「账号 › 连接与安装」里手动装。</div>${why}`;
+    return `<div class="lfsh-text"><b>免费模型推荐用 ${first.name}</b>：这台电脑还没有 DSH 和 Claude Code，暂时不能一键安装，可以在「Token › 部门 API › 连接与安装」里手动装。</div>${why}`;
   }
   return `<div class="lfsh-text"><b>免费模型推荐用 ${first.name}</b>：这台电脑还没有 DSH 和 Claude Code，装一个就能开始（从公司内源下载，装进 Hub 自己的目录，不用管理员权限）。</div>`
     + `<div class="lfsh-acts"><button type="button" class="lfsh-btn primary" data-lfsh="${first.id}"${dis}>${busy === first.id ? `正在安装 ${first.name}…` : `一键安装 ${first.name}（推荐，${esc(first.size)}）`}</button>`

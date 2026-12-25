@@ -196,7 +196,7 @@ function catalogFetch(fetchImpl = globalThis.fetch, signal) {
 function resolveModel(dataDir, model) {
   const view = read(dataDir);
   const value = String(model || '').trim();
-  if (value && (view.models.includes(value) || view.customModels.includes(value) || view.nonChatModels.some(x => x.id === value) || !view.models.length)) return value;
+  if (value && !/^default$/i.test(value) && (view.models.includes(value) || view.customModels.includes(value) || view.nonChatModels.some(x => x.id === value) || !view.models.length)) return value;
   return view.model;
 }
 // 本机代理认的模型：key 的模型表 + 手填检测通过的 + 用户手动勾上的非对话模型。

@@ -6,19 +6,18 @@ const GROUPS = [
   ['sessions', '会话与文件', { display:'输入与会话', files:'文件位置', advanced:'组队与隐私' }],
   ['alerts', '通知与桌宠', { notify:'消息提醒', pet:'桌宠' }],
   ['models', '模型与账号', { accounts:'接入与默认模型', agents:'日常功能', ppt:'PPT 功能', meeting:'会议功能' }],
-  ['system', '性能与组件', { resources:'运行负载', background:'后台功能', components:'功能与组件', server:'服务器监控' }],
+  ['system', '性能与组件', { resources:'运行负载', components:'功能与组件', server:'服务器监控' }],
   ['support', '更新与帮助', { updates:'版本更新', help:'反馈与帮助' }],
 ].map(([id, label, pages]) => ({ id, label, pages }));
 const TABS = GROUPS.flatMap(g => Object.entries(g.pages).map(([id, label]) => ({ id, label, group:g.id })));
 function pathFor(tab) {
-  const g = GROUPS.find(g => g.pages[tab]);
-  return g ? ['设置', g.label, g.pages[tab]].join(' → ') : '设置';
+  const normalized = tab === 'background' ? 'resources' : tab;
+  const g = GROUPS.find(g => g.pages[normalized]);
+  return g ? ['设置', g.label, g.pages[normalized]].join(' → ') : '设置';
 }
 
 // 触发原控件，继续由各模块处理权限、加载状态、版本差异和业务操作。
 const ACTIONS = [
-  ['general','options-rail-groups','左侧功能归成 6 类','同类功能在窗口顶部切换；关闭后用原来的侧栏，原来的顺序还在。','switch'],
-  ['general','options-compact-rail','精简侧栏','只对原来的侧栏生效：保留常用入口，其他功能收进「更多」。','switch'],
   ['general','options-rail-wide','加宽导航栏','让图标和名称并排显示，关闭后恢复窄栏。','switch'],
   ['theme','btn-theme','主题与显示预设','选择主题，或调整电脑和手机的显示参数。','选择主题'],
   ['theme','options-appearance','AI 头像与图标','更换模型头像与导航图标。','选择图标'],
@@ -38,6 +37,7 @@ const ACTIONS = [
 ].map(([tab, id, title, note, cta]) => ({ tab, id, title, note, cta }));
 
 const TARGETS = [
+  ['general','cfg-rail-mode','左侧功能栏',['精简侧栏','完整侧栏','6 大类','左侧功能归成 6 类','侧边栏','精简导航'],'在精简侧栏（默认）、完整侧栏和 6 大类分组之间单选切换。'],
   ['general','cfg-home-layout','首页样式',['首页布局','主页布局','主页样式']],
   ['general','cfg-ui-language','界面语言',['中文','英文','language']],
   ['general','cfg-codeagent-quota-placement','号池额度栏位置',['剩余额度']],
@@ -102,9 +102,6 @@ function settingsIndex(items) {
     if (!seen.has(target)) result.push({ id:'settings-' + id, kind:'config', name, aliases, where:pathFor(tab), desc,
       steps:[{ click:'#options-settings', unless:'#config-modal:not(.hidden) #config-main-view:not(.hidden)' }, { highlight:target }] });
   }
-  const compact = '#options-compact-rail';
-  if (!seen.has(compact)) result.push({ id:'settings-compact', kind:'config', name:'精简侧栏', where:pathFor('general'), aliases:['侧边栏','精简导航'], desc:'',
-    steps:[{ click:'#options-settings', unless:'#config-modal:not(.hidden) #config-main-view:not(.hidden)' },{ highlight:'[data-setting-action="options-compact-rail"]' }] });
   return result;
 }
 module.exports = { GROUPS, TABS, ACTIONS, settingsIndex, pathFor };

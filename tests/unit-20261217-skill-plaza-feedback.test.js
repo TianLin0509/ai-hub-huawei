@@ -325,3 +325,35 @@ test('没有安装回执不能按用户勾选的目标推断安装成功', async
   const r = await catalog.installSkill({ invoke: async () => ({ ok: true }) }, { ...item, source: 'remote', channel: 'community-plaza' }, { targets: ['claude'] });
   assert.equal(r.ok, false);
 });
+
+test('copyToAgents 在严格 errorOnExist 语义（Node 24.22+）下不把已存在的临时根直接传给 cpSync，且不留临时目录', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'market-strict-cp-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const id = 'agentcenter-skill-finder';
+  const src = path.join(home, '.claude', 'skills', id);
+  const shared = path.join(home, '.agents', 'skills');
+  fs.mkdirSync(path.join(src, 'scripts'), { recursive: true });
+  fs.writeFileSync(path.join(src, 'SKILL.md'), '---\nname: demo\ndescription: d\n---\nbody\n');
+  fs.writeFileSync(path.join(src, 'scripts', 'run.js'), 'console.log(1)\n');
+  let cpTarget = '';
+  const strictFs = {
+    ...fs,
+    cpSync(from, to, opts) {
+      cpTarget = to;
+      if (opts && opts.errorOnExist && opts.force === false && fs.existsSync(to)) {
+        const err = new Error(`Target already exists: cp returned EEXIST (${to})`);
+        err.code = 'ERR_FS_CP_EEXIST';
+        throw err;
+      }
+      return fs.cpSync(from, to, opts);
+    },
+  };
+  const agc = new AgcInstaller({ homeDir: home, fs: strictFs });
+  const result = agc.copyToAgents(id, shared);
+  assert.equal(result, true, String(result));
+  assert.ok(cpTarget, '应经过 cpSync 落位');
+  assert.equal(fs.readFileSync(path.join(shared, id, 'SKILL.md'), 'utf8'), '---\nname: demo\ndescription: d\n---\nbody\n');
+  assert.equal(fs.readFileSync(path.join(shared, id, 'scripts', 'run.js'), 'utf8'), 'console.log(1)\n');
+  const leftovers = fs.readdirSync(path.dirname(shared)).filter(name => name.startsWith('.market-stage-'));
+  assert.deepEqual(leftovers, []);
+});

@@ -696,7 +696,8 @@ test('actual queued PTY sender submits /skills once without turn-ack waits or me
   const calls = [];
   const manager = { getSession: () => ({ kind: 'codeagent', createdAt: 1 }), getGroupChatReady: () => true,
     getSessionBuffer: () => '❯ \n? for shortcuts', getNativeClaude: () => null,
-    getGroupChatLastActivity: () => 1, writeToSession: (_sid, data) => calls.push(data), getSessionOutputMark: () => 0 };
+    getGroupChatLastActivity: () => 1, writeToSession: (_sid, data) => calls.push(data), getSessionOutputMark: () => 0,
+    on() {}, removeListener() {}, getSessionBufferSnapshot: async () => ({ text: '❯ \r\n? for shortcuts', cols: 120, rows: 30 }) };
   const context = vm.createContext({ module: { exports: {} }, console, process, Buffer,
     setTimeout: (fn, _ms) => { fn(); return 1; }, clearTimeout() {},
     require: name => name === './pty-prompt-submit.js' ? { ...localRequire(name), waitForPasteSettled: async () => calls.push('settled') } : localRequire(name),
@@ -708,6 +709,7 @@ test('actual queued PTY sender submits /skills once without turn-ack waits or me
   `, context);
   const sender = context.module.exports; sender.init({ sessionManager: manager });
   const result = await sender.sendToPty('test-session', '/skills', 'codeagent', { requireReady: true });
+  assert.equal(result.unconfirmed, true, '打字前就认不出输入框：照旧发一次，但不说执行了');
   assert.equal(result.ok, true); assert.equal(result.mode, 'interactive-command'); assert.equal(result.enterAttempts, 1);
   assert.deepEqual(calls, ['\x1b[200~/skills\x1b[201~', 'settled', '\r', 'disposed']);
   calls.length = 0;
@@ -722,7 +724,8 @@ test('explicit terminal fallback submits once; the flag never bypasses normal sk
   const file = path.join(__dirname, '..', 'core', 'group-chat-watcher.js'), localRequire = createRequire(file), calls = [];
   const manager = { getSession: () => ({ kind: 'codeagent', createdAt: 1 }), getGroupChatReady: () => true,
     getSessionBuffer: () => '❯ \n? for shortcuts', getNativeClaude: () => null,
-    getGroupChatLastActivity: () => 1, writeToSession: (_sid, data) => calls.push(data), getSessionOutputMark: () => 0 };
+    getGroupChatLastActivity: () => 1, writeToSession: (_sid, data) => calls.push(data), getSessionOutputMark: () => 0,
+    on() {}, removeListener() {}, getSessionBufferSnapshot: async () => ({ text: '❯ \r\n? for shortcuts', cols: 120, rows: 30 }) };
   const context = vm.createContext({ module: { exports: {} }, console, process, Buffer,
     setTimeout: fn => { fn(); return 1; }, clearTimeout() {},
     require: name => name === './pty-prompt-submit.js' ? { ...localRequire(name), waitForPasteSettled: async () => calls.push('settled') } : localRequire(name),
@@ -1153,7 +1156,7 @@ function stopSenderFixture({ phase = 'ack' } = {}) {
   const context = vm.createContext({ module: { exports: {} }, console, process, Buffer, setTimeout, clearTimeout,
     ack: async () => { entered = true; if (hold) await waiting; return null; },
     require: name => name === './codeagent-input-guard' ? { codeAgentInputGuard: () => f.guard }
-      : name === './codeagent-model-picker' ? { isPicking: () => false, beforePrompt: async () => {} }
+      : name === './codeagent-model-picker' ? { isPicking: () => false, beforePrompt: async () => {}, userInputSeq: () => 0 }
       : name === './pty-prompt-submit.js' ? { ...localRequire(name), waitForPasteSettled: async () => {},
         writeBracketedPaste: async (manager, sid, text) => {
           manager.writeToSession(sid, '\x1b[200~' + text.slice(0, 3));
@@ -1563,6 +1566,10 @@ test('real PTY submission guards ordinary, skill and interactive prompts; non-Co
     originalWrite(sid, data);
     if (data === '\x15') f.setFrame([' │ > Anything I can assist you with? │', ' │ Bypass (Cycle shift+tab) | GLM │']);
     if (data === '\x1b') f.setFrame([' │ > Anything I can assist you with? │', ' │ Bypass (Cycle shift+tab) | GLM │']);
+    // 终端命令要看到它真的在输入框里才按回车：替身把打进去的字画出来
+    const typed = data.replace(/\x1b\[20[01]~/g, '');
+    if (/^\/\w/.test(typed)) f.manager.emit('output', { sessionId: 'test', data: `\x1b[2J\x1b[H │ > ${typed} │\r\n │ Bypass (Cycle shift+tab) | GLM │` });
+    if (data === '\r') f.manager.emit('output', { sessionId: 'test', data: '\x1b[2J\x1b[H  Skills\r\n Open enter | Back esc' });
   };
   Object.assign(f.manager, { getGroupChatReady: () => true, getGroupChatLastActivity: () => 1,
     getSessionBuffer: () => '❯ \n? for shortcuts', getSessionOutputMark: () => 0, getNativeClaude: () => null });
@@ -1594,7 +1601,7 @@ test('real PTY submission guards ordinary, skill and interactive prompts; non-Co
   f.manager.getSessionBufferSnapshot = async () => { throw new Error('private account detail must not be logged'); };
   f.writes.length = 0;
   const unreadable = await sender.sendToPty('test', '/unknown', 'codeagent', { requireReady: true, codeagentInteractiveCommand: true });
-  assert.equal(unreadable.ok, true); assert.equal(unreadable.enterAttempts, 1);
+  assert.equal(unreadable.ok, true); assert.equal(unreadable.enterAttempts, 1); assert.equal(unreadable.unconfirmed, true, '读不到画面就不能说执行了');
   assert.equal(f.writes.filter(data => data === '\r').length, 1);
   const diagnostic = fs.readFileSync(path.join(process.env.CLAUDE_HUB_DATA_DIR, 'logs', 'codeagent-input.log'), 'utf8');
   assert.match(diagnostic, /input-read-failed/); assert.doesNotMatch(diagnostic, /private|account|unknown|prompt/);
@@ -1686,5 +1693,20 @@ test('#1430 P2：停止的是一条还没发出去的消息（notSent）时，�
     const stopped = await stopping; await sending;
     if (stopped.notSent) assert.deepEqual(finished, [], `${phase}：没发出去就没有回合可收`);
     else assert.deepEqual(finished, [['test', 'codeagent-stop']], `${phase}：停下一轮记中止`);
+  }
+});
+
+test('card sessions list /welink without a cached inventory; Enter submits once, Tab only completes', async () => {
+  for (const [key, sent] of [['Enter', 1], ['Tab', 0]]) {
+    const f = dom(), host = f.document.createElement('div'); f.document.body.append(host); let submits = 0;
+    const controller = skills.mountCodeAgentSkillPicker({ ...f, host, sessionId: 'w', storage: memoryStorage(), getSession: () => ({ ...session, codeagentRunMode: 'serve' }),
+      ipcRenderer: { invoke: async () => ({ ok: true, skills: [], commands: [] }) }, readText: () => f.input.textContent, replaceText: text => { f.input.textContent = text; },
+      saveDraft() {}, openModel() {}, submit: () => { submits += 1; } });
+    f.input.textContent = '/wel'; f.caret(4); f.input.dispatchEvent(event('input')); await new Promise(setImmediate);
+    controller.onKeyDown(event('keydown', { key }));
+    assert.equal(f.input.textContent, '/welink '); assert.equal(submits, sent);
+    f.input.textContent = '/init'; f.caret(5); f.input.dispatchEvent(event('input')); await new Promise(setImmediate);
+    assert.equal(controller.onKeyDown(event('keydown', { key: 'Enter' })), false, '命令打全后一次回车就交给发送');
+    assert.equal(f.input.textContent, '/init');
   }
 });

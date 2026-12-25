@@ -480,6 +480,8 @@ function registerPromptSubmitIpc(ipcMain, deps) {
     lastPromptBySid.set(sessionId, text);
     return enqueue(sessionId, async () => {
       // ACP 试点会话没有常驻终端输入框，不做 PTY 输入检查。
+      // 空格在 WeLink 连接页是连接 / 断开开关：命令末尾的空格不带进去。停在那一页时不送字，由 codeagent-input-guard 的 check 统一拦（群聊、组队、选完模型后补查都走它）。
+      if (require('../../core/ai-kinds').isCodeAgentKind(kind) && /^\s*\/welink(?:-access)?\s*$/i.test(text)) text = text.trim();
       // 正在自动选模型时也不查：这时按 Esc 会和选模型抢键盘；选完后发送队列里会再检查一次。
       if (require('../../core/ai-kinds').isCodeAgentKind(kind) && sessionManager.getSession(sessionId)?.codeagentRunMode !== 'serve'
         && !require('../../core/codeagent-model-picker').isPicking(sessionId)) {

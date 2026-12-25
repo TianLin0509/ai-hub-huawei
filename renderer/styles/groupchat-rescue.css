@@ -34,3 +34,28 @@
   padding: 2px 10px; font: inherit; font-size: 12px; cursor: pointer; color: inherit; background: var(--hw-surface);
   border: 1px solid var(--hw-line-strong); border-radius: var(--hw-r-sm, 6px);
 }
+/* R2-3 方案 A（2026-12-25）：群聊顶栏折叠后的 [hidden] 显式隐藏 + 「⋯」更多操作浮层 + 修复 #mr-btn-close 被 10px 左右内边距挤成 6px 宽 */
+#mr-header [hidden] { display: none !important; }
+:root[data-hw-shell] body #meeting-room-panel #mr-header #mr-btn-close.btn-close-session {
+  width: var(--hw-btn-h-s, 28px); min-width: var(--hw-btn-h-s, 28px); padding: 0;
+}
+.mr-gc-more-pop {
+  position: fixed; z-index: 2000; min-width: 210px; max-width: calc(100vw - 24px); padding: 6px;
+  background: var(--hw-surface, var(--surface-raised, #fff)); color: var(--hw-text-1, var(--fg-strong));
+  border: 1px solid var(--hw-line, var(--border-subtle)); border-radius: var(--hw-r-md, 10px);
+  box-shadow: var(--hw-e2, 0 8px 28px rgba(0, 0, 0, .18)); font-size: 13px;
+}
+.mr-gc-more-pop > button {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 6px 10px;
+  border: 0; border-radius: var(--hw-r-sm, 6px); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.mr-gc-more-pop > button:hover, .mr-gc-more-pop > button:focus-visible { background: var(--hw-surface-2, var(--surface-hover)); outline: none; }
+.mr-gc-more-pop > button b { color: var(--hw-brand, var(--brand)); font-weight: 700; }
+.mr-gc-more-sep { border: 0; border-top: 1px solid var(--hw-line, var(--border-subtle)); margin: 4px 2px; }
+.mr-gc-more-zoom { display: flex; align-items: center; gap: 6px; padding: 4px 10px; color: var(--hw-text-2, var(--fg-muted)); font-size: 12px; }
+.mr-gc-more-zoom > span { margin-right: auto; }
+.mr-gc-more-zoom > button {
+  padding: 2px 8px; border: 1px solid var(--hw-line-strong, var(--border-mid)); border-radius: var(--hw-r-sm, 6px);
+  background: var(--hw-surface, transparent); color: var(--hw-text-1, inherit); font: inherit; font-size: 12px; cursor: pointer;
+}
+.mr-gc-more-zoom > button:hover { border-color: var(--hw-brand, var(--brand)); color: var(--hw-brand, var(--brand)); }

@@ -23,12 +23,15 @@ function applyCardDisplaySettings(document, config = {}) {
   const root = document && document.documentElement;
   if (root && root.style && typeof root.style.setProperty === 'function') {
     root.style.setProperty('--card-content-font-size', `${normalized.cardFontSize}px`);
+    // R2-2 字号单源化（2026-12-25）：卡片正文字号与阅读字号共用单一像素源，消除设置页与显示预设两套值互相覆盖。
+    root.style.setProperty('--display-reading-font', `${normalized.cardFontSize}px`);
     root.style.setProperty('--card-content-font-family', CARD_FONT_STACKS[normalized.cardFontFamily]);
     // 代码块字号跟着正文字号等比缩放（2026-11-19 反馈：代码字号固定、调不大）。
     // 用「正文字号 / 默认字号」做倍率，没调过字号的用户代码块仍是原来的大小。
     root.style.setProperty('--card-code-scale', codeFontScale(normalized.cardFontSize));
   }
   if (root && root.dataset) {
+    root.dataset.cardFontSize = String(normalized.cardFontSize);
     root.dataset.cardOpenAt = normalized.cardOpenAt;
     root.dataset.cardSelectionAsk = normalized.cardSelectionAsk ? 'on' : 'off';
   }

@@ -179,7 +179,7 @@ function catalog(dataDir, { env = process.env, findCommand = require('./communit
     let options = [], available = false;
     try {
       require('./company-ai-policy').assertKind(kind);
-      require('./community-provider').assertProviderAvailable(kind);
+      require('./community-provider').assertProviderAvailable(kind, env);
       if (ONESHOT.includes(kind)) available = !!findCommand(kind, env);
       else { const entry = config.acp?.providers?.[kind]; available = !!entry?.entryPath && require('node:fs').existsSync(entry.entryPath); }
       options = kind === 'codeagent' ? routes.modelOptions(dataDir, 'personal', require('./codeagent-config').resolveCodeAgentConfig(env).configDir)
@@ -202,9 +202,17 @@ function catalog(dataDir, { env = process.env, findCommand = require('./communit
   rows.push(gatewayRow(dataDir, { env, findCommand }));
   return rows;
 }
+function backendModelsForFeature(dataDir, f, backend, options = {}) {
+  if (!backend) return [];
+  if (oneshot(f) && backend.kind === 'codeagent' && !(backend.models && backend.models.length) && dataDir) {
+    return require('./help-ask/model-choice').usableCodeAgentModels(dataDir, null, options);
+  }
+  return backend.models || [];
+}
 function resolve(dataDir, id, options = {}) {
   const f = feature(id);
   let choice = routes.featurePreference(dataDir, id);
+  if (choice && /^default$/i.test(String(choice.model || '').trim())) choice = { ...choice, model: '' };
   // 旧版存下的「PPT 功能 + Lite（+ 指定模型）」：PPT 页不再提供 Lite，按同账号同模型的普通 CodeAgent 用，保留原模型（终审 P2）。
   if (choice && choice.kind === LITE && PPT_FEATURES.has(id)) choice = { ...choice, kind: 'codeagent' };
   if (!choice) {
@@ -222,7 +230,8 @@ function resolve(dataDir, id, options = {}) {
   if (companyEdition() && oneshot(f) && choice.kind === 'claude' && choice.source === 'gateway' && hasInterface(f.id)
     && !backends.find(b => b.kind === 'claude' && b.available) && backends.find(b => b.kind === GATEWAY && b.available)) return { choice, selected: choice, warning: '' };
   const backend = backends.find(b => b.kind === choice.kind && b.available);
-  const hit = backend?.models.find(m => !m.unavailable && (choice.source ? sameModel(m, choice) : m.id === choice.model) && (!choice.codeagentModelProvider || (m.provider || m.codeagentModelProvider) === choice.codeagentModelProvider));
+  const bModels = backendModelsForFeature(dataDir, f, backend, options);
+  const hit = bModels.find(m => !m.unavailable && (choice.source ? sameModel(m, choice) : m.id === choice.model) && (!choice.codeagentModelProvider || (m.provider || m.codeagentModelProvider) === choice.codeagentModelProvider));
   if (!backend || ((choice.model || choice.source) && !hit && !customCodeAgent(f, choice))) return { choice, selected: null, warning: '所选后端或模型当前不可用，本次沿用默认。' };
   return { choice, selected: choice, warning: '' };
 }
@@ -280,6 +289,7 @@ function setChoice(dataDir, id, choice, options) {
     choice = { kind: 'claude', source: 'gateway', model: choice.model || gw?.defaultModel || '' };
   }
   if (choice) {
+    if (/^default$/i.test(String(choice.model || '').trim())) choice = { ...choice, model: '' };
     if (!kindAllowed(f, choice.kind) || (choice.model && !require('./model-id').isSafeModelId(choice.model))) throw new Error('请选择可用的后端和模型');
     if (choice.kind === STATS_ONLY) { routes.setFeaturePreference(dataDir, id, { kind: STATS_ONLY, model: '' }); return resolve(dataDir, id, options); }
     const harness = companyEdition() && HARNESS.includes(choice.kind);
@@ -301,7 +311,8 @@ function setChoice(dataDir, id, choice, options) {
     if (harness && !b) throw new Error(backends.find(r => r.kind === normalized.kind)?.reason || '所选外壳暂时用不了');
     // 自有接口 / 自有 API 账号可以不写模型名（用接口自己的默认模型），其余来源要选具体模型。
     if (harness && !normalized.model && !['own', 'api'].includes(normalized.source)) throw new Error('请选择模型');
-    if (!b || ((normalized.model || harness) && !custom && !b.models.some(m => !m.unavailable && (harness ? sameModel(m, normalized) : m.id === normalized.model) && (!normalized.codeagentModelProvider || m.provider === normalized.codeagentModelProvider)))) throw new Error('所选后端或模型当前不可用，请恢复默认');
+    const bModels = backendModelsForFeature(dataDir, f, b, options);
+    if (!b || ((normalized.model || harness) && !custom && !bModels.some(m => !m.unavailable && (harness ? sameModel(m, normalized) : m.id === normalized.model) && (!normalized.codeagentModelProvider || m.provider === normalized.codeagentModelProvider)))) throw new Error('所选后端或模型当前不可用，请恢复默认');
     routes.setFeaturePreference(dataDir, id, normalized);
   } else routes.setFeaturePreference(dataDir, id, null);
   return resolve(dataDir, id, options);
@@ -411,24 +422,25 @@ function parseSourceValue(value) {
   const cut = tail.indexOf(':');
   return cut > 0 ? { source, profileId: tail.slice(0, cut), model: tail.slice(cut + 1) } : null;
 }
-function featureOptions(f, backends) {
-  const out = featureOptionsRaw(f, backends);
+function featureOptions(f, backends, dataDir = '', options = {}) {
+  const out = featureOptionsRaw(f, backends, dataDir, options);
   if (f.statsOnly) out.push({ value: STATS_ONLY, label: LABELS[STATS_ONLY], available: true, reason: '', setup: '', defaultModel: '', allowCustom: false, models: [] });
   return out;
 }
-function featureOptionsRaw(f, backends) {
+function featureOptionsRaw(f, backends, dataDir = '', options = {}) {
   backends = backends.filter(b => !f.exclude?.includes(b.kind));
   const choiceValues = require('./codeagent-model-choice');
+  const modelsOf = b => backendModelsForFeature(dataDir, f, b, options);
   const plain = (b, models) => ({ value: b.kind, label: b.label, available: !!b.available, reason: b.reason || '', setup: b.setup || '', allowCustom: !!b.allowCustom || (oneshot(f) && b.kind === 'codeagent' && !!b.available),
     defaultModel: b.defaultModel || '', models: models.map(m => ({ value: choiceValues.choiceValue(m), label: m.label || m.id, id: m.id, ...(m.unavailable ? { unavailable: true } : {}) })) });
   // 单次任务的 Claude / Codex 目录里同一模型会按思考档出现多次，按名字并成一项。CodeAgent 不并：同名模型在不同供应商（菜单分组）
   // 是不同线路，单次执行也能按供应商跑（feature-agent-run 的 --settings），和会话里的模型下拉同样列全、同样带供应商（R53）。
   const dedupe = (b, models) => oneshot(f) && b.kind !== 'codeagent' ? [...new Map(models.map(m => [m.id, { id: m.id, label: m.id, unavailable: m.unavailable }])).values()] : models;
-  if (!companyEdition()) return backends.filter(b => f.kinds.includes(b.kind)).map(b => plain(b, dedupe(b, b.models || [])));
+  if (!companyEdition()) return backends.filter(b => f.kinds.includes(b.kind)).map(b => plain(b, dedupe(b, modelsOf(b))));
   const out = [];
   for (const b of backends) {
     if (b.kind === GATEWAY) continue; // 公司版里部门 key 就是「Claude Code · 部门 API key」，不单列
-    if (!HARNESS.includes(b.kind)) { if (f.kinds.includes(b.kind)) out.push(plain(b, dedupe(b, b.models || []))); continue; }
+    if (!HARNESS.includes(b.kind)) { if (f.kinds.includes(b.kind)) out.push(plain(b, dedupe(b, modelsOf(b)))); continue; }
     const sup = harnessSupport(f, b.kind);
     if (!sup.ok) { out.push({ value: b.kind, label: b.label, available: false, reason: sup.reason, models: [], defaultModel: '' }); continue; }
     let models = (b.models || []).filter(m => sup.sources.includes(m.source));
@@ -546,11 +558,12 @@ function setFromUi(dataDir, id, values, options = {}) {
   const backends = options.backends || catalog(dataDir, options);
   return set(dataDir, id, choiceFromUi(dataDir, id, values, { ...options, backends }), { ...options, backends });
 }
-function state(dataDir, options) {
-  const backends = options?.backends || catalog(dataDir, options);
+function state(dataDir, stateOpts) {
+  const backends = stateOpts?.backends || catalog(dataDir, stateOpts);
   const config = require('./hub-config').getConfig();
   let cliModel = '';
   try { cliModel = JSON.parse(require('node:fs').readFileSync(require('node:path').join(require('./codeagent-config').resolveCodeAgentConfig().configDir, 'settings.json'), 'utf8')).model || ''; } catch { /* CLI 自选 */ }
+  if (/^default$/i.test(String(cliModel || '').trim())) cliModel = '';
   const assistant = routes.preference(dataDir), codeagentModel = assistant?.model || config.defaultModels?.codeagent || cliModel || 'CLI 当前模型';
   const defaultLabel = f => {
     // 没有可用 CodeAgent 时的自动默认：写出实际走的外壳、来源和模型。
@@ -586,7 +599,7 @@ function state(dataDir, options) {
     return f.defaultText;
   };
   return { ok: true, company: companyEdition(), backends, features: FEATURES.map(f => {
-    const r = resolve(dataDir, f.id, { backends }), options = featureOptions(f, backends);
+    const r = resolve(dataDir, f.id, { ...stateOpts, backends }), options = featureOptions(f, backends, dataDir, stateOpts);
     // 手填过的 CodeAgent 模型不在清单里：补成下拉里的一项，标明是手填的，而不是显示成「不可用」。
     const row = r.selected?.custom && options.find(o => o.value === r.selected.kind);
     if (row && !row.models.some(m => m.value === r.selected.model)) row.models.push({ value: r.selected.model, id: r.selected.model, label: `${r.selected.model}（手填）` });

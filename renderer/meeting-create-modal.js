@@ -74,7 +74,6 @@ const _normalizeGroupMode = mode => (mode === 'lead' && LEAD_MODE ? 'lead' : 'de
 const GROUP_TEMPLATES = [
   { id: 'review3', icon: '🗳', name: '方案评审 3 人', mode: 'dev', kinds: ['claude', 'codex', 'claude'] },
   { id: 'pair', icon: '🔍', name: '代码互审 2 人', mode: 'dev', kinds: ['claude', 'codex'] },
-  { id: 'duo', icon: '🤝', name: 'Claude 加 Codex 各一', mode: 'dev', kinds: ['claude', 'codex'] },
   { id: 'lead3', icon: '👑', name: '队长带 2 人干活', mode: 'lead', kinds: ['claude', 'codex', 'codex'] },
 ];
 let _groupMode = 'dev';
@@ -651,19 +650,43 @@ function _goSessionTab() {
   if (_presentation.embedded) window.LaunchCenter?.selectIntent?.('session', { focus: false });
   else { closeMeetingCreateModal(); window.LaunchCenter?.open?.('session'); }
 }
-function _installKind(kind) {
-  // 安装走「新建会话」页同一套一键安装：切过去，点这个 AI 行上的「安装」（没有就点中这一行）。
-  _goSessionTab();
+const _installingKinds = new Set();
+async function _installKind(kind) {
   const f1Kind = kind === 'deepseek-acp' ? 'deepseek' : kind;
-  // 「新建会话」页可能还没画完：最多等 3 秒找「安装」按钮；一直没有（例如关了新版新建页）就直接调同一个安装（审查 P1-2）。
+  const cliId = { claude: 'claude', codex: 'codex', deepseek: 'dsh' }[f1Kind];
   const direct = { kimi: 'installKimiFromLaunch', qwen: 'installQwenFromLaunch', glm: 'installZcodeFromLaunch' }[f1Kind];
+  const wc = window.WorkspaceController;
+  if (direct && typeof wc?.[direct] === 'function') { void wc[direct](); return; }
+  if (cliId && ipcRenderer?.invoke) {
+    if (_installingKinds.has(kind)) return;
+    _installingKinds.add(kind);
+    const badge = _modalEl?.querySelector(`[data-mcm-install-kind="${kind}"] .mcm-f2-install`);
+    if (badge) badge.textContent = '安装中…';
+    try {
+      const r = await ipcRenderer.invoke('cli-tools:install', { id: cliId }).catch(e => ({ ok: false, error: e.message }));
+      if (r && r.ok !== false) {
+        await ipcRenderer.invoke('harness:locate-all', { fresh: true }).catch(() => {});
+        const opt = document.querySelector(`.new-session-option[data-kind="${f1Kind}"]`);
+        if (opt && opt.dataset) opt.dataset.installed = '1';
+        _paintLeft();
+        return;
+      }
+      const toolLabel = { claude: 'Claude Code', codex: 'Codex', dsh: 'DSH' }[cliId] || kind;
+      _note(`${toolLabel} 安装未完成：${r?.error || '请检查网络连接后重试'}`);
+      return;
+    } finally {
+      _installingKinds.delete(kind);
+      const b2 = _modalEl?.querySelector(`[data-mcm-install-kind="${kind}"] .mcm-f2-install`);
+      if (b2) b2.textContent = '安装';
+    }
+  }
+  // 回退走「新建会话」页一键安装：切过去，点这个 AI 行上的「安装」（没有就点中这一行）。
+  _goSessionTab();
   const startedAt = Date.now();
   const tryClick = () => {
     const install = document.querySelector(`[data-f1-install="${f1Kind}"]`);
     if (install) { install.click(); return; }
     if (Date.now() - startedAt < 3000) { setTimeout(tryClick, 100); return; }
-    const wc = window.WorkspaceController;
-    if (direct && typeof wc?.[direct] === 'function') { void wc[direct](); return; }
     const button = document.querySelector(`.new-session-option[data-kind="${f1Kind}"]`);
     if (button) button.click();
   };

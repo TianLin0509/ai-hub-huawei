@@ -6,7 +6,7 @@
 // 另管一处入口：老用户升级后右下角提示一次「可以开启低开销模式」（底栏不再有网速、GPU 读数，原「网速 关 / GPU 关」入口随之去掉）。
 
 const CSS = /* i18n-ignore：样式表 */ `
-#cfg-background-section .bg-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; padding: 8px 14px; border: 1px solid var(--border-subtle, #e4e6ec); border-radius: 10px; background: var(--surface, #fff); }
+#cfg-background-section .bg-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; padding: 8px 14px; border: 1px solid var(--border-subtle, #e4e6ec); border-radius: 10px; background: var(--hw-surface, var(--surface-raised, #fff)); }
 #cfg-background-section .bg-head .bg-mode { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; cursor: pointer; white-space: nowrap; }
 #cfg-background-section .bg-head .bg-mode-state { font-weight: 400; font-size: 12px; color: var(--fg-muted, #6b7080); }
 #cfg-background-section .bg-head .bg-total { order: 3; flex-basis: 100%; font-size: 12px; color: var(--fg-muted, #6b7080); white-space: nowrap; }
@@ -15,7 +15,7 @@ const CSS = /* i18n-ignore：样式表 */ `
 #cfg-background-section .bg-head .bg-keep + .bg-refresh { margin-left: 0; }
 #cfg-background-section .bg-head .bg-keep select { height: 24px; padding: 0 6px; border: 1px solid var(--border-subtle, #d6d9e0); border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 12px; cursor: pointer; }
 #cfg-background-section .bg-parts { margin-left: 4px; }
-#cfg-background-section .bg-head .bg-total b { color: var(--fg, #1f2329); font-weight: 600; }
+#cfg-background-section .bg-head .bg-total b { color: var(--hw-text-1, var(--fg-strong, #1f2329)); font-weight: 600; }
 #cfg-background-section .bg-refresh { border: 1px solid var(--border-subtle, #d6d9e0); background: transparent; border-radius: 6px; padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; color: inherit; }
 #cfg-background-section table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
 #cfg-background-section th { text-align: left; font-weight: 500; font-size: 12px; color: var(--fg-muted, #6b7080); padding: 4px 8px; border-bottom: 1px solid var(--border-subtle, #e4e6ec); }
@@ -37,7 +37,7 @@ const CSS = /* i18n-ignore：样式表 */ `
 #cfg-background-section .bg-switch input { width: 16px; height: 16px; cursor: pointer; }
 .strip-meter-off { cursor: pointer; opacity: .75; }
 .strip-meter-off:hover { opacity: 1; text-decoration: underline; }
-.bg-hint-bar { position: fixed; right: 18px; bottom: 44px; z-index: 900; display: flex; align-items: center; gap: 8px; white-space: nowrap; padding: 6px 8px 6px 14px; border-radius: 8px; background: var(--surface, #fff); border: 1px solid var(--border-subtle, #e4e6ec); box-shadow: 0 4px 16px rgba(0,0,0,.10); font-size: 13px; line-height: 1.4; font-family: "Microsoft YaHei", sans-serif; }
+.bg-hint-bar { position: fixed; right: 18px; bottom: 44px; z-index: 900; display: flex; align-items: center; gap: 8px; white-space: nowrap; padding: 6px 8px 6px 14px; border-radius: 8px; background: var(--hw-surface, var(--surface-raised, #fff)); color: var(--hw-text-1, var(--fg-strong, #1f2329)); border: 1px solid var(--border-subtle, #e4e6ec); box-shadow: 0 4px 16px rgba(0,0,0,.10); font-size: 13px; line-height: 1.4; font-family: "Microsoft YaHei", sans-serif; }
 .bg-hint-bar button { padding: 3px 12px; border-radius: 6px; border: 1px solid #3478f6; background: #3478f6; color: #fff; font: inherit; font-size: 12.5px; cursor: pointer; }
 .bg-hint-bar button.bg-quiet { background: transparent; color: var(--fg-muted, #6b7080); border-color: transparent; }
 :root[data-hw-shell] #cfg-background-section .bg-head, :root[data-hw-shell] .bg-hint-bar { background: var(--hw-surface); border-color: var(--hw-line); color: var(--hw-text-1); }
@@ -281,8 +281,8 @@ function mountBackgroundFeatures({ document, window, ipcRenderer, openConfigModa
   ipcRenderer.on('low-overhead:changed', (_event, next) => { if (next) { mode = next; render(); } });
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount, { once: true }); else mount();
-  // 启动后先让界面忙完首屏，再弹提示。
-  window.setTimeout(() => { void maybeTierNotice().then(() => maybeHint()); }, 8000);
+  // 启动后仅在本机配置被自动开启省资源模式时告知一次（含一键恢复原样）；取消非主动触发的低开销推销气泡。
+  window.setTimeout(() => { void maybeTierNotice(); }, 8000);
   const api = { open, refreshUsage, render };
   window.__hubBackgroundFeatures = api;
   return api;

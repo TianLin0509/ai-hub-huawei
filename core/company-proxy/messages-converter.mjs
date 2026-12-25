@@ -1,4 +1,4 @@
-import {anthropicErrorEvent,midStreamMessage} from './failure-text.mjs';
+import {anthropicErrorEvent,midStreamMessage,midStreamLogLine,upstreamStreamError} from './failure-text.mjs';
 import {randomUUID} from 'node:crypto';
 const replayMarker='codeagent-chat-reasoning-v1';
 function fail(message,status=422){return Object.assign(new Error(message),{status,code:'unsupported_protocol'});}
@@ -93,7 +93,7 @@ async function* frames(body,{signal}={}){
  signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
  try{while(true){if(signal?.aborted)throw signal.reason||new Error('Cancelled');const {done,value}=await reader.read();if(signal?.aborted)throw signal.reason||new Error('Cancelled');buf=(buf+decoder.decode(value,{stream:!done})).replace(/\r\n/g,'\n');let at;while((at=buf.indexOf('\n\n'))>=0){const frame=buf.slice(0,at);buf=buf.slice(at+2);const data=frame.split('\n').filter(x=>x.startsWith('data:')).map(x=>x.slice(5).trimStart()).join('\n');if(data)yield data;}if(done)break;}if(buf.trim())throw fail('Truncated upstream SSE frame',502);}finally{signal?.removeEventListener('abort',abort);await reader.cancel().catch(()=>{});reader.releaseLock();}
 }
-export async function convertChatResponse(response,{signal,onUsage}={}){
+export async function convertChatResponse(response,{signal,onUsage,onStreamFailure}={}){
  if(!response.ok)return response;
  if(!(response.headers.get('content-type')||'').includes('text/event-stream')){const body=await response.json();reportUsage(onUsage,{known:body.usage?.prompt_tokens!==undefined&&body.usage?.completion_tokens!==undefined,upstream:body.usage??null});return Response.json(convertChatJson(body),{headers:{'x-codeagent-usage-policy':'upstream-only; missing-values-are-protocol-placeholders'}});}
  const enc=new TextEncoder();
@@ -108,7 +108,7 @@ export async function convertChatResponse(response,{signal,onUsage}={}){
    for await(const raw of frames(response.body,{signal:streamAbort.signal})){
     if(raw==='[DONE]'){done=true;break;}
     let chunk;try{chunk=JSON.parse(raw);}catch{throw fail('Invalid upstream SSE JSON',502);}
-    if(chunk.error)throw fail(chunk.error.message||'Upstream stream error',502);
+    if(chunk.error)throw upstreamStreamError(chunk.error);
     model=chunk.model||model;if(chunk.usage)use=chunk.usage;
     if(!started){started=true;emit('message_start',{type:'message_start',message:{id:chunk.id||`msg_${randomUUID()}`,type:'message',role:'assistant',model,content:[],stop_reason:null,stop_sequence:null,usage:{input_tokens:0,output_tokens:0}}});}
     const c=chunk.choices?.[0];if(!c)continue;const d=c.delta||{};
@@ -137,7 +137,7 @@ export async function convertChatResponse(response,{signal,onUsage}={}){
   }catch(e){
    // Headers are out: report the failure as Anthropic's "event: error" with a readable reason, then end the stream.
    if(cancelled||signal?.aborted){if(!cancelled)controller.error(e);}
-   else{try{controller.enqueue(enc.encode(anthropicErrorEvent(midStreamMessage(e))));controller.close();}catch{controller.error(e);}}
+   else{try{onStreamFailure?.(midStreamLogLine(e));}catch{/* 只是日志 */}try{controller.enqueue(enc.encode(anthropicErrorEvent(midStreamMessage(e))));controller.close();}catch{controller.error(e);}}
   }finally{signal?.removeEventListener('abort',abort);}
  },cancel(reason){cancelled=true;streamAbort.abort(reason||new Error('Consumer cancelled'));}});
  return new Response(stream,{status:200,headers:{'content-type':'text/event-stream','cache-control':'no-cache','x-codeagent-usage-policy':'upstream-only; missing-values-are-protocol-placeholders'}});

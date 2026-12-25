@@ -106,9 +106,10 @@ test('纯离线模式：社区页只剩一行锁定说明，不给数字、榜�
   assert.ok(!/\d/.test(html.replace(/<[^>]+>/g, '').replace('AI HUB', '')), '锁定页不出现任何数字');
 });
 
-test('Beta：页标题带 Beta 标；隐私说明指向设置里的纯离线模式', () => {
+test('页标题不带 Beta 标；隐私说明指向设置里的纯离线模式', () => {
   const html = pageHtml(viewModel(mock.board()));
-  assert.match(html, /<h1>AI HUB 社区<span class="cmy-beta">Beta<\/span><\/h1>/);
+  assert.match(html, /<h1>AI HUB 社区<\/h1>/);
+  assert.doesNotMatch(html, /Beta|cmy-beta/i);
   assert.match(html, /纯离线模式/);
   assert.ok(!html.includes('参与社区统计，可随时关闭'));
 });

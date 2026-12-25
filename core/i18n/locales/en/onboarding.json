@@ -189,5 +189,18 @@
   "Key 会发往你上次填的地址 {0}；要换地址请点「添加 API Key」。": "The key will be sent to the address you entered last time: {0}. To use a different address, click \"Add API Key\".",
   "接入窗口没打开：": "Couldn't open the connection window: ",
   "没打开，再点一次": "Didn't open. Click again",
-  "没打开，": "Didn't open. "
+  "没打开，": "Didn't open. ",
+  "更多功能 · {0} 条未读或待处理": "More features · {0} unread or pending",
+  "更多功能 · 有未读或待处理": "More features · unread or pending",
+  "更多功能（可固定到左侧栏）": "More features (pinnable to left sidebar)",
+  "点功能直接打开，点右侧按钮固定或取消": "Click to open; use the right button to pin or unpin",
+  "从左侧栏移除": "Unpin from left sidebar",
+  "固定到左侧栏": "Pin to left sidebar",
+  "常用与工具": "Tools & utilities",
+  "侧栏换成了精简版，其他功能在「更多」里，可以固定到左侧。": "The sidebar now uses the compact view. Other features are under \"More\" and can be pinned to the left.",
+  "只留主页和常用入口，其余在「更多」里随时固定": "Keep Home and frequent tools; pin others anytime from \"More\"",
+  "全部功能入口直接排在左侧栏，保留你的排序": "Show all features directly on the left sidebar, keeping your order",
+  "左侧归成 6 个大类，同类功能在窗口顶部切页签": "Group into 6 categories on the left with top tabs for each",
+  "同一时刻只生效一种；精简侧栏可在「更多」里挑选常用功能固定到左侧。": "Only one style is active at a time; in Compact sidebar, pin frequent tools from \"More\".",
+  "用回精简侧栏": "Switch to compact sidebar"
 }

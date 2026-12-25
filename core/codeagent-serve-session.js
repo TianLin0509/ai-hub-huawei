@@ -7,14 +7,21 @@ const { CodeAgentServeClient, canonicalDir, locateCodeAgentTranscript, createTra
 const fs = require('node:fs');
 const path = require('node:path');
 const serveFallback = require('./codeagent-serve-fallback');
+const outcomes = require('./codeagent-command-outcome');
 const { normalizeLiteParity } = require('./codeagent-lite-parity');
 const liteCommands = require('./codeagent-lite-commands');
 // 补轮次时读会话记录尾部多少字节（够覆盖断流、休眠期间的几轮；长会话不整份读）。
 const BACKFILL_TAIL_BYTES = 4 * 1024 * 1024;
 const BACKFILL_IDLE_DELAY_MS = 800;
-const TERMINAL_READY_QUIET_MS = 1500;
-const TERMINAL_READY_MAX_MS = 20_000;
+const TERMINAL_READY_MAX_MS = 20_000; // 新开的终端等输入框出现的上限
+const TERMINAL_REUSED_BOX_MS = 3000; // 已开了一阵的终端：没有输入框多半是停在别的界面，不久等；刚开的按上限等
 const TERMINAL_ENTER_DELAY_MS = 150;
+const TERMINAL_TYPE_WAIT_MS = 1200; // 打完命令等输入框里出现它；没出现就重打，每次多等一倍
+const TERMINAL_TYPE_MAX_MS = 20_000;
+const TERMINAL_SUBMIT_WAIT_MS = 8000; // 回车后命令还留在输入框里，最多等这么久再说没提交
+const TERMINAL_USER_TYPING_MS = 5000;
+const TERMINAL_USER_TYPING = '你正在后台终端里输入，命令没有执行；处理完再发一次';
+const TERMINAL_DRAFT = '终端里有没发出的内容，先处理再试';
 // 斜杠命令代输入到后台终端的总时限：含等 serve 连上、开终端、等界面画完（#139 遗留 P2-2）。
 const TERMINAL_COMMAND_MAX_MS = 2 * 60 * 1000;
 const UNDO_CONFIRM_MS = 60_000;
@@ -183,6 +190,7 @@ async function readStoredCodeAgentOutcome({ configDir, cwd, sessionId, turn }) {
 }
 
 const TERMINAL_KEEP_MS = 3 * 60_000;
+const WELINK_LIST_RETRY_MS = 15_000; // /welink 前补读一次命令清单，最多等这么久
 const SERVE_HANDOVER = 'SERVE_FALLBACK_HANDOVER';
 function serveHandoverError(reason, cause) {
   return Object.assign(new Error('卡片模式暂不可用，正在改用终端方式，本条消息未发送' + (reason ? `（${reason}）` : '')),
@@ -194,7 +202,7 @@ const RECOVER_MAX = 3;
 // 事件流断开后自动接上时给用户看的一行（2026-11-27 改：旧文案「已重新订阅事件流，等待服务端终态确认」被当成出错、没答上）。
 // Shown after the event stream reconnects by itself; cleared again once the turn ends.
 // 文案与「告知 / 报错」判别统一在 core/native-action-notice.js（2026-12-07：告知类不再显示成「出错了」）。
-const { PERMISSION_EXPIRED_NOTICE, RECONNECTED_NOTICE, thinkingRejectedNotice, remoteReconnectingNotice } = require('./native-action-notice');
+const { WELINK_KEPT_NOTICE, PERMISSION_EXPIRED_NOTICE, RECONNECTED_NOTICE, thinkingRejectedNotice, remoteReconnectingNotice } = require('./native-action-notice');
 
 // 后台忙标记最长安静多久仍算忙（#139 审查 P1）。
 const BACKGROUND_BUSY_MAX_QUIET_MS = 30 * 60 * 1000;
@@ -1530,7 +1538,17 @@ class CodeAgentServeSession extends AcpSession {
     const client = this.client;
     let engine = [], engineKnown = false;
     try { if (client && !client.closed) { engine = await client.listCommands(); engineKnown = true; } } catch { /* 清单读不到：清单外的照常交给引擎 */ }
-    const route = liteCommands.routeLiteSlash(text, { engine, engineKnown });
+    let route = liteCommands.routeLiteSlash(text, { engine, engineKnown });
+    // 命令清单没读到就分不清新补的命令是内置的还是同名技能：连上后再读一次。还读不到：/welink 在终端里执行，由 CodeAgent 自己认（它也是技能优先）；
+    // 其余照旧交给引擎，不抢走用户的技能。
+    if (route?.added && !engineKnown) {
+      let timer;
+      const list = await Promise.race([(async () => { await this.start(); return this.client.listCommands(); })().catch(() => null),
+        new Promise(resolve => { timer = setTimeout(() => resolve(null), WELINK_LIST_RETRY_MS); })]);
+      clearTimeout(timer);
+      if (list) { engine = list; engineKnown = true; route = liteCommands.routeLiteSlash(text, { engine, engineKnown }); }
+      else if (route.name !== 'welink') return null;
+    }
     if (!route) return null;
     const done = commandOutput => ({ ok: true, mode: 'acp-command', sendStatus: 'ok', commandOutput });
     const refuse = (message, code) => { throw Object.assign(new Error(message), { notSent: true, ...(code ? { code } : {}) }); };
@@ -1548,7 +1566,7 @@ class CodeAgentServeSession extends AcpSession {
       return done(liteCommands.toolStatusText(gw ? gw.toolStatus(acct) : []));
     }
     switch (route.action) {
-      case 'blocked': return refuse(`/${route.name} 没有执行：它${route.reason}。`);
+      case 'blocked': return refuse(route.message || `/${route.name} 没有执行：它${route.reason}。`);
       case 'unknown': return refuse(liteCommands.unknownText(route), 'lite-unknown-command');
       case 'help': return done(liteCommands.helpText(engine, { gatewayMcp }));
       case 'context': {
@@ -1635,35 +1653,160 @@ class CodeAgentServeSession extends AcpSession {
     const busy = () => this.active ? `这一轮还没结束，等它答完再执行 /${route.name}`
       : this.client?.busyWithoutPrompt ? `CodeAgent 正在执行别的操作（可能是后台终端里的命令），等它结束再执行 /${route.name}` : '';
     if (busy()) throw Object.assign(new Error(busy()), { notSent: true, code: 'lite-busy' });
-    let lastData = 0, sawData = false;
-    const onData = () => { sawData = true; lastData = Date.now(); };
-    this.on('data', onData);
-    let opened;
-    try {
-      // #2993 R1 P1-1：代输入命令本身还没写进终端，只占用了互斥锁 terminalCommandBusy；
-      // 此时应忽略自身互斥锁，先把模型已过期的旧终端换新后再代输入，避免后续自动打开后台时把刚收到命令的旧终端杀掉。
-      opened = await this.attachTerminal({ replacingForCommand: true });
-      if (opened?.notice) throw Object.assign(new Error(`${opened.message}这条命令要在后台终端里执行，没有发出。`), { notSent: true });
-      if (!opened?.reused) {
-        const until = Date.now() + TERMINAL_READY_MAX_MS;
-        while (Date.now() < until && !(sawData && Date.now() - lastData >= TERMINAL_READY_QUIET_MS)) await new Promise(resolve => setTimeout(resolve, 200));
-      }
-    } finally { this.off('data', onData); }
+    // #2993 R1 P1-1：代输入命令本身还没写进终端，只占用了互斥锁 terminalCommandBusy；
+    // 此时应忽略自身互斥锁，先把模型已过期的旧终端换新后再代输入，避免后续自动打开后台时把刚收到命令的旧终端杀掉。
+    const opened = await this.attachTerminal({ replacingForCommand: true });
+    if (opened?.notice) throw Object.assign(new Error(`${opened.message}这条命令要在后台终端里执行，没有发出。`), { notSent: true });
+    // 就绪只看输入框有没有画出来，不看「一阵子没输出」：绿区真机 2026-12-25 录到终端先吐几个字节就静默约 3 秒，
+    // 输入框 3.4～4.7 秒才出现，这之前打的字全丢；而出现之后欢迎页一直有动画，等静默会白等到上限。
+    if (!opened?.reused) await this.waitTerminalBox(this.terminal, route.raw, TERMINAL_READY_MAX_MS, ctx);
     // 已经按超时报过错：不再代输入，这次新开的终端照常进入「没人看就收起」。
     if (ctx.cancelled) { if (!opened?.reused) this.detachTerminal(); return { ok: false, cancelled: true }; }
     if (!this.terminal) throw new Error('后台终端没能打开，命令没有执行');
     // 等终端就绪的这几秒里卡片可能已经发出新一轮：再核一次，不和它并发（审查 P1-5）。
     if (busy()) { if (!opened?.reused) this.detachTerminal(); throw Object.assign(new Error(busy()), { notSent: true, code: 'lite-busy' }); }
     const term = this.terminal;
-    // 复用的终端输入框里可能有残留字：先清当前行；正文和回车分两次写，回车不会被当成粘贴的一部分吞掉。
-    if (opened?.reused) term.write('\x15');
-    term.write(route.raw);
-    await new Promise(resolve => setTimeout(resolve, TERMINAL_ENTER_DELAY_MS));
+    // 复用的终端可能正停在 WeLink 连接页：在那里再打字加回车，等于替用户按了确认。先读屏，停在那一页就不输入。
+    if (opened?.reused && await this.welinkPageOpen()) {
+      if (this.terminal !== term) throw Object.assign(new Error('后台终端刚关掉，命令没有执行，请再试一次'), { notSent: true });
+      if (route.name !== 'welink') throw Object.assign(new Error(`后台终端正停在 WeLink 连接页，/${route.name} 没有执行：请先到「后台」按 Esc 回到输入框再试；已经在输入框的，过 1 分钟再试一次即可`), { notSent: true, code: 'lite-welink-page' });
+      return { ok: true, mode: 'acp-command', sendStatus: 'ok', openBackstage: true,
+        commandOutput: '后台终端已经打开过 WeLink 连接，没有重复输入。请在「后台」里接着选助手或扫码；没看到连接页时，在终端里输入 /welink。' };
+    }
+    if (this.terminal !== term) throw Object.assign(new Error('后台终端刚关掉，命令没有执行，请再试一次'), { notSent: true });
+    if (ctx.cancelled) return { ok: false, cancelled: true };
+    let typed = false, before = '';
+    try {
+      const box = await this.waitTerminalBox(term, route.raw, opened?.reused ? Math.max(TERMINAL_REUSED_BOX_MS, TERMINAL_READY_MAX_MS - (Date.now() - (this.terminalOpenedAt || 0))) : 0, ctx);
+      if (box !== null) {
+        before = await this.terminalEcho(route.raw); // 打字前先记下，免得把上一次的同名命令当成这一次的
+        // 框里有字：不管多久以前打的都是用户的，不清、不打；只有 Hub 自己上次打进去、没提交的才清掉重来。
+        const own = await this.terminalDraft();
+        if (own === 'user') throw Object.assign(new Error(TERMINAL_DRAFT), { notSent: true, code: 'terminal-draft' });
+        if (this.terminal === term && own === 'hub') term.write('\x15');
+        typed = own === null ? false : await this.typeTerminalCommand(term, route.raw, ctx); // null：输入框刚好不见了，不盲打
+      } else if (opened?.reused && this.terminal === term && !ctx.cancelled) {
+        throw Object.assign(new Error(`后台终端现在不在输入框，/${route.name} 没有执行：请先到「后台」按 Esc 回到输入框再试`), { notSent: true, code: 'terminal-not-ready' });
+      }
+    }
+    finally { if (!typed && !opened?.reused && this.terminal === term) this.detachTerminal(); }
+    if (!typed) {
+      if (ctx.cancelled) return { ok: false, cancelled: true };
+      throw Object.assign(new Error(this.terminal !== term ? '后台终端刚关掉，命令没有执行，请再试一次'
+        : `后台终端还没准备好接收输入，/${route.name} 没有执行；请过几秒再发一次，或到「后台」里直接输入`), { notSent: true, code: 'terminal-not-ready' });
+    }
+    if (route.name === 'welink') this.welinkHooks?.arm(); // 真要按回车了才登记：被草稿拦下、没打进去的不算进过连接页
     if (this.terminal === term) term.write('\r');
+    const outcome = await this.terminalCommandOutcome(term, route.raw, before, ctx);
+    if (outcome === 'executed') this.terminalTyped = null;
     // 只给这次新开的终端设「没人看就收起」；用户本来就开着的后台终端照旧，由界面的视图切换管（审查 r2-3）。
     if (!opened?.reused) this.detachTerminal();
+    if (outcome === 'pending') throw Object.assign(new Error(`/${route.name} 已打进后台终端的输入框，但没有提交；请到「后台」里按一次回车`), { notSent: true, code: 'terminal-not-submitted' });
+    // 回车按了，却没看到这条命令的结果或菜单：可能执行了也可能没有，不报成功，切到后台让用户自己看。
+    if (outcome !== 'executed') return { ok: true, unconfirmed: true, mode: 'acp-command', sendStatus: 'unconfirmed', openBackstage: true,
+      commandOutput: `没确认 /${route.name} 是否执行，请到后台看一眼；没有执行的话，在那里直接输入 ${route.raw} 并按回车。` };
+    if (route.name === 'welink') return { ok: true, mode: 'acp-command', sendStatus: 'ok', openBackstage: true,
+      commandOutput: '已在后台终端输入 /welink，请在「后台」里选助手或扫码。连上后可以点回卡片，后台终端会一直留着；关闭或手动休眠这个会话，连接会断开。' };
     return { ok: true, mode: 'acp-command', sendStatus: 'ok', openBackstage: true,
       commandOutput: `/${route.name}（${route.reason}）只在 CodeAgent 终端界面里有，已在后台终端代你输入；结果请在「后台」里看。` };
+  }
+  // 等后台终端画出输入框，返回框里的字；到点还没有、终端已换或已取消返回 null。
+  async waitTerminalBox(term, raw, maxMs, ctx = {}) {
+    for (const until = Date.now() + maxMs; ;) {
+      const text = await this.terminalInputText(raw);
+      if (!term || this.terminal !== term || ctx.cancelled) return null;
+      if (text !== null || Date.now() >= until) return text;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  }
+  // 把命令打进终端，看到输入框里真的是它才算数（返回 true，由调用方按一次回车）；没看到就清掉重打，认不出输入框绝不当成打好了。
+  async typeTerminalCommand(term, raw, ctx = {}) {
+    const picker = require('./codeagent-model-picker'), typedSeq = () => picker.userInputSeq(this.options.id);
+    const want = outcomes.squash(raw), seq = typedSeq(), until = Date.now() + TERMINAL_TYPE_MAX_MS;
+    const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+    // 记下「Hub 自己打的、还没提交」：只在内存里，终端换了、用户按过键就作废；Hub 重启后没有记录，框里有字一律当用户的。
+    this.terminalTyped = { term, raw, seq };
+    for (let waitMs = TERMINAL_TYPE_WAIT_MS; ; waitMs = Math.min(waitMs * 2, 5000)) {
+      term.write(raw);
+      await pause(TERMINAL_ENTER_DELAY_MS);
+      const end = Date.now() + waitMs;
+      let text = await this.terminalInputText(raw);
+      while (text !== want && Date.now() < end && this.terminal === term && !ctx.cancelled) { await pause(100); text = await this.terminalInputText(raw); }
+      if (this.terminal !== term || ctx.cancelled) return false;
+      // 用户这时也在终端里打字：不清、不重打、不按回车，框里留着他的字。
+      if (typedSeq() !== seq || (text && text !== want && picker.userInputSince(this.options.id, Date.now() - TERMINAL_USER_TYPING_MS))) throw Object.assign(new Error(TERMINAL_USER_TYPING), { notSent: true, code: 'terminal-user-typing' });
+      if (outcomes.typedInBox(text, raw)) return true;
+      // 输入框不见了（打开了别的界面、正在重画）：等它回来再说，不往认不出的界面里送键。
+      if (text === null && await this.waitTerminalBox(term, raw, until - Date.now(), ctx) === null) return false;
+      // 重打之前总是先清一次：半截、叠成两遍的，还有画面还没画出来的，都不会拼到一起。
+      if (typedSeq() !== seq) throw Object.assign(new Error(TERMINAL_USER_TYPING), { notSent: true, code: 'terminal-user-typing' });
+      term.write('\x15');
+      if (Date.now() >= until) return false;
+      await pause(TERMINAL_ENTER_DELAY_MS);
+    }
+  }
+  // 回车之后：'executed' 看到了这条命令的结果或菜单；'pending' 命令还在输入框里；'unknown' 都没看到（字被重画冲掉也在这里）。
+  async terminalCommandOutcome(term, raw, before, ctx = {}) {
+    return outcomes.waitOutcome(() => this.terminalLines(), raw, before, { maxMs: TERMINAL_SUBMIT_WAIT_MS, alive: () => this.terminal === term && !ctx.cancelled });
+  }
+  // 输入框里现在是谁的字：'' 没有（空框、灰色占位、推荐输入），'hub' 上次代输没提交、一字不差还在，'user' 用户的草稿。
+  async terminalDraft() {
+    const lines = await this.terminalLines(), box = require('./pty-prompt-submit').codeAgentInputBox(lines), text = outcomes.boxText(lines);
+    const ink = box ? this.terminalScreen?.ink(box.at) : null;
+    if (text === null) return null;
+    // 占位提示真的画着、而且有自己的颜色时才记：空白或普通颜色记成「灰字」，会把光标在开头的草稿当成推荐输入。
+    if (!text) { if (box.text && ink?.styled) this.terminalHintStyle = ink.style; return ''; }
+    const picker = require('./codeagent-model-picker'), seq = picker.userInputSeq(this.options.id), mine = this.terminalTyped;
+    const shown = require('./pty-prompt-submit').codeAgentInputRows(lines, box.at).join('\n').trim();
+    if (mine && mine.term === this.terminal && mine.seq === seq && shown === mine.raw) return 'hub';
+    // 推荐输入：光标还停在开头，而且是暗色、或颜色和占位提示一样。用户没按过键也不能放行：停止后 CodeAgent 会把整段提问放回框里，光标就在开头。
+    // 拿不准的一律当草稿：命令晚一点执行，比清掉用户的字好。
+    if (ink?.atStart && (ink.dim || ink.styled && ink.style === this.terminalHintStyle)) return '';
+    return 'user';
+  }
+  async terminalEcho(raw) { return outcomes.commandEcho(await this.terminalLines(), raw); }
+  // 后台终端从打开起一直跟着画的一屏：开多久、动画刷了多少都看得到输入框。终端退出就释放。
+  trackTerminalScreen(term) {
+    const screen = require('./welink-native/screen').createLiveScreen({ cols: this.cols, rows: this.rows });
+    this.terminalScreen = screen;
+    term.onExit(() => { screen.dispose(); if (this.terminalScreen === screen) this.terminalScreen = null; });
+    // 欢迎页还空着时记住灰色占位的颜色（最多看 30 次，每秒一次），以后才分得清推荐输入和用户的草稿。
+    const learn = left => { if (!left) return; const timer = setTimeout(async () => {
+      if (this.terminalScreen !== screen || this.terminalHintStyle) return;
+      try { await this.terminalDraft(); } catch { /* 下一次再看 */ }
+      learn(left - 1);
+    }, 1000); timer.unref?.(); };
+    learn(30);
+    return screen;
+  }
+  async terminalLines() {
+    try { return await this.terminalScreen?.lines() ?? null; } catch { return null; }
+  }
+  // 后台终端输入框里现在的字（去掉空白，折行也能比）：空框是 ''，认不出输入框或读不到屏是 null。
+  async terminalInputText(raw) { return outcomes.boxText(await this.terminalLines(), raw); }
+  // 后台终端里连着、或可能连着 WeLink 个人助手：连接就在这个终端进程里，终端一关就断。
+  // 「已连接」的文案没有真机核过，可能认不出：进过扫码、填写或选助手那几页、又没看到「已断开」的，按可能连着处理，不到点关；
+  // 只看了一眼首次菜单就退出的不算。
+  terminalThreadStale() {
+    const launchedId = this.terminalLaunchConfig?.threadId;
+    return !!(launchedId && this.threadId && launchedId !== this.threadId);
+  }
+  welinkHold() {
+    if (!this.terminal) return false;
+    const status = this.welinkHooks?.status?.();
+    return !!status && (status.maybeLinked || status.onPage);
+  }
+  // 后台终端现在是不是停在 WeLink 连接页（认不出的页面宁可不输入）。
+  async welinkPageOpen() {
+    const hooks = this.welinkHooks;
+    if (!hooks) return false;
+    return require('./welink-native/link-detector').atWelinkPage(hooks.status(), hooks.readScreen, { always: true });
+  }
+  // 终端没了：清掉「已连」；连着 WeLink 时说一声，不悄悄断。closed（关会话、休眠）与用户亲手确认关的不提示。
+  terminalGone(held, { quiet = false } = {}) {
+    try { this.welinkHooks?.closed?.(); } catch { /* 清标记失败不影响关终端 */ }
+    if (held && !quiet && !this.closed) this.notice('后台终端已关闭，里面的 WeLink 连接（如果连着）也随之断开；要继续用，请重新发 /welink。');
+    this.emit('terminal-closed');
   }
   // serve 正忙着不是卡片发起的一轮（后台终端里的命令、serve 自己续跑）：等它空闲再发，最多等 10 分钟，之后照常发。
   async waitServeIdle(maxMs = SERVE_IDLE_WAIT_MS) {
@@ -1792,9 +1935,10 @@ class CodeAgentServeSession extends AcpSession {
   async releaseTerminalForSwitch(closeTerminal) {
     if (!this.terminal && !this.terminalStarting) return false;
     const busy = !!(this.terminalCommandBusy || this.backgroundBusy());
-    const idleWarm = !!this.terminal && !this.terminalStarting && !!this.terminalTimer && !busy;
+    const welink = this.welinkHold();
+    const idleWarm = !!this.terminal && !this.terminalStarting && !!this.terminalTimer && !busy && !welink;
     if (!closeTerminal && !idleWarm) {
-      const running = busy ? '，终端里还有命令在跑，关掉会中断它' : '';
+      const running = (busy ? '，终端里还有命令在跑，关掉会中断它' : '') + (welink ? '，如果里面连着 WeLink，关掉后连接会断开' : '');
       throw Object.assign(new Error(`这个会话的后台终端正开着（终端里的 AI 按原来的权限执行${running}）：点「关掉后台终端并切换」一键处理`), { code: 'terminal-open' });
     }
     // 终端还在打开：等它开完（或失败）再关，免得关完又接上一个。
@@ -1806,7 +1950,7 @@ class CodeAgentServeSession extends AcpSession {
     }
     // 只有真关掉了一个终端才报「已关掉」（启动失败、本来就没开成的不算，复审 P2-1）。
     const hadTerminal = !!this.terminal;
-    this.closeTerminal();
+    this.closeTerminal({ quiet: true });
     if (this.terminal || this.terminalStarting) throw Object.assign(new Error('后台终端没能关掉，权限档没有改，请再试一次'), { code: 'terminal-close-failed' });
     return hadTerminal;
   }
@@ -2330,11 +2474,17 @@ class CodeAgentServeSession extends AcpSession {
       if (launchedId && this.threadId && launchedId !== this.threadId && busyForReplace()) {
         return { ok: false, message: '卡片刚接到新的对话号，这一轮答完后再打开「后台」' };
       }
-      if (this.terminalConfigStale() && !busyForReplace()) {
+      // 连着 WeLink 时不为换模型重开终端（一重开连接就断）；换了对话号的旧终端已经不能用，只能重开，由 closeTerminal 说明连接断了。
+      const keepForWelink = this.welinkHold() && !this.terminalThreadStale();
+      if (this.terminalConfigStale() && !busyForReplace() && !keepForWelink) {
         this.closeTerminal();
       } else {
+        if (keepForWelink && this.terminalConfigStale() && !busyForReplace() && this.welinkKeepNoticed !== this.terminal) {
+          this.welinkKeepNoticed = this.terminal; // 每个终端只说一次
+          this.notice(WELINK_KEPT_NOTICE);
+        }
         if (!this.stopBypassWatch) this.watchTerminal(this.terminal);
-        try { this.terminal.resize(this.cols, this.rows); } catch { /* 正在退出 */ }
+        try { this.terminal.resize(this.cols, this.rows); this.terminalScreen?.resize(this.cols, this.rows); } catch { /* 正在退出 */ }
         return { ok: true, reused: true };
       }
     }
@@ -2380,6 +2530,9 @@ class CodeAgentServeSession extends AcpSession {
     }
     term.onExit(releaseModel); // 起来就先挂上：后面任何一步抛错也不会漏掉写回（审查 P2）
     this.terminal = term;
+    this.terminalOpenedAt = Date.now();
+    this.terminalTyped = this.terminalHintStyle = null;
+    const screen = this.trackTerminalScreen(term);
     this.terminalLaunchConfig = launchConfig;
     // 信任框代点只认本来就带 --skip-safe-check 起的终端；每个终端只代点一次（watchTerminal）。
     this.terminalSkipSafeCheck = Array.isArray(args) && args.includes('--skip-safe-check');
@@ -2387,15 +2540,16 @@ class CodeAgentServeSession extends AcpSession {
     this.watchTerminalTrust(term);
     this.watchTerminal(term);
     this.emit('data', '\x1bc');
-    term.onData(data => { if (this.terminal === term) this.emit('data', data); });
+    term.onData(data => { screen.write(data); if (this.terminal === term) this.emit('data', data); });
     term.onExit(() => {
       if (this.terminal !== term) return;
+      const held = this.welinkHold();
       this.stopTerminalWatch();
       this.stopTerminalTrust();
       this.terminal = null;
       this.terminalLaunchConfig = null;
       this.closeTuiGuard();
-      this.emit('terminal-closed');
+      this.terminalGone(held);
     });
     // 终端还在连接时用户已经切回卡片：开好后照常进入保温倒计时，不留常驻进程。
     if (this.detachAfterOpen) { const delayMs = this.detachAfterOpen.delayMs; this.detachAfterOpen = null; this.detachTerminal({ delayMs }); }
@@ -2424,10 +2578,11 @@ class CodeAgentServeSession extends AcpSession {
   // 后台终端保温到期时算不算「还在跑」（#2874）：卡片这一轮在途、终端里代输入的命令在跑（自带 2 分钟超时）、服务端报这个会话忙。
   // 标记可能卡住的两种（审查 P1）：服务端忙标记漏了空闲事件、这一轮结果不明 / 断线收不到终态——都按最近一次事件算，
   // 30 分钟（BACKGROUND_BUSY_MAX_QUIET_MS）没有动静就不再为它留终端；正常在跑的一轮不设上限。
+  // 换了对话号的旧终端留着也不能用：不因 WeLink 留它，照常关掉并说明连接断了。
   terminalKeepBusy(now = Date.now()) {
     if (this.closed) return false;
     try {
-      if (this.terminalCommandBusy === true || this.backgroundBusy(now) === true) return true;
+      if (this.terminalCommandBusy === true || this.backgroundBusy(now) === true || (this.welinkHold() && !this.terminalThreadStale())) return true;
       if (this.turnInFlight() !== true) return false;
       if (this.turnStuck() !== true) return true;
       const client = this.client;
@@ -2435,7 +2590,8 @@ class CodeAgentServeSession extends AcpSession {
       return last > 0 && now - last < BACKGROUND_BUSY_MAX_QUIET_MS;
     } catch { return false; }
   }
-  closeTerminal() {
+  closeTerminal({ quiet = false } = {}) {
+    const held = this.welinkHold();
     this.stopTerminalWatch();
     this.stopTerminalTrust();
     this.staleTerminalWarned = false;
@@ -2448,7 +2604,7 @@ class CodeAgentServeSession extends AcpSession {
     try { term.kill(); } catch { /* 已退出 */ }
     // 终端进程退出时可能还会发请求（含拆实例）：先结束终端再关转发口，迟到的请求连不上 serve，不会拆掉共享实例。
     this.closeTuiGuard();
-    this.emit('terminal-closed');
+    this.terminalGone(held, { quiet });
   }
   watchTerminal(term) {
     this.stopTerminalWatch();
@@ -2500,7 +2656,7 @@ class CodeAgentServeSession extends AcpSession {
   resize(cols, rows) {
     this.cols = cols;
     this.rows = rows;
-    if (this.terminal) this.terminal.resize(cols, rows);
+    if (this.terminal) { this.terminal.resize(cols, rows); this.terminalScreen?.resize(cols, rows); }
   }
   write(data) {
     if (this.terminal) {
@@ -2563,7 +2719,7 @@ class CodeAgentServeSession extends AcpSession {
       } catch { /* 关闭照常进行 */ }
     }
     this.stopLiteWatch();
-    this.closeTerminal();
+    this.closeTerminal({ quiet: true });
     this.runtime = { ...this.runtime, background: null, scheduledWakeup: null, sessionCrons: null };
     if (this.onRemoteReconnected) this.host.off?.('reconnected', this.onRemoteReconnected);
     if (this.onRemoteReconnecting) this.host.off?.('reconnecting', this.onRemoteReconnecting);

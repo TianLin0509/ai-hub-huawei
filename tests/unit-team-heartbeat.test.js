@@ -264,3 +264,60 @@ test('a failed restart does not claim success or restart again inside thirty min
   assert.ok(!hubNotes(h).some(m=>/已自动重启它一次/.test(m.text)));
   const saved=h.readTeam().members[0];assert.ok(saved.autoRestartAt);assert.equal(saved.autoRestartConfirmed,false);
 });
+
+test('成员终端停在 WeLink 连接页：马上告诉负责人，重试用完也不重启（重启会断开扫码或已有连接）', async t => {
+  let page = false;
+  const h = harness(t, { submit: sid => sid === 'member-1xx' && page ? { ok: false, notSent: true, code: 'welink-page', message: '终端正停在 WeLink 连接页' } : { ok: true } });
+  await oneMember(h); page = true;
+  const { messageId } = await h.service.invoke('lead-0001', 'send', { to: 'm1', message: '派一件活' });
+  await h.settle();
+  const early = () => hubNotes(h).filter(m => /停在 WeLink 连接页，发给它的消息还没送出/.test(m.text)).length;
+  assert.equal(early(), 1, '第一次没送出就说明原因');
+  for (const mins of [1, 3, 10, 31]) { h.clock.t += mins * MIN; await h.settle(); }
+  assert.deepEqual(h.restarts, []); assert.equal(early(), 1, '只说一次');
+  assert.equal(h.readTeam().messages.find(m => m.id === messageId).state, 'failed');
+  assert.match(hubNotes(h).find(m => /没送达/.test(m.text)).text, /WeLink.*未自动重启/);
+});
+
+// 2026-12-25：前一条在等重发时，后来的消息会先送出去（11-04 加重试时就有）。
+test('前一条在等重发：新消息不越过它，先后顺序不变；提前试的一次不耗重试次数', async t => {
+  let down = false; const tried = [];
+  const h = harness(t, { submit: (sid, text) => { if (sid !== 'member-1xx') return { ok: true }; tried.push(/第[一二三]件/.exec(text)?.[0]); return down ? { ok: false, notSent: true, code: 'cli-not-ready', message: '还没就绪' } : { ok: true }; } });
+  await oneMember(h); tried.length = 0; down = true;
+  const say = async message => { const r = await h.service.invoke('lead-0001', 'send', { to: 'm1', message }); await h.settle(); return r.messageId; };
+  const first = await say('第一件'); h.clock.t += 10_000; await say('第二件'); await h.settle();
+  assert.deepEqual(tried, ['第一件', '第一件'], '第二件没有越过去，也没有反复空试');
+  assert.equal(h.readTeam().messages.find(m => m.id === first).retries, 1);
+  down = false; h.clock.t += 10_000; await say('第三件'); await h.settle();
+  assert.deepEqual(h.sent.map(s => /第[一二三]件/.exec(s.text)[0]).slice(0, 1), ['第一件']);
+  h.clock.t += MIN; await h.settle();
+  assert.deepEqual(h.sent.filter(s => s.sessionId === 'member-1xx').map(s => /第[一二三]件/.exec(s.text)[0]), ['第一件', '第二件', '第三件']);
+  assert.deepEqual(h.restarts, []);
+});
+
+test('前一条重试用完仍送不到：后面的照旧各自有机会送，不会一直压着', async t => {
+  let down = false;
+  const h = harness(t, { submit: (sid, text) => sid === 'member-1xx' && down && /第一件/.test(text) ? { ok: false, notSent: true, code: 'welink-page', message: '停在 WeLink 连接页' } : { ok: true } });
+  await oneMember(h); down = true;
+  await h.service.invoke('lead-0001', 'send', { to: 'm1', message: '第一件' }); await h.settle();
+  await h.service.invoke('lead-0001', 'send', { to: 'm1', message: '第二件' }); await h.settle();
+  for (const mins of [1, 3, 10, 1]) { h.clock.t += mins * MIN; await h.settle(); }
+  assert.equal(h.sent.filter(s => s.sessionId === 'member-1xx' && /第二件/.test(s.text)).length, 1);
+});
+
+test('发给负责人的一批里各条重试次数各算各的：旧的用完判失败，后来的恢复后照样送达一次', async t => {
+  let down = false;
+  const h = harness(t, { submit: sid => sid === 'lead-0001' && down ? { ok: false, notSent: true, code: 'codeagent-input-residual', message: '终端输入框有未发送内容' } : { ok: true } });
+  await oneMember(h); down = true;
+  const say = async message => { const r = await h.service.invoke('member-1xx', 'send', { to: 'lead', message, wake: true }); await h.settle(); return r.messageId; };
+  const of = id => h.readTeam().messages.find(m => m.id === id);
+  const first = await say('第一件');
+  for (const mins of [1, 3, 9.5]) { h.clock.t += mins * MIN; await h.settle(); }
+  const second = await say('第二件');
+  assert.equal(of(second).retries || 0, 0, '提前试的一次不算');
+  h.clock.t += 0.5 * MIN; await h.settle();
+  assert.equal(of(first).state, 'failed'); assert.equal(of(second).state, 'queued'); assert.equal(of(second).retries, 1);
+  down = false; h.clock.t += MIN; await h.settle();
+  assert.equal(of(second).state, 'sent');
+  assert.equal(h.sent.filter(s => s.sessionId === 'lead-0001' && /第二件/.test(s.text)).length, 1);
+});

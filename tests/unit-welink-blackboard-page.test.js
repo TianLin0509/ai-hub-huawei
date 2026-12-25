@@ -1,5 +1,5 @@
 'use strict';
-// 「WeLink (Beta)」公共黑板页的纯函数单测：viewModel / pageHtml 在各状态下的渲染、流水筛选分页、退出二次确认、转义与配色约束。
+// 「WeLink」公共黑板页的纯函数单测：viewModel / pageHtml 在各状态下的渲染、流水筛选分页、退出二次确认、转义与配色约束。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -24,7 +24,8 @@ test('在线正常：无自救条、状态一句写一切正常与上次同步�
   assert.deepEqual(vm.callers.map(c => c.id), ['assistant', 'avatar', 'phone', 'feedback', 'join', 'welink-ro', 'external']);
   assert.equal(vm.callers.find(c => c.top).id, 'avatar');
   assert.doesNotMatch(html, /wbb-advice/);
-  assert.match(html, /WeLink 公共黑板<span class="wbb-beta">Beta<\/span>/);
+  assert.match(html, /<h1>WeLink 公共黑板<\/h1>/);
+  assert.doesNotMatch(html, /wbb-beta|\bBeta\b/i);
   assert.equal((html.match(/class="wbb-caller[ "]/g) || []).length, 7);
   assert.equal((html.match(/class="wbb-metric"/g) || []).length, 4);
 });

@@ -66,9 +66,11 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     const helpBox = root.querySelector('[data-m="agent-help"]');
     if (helpBox.dataset.html !== help) { helpBox.innerHTML = help; helpBox.dataset.html = help; }
   }
-  // 设置页「会议」分组（2026-12-12 返工 r1）：设置弹窗盖在会议页上面，会议页的提示条看不见——
-  // 分组里的操作结果（改成了、没改成已恢复、开始安装）写在分组自己的状态行里。
-  const settingsOpen = () => !!settingsBlock?.isConnected && !root?.contains(settingsBlock) && !document.getElementById('config-modal')?.classList.contains('hidden');
+  let inlineSettingsPop = null;
+  // 设置页「会议」分组（2026-12-12 返工 r1）或页内就地设置浮层：操作结果写在分组自己的状态行里。
+  const settingsOpen = () => !!settingsBlock?.isConnected
+    && ((!root?.contains(settingsBlock) && !document.getElementById('config-modal')?.classList.contains('hidden'))
+      || !!(inlineSettingsPop && !inlineSettingsPop.hidden));
   function settingsNote(text, tone = '') {
     const box = settingsBlock?.querySelector('[data-m="settings-status"]'); if (!box) return;
     box.hidden = !text; box.dataset.tone = tone; if (box.textContent !== text) box.textContent = text;
@@ -932,8 +934,55 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     const ops = (alert?.ops || []).map(o => `<button type="button" class="ca-btn" data-und-op="${esc(o.op)}">${esc(o.label)}</button>`).join('');
     if (el('und-alert-ops').dataset.html !== ops) { el('und-alert-ops').innerHTML = ops; el('und-alert-ops').dataset.html = ops; }
   }
-  // 换引擎：会议 AI / 快速档模型在设置页「会议」分组（2026-12-12 拆「…」面板）。打开设置并聚焦那个下拉框；设置弹窗不在（单测、裁剪版）时提示去哪改。
+  // 换引擎：优先在会议页内展开轻量设置浮层（不遮挡正在看的会议纪要）；也可一键切到完整设置弹窗，弹窗不在时回退提示。
+  function closeInlineSettingsPop() {
+    if (!inlineSettingsPop) return;
+    inlineSettingsPop.hidden = true;
+    const cfgHost = document.querySelector?.('#cfg-meeting-section [data-meeting-settings-host]');
+    if (cfgHost && settingsBlock && settingsBlock.parentElement !== cfgHost) cfgHost.append(settingsBlock);
+  }
+  function openInlineSettingsPop() {
+    if (!root || !root.isConnected || root.hidden || typeof document.createElement !== 'function') return false;
+    build();
+    if (!inlineSettingsPop) {
+      inlineSettingsPop = document.createElement('div');
+      inlineSettingsPop.className = 'meeting-inline-settings-pop';
+      inlineSettingsPop.dataset.m = 'inline-settings-pop';
+      inlineSettingsPop.setAttribute('role', 'dialog');
+      inlineSettingsPop.setAttribute('aria-label', '会议引擎与设置');
+      inlineSettingsPop.style.cssText = 'position:fixed;top:52px;right:20px;z-index:860;width:min(440px,calc(100vw - 32px));max-height:calc(100vh - 84px);overflow-y:auto;padding:12px 14px;border-radius:12px;background:var(--hw-surface,var(--surface-raised,#fff));color:var(--hw-text-1,var(--fg-default,#182431));border:1px solid var(--hw-line,var(--border-subtle,#dce1e8));box-shadow:0 12px 36px rgba(24,36,49,.16);';
+      inlineSettingsPop.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding-bottom:8px;margin-bottom:8px;border-bottom:1px solid var(--hw-line,var(--border-subtle,#e6e9ef));"><strong style="font-size:13.5px;flex:1;">会议引擎与设置（改完即生效）</strong><button type="button" class="ca-btn" data-inline-settings="full" style="font-size:12px;padding:2px 8px;">完整设置 ›</button><button type="button" class="ca-btn" data-inline-settings="close" aria-label="关闭" style="font-size:13px;padding:2px 7px;">✕</button></div><div data-inline-settings-body></div>';
+      root.append(inlineSettingsPop);
+      inlineSettingsPop.addEventListener('click', ev => {
+        const act = ev.target?.closest?.('[data-inline-settings]')?.dataset?.inlineSettings;
+        if (act === 'close') { ev.stopPropagation(); closeInlineSettingsPop(); return; }
+        if (act === 'full') {
+          ev.stopPropagation();
+          closeInlineSettingsPop();
+          const pick = el('engine-field')?.hidden ? el('fast-model') : el('engine');
+          void openMeetingSettings({ window, focus: pick }).then(ok => { if (!ok) message('会议 AI 和快速档模型在「设置 › 模型与账号 › 会议功能」里换。'); }).catch(err => message(err.message));
+          return;
+        }
+        // settingsBlock 自带独立 onClick 监听，挂在页内浮层时不继续冒泡到 root 以防重复触发
+        if (settingsBlock && settingsBlock.contains?.(ev.target)) ev.stopPropagation();
+      });
+      document.addEventListener?.('mousedown', ev => {
+        if (inlineSettingsPop && !inlineSettingsPop.hidden && !inlineSettingsPop.contains?.(ev.target)) closeInlineSettingsPop();
+      }, true);
+      document.addEventListener?.('keydown', ev => {
+        if (inlineSettingsPop && !inlineSettingsPop.hidden && ev.key === 'Escape') { ev.stopPropagation(); closeInlineSettingsPop(); }
+      }, true);
+    }
+    const body = inlineSettingsPop.querySelector('[data-inline-settings-body]');
+    if (body && settingsBlock && settingsBlock.parentElement !== body) body.append(settingsBlock);
+    inlineSettingsPop.hidden = false;
+    settingsNote('');
+    const pick = el('engine-field')?.hidden ? el('fast-model') : el('engine');
+    try { pick?.focus?.({ preventScroll: true }); } catch {}
+    return true;
+  }
   function pickEngine() {
+    if (openInlineSettingsPop()) return;
     ensureSettings(document.querySelector('#cfg-meeting-section [data-meeting-settings-host]'));
     const pick = el('engine-field').hidden ? el('fast-model') : el('engine');
     void openMeetingSettings({ window, focus: pick }).then(ok => { if (!ok) message('会议 AI 和快速档模型在「设置 › 模型与账号 › 会议功能」里换。'); }).catch(err => message(err.message));

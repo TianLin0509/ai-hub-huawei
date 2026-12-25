@@ -62,13 +62,12 @@ function setup(saved, { hw = false, key = hw ? HW_STORAGE_KEY : DEFAULT_KEY } = 
 }
 const tick = () => new Promise(r => setImmediate(r));
 
-test('#71 精简模式下已排序的「更多」固定在 Beta 后，退出后恢复老顺序', async () => {
+test('#71 精简模式下「更多」始终在末尾，退出后恢复老顺序', async () => {
   const saved = ['btn-hub-more', 'btn-home'];
   const t = setup(saved, { hw: true });
-  const more = t.nav('btn-hub-more'), beta = t.nav('btn-community');
-  beta.classList.add('rail-beta-member');
-  beta.cssOrder = 90;
-  t.list.append(t.nav('btn-home'), beta, more);
+  const more = t.nav('btn-hub-more'), community = t.nav('btn-community');
+  community.cssOrder = 31;
+  t.list.append(t.nav('btn-home'), community, more);
   installNavigationOrder(t.doc);
   await tick();
   assert.equal(t.visual()[0], more.id);
@@ -228,44 +227,44 @@ async function settle(w, limit = 200) {
   return -1;
 }
 
-test('#71 返工 P0: saved order with a Beta entry first does not ping-pong with the Beta group (renderer would hang)', async () => {
+test('#71 2026-12-25: 原 Beta 入口改为普通入口——不与 rail-beta-group 互挪，老用户未含这些入口时首次排末尾，用户拖排后按用户顺序生效', async () => {
   const { installRailBetaGroup } = require('../renderer/rail-beta-group');
+  // 1) 老用户已排过普通入口顺序（不含 community / welink）：升级后老顺序不变，原 Beta 入口落在末尾原位置
+  const oldSaved = ['btn-b', 'btn-home', 'btn-a'];
+  const wOld = betaWorld(oldSaved, { hw: true });
+  wOld.list.children[3].id = 'btn-welink-blackboard';
+  installNavigationOrder(wOld.doc);
+  installRailBetaGroup(wOld.doc);
+  assert.notEqual(await settle(wOld), -1);
+  assert.deepEqual(wOld.ids(), ['btn-b', 'btn-home', 'btn-a', 'btn-community', 'btn-welink-blackboard']);
+
+  // 2) 用户把原 Beta 入口拖到前面后保存：下次启动尊重保存顺序，且不与 rail-beta-group 互挪
   for (const hw of [false, true]) {
-    for (const saved of [['btn-welink', 'btn-home', 'btn-a', 'btn-b', 'btn-community'], ['btn-b', 'btn-community', 'btn-a', 'btn-welink', 'btn-home']]) {
-      const w = betaWorld(saved, { hw });
-      installNavigationOrder(w.doc);
-      installRailBetaGroup(w.doc);
-      assert.notEqual(await settle(w), -1, `hw=${hw} saved=${saved}`);
-      const ids = w.ids();
-      assert.deepEqual(ids.slice(-2), ['btn-welink', 'btn-community'], 'Beta 入口留在末尾');
-      // 普通入口仍按保存的顺序排
-      assert.deepEqual(ids.filter(id => ['btn-home', 'btn-a', 'btn-b'].includes(id)), saved.filter(id => ['btn-home', 'btn-a', 'btn-b'].includes(id)));
-    }
+    const saved = ['btn-welink-blackboard', 'btn-home', 'btn-a', 'btn-b', 'btn-community'];
+    const w = betaWorld(saved, { hw });
+    w.list.children[3].id = 'btn-welink-blackboard';
+    installNavigationOrder(w.doc);
+    installRailBetaGroup(w.doc);
+    assert.notEqual(await settle(w), -1, `hw=${hw} saved=${saved}`);
+    assert.deepEqual(w.ids(), saved, '原 Beta 入口按用户保存顺序排，不再强排末尾');
   }
 });
 
-test('#71 返工 P1: Beta entries are not draggable or drop targets, and keep their order 90 after editing (no snap-back)', async () => {
+test('#71 2026-12-25: 原 Beta 入口可长按拖动排序，title 不再写 Beta 固定在末尾', async () => {
   const { installRailBetaGroup } = require('../renderer/rail-beta-group');
   const w = betaWorld(['btn-home', 'btn-a', 'btn-b'], { hw: true });
+  w.list.children[3].id = 'btn-welink-blackboard';
   installNavigationOrder(w.doc);
   installRailBetaGroup(w.doc);
   await settle(w);
-  const welink = w.list.children.find(c => c.id === 'btn-welink');
-  assert.match(welink.title, /Beta 入口固定在末尾/, 'title explains Beta entries are fixed');
-  assert.equal(welink.style.order, '90');
-  // 长按 WeLink：不启动拖动
-  w.list.fire('pointerdown', { target: welink, button: 0, clientX: 5, clientY: 5, pointerId: 1, preventDefault() {} });
-  assert.equal(w.win.pending, undefined, 'long-press on a Beta entry does not start a drag');
-  // 长按 home 进入编辑，拖到 WeLink 上：WeLink 不是落点，home 不会跑进 Beta 组
-  const home = w.list.children.find(c => c.id === 'btn-home');
-  w.list.fire('pointerdown', { target: home, button: 0, clientX: 5, clientY: 5, pointerId: 2, preventDefault() {} });
+  const welink = w.list.children.find(c => c.id === 'btn-welink-blackboard');
+  assert.doesNotMatch(welink.title, /Beta/i, '不再出现 Beta 固定提示');
+  assert.match(welink.title, /长按调整顺序/, '与普通入口一致支持长按排序');
+  // 长按 WeLink 可启动拖动并拖到首位
+  w.list.fire('pointerdown', { target: welink, button: 0, clientX: 5, clientY: 165, pointerId: 1, preventDefault() {} });
+  assert.equal(typeof w.win.pending, 'function', '长按原 Beta 入口可进入编辑拖动');
   w.win.pending();
-  const wi = w.list.children.indexOf(welink);
-  w.fire('pointermove', { clientX: 5, clientY: wi * 40 + 30 });
+  w.fire('pointermove', { clientX: 5, clientY: 5 });
   w.fire('pointerup', {});
-  w.fire('keydown', { target: home, key: 'Escape' });
-  assert.notEqual(await settle(w), -1);
-  assert.deepEqual(w.ids().slice(-2), ['btn-welink', 'btn-community']);
-  assert.equal(welink.style.order, '90', 'Beta order not overwritten by sorting');
-  assert.ok(Number(home.style.order) < 89, 'normal entries stay before the Beta group');
+  assert.equal(w.ids()[0], 'btn-welink-blackboard', '原 Beta 入口可拖到最前并保存');
 });

@@ -9,10 +9,18 @@ function createSidebarFoldersController({ document, ipcRenderer, storage, onChan
   let collapsed = new Set();
   try { const saved = JSON.parse(storage.getItem(collapseKey) || '[]'); if (Array.isArray(saved)) collapsed = new Set(saved.filter(s => typeof s === 'string')); } catch { /* Display preferences do not block classification. */ }
   const idKey = id => id || 'unclassified';
+  const folderWaiters = new Set();
+  function notifyFolderWaiters() {
+    if (!folderWaiters.size) return;
+    for (const waiter of [...folderWaiters]) {
+      if (state.folders.some(folder => folder && folder.name === waiter.name)) waiter.done(true);
+    }
+  }
   function accept(next) {
     snapshotSequence++;
     if (!next || next.version !== 1 || !Array.isArray(next.folders) || !next.assignments) throw new Error('目录数据格式无效，请重试');
     if (error || JSON.stringify(state) !== JSON.stringify(next)) { state = next; error = ''; revision++; onChange(); }
+    notifyFolderWaiters();
   }
   function saveCollapsed() {
     try { storage.setItem(collapseKey, JSON.stringify([...collapsed])); } catch { /* Keep the current window usable. */ }
@@ -54,6 +62,27 @@ function createSidebarFoldersController({ document, ipcRenderer, storage, onChan
   }
   const api = {
     refresh,
+    waitForFolder(name, timeoutMs = 450) {
+      if (!name || state.folders.some(folder => folder && folder.name === name)) return Promise.resolve(true);
+      return new Promise(resolve => {
+        let pollTimer = null;
+        const waiter = {
+          name,
+          done(found) {
+            if (!folderWaiters.has(waiter)) return;
+            folderWaiters.delete(waiter);
+            clearTimeout(timer);
+            if (pollTimer) clearTimeout(pollTimer);
+            resolve(!!found);
+          },
+        };
+        folderWaiters.add(waiter);
+        const timer = setTimeout(() => waiter.done(state.folders.some(folder => folder && folder.name === name)), Math.max(1, Number(timeoutMs) || 450));
+        timer.unref?.();
+        pollTimer = setTimeout(() => { if (folderWaiters.has(waiter)) void refresh(); }, 90);
+        pollTimer.unref?.();
+      });
+    },
     originOf,
     removedOrigin: key => state.removed?.[key]?.name || null,
     forget: keys => mutate('forget', { keys }),

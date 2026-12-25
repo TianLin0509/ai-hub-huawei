@@ -20,6 +20,7 @@ const T = (name, id) => ({ tool: name, id });
 const CASES = {
   tail: [['u', '三个项目哪个延期了？'], ['s', FIRST], ['t', 'Read'], ['s', ANSWER], ['t', 'TodoWrite'], ['s', TAIL]],
   stage: [['u', '三个项目哪个延期了？'], ['s', ANSWER], ['u', patrolResumeText('后台任务已完成')], ['s', LATE]],
+  resume: [['u', '三个项目哪个延期了？'], ['t', 'Bash'], ['s', '已派到后台，跑完告诉你。'], ['back'], ['s', ANSWER], ['t', 'TodoWrite'], ['s', TAIL]],
   single: [['u', '三个项目哪个延期了？'], ['s', ANSWER]],
 };
 function transcript(sid, cwd, rows) {
@@ -27,6 +28,7 @@ function transcript(sid, cwd, rows) {
   return rows.flatMap(([k, v], i) => {
     const row = (type, content, stop) => { n += 1; const uuid = crypto.randomUUID(); return j({ type, uuid, timestamp: new Date(base + n * 60000).toISOString(), sessionId: sid, cwd, message: { role: type, ...(type === 'assistant' ? { id: 'msg_' + uuid, model: 'GLM-5.2-WX', stop_reason: stop } : {}), content } }); };
     if (k === 'u') return [row('user', v)];
+    if (k === 'back') return [j({ ...JSON.parse(row('user', '<task-notification>\n<task-id>b1</task-id><status>completed</status>\n</task-notification>')), origin: { kind: 'task-notification' } })];
     if (k === 's') return [row('assistant', [{ type: 'text', text: v }], (rows[i + 1] || [])[0] === 't' ? 'tool_use' : 'end_turn')];
     const id = 'call_' + i;
     return [row('assistant', [{ type: 'tool_use', id, name: v, input: v === 'Read' ? { file_path: 'a.md' } : { todos: [] } }], 'tool_use'), row('user', [{ type: 'tool_result', tool_use_id: id, content: '好' }])];
@@ -48,7 +50,7 @@ function serveTurns(id, rows) {
   return s.readTranscript({});
 }
 const SESSIONS = {};
-for (const k of Object.keys(CASES)) { SESSIONS[k] = ['终端-' + k, CASES[k]]; SESSIONS['serve_' + k] = ['卡片-' + k, CASES[k]]; }
+for (const k of Object.keys(CASES)) { SESSIONS[k] = ['终端-' + k, CASES[k]]; if (k !== 'resume') SESSIONS['serve_' + k] = ['卡片-' + k, CASES[k]]; }
 
 (async () => {
   fs.mkdirSync(outDir, { recursive: true });
@@ -123,7 +125,7 @@ for (const k of Object.keys(CASES)) { SESSIONS[k] = ['终端-' + k, CASES[k]]; S
     // 不唤醒 CLI：唤醒请求一直等待，卡片照常从记录读。
     await c.eval(`(()=>{const inv=ipcRenderer.invoke.bind(ipcRenderer);ipcRenderer.invoke=(ch,...a)=>{if(ch==='resume-session')return new Promise(()=>{});if(ch==='resume-session:status')return Promise.resolve({canRetry:false});if(ch==='parse-session-transcript'&&window.__serve?.[a[0]?.hubSessionId])return inv(ch,...a).then(r=>({...r,turns:window.__serve[a[0].hubSessionId]}));return inv(ch,...a)};return true})()`);
 
-    await c.eval(`window.__serve=${j(Object.fromEntries(Object.keys(CASES).map(k => [ids['serve_' + k], serveTurns(ids['serve_' + k], CASES[k])])))};true`);
+    await c.eval(`window.__serve=${j(Object.fromEntries(Object.keys(CASES).filter(k => ids['serve_' + k]).map(k => [ids['serve_' + k], serveTurns(ids['serve_' + k], CASES[k])])))};true`);
     const mask = x => x.split(String(now)).join('N').replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, 'UUID').replace(/data-copy-src="[^"]*"/g, '').split(root.replace(/\\/g, '/')).join('ROOT');
     const fixed = process.env.EXPECT !== 'old';
     for (const key of Object.keys(SESSIONS)) {

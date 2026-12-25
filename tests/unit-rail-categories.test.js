@@ -11,14 +11,16 @@ test('an old order becomes the tab order; entries never sorted keep their place 
   assert.deepEqual(sortItems(office, []), office);
   assert.deepEqual(sortItems(['btn-rules', 'btn-rail-capabilities', 'btn-rail-memo', 'btn-skill-plaza'], ['btn-skill-plaza', 'btn-rail-group-rules']), ['btn-skill-plaza', 'btn-rules', 'btn-rail-capabilities', 'btn-rail-memo']);
 });
-test('first use copies the old order and tells old users once; later the two are separate', () => {
+test('6大类不再默认启用，只在用户于设置里选中时开启；复制旧顺序且不改写旧顺序', () => {
+  const { RAIL_MODE_KEY } = require('../renderer/rail-mode');
   const old = JSON.stringify(['btn-company-ppt']), s = store({ 'hub.navigationOrder.hw.v1': old });
   const first = readState(s);
-  assert.deepEqual([first.classic, first.order, first.told], [false, ['btn-company-ppt'], false]);
-  s.setItem(KEY, JSON.stringify({ classic: true, order: ['btn-file-library'], told: true }));
-  assert.deepEqual([readState(s).classic, readState(s).order], [true, ['btn-file-library']]);
+  assert.deepEqual([first.classic, first.order, first.told], [true, ['btn-company-ppt'], true]);
+  s.setItem(RAIL_MODE_KEY, JSON.stringify({ mode: 'groups', told: true }));
+  s.setItem(KEY, JSON.stringify({ classic: false, order: ['btn-file-library'], told: true }));
+  assert.deepEqual([readState(s).classic, readState(s).order], [false, ['btn-file-library']]);
   assert.equal(s.getItem('hub.navigationOrder.hw.v1'), old);
-  assert.equal(readState(store({ [KEY]: '坏的' })).classic, false);
+  assert.equal(readState(store({ [KEY]: '坏的' })).classic, true);
 });
 test('dots: unread classes and visible badges count, hidden badges do not', () => {
   const b = (className, badges = []) => ({ className, querySelectorAll: () => badges });
@@ -28,13 +30,10 @@ test('dots: unread classes and visible badges count, hidden badges do not', () =
   assert.equal(hasDot(b('btn-shell-nav', [{ hidden: true }, { hidden: false }])), true);
   assert.equal(hasDot(null), false);
 });
-test('slow start: the one-time notice waits until the splash is gone instead of expiring behind it', () => {
-  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '../renderer/rail-categories.js'), 'utf8');
-  const body = src.slice(src.indexOf('const tell = '), src.indexOf('if (!state.told) void'));
-  const run = new Function('state', 'root', 'doc', 'win', 'save', 'notice', body + 'return tell;');
-  const state = { told: false }, later = [], said = []; let splash = true;
-  const tell = run(state, { dataset: {} }, { querySelector: () => splash }, { setTimeout: fn => later.push(fn) }, () => {}, n => said.push(n));
-  tell(); assert.deepEqual([state.told, said.length, later.length], [false, 0, 1]);
-  splash = false; later.shift()(); assert.deepEqual([state.told, said.length], [true, 1]);
-  tell(); assert.equal(said.length, 1);
+test('403 的「归成了 6 类」提示已移除，精简侧栏升级提示在启动画面遮盖时等待收起', () => {
+  const catSrc = require('node:fs').readFileSync(require('node:path').join(__dirname, '../renderer/rail-categories.js'), 'utf8');
+  assert.doesNotMatch(catSrc, /左侧功能归成了 6 类/);
+  const layoutSrc = require('node:fs').readFileSync(require('node:path').join(__dirname, '../renderer/hub-layout.js'), 'utf8');
+  assert.match(layoutSrc, /boot-splash-layer/);
+  assert.match(layoutSrc, /侧栏换成了精简版，其他功能在「更多」里，可以固定到左侧。/);
 });

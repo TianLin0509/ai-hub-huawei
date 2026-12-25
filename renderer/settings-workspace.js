@@ -84,20 +84,69 @@ function mount({ document:doc, window:win, view, modal, bar, activate }) {
       if (toggle) sync();
     });
     row.append(text);
-    if (id === 'options-compact-rail') {
-      const pin = el('button','cfg-jump','管理固定项');
-      pin.id = 'cfg-manage-pins';
-      pin.addEventListener('click', () => {
-        doc.getElementById('config-close').click();
-        if (modal.classList.contains('hidden')) doc.getElementById('btn-hub-more')?.click();
-      });
-      row.append(pin);
-    }
     row.append(button);
     view.append(row);
     bound.set(id,{ row, button, hint, label, spec });
   }
   ACTIONS.forEach(bindAction);
+
+  // 左侧功能栏单选（2026-12-25）：精简侧栏（默认）/ 完整侧栏 / 6 大类分组，同一时刻只生效一种。
+  const { MODE_OPTIONS } = require('./rail-mode');
+  const railModeRow = el('div', 'cfg-action cfg-rail-mode');
+  railModeRow.id = 'cfg-rail-mode-row';
+  railModeRow.dataset.settingsPage = 'general';
+  const railModeHead = el('div', 'cfg-rail-mode-head');
+  const railModeText = el('div', 'cfg-action-label');
+  railModeText.append(el('strong', '', '左侧功能栏'), el('span', '', '同一时刻只生效一种；精简侧栏可在「更多」里挑选常用功能固定到左侧。'));
+  const managePins = el('button', 'cfg-jump', '管理固定项');
+  managePins.id = 'cfg-manage-pins';
+  managePins.addEventListener('click', () => {
+    doc.getElementById('config-close').click();
+    if (modal.classList.contains('hidden')) {
+      if (win.__hubRailMode?.openMore) win.__hubRailMode.openMore();
+      else doc.getElementById('btn-hub-more')?.click();
+    }
+  });
+  railModeHead.append(railModeText, managePins);
+  const railModeGroup = el('div', 'cfg-rail-mode-group');
+  railModeGroup.id = 'cfg-rail-mode';
+  railModeGroup.setAttribute('role', 'radiogroup');
+  railModeGroup.setAttribute('aria-label', '左侧功能栏');
+  const railModeInputs = [];
+  for (const opt of MODE_OPTIONS) {
+    const card = el('label', 'cfg-rail-mode-opt');
+    card.dataset.railMode = opt.value;
+    const input = doc.createElement('input');
+    input.type = 'radio';
+    input.name = 'cfg-rail-mode';
+    input.value = opt.value;
+    input.id = 'cfg-rail-mode-' + opt.value;
+    input.addEventListener('change', () => {
+      if (!input.checked) return;
+      win.__hubRailMode?.setMode?.(opt.value);
+      syncRailModeUi();
+    });
+    const copy = el('span', 'cfg-rail-mode-copy');
+    copy.append(el('strong', '', opt.label), el('small', '', opt.note));
+    card.append(input, copy);
+    railModeGroup.append(card);
+    railModeInputs.push({ input, card, value: opt.value });
+  }
+  railModeRow.append(railModeHead, railModeGroup);
+  view.append(railModeRow);
+  function syncRailModeUi() {
+    const api = win.__hubRailMode;
+    railModeRow.hidden = !api;
+    if (!api) return;
+    const cur = api.mode || 'compact';
+    managePins.hidden = cur !== 'compact';
+    for (const { input, card, value } of railModeInputs) {
+      const on = value === cur;
+      input.checked = on;
+      card.classList.toggle('is-selected', on);
+    }
+  }
+  doc.addEventListener('hub:rail-mode-changed', syncRailModeUi);
   const layout = el('div','cfg-action cfg-layout');
   layout.dataset.settingsPage = 'general';
   const layoutLabel = el('label','cfg-action-label','首页样式');
@@ -139,10 +188,11 @@ function mount({ document:doc, window:win, view, modal, bar, activate }) {
   // 版本或扩展开关决定目标是否存在，动态注入的菜单命令也要有归属。
   function sync() {
     for (const source of menu?.querySelectorAll('.options-item[id]') || []) {
-      if (!bound.has(source.id) && source.id !== 'options-settings' && !source.id.startsWith('options-compact-')) {
+      if (!bound.has(source.id) && source.id !== 'options-settings' && source.id !== 'options-rail-groups' && !source.id.startsWith('options-compact-')) {
         bindAction({ id:source.id, tab:'components', title:source.textContent.trim(), cta:'打开' });
       }
     }
+    syncRailModeUi();
     if (layout.hidden === !!win.__hubHomeLayout) layout.hidden = !win.__hubHomeLayout;
     if (!layout.hidden && !select.disabled) select.value = win.__hubHomeLayout.layout;
     for (const [id,{row,button,hint,spec}] of bound) {
@@ -154,8 +204,6 @@ function mount({ document:doc, window:win, view, modal, bar, activate }) {
       if (spec.cta === 'switch') {
         const state = source.getAttribute('aria-checked') === 'true';
         button.setAttribute('aria-checked',String(state));
-        const pin = row.querySelector('#cfg-manage-pins');
-        if (pin) pin.hidden = !state;
       }
       if (id === 'options-check-update') {
         update.disabled = button.disabled;

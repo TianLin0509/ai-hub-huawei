@@ -217,3 +217,33 @@ test('负责人先被唤醒再收消息；开了工作流的群不能开小队�
   t.engine.configure('g1', { enabled: false });
   assert.throws(() => t.engine.configure('g1', { enabled: true }), /工作流/);
 });
+
+test('#3182 派工一条都没对上人：告诉负责人现在有谁，由它重新派；不静悄悄结束，也不会来回没完', async () => {
+  const t = setup({ leaderReplies: ['【派工·依次】\n@m7：查日志', '【派工·依次】\n@m2：查日志', '查完了'] });
+  t.engine.configure('g1', { enabled: true });
+  await t.engine.userTurn('g1', { userInput: 'x' }, t.base);
+  assert.equal((await t.waitIdle()).status, 'done');
+  assert.deepEqual(t.calls.map(c => c.ids), [['m1'], ['m1'], ['m2'], ['m1']]);
+  assert.match(t.calls[1].args.userInput, /@m7 不在群里（可能已被移除）[\s\S]*现在能派的成员：\n- @m2：成员 2[\s\S]*- @m3：成员 3/);
+
+  const partly = setup({ leaderReplies: ['【派工·依次】\n@m7：查日志\n@m2：做 A', '好了'] });
+  partly.engine.configure('g1', { enabled: true });
+  await partly.engine.userTurn('g1', { userInput: 'x' }, partly.base);
+  await partly.waitIdle();
+  assert.match(partly.calls.at(-1).args.userInput, /@m2 成员 2：已交回[\s\S]*另有派工没有发出去[\s\S]*@m7 不在群里/);
+
+  const stubborn = setup({ leaderReplies: ['【派工·依次】\n@m7：查日志'] });
+  stubborn.engine.configure('g1', { enabled: true });
+  await stubborn.engine.userTurn('g1', { userInput: 'x' }, stubborn.base);
+  const gaveUp = await stubborn.waitIdle();
+  assert.equal(gaveUp.status, 'done');
+  assert.match(gaveUp.note, /没对上人，已停下/);
+  assert.equal(stubborn.calls.length, 2, '连着两次对不上就停');
+
+  const self = setup({ leaderReplies: ['我直接做完了。\n【派工·依次】\n@m1：我来汇总'] });
+  self.engine.configure('g1', { enabled: true });
+  await self.engine.userTurn('g1', { userInput: 'x' }, self.base);
+  assert.equal((await self.waitIdle()).status, 'done');
+  assert.equal(self.calls.length, 1, '只写了自己：不打扰，不多跑一轮');
+  assert.deepEqual(self.notes, []);
+});

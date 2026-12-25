@@ -201,3 +201,18 @@ test('P2：hub 建的会话移动后仍可写；上级关闭后活中层子树�
     assert.ok(JSON.stringify(out).includes('--hub-session=abc'), opt);
   }
 });
+
+test('成员招人计划被驳回（名下尚无成员）后，仍按原队成员路由：兄弟直连受负责人审批边界约束，开放后可直发', async t => {
+  const h = harness(t);
+  for (const id of ['top-0001', 'm1-0001', 'm2-0001']) h.add(id);
+  h.team.attachSessions({ parentSid: 'top-0001', sids: ['m1-0001', 'm2-0001'] });
+  const sub = await h.team.invoke('m1-0001', 'propose', PLAN);
+  assert.equal(sub.status, 'pending');
+  assert.equal((await h.team.decide({ leadSid: 'm1-0001', planId: sub.planId, approve: false })).ok, true);
+  // 名下成员仍为空：向同队兄弟 m2 发消息应命中上级队的审批边界，而不是被空本队遮蔽报「to 写本队另一位成员编号」。
+  await assert.rejects(h.team.invoke('m1-0001', 'send', { to: 'm2', message: '兄弟你好' }), /负责人先开放/);
+  await h.team.invoke('top-0001', 'allow', { memberA: 'm1', memberB: 'm2', allow: true });
+  const sent = await h.team.invoke('m1-0001', 'send', { to: 'm2', message: '开放后互通' });
+  assert.equal(sent.status, 'queued');
+  assert.ok(h.msgs('top-0001').some(m => m.from === 'm1' && m.to === 'm2' && m.text === '开放后互通'), '进入上级队并投递给 m2');
+});

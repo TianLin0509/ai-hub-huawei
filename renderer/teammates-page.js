@@ -337,7 +337,7 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
     el.innerHTML = `<div class="tmx-view-switch"><span>对话</span><button type="button" data-act="overview">团队总览</button></div>
       <div class="tmx-newrow"><button type="button" class="tmx-newbtn" data-act="newmenu" aria-haspopup="menu" aria-expanded="${menuOpen}"><span>＋ 问队友</span><i aria-hidden="true">▾</i></button>${menu}</div>
       <div class="tmx-summary"><span>${waitingN ? `${waitingN} 个问题在等回复` : '没有在等的回复'}</span><span>今天往来 ${today} 次</span></div>
-      <div class="tmx-sec">队友<span class="tmx-beta">Beta</span></div>
+      <div class="tmx-sec">队友</div>
       <div class="tmx-tree">${folders}${legacyHtml}${empty}</div>
       <div class="tmx-navfoot"><button type="button" class="${view.kind === 'me' ? 'on' : ''}" data-act="me" data-person="${esc(data?.me?.id || '')}">我的分身与接待</button><button type="button" data-act="invite">＋ 邀请</button><button type="button" data-act="join">加入</button></div>`;
   }
@@ -1128,7 +1128,7 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
       else if (!r || r.ok === false) { btn?.remove(); return false; }
       else data = r;
     } catch { btn?.remove(); return false; }
-    if (btn) { btn.hidden = false; btn.style.display = ''; btn.addEventListener('click', () => { if (isOpen()) close(); else void open(); }); }
+    if (btn) { btn.hidden = false; btn.style.display = ''; if (btn.dataset) btn.dataset.teammatesActive = offline ? '0' : '1'; btn.addEventListener('click', () => { if (isOpen()) close(); else void open(); }); }
     paintBadge();
     ipcRenderer.on('teammates:update', () => scheduleRefresh());
     // 纯离线切换后自动恢复或锁定（不用重启）。
@@ -1141,7 +1141,8 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
         if (isOpen()) void refresh({ force: true }); else void open();
       }
     });
-    setInterval(() => { if (offline || isOpen()) void refresh(); }, 15000).unref?.();
+    document.addEventListener?.('visibilitychange', () => { if (!document.hidden && isOpen()) void refresh(); });
+    setInterval(() => { if (!document.hidden && isOpen()) void refresh(); }, 15000).unref?.();
     return true;
   }
   return { open, close, refresh, init, isOpen };

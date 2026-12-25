@@ -23,10 +23,12 @@
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const rerender = () => { if (typeof scheduleSessionListRender === 'function') scheduleSessionListRender(); };
 
+  let lastTeamSig = '[]';
   function accept(list) {
     teams.clear();
     for (const t of list || []) if (t && t.leadSid) teams.set(t.leadSid, t);
-    rerender();
+    const nextSig = JSON.stringify([...teams.entries()]);
+    if (nextSig !== lastTeamSig) { lastTeamSig = nextSig; rerender(); }
     if (teams.size) { try { window.__progressRefreshStrip?.(); } catch { /* 同上 */ } }
   }
   async function refresh() {

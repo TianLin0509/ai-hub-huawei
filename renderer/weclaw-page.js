@@ -220,7 +220,7 @@ function createWeclawPage({ document, window, ipcRenderer, closeOtherPanels = ()
     const list = data ? steps(data) : [];
     const doneCount = list.filter(s => s.state === 'done').length;
     const current = list.findIndex(s => s.state !== 'done');
-    const head = `<header class="wcx-head"><h1>员工助手<span class="wcx-beta">Beta</span></h1><p>让员工助手用 HUB-H 的模型（公司模型或免费模型）</p>`
+    const head = `<header class="wcx-head"><h1>员工助手</h1><p>让员工助手用 HUB-H 的模型（公司模型或免费模型）</p>`
       + `<button type="button" class="wcx-btn s" data-wc="refresh"${busy ? ' disabled' : ''}>刷新</button></header>`;
     if (!data) { root.innerHTML = head + '<div class="wcx-main"><p class="wcx-note">正在检查…</p></div>'; return; }
     const err = error ? `<div class="wcx-err">${esc(error)}</div>` : '';

@@ -46,6 +46,8 @@ function createTurnCompletionWatcher(opts) {
     codeagentCard = false,
     directAnswer = false,
     onAttemptEvent = () => {},
+    // 收下「答完」之前再问一次：返回 true 表示先不结算（小队成员还在等自己的后台任务，#3144）。
+    holdCompletion = null,
     onEventRejected = () => {},
     onAwaitingFinalText = () => {},
   } = opts || {};
@@ -202,6 +204,7 @@ function createTurnCompletionWatcher(opts) {
           if (attempt && decision.identity && decision.identity.providerTurnId && !attempt.providerTurnId) {
             attempt.providerTurnId = decision.identity.providerTurnId;
           }
+          if (holdCompletion?.(evt, decision) === true) return;
           settle({
             sid: hubSessionId,
             label,

@@ -625,7 +625,10 @@ function createGlobalSessionSearch(options) {
         : (Number(providerCounts[provider]) || 0);
       const countNode = button.querySelector('b');
       if (countNode) countNode.textContent = String(count);
-      if (OPTIONAL_PROVIDERS.includes(provider) && button.dataset.alwaysVisible !== '1') button.hidden = count === 0 && activeProvider !== provider;
+      // R2-3 方案 A（2026-12-25）：非激活且命中数为 0 的模型筛选胶囊自动隐藏（「全部」始终保留），第一眼不出全 0 计数噪声。
+      if (provider !== 'all' && button.dataset.alwaysVisible !== '1') {
+        button.hidden = count === 0 && activeProvider !== provider;
+      }
     }
 
   }

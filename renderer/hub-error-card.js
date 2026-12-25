@@ -570,7 +570,7 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
       }
       const inLaunch = !!button.closest('#new-session-error');
       const turn = button.closest('.ca-turn') || null; // 助理问答里这一问的回答（报错条和已知解法都在里面）
-      const where = turn || button.closest('#company-assistant-page') ? 'assistant' : 'session';
+      const where = turn || button.closest('#company-assistant-page, #company-ppt-page') ? 'assistant' : 'session';
       const chatId = free.chatIdOf(turn); // 记问题 id，不记节点：页面重画后照样能找到这一问的「重问」
       const claimUi = require('./api-gateway-claim');
       button.parentElement?.querySelector?.('.hub-free-model-fail')?.remove();
@@ -616,7 +616,12 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
       if (typeof win?.__companyApiOpen !== 'function') return done('请到 Token 页「部门 API」接部门 API 网关或自己的接口', 6000);
       closeOverlays(); await win.__companyApiOpen('claude'); return done(label, 0);
     }
-    if (act === 'known:open-accounts') { closeOverlays(); void (doc.defaultView && doc.defaultView.__hubTokenOpen ? doc.defaultView.__hubTokenOpen('codeagent') : doc.getElementById('btn-rail-accounts')?.click()); return done(label, 0); }
+    if (act === 'known:open-accounts') {
+      const toDept = !!(button?.closest?.('.hub-free-model-fail') || /组件|安装/.test(label));
+      closeOverlays();
+      void (doc.defaultView && doc.defaultView.__hubTokenOpen ? doc.defaultView.__hubTokenOpen(toDept ? 'dept' : 'codeagent') : doc.getElementById('btn-rail-accounts')?.click());
+      return done(label, 0);
+    }
     if (act === 'known:welink-login') {
       closeOverlays();
       if (!doc.body.classList.contains('company-assistant-page-open')) doc.getElementById('btn-company-assistant')?.click();
@@ -632,7 +637,15 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
     // 决策 6-A：免费模型安装 Claude Code 失败时在报错行就地重试安装 Claude Code，不再误踢去 CodeAgent 账号页。
     if (act === 'known:install-claude') {
       say('正在安装 Claude Code…');
-      const r = await ipcRenderer.invoke('cli-tools:install', { id: 'claude' }).catch(error => ({ ok: false, error: error.message }));
+      const onState = (_ev, s) => {
+        let line = '';
+        try { line = require('./onboarding').toolLine(s && s.tools && s.tools.claude); } catch { line = ''; }
+        if (line) say(line);
+      };
+      ipcRenderer.on?.('cli-tools:state', onState);
+      const r = await ipcRenderer.invoke('cli-tools:install', { id: 'claude' })
+        .catch(error => ({ ok: false, error: error.message }))
+        .finally(() => { ipcRenderer.removeListener?.('cli-tools:state', onState); });
       if (r && r.ok !== false) return settled('Claude Code 已装好，请点「重试」继续');
       return done('Claude Code 仍未装上：' + String(r?.error || '请检查公司网络后重试').slice(0, 100), 10000);
     }

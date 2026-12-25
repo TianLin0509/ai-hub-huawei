@@ -105,7 +105,7 @@ function fixture(t, { dormant = ['s2', 's3'], resumeFails = [], lowMemoryFor = [
     throw new Error('小队这一轮没有结束：' + JSON.stringify(squad.view(meeting.id).run));
   };
   const say = text => squad.userTurn(meeting.id, { userInput: text }, (id, args) => turnRunner.dispatchGroupChatTurn(id, args));
-  return { meeting, squad, calls, notes, resumed, sessions, restarts, say, waitIdle, onResume: fn => { onResume = fn; } };
+  return { dataDir, meeting, squad, calls, notes, resumed, sessions, restarts, say, waitIdle, onResume: fn => { onResume = fn; } };
 }
 
 test('#3079 成员闲置被休眠后，负责人派工：两位成员都被唤醒并收到任务，负责人提示词里列着它们，没有「没对上群成员」', { timeout: 20000 }, async t => {
@@ -228,4 +228,50 @@ test('#3079 休眠负责人点「重启负责人」时唤醒失败：不报已�
   assert.equal(f.calls.length, callsBefore, '没有重发');
   assert.doesNotMatch(run.note, /已重启/);
   assert.deepEqual(f.restarts, []);
+});
+
+// #3182：小队里移除一位成员再加回来，编号变了，负责人按原来的 @m3 派工找不到人。
+function swapMember(f, index) {
+  const { nextMeetingMemberId } = require('../main/ipc/meeting-create-handlers');
+  const { meeting } = f;
+  meeting.subSessions.splice(index, 1); meeting.slotSpecs.splice(index, 1);       // 与 remove-meeting-sub 相同：两张表一起去掉
+  f.sessions.set('s9', { id: 's9', kind: 'claude', title: '新成员', status: 'idle', meetingId: meeting.id });
+  const memberId = nextMeetingMemberId(meeting.slotSpecs, { fillGap: true });
+  meeting.subSessions.push('s9'); meeting.slotSpecs.push({ memberId });
+  return memberId;
+}
+test('#3182 移除成员再加回来：沿用原来的编号，负责人照旧编号派工能送到新成员', { timeout: 20000 }, async t => {
+  for (const index of [2, 1]) {      // 移除最后一位（以前界面写成员 3、派工只认 m4）；移除中间一位（以前变成 m4）
+    const f = fixture(t, { dormant: [] });
+    await f.say('先做一轮'); await f.waitIdle();
+    const old = `m${index + 1}`;
+    assert.equal(swapMember(f, index), old);
+    assert.equal(f.squad.view(f.meeting.id).members.find(m => m.label === '新成员')?.memberId, old, '派工名单里的编号和界面一致');
+  }
+});
+test('#3182 已经对不上的老群：升级后派工名单按界面上的编号认人', { timeout: 20000 }, async t => {
+  const f = fixture(t, { dormant: [] });
+  await f.say('先做一轮'); await f.waitIdle();
+  const { getOrchestrator } = require('../core/group-chat-orchestrator');
+  swapMember(f, 2);
+  const orch = getOrchestrator(f.dataDir, f.meeting.id);
+  orch.state.memberIdsBySid.s9 = 'm4';
+  assert.equal(f.squad.view(f.meeting.id).members.find(m => m.label === '新成员')?.memberId, 'm3');
+  assert.equal(orch.state.memberIdsBySid.s1, 'm1');
+});
+test('#3182 移除的是负责人：新成员不会因为补号悄悄当上负责人', () => {
+  const { nextMeetingMemberId } = require('../main/ipc/meeting-create-handlers');
+  const left = [{ memberId: 'm2' }, { memberId: 'm3' }];
+  assert.equal(nextMeetingMemberId(left, { fillGap: true, reserved: 'm1' }), 'm4');
+  assert.equal(nextMeetingMemberId(left), 'm4', '没开小队：照旧往后排');
+});
+test('#3182 旧成员答过的卡片：新成员沿用编号后，标成历史，不会被新成员的重发盖掉', { timeout: 20000 }, async t => {
+  const f = fixture(t, { dormant: [] });
+  await f.say('先做一轮'); await f.waitIdle();
+  const orch = require('../core/group-chat-orchestrator').getOrchestrator(f.dataDir, f.meeting.id);
+  orch.state.messages.push({ id: 'a7-m3', role: 'assistant', sid: 's3', memberId: 'm3', turnNum: 7, content: '旧成员的回答', status: 'completed' });
+  swapMember(f, 2);
+  f.squad.view(f.meeting.id);
+  assert.equal(orch.state.messages.find(m => m.id === 'a7-m3').memberReleased, true);
+  assert.ok(orch.state.messages.filter(m => m.sid === 's1').every(m => !m.memberReleased));
 });

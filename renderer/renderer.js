@@ -1258,10 +1258,11 @@ function accountSnapshotForRender() {
   return renderAccountSnapshot;
 }
 const meetingUnread = require('./meeting-unread.js');
+let initialSidebarBootDone = false;
 const sidebarFoldersController = require('./sidebar-folders').createSidebarFoldersController({
   document, ipcRenderer, storage: localStorage, onChange: () => scheduleSessionListRender(),
 });
-void sidebarFoldersController.refresh();
+const initialSidebarFoldersReady = sidebarFoldersController.refresh();
 window.__hubSidebarFolders = sidebarFoldersController;   // archive view in global search groups by original folder
 window.addEventListener('focus', () => { void sidebarFoldersController.refresh(); });
 // 低开销模式（2026-11-23 P1）：状态条「省」徽章、内存面板顶部横条、设置「常用」、终端（L5）、后台刷新（L6）共用一份状态。
@@ -1278,7 +1279,7 @@ const sidebarV3On = require('../core/distribution').target === 'company';
 const sidebarArchiveController = require('./sidebar-archive').createSidebarArchiveController({
   document, ipcRenderer, storage: localStorage, onChange: () => scheduleSessionListRender(),
 });
-void sidebarArchiveController.refresh();
+const initialSidebarArchiveReady = sidebarArchiveController.refresh();
 window.__hubSidebarArchive = sidebarArchiveController;
 // 会话栏 S2「单行极简 + 悬停展开」（2026-12-09 用户选定）：默认开；本机偏好 hubSidebarS2=off 可回到原样。
 const sidebarS2On = require('./sidebar-s2.js').isEnabled(localStorage);
@@ -1593,7 +1594,7 @@ for (const type of ['keydown', 'compositionupdate', 'input']) {
 document.addEventListener('pointerdown', endTyping, { capture: true, passive: true });
 const sidebarRenderCoalescer = createRenderCoalescer(renderSessionSurfacesNow, {
   delayMs: 150,
-  deferWhile: () => Date.now() - lastTypingAt < 600,
+  deferWhile: () => Date.now() - lastTypingAt < 600 || !!sessionListRenderer.isPointerPressActive?.(),
   maxDeferMs: 1500,
 });
 function renderSessionList() {
@@ -1601,6 +1602,7 @@ function renderSessionList() {
   renderSessionSurfacesNow();
 }
 function scheduleSessionListRender() {
+  if (!initialSidebarBootDone) return;
   sidebarRenderCoalescer.schedule();
 }
 
@@ -4370,11 +4372,29 @@ async function loadSessionHistoryToOverlayUnserialized(sessionId, opts = {}) {
   const viewSession = sessions.get(sessionId) || {id: sessionId};
   // keepOptimistic（唤醒即可打字）：唤醒期间排队、还没发出的临时气泡原样放回，按「加载期间新挂的卡」保留在最新位置。
   // 先于 activate 采集：activate 可能把容器清空或换成缓存。
-  const keptOptimistic = opts.keepOptimistic === true
-    ? Array.from(container.querySelectorAll(':scope > .turn-card[data-optimistic="true"]')).filter(card => card.dataset.sessionId === String(sessionId))
-    : [];
+  const optimisticCards = () => Array.from(container.querySelectorAll(':scope > .turn-card[data-optimistic="true"]'))
+    .filter(card => card.dataset.sessionId === String(sessionId));
+  const ownOptimistic = optimisticCards();
+  const keptOptimistic = opts.keepOptimistic === true ? ownOptimistic : [];
   turnCardRenderer.noteActiveSession();
   const view = cardHistoryViews.activate(viewSession);
+  // 增量刷新撞上会话身份变化（更新或重开后，后台给出新的会话编号，或记录文件路径晚到）：activate 已清空容器，增量只补回最新一轮，
+  // 旧回复要切走再切回才出现，刚发的气泡也没了。改走一次整页读取，气泡放回。
+  // 整页读取没成（读取出错、新记录文件还没生成）就记着，下一笔刷新接着读整页，读成为止。
+  if (!window._cardIdentityReloads) window._cardIdentityReloads = new Set();
+  if (view.hydrated) window._cardIdentityReloads.delete(sessionId);
+  const reloadWholePage = bubbles => {
+    window._cardIdentityReloads.add(sessionId);
+    for (const card of bubbles) {
+      // 没带提交号的斜杠命令（终端会话的 /clear 会换编号）：正式的命令卡认领不了它，留着就成两张，照旧由命令卡接替。
+      if (!card.dataset.clientSubmissionId && /^\s*\//.test(card.dataset.optimisticText || '')) card.remove();
+      else if (card.parentNode !== container) container.appendChild(card);
+    }
+    return loadSessionHistoryToOverlay(sessionId, { keepOptimistic: true, forceScrollBottom });
+  };
+  if (opts.incremental === true && !opts.older && !view.hydrated && (view.changed || window._cardIdentityReloads.has(sessionId))) {
+    return reloadWholePage(ownOptimistic);
+  }
   if (view.hydrated) turnCardRenderer.refoldReturned(sessionId);
   const incremental = opts.incremental === true || view.hydrated;
   if (view.changed && !view.hydrated && !opts.older) cardHistoryPager.reset(sessionId);
@@ -4539,6 +4559,11 @@ async function loadSessionHistoryToOverlayUnserialized(sessionId, opts = {}) {
     return { mounted: 0, error: msg };
   }
   if (isStaleLoad()) return { mounted: 0, error: 'stale load' };
+  // 休眠时按旧编号画好了卡，接回（就在上面这次读取里）才换新编号：共享后台会话的卡片编号带着会话编号，
+  // 同一轮读回来编号全变，叠在旧卡上就显示两遍。整页重读，换掉旧卡。
+  if (incremental && !opts.older && !cardHistoryViews.continues(sessions.get(sessionId) || viewSession)) {
+    return reloadWholePage(optimisticCards());
+  }
   container.querySelector(':scope > .card-history-status')?.remove();
   if (result && result.transcriptPath && session && session.transcriptPath !== result.transcriptPath) {
     session.transcriptPath = result.transcriptPath;
@@ -7081,6 +7106,12 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   bar.className = 'floating-input-bar';
   const commandFeedback = require('./codex-command-feedback').createCodexCommandFeedback(document, bar);
   let commandFeedbackSequence = 0;
+  // 命令没确认执行、或终端里有没发出的内容：提示旁给「打开终端」，点了直接到这个会话的终端。
+  const terminalAction = result => (result?.unconfirmed || ['terminal-draft', 'terminal-not-submitted', 'codeagent-command-not-typed'].includes(result?.code)) ? { label: '打开终端', onClick: async () => {
+    if (pane.openTerminal) { pane.openTerminal(); return; }
+    if (activeSessionId !== sessionId) await selectSession(sessionId);
+    await openMainBackstage(sessionId);
+  } } : null;
   // 结构化会话：「没有这个命令」提示后原文没动、再按一次 Enter，就当普通话发出去（如「/tmp 满了怎么办」）。
   // 记在输入框元素上（inputBox._slashBypassText），发送函数不多依赖一个外层变量。
   // 结构化会话里不交给引擎的斜杠命令在 Hub 这边办完：选择框、本会话命令清单、改权限档、没有的命令、拦下的命令。
@@ -7701,6 +7732,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     readText: () => readContenteditablePlainText(inputBox), replaceText: text => replaceContenteditableText(inputBox, text),
     saveDraft: () => saveFloatingInputDraft(sessionId, inputBox),
     openModel: () => modelUi.showModelPicker(modelChip, sessionId), storage: localStorage, notify: showToast,
+    submit: () => sendInput(),
   });
   bar._codeagentSkills = codeagentSkills;
   // 卡片改回终端重建输入框前开着的技能 / 「/」列表：新输入框挂好后原样打开（composer-codeagent-skills.js rememberOpenPicker）。
@@ -8525,15 +8557,15 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
         if (failed && liteCode === 'lite-unknown-command') inputBox._slashBypassText = userText;
         // /undo 待确认：原文放回，下一次回车照常按命令发（就是确认）。
         if (failed && liteCode === 'lite-undo-confirm') inputBox._liteRetryText = userText;
-        if (failed && ['lite-unknown-command', 'lite-undo-confirm'].includes(liteCode)) {
-          // 放回的原文以「/」开头会弹出技能补全框，回车会被它当成「插入」吃掉：收起它，下一次回车直接发（审查 r2 P2）。
+        if (failed && (result?.notSent || ['lite-unknown-command', 'lite-undo-confirm'].includes(liteCode))) {
+          // 放回的原文以「/」开头会弹出技能补全框，回车会被它当成「插入」吃掉：收起它，下一次回车直接发（审查 r2 P2）；也免得盖住说明和「打开终端」按钮。
           if (typeof setTimeout === 'function') setTimeout(() => bar._codeagentSkills?.close(), 0);
         }
         // CodeAgent-Lite 终端专用命令已在后台终端代输入：切到「后台」看结果。
         if (!failed && result?.openBackstage && activeSessionId === sessionId && currentView !== 'pty') applyViewMode('pty');
         requestCardIncrementalRefresh(sessionId, { reason: 'command-result' });
         commandFeedback.show(text.trim(), failed ? (result?.message || result?.error || '命令未执行，请重试')
-          : (result.commandOutput || (['native-command','acp-command'].includes(result.mode) ? '命令已执行。' : '已提交给引擎，执行进度见卡片。')), failed);
+          : (result.commandOutput || (['native-command','acp-command'].includes(result.mode) ? '命令已执行。' : '已提交给引擎，执行进度见卡片。')), failed, !!result?.unconfirmed, terminalAction(result));
         return;
       }
       if (floatingPromptDeliveries.get(sessionId) !== delivery) {
@@ -8564,6 +8596,8 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
         inputBox.focus();
         return;
       }
+      // 终端会话里的菜单类命令：没看到结果就如实说，不当成已执行。
+      if (result?.mode === 'interactive-command' && (result.unconfirmed || result.code === 'codeagent-command-not-typed')) commandFeedback.show(text.trim(), result.message, !result.ok, !!result.unconfirmed, terminalAction(result));
       if (result && result.ok && result.sendStatus !== 'stuck') return;
       if (result?.sendStatus === 'content-mismatch') return;
       // CLI 还不能接收输入时，恢复明确未发送的原文并说明原因。
@@ -8573,6 +8607,8 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
         // 菜单未关闭且没有新输出时，也要撤销本次发送的乐观工作状态。
         if (isCodeAgentKind(kind)) terminalActivityMonitor.observeRuntimeState(sessionId);
         if (!readContenteditablePlainText(inputBox)) { replaceContenteditableText(inputBox, text); saveFloatingInputDraft(sessionId, inputBox); }
+        // 命令没打进终端：说明和「打开终端」已经显示在输入框上方，不再叠弹窗，也别让命令列表盖住它。
+        if (result.code === 'codeagent-command-not-typed') { setTimeout(() => bar._codeagentSkills?.close(), 0); return; }
         // CLI 已退出（2026-11-20）：提示旁给「重启会话并重发」一键，并带上终端最后几行作退出原因；找不到 CLI 的走一键安装，不给重发。
         const exited = result.code === 'cli-exited' && !result.missingCli;
         if (exited) showToast('消息未发送：' + (result.message || 'CLI 已退出'), 'error', { sessionId, resendText: text, terminalTail: Array.isArray(result.terminalTail) ? result.terminalTail : [] });
@@ -11096,7 +11132,7 @@ const accountUsageController = createAccountUsageController({
   sessions,
   escapeHtml,
   isMemoOpen: () => memoPanel.isOpen(),
-  onAccountsChanged: () => renderSessionList(),
+  onAccountsChanged: () => { if (initialSidebarBootDone) renderSessionList(); },
   onRender: () => {
     if (claudeQuotaPanel) claudeQuotaPanel.render();
     // 侧栏 logo 角上的账号序号只取决于账号列表（顺序与名字）；列表变了才重绘侧栏。
@@ -13313,6 +13349,7 @@ document.getElementById('btn-team')?.remove();
   }).catch(() => avatarButton?.remove());
 }
 // 团队 Beta（团队 tab v2，2026-12-06）：问队友的分身，对方电脑起会话作答、回复自动送回。只在公司版有服务；问到了才亮出入口。
+let initialTeammatesReady = Promise.resolve(null);
 {
   const teammatesPage = require('./teammates-page').createTeammatesPage({
     document, window, ipcRenderer, selectSession: id => selectSession(id, { forceScrollBottom: true }),
@@ -13324,7 +13361,7 @@ document.getElementById('btn-team')?.remove();
   });
   window.__teammatesHide = () => teammatesPage.close();
   window.__teammatesShow = mateId => teammatesPage.open(mateId ? { mateId } : undefined);
-  void teammatesPage.init();
+  initialTeammatesReady = teammatesPage.init();
 }
 // 员工助手 Beta（2026-11-26）：一键让员工助手用上 HUB-H 的公司模型。只在公司版有服务；问到了才把入口亮出来。
 {
@@ -15133,10 +15170,30 @@ function dormantSessionFromMeta(meta) {
 
 (async () => {
   traceRendererStartup('init ipc start');
-  const [existing, persisted, dormantMeetings] = await Promise.all([
+  const withBootTimeout = (promise, ms = 600) => Promise.race([
+    Promise.resolve(promise).catch(() => null),
+    new Promise(resolve => { const t = setTimeout(() => resolve(null), ms); t.unref?.(); }),
+  ]);
+  let usageCacheTimedOut = false;
+  const usageCachePromise = ipcRenderer.invoke('get-usage-cache').then(
+    cached => ({ ok: true, cached }),
+    () => ({ ok: false, cached: null }),
+  );
+  const [existing, persisted, dormantMeetings, , , , usageBoot] = await Promise.all([
     ipcRenderer.invoke('get-sessions').catch(() => []),
     ipcRenderer.invoke('get-dormant-sessions').catch(() => null),
     ipcRenderer.invoke('get-dormant-meetings').catch(() => null),
+    withBootTimeout(initialSidebarFoldersReady, 600),
+    withBootTimeout(initialSidebarArchiveReady, 600),
+    withBootTimeout(sessionListRenderer.whenAutoSourcesReady?.(), 600),
+    Promise.race([
+      usageCachePromise,
+      new Promise(resolve => { const t = setTimeout(() => { usageCacheTimedOut = true; resolve(null); }, 600); t.unref?.(); }),
+    ]),
+    withBootTimeout(
+      Promise.resolve(initialTeammatesReady).then(ok => (ok && document.getElementById('btn-teammates')?.dataset?.teammatesActive !== '0' ? sidebarFoldersController.waitForFolder?.('团队', 450) : null)),
+      650,
+    ),
   ]);
   traceRendererStartup(`init ipc done existing=${existing.length} persisted=${persisted && Array.isArray(persisted.sessions) ? persisted.sessions.length : 0} meetings=${Array.isArray(dormantMeetings) ? dormantMeetings.length : 0}`);
 
@@ -15219,6 +15276,19 @@ function dormantSessionFromMeta(meta) {
   // the baseline so boot never replays a wall of stale desktop notifications.
   sessionReadyNotifier.prime();
   approvalChime.prime();
+  if (usageBoot) {
+    if (usageBoot.ok) accountUsageController.applyUsageCache(usageBoot.cached);
+    else renderAccountUsage();
+    traceRendererStartup('usage cache loaded');
+  } else if (usageCacheTimedOut) {
+    usageCachePromise.then((res) => {
+      if (res.ok) accountUsageController.applyUsageCache(res.cached);
+      else renderAccountUsage();
+      if (homeWorkbench) homeWorkbench.render();
+      traceRendererStartup('usage cache loaded (late)');
+    });
+  }
+  initialSidebarBootDone = true;
   renderSessionList();
   if (homeWorkbench) homeWorkbench.render();
   refreshSystemResourceUsage();
@@ -15239,15 +15309,8 @@ function dormantSessionFromMeta(meta) {
     providerModes.codex = cfg.codexBackend === 'api' ? 'api' : 'subscription';
     setCodexProfileForm(cfg.codexSubscriptionProfiles, cfg.codexSubscriptionProfile);
     turnCardRenderer.setCodeFoldThreshold(cfg.uiCodeFoldThreshold);
-    // Usage rows are rendered from the cache promise below.
     traceRendererStartup('hub config loaded');
   }).catch(() => {});
-
-  ipcRenderer.invoke('get-usage-cache').then((cached) => {
-    accountUsageController.applyUsageCache(cached);
-    if (homeWorkbench) homeWorkbench.render();
-    traceRendererStartup('usage cache loaded');
-  }).catch(() => { renderAccountUsage(); });
   // 启动兜底默认。必须 remember:false —— 此刻可能已恢复上次的 active 会话，
   // 写记忆会把它自己记住的卡片视图抹掉。
   applyViewMode('pty', { remember: false });

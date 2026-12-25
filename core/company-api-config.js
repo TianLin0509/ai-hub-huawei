@@ -49,6 +49,27 @@ const secrets = require('./own-api-secrets');
 // 老配置没有模型表时等于只有默认模型这一个，照常能用。模型名口径与网关一致，再放宽括号（公司模型名里有）。
 const MODEL_LIST_MAX = 50;
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/()+@-]{0,127}$/;
+const SOURCE_ID = /^[a-z0-9_]{1,24}$/;
+function launchPickOf(raw, kind) {
+  const lp = kind === 'deepseek-acp' ? raw?.acp?.companyApi?.launchPick : raw?.providers?.[kind]?.launch_pick;
+  if (!lp || typeof lp !== 'object') return null;
+  const gatewayId = String(lp.gatewayId || lp.gateway_id || '').trim();
+  const model = String(lp.model || '').trim();
+  if (!SOURCE_ID.test(gatewayId) || gatewayId === 'default' || (model && !MODEL_NAME.test(model))) return null;
+  return { gatewayId, model };
+}
+function stripLaunchPick(raw, kind) {
+  if (kind === 'deepseek-acp') {
+    const c = raw?.acp?.companyApi;
+    if (!c || !('launchPick' in c)) return raw;
+    const { launchPick: _lp, ...rest } = c;
+    return { ...raw, acp: { ...raw.acp, companyApi: rest } };
+  }
+  const p = raw?.providers?.[kind];
+  if (!p || !('launch_pick' in p)) return raw;
+  const { launch_pick: _lp, ...rest } = p;
+  return { ...raw, providers: { ...raw.providers, [kind]: rest } };
+}
 function modelList(value, first = '') {
   const items = Array.isArray(value) ? value : typeof value === 'string' ? value.split(/[\n,，;；]+/) : [];
   const out = [];
@@ -154,6 +175,7 @@ function settings(raw = {}) {
       ...(() => { const extra = apiSourceCards(kind); return extra.length ? { apiSources: extra } : {}; })(),
       ...(raw.providers?.[kind]?.api_profiles?.length ? { apiProfiles: require('./cli-api-profiles').publicProfiles(raw, kind),
         selectedProfileId: raw.providers[kind].selected_api_profile || '' } : {}),
+      ...(() => { const lp = launchPickOf(raw, kind); return lp ? { launchPick: lp } : {}; })(),
       companyDefault: isCompany() && !raw.providers?.[kind]?.backend && !sessions.some(session => baseKind(session.kind) === kind) };
     if (p.backend === 'proxy') return [kind, { backend: 'proxy', upstream: p.upstream, baseURL: '', apiKeySet: false,
       model: p.model || (p.upstream === 'gateway' ? gatewayStore().read(dataDir()).model : proxyModels().DEFAULT_MODEL),
@@ -162,8 +184,8 @@ function settings(raw = {}) {
       ...(kind === 'codex' ? { wireApi: p.wireApi || 'responses' } : {}) }];
   }));
 }
-function anyProxy(raw = {}) { return KINDS.some(kind => connection(raw, kind).backend === 'proxy'); }
-function anyGateway(raw = {}) { return KINDS.some(kind => { const c = connection(raw, kind); return c.backend === 'proxy' && c.upstream === 'gateway'; }); }
+function anyProxy(raw = {}) { return KINDS.some(kind => connection(raw, kind).backend === 'proxy' || !!launchPickOf(raw, kind)); }
+function anyGateway(raw = {}) { return KINDS.some(kind => { const c = connection(raw, kind); return (c.backend === 'proxy' && c.upstream === 'gateway') || !!launchPickOf(raw, kind); }); }
 // 纯 Messages 来源不接受 Chat 请求。历史会话或手动指定来源也要在启动前给出换源提示。
 function assertGatewayProtocol(kind, id = 'default') {
   if (baseKind(kind) !== 'claude' && require('./api-sources').get(dataDir(), id)?.anthropicOnly) {
@@ -173,6 +195,23 @@ function assertGatewayProtocol(kind, id = 'default') {
 function withSettings(raw, request = {}) {
   const kind = baseKind(request.kind);
   if (!KINDS.includes(kind)) throw new Error('不支持的 API 类型');
+  if ('launchPick' in request) {
+    const cleaned = stripLaunchPick(raw, kind);
+    if (request.launchPick === null) return cleaned;
+    const gid = String(request.launchPick?.gatewayId || '').trim();
+    if (!SOURCE_ID.test(gid) || gid === 'default') throw new Error('无效的 API 来源标识');
+    const scope = gatewayStore().scope(dataDir(), gid);
+    if (!gatewayStore().configured(scope)) throw new Error('所选 API 来源尚未保存有效的 API Key');
+    assertGatewayProtocol(kind, gid);
+    const model = gatewayStore().resolveModel(scope, request.launchPick?.model);
+    if (kind === 'deepseek-acp') {
+      const cur = cleaned.acp?.companyApi || {};
+      return { ...cleaned, acp: { ...cleaned.acp, companyApi: { ...cur, launchPick: { gatewayId: gid, model } } } };
+    }
+    const cur = cleaned.providers?.[kind] || {};
+    return { ...cleaned, providers: { ...cleaned.providers, [kind]: { ...cur, launch_pick: { gateway_id: gid, model } } } };
+  }
+  raw = stripLaunchPick(raw, kind);
   if (request.profileAction) return require('./cli-api-profiles').withProfile(raw, request);
   const currentOwn = connection(raw, kind).backend === 'proxy' ? ownStash(raw, kind) : connection(raw, kind);
   if (request.backend === 'own' || (!request.useLocal && !['proxy', 'gateway'].includes(request.backend) && !request.apiKey?.trim())) secrets.assertReadable(currentOwn);

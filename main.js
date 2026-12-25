@@ -2496,7 +2496,8 @@ const welinkLinkDetector = require('./core/welink-native/link-detector').createW
   },
   isEligible: sessionId => {
     const s = sessionManager.sessions?.get?.(sessionId);
-    return !!s && isCodeAgentKind(s.info?.kind) && s.info?.codeagentRunMode !== 'serve';
+    // 卡片会话只在它的后台终端开着时跟踪（2026-12-24：以前一律排除，卡片里转过去连上的 WeLink 不受休眠保护）。
+    return !!s && isCodeAgentKind(s.info?.kind) && (s.info?.codeagentRunMode !== 'serve' || !!s.pty?.terminal);
   },
   onChange: ({ sessionId, linked, reason }) => {
     console.log(`[welink-native] ${String(sessionId).slice(0, 8)} ${linked ? 'linked' : 'unlinked'} (${reason})`);
@@ -2508,6 +2509,7 @@ const welinkLinkDetector = require('./core/welink-native/link-detector').createW
 });
 global.__welinkLinkDetector = welinkLinkDetector;
 sessionManager.welinkLinkedLookup = sessionId => welinkLinkDetector.isLinked(sessionId);
+sessionManager.welinkDetector = welinkLinkDetector; // 卡片会话代输 /welink、后台终端保留与关闭时用
 sessionManager.onInput = (sessionId, data) => {
   welinkLinkDetector.noteInput(sessionId, data);
   const s = sessionManager.getSession(sessionId);
@@ -3163,7 +3165,7 @@ sessionAutoSuspendScheduler = createSessionAutoSuspendScheduler({
     meetingManager,
     studyBridge,
     getCompanyMeetings: () => companyAssistantService && companyAssistantService.meetings,
-    getWelinkLinkedIds: () => welinkLinkDetector.linkedIds(),
+    getWelinkLinkedIds: () => welinkLinkDetector.protectedIds(),
   });
     if (currentTierPolicy().tier !== 'high') addTierProtectedSessionIds(ids);
     return ids;
@@ -3965,7 +3967,7 @@ lowOverheadController = require('./main/low-overhead-controller.js').createLowOv
   getProtectedSessionIds: () => collectProtectedSessionIds({
     agentLeagueBridge, groupChatDispatcher, loopEngine: global.__loopEngine, meetingManager, studyBridge,
     getCompanyMeetings: () => companyAssistantService && companyAssistantService.meetings,
-    getWelinkLinkedIds: () => welinkLinkDetector.linkedIds(),
+    getWelinkLinkedIds: () => welinkLinkDetector.protectedIds(),
   }),
   // 组队负责人与成员由组队流程自己休眠和唤醒，软上限不碰。
   isExemptSession: sessionId => !!(global.__teamService?.teamOfMember?.(sessionId) || global.__teamService?.teamOfLead?.(sessionId))
@@ -4761,6 +4763,7 @@ if (require('./core/distribution').featureEnabled('leadTeam')) try {
     commandPath: () => teamCommand,
     // 2026-11-18：负责人招人默认按规则自动批准；设置里「负责人组队自动批准」（config team.autoApproveLeads=false）可关。
     getConfig: getHubConfig, autoApproveLeadsDefault: true,
+    onAutoApproved: () => profileController?.noteFeature('team'),
     // 真休眠的会话不在运行表里：按侧栏登记区分「休眠可叫醒」与「用户已关闭」（与 wakeSession 同一判断）。
     isResumable: id => require('./main/team/wake').canWakeTeamSession(id, lastPersistedSessions, sessionManager.getSession(id)),
     // 返工匹配也覆盖真休眠：同一份侧栏记录提供目录、账号与上下文占用。
@@ -5438,7 +5441,7 @@ const memoryPressureWatch = require('./main/memory-pressure-watch').createMemory
     const ids = collectProtectedSessionIds({
       agentLeagueBridge, groupChatDispatcher, loopEngine: global.__loopEngine, meetingManager, studyBridge,
       getCompanyMeetings: () => companyAssistantService && companyAssistantService.meetings,
-      getWelinkLinkedIds: () => welinkLinkDetector.linkedIds(),
+      getWelinkLinkedIds: () => welinkLinkDetector.protectedIds(),
     });
     for (const [sid, s] of sessionManager?.sessions?.entries?.() || []) {
       if (s?.info?.hubTeamMember || global.__teamService?.teamOfMember?.(sid) || global.__teamService?.teamOfLead?.(sid)) ids.add(sid);
@@ -8087,7 +8090,7 @@ function beginGracefulHubShutdown(reason, { beforeQuit } = {}) {
         try { require('./core/codeagent-serve').resumeTempServes(); } catch { /* 恢复失败只影响读额度 */ }
         console.error('[shutdown] PTY drain did not reach a safe state; close was cancelled and may be retried', result);
         restoreWindowAfterFailedShutdown('有会话没能安全收尾');
-        global.__deliveryEngine?.startWatching(); global.__orchestrationService?.unfreeze(); global.__teamService?.unfreeze();
+        global.__deliveryEngine?.startWatching(); global.__squadEngine?.unfreeze(); global.__orchestrationService?.unfreeze(); global.__teamService?.unfreeze();
         try { global.__teammates?.resume?.(); } catch { /* 没启用团队 */ } // 退出取消：队友服务恢复收发（不重排在途来问）
         return result;
       }
@@ -8133,7 +8136,7 @@ function beginGracefulHubShutdown(reason, { beforeQuit } = {}) {
       try { require('./core/codeagent-serve').resumeTempServes(); } catch { /* 恢复失败只影响读额度 */ }
       console.error('[shutdown] PTY drain failed; refusing unsafe Electron teardown:', error && error.stack || error);
       restoreWindowAfterFailedShutdown(error && error.message ? error.message : '');
-      global.__deliveryEngine?.startWatching(); global.__orchestrationService?.unfreeze(); global.__teamService?.unfreeze();
+      global.__deliveryEngine?.startWatching(); global.__squadEngine?.unfreeze(); global.__orchestrationService?.unfreeze(); global.__teamService?.unfreeze();
       try { global.__teammates?.resume?.(); } catch { /* 没启用团队 */ } // 退出取消（含窗口拒绝关闭）：队友服务恢复收发（不重排在途来问）
       return { safeToQuit: false, error: error && error.message ? error.message : String(error) };
     });

@@ -2749,7 +2749,7 @@ if (typeof document !== 'undefined') (function () {
         : nativeSession?.runtimeBackend === 'codex-app-server' && nativeRuntime.submission?.id === message.attemptId
           && nativeRuntime.submission?.turnId === nativeRuntime.turnId);
     const failureStatusText = failureCode === 'submission_unknown' ? (nativeResultReady ? '原生已完成 · 待同步' : '本条提交待核对')
-      : failureCode.startsWith('card-fallback-') || ['send_not_sent', 'cli_choice_pending', 'model_confirmation_timeout', 'kimi_trust_pending'].includes(failureCode) ? '未发出'
+      : failureCode.startsWith('card-fallback-') || ['send_not_sent', 'cli_choice_pending', 'welink_page', 'model_confirmation_timeout', 'kimi_trust_pending'].includes(failureCode) ? '未发出'
       : failureCode === 'submission_not_received' ? '没收到'
       : failureCode === 'quota_exceeded' ? '额度中断'
       : failureCode === 'rate_limited' ? '限流中断'
@@ -7723,11 +7723,13 @@ if (typeof document !== 'undefined') (function () {
     // 视图（永远纯卡片），shell 沉到子 session 主区。
     // Group overview and member transcripts share the same group composer and
     // running sessions. This layout selection is local to the current window.
-    const viewToggleHtml = meeting.groupChat ? `<div class="session-layout-buttons" role="group" aria-label="群聊布局">
+    const gcCompactHeader = !!meeting.groupChat
+      && !(typeof localStorage !== 'undefined' && localStorage?.getItem?.('hub.r2.classicGroupHeader') === '1');
+    const viewToggleHtml = meeting.groupChat ? `<div class="session-layout-buttons" role="group" aria-label="群聊布局"${gcCompactHeader ? ' hidden' : ''}>
         <button type="button" class="session-layout-button" data-group-layout="overview" title="群聊总览" aria-label="群聊总览" aria-pressed="${memberSplit?.mode() !== 'two'}"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M5 7h10M5 10h7M5 13h10"/></svg></button>
         <button type="button" class="session-layout-button" data-group-layout="two" title="成员双屏" aria-label="成员双屏" aria-pressed="${memberSplit?.mode() === 'two'}"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M10 3v14"/></svg></button>
       </div>` : `
-        <div class="mr-view-toggle" role="group" aria-label="Card view mode">
+        <div class="mr-view-toggle" role="group" aria-label="卡片视图模式">
           <button class="mr-header-btn mr-view-btn ${!_isCardTabMode() ? 'active' : ''}" id="mr-btn-view-parallel" title="并列显示 3 张 AI 卡片">并列</button>
           <button class="mr-header-btn mr-view-btn ${_isCardTabMode() ? 'active' : ''}" id="mr-btn-view-tab" title="Tab 模式：主界面只显示当前 AI 卡片">Tab</button>
         </div>`;
@@ -7739,8 +7741,10 @@ if (typeof document !== 'undefined') (function () {
       const collapsed = _getGroupSideCollapsed();
       return `<button class="mr-header-btn mr-view-btn ${collapsed ? '' : 'active'}" id="mr-btn-group-members" title="${collapsed ? '展开群成员栏' : '收起群成员栏'}">群成员 ${gcSlots.length}</button>`;
     })() : '';
+    const scopeFiltered = OrchUI.enabled(meeting) && OrchUI.onlyOrchestrator(meeting);
     const gcMessageScopeHtml = OrchUI.enabled(meeting)
-      ? `<button type="button" class="mr-header-btn${OrchUI.onlyOrchestrator(meeting) ? ' active' : ''}" id="mr-btn-message-scope" aria-pressed="${OrchUI.onlyOrchestrator(meeting)}" title="${OrchUI.onlyOrchestrator(meeting) ? '当前只显示你和负责人的消息，点击查看全员信息' : '点击只看你和负责人的消息'}">${OrchUI.onlyOrchestrator(meeting) ? '只看负责人' : '全员信息'}</button>` : '';
+      ? `<button type="button" class="mr-header-btn${scopeFiltered ? ' active' : ''}" id="mr-btn-message-scope"${gcCompactHeader && !scopeFiltered ? ' hidden' : ''} aria-pressed="${scopeFiltered}" title="${scopeFiltered ? '当前只显示你和负责人的消息，点击查看全员信息' : '点击只看你和负责人的消息'}">${scopeFiltered ? '只看负责人' : '全员信息'}</button>` : '';
+    const gcMoreActive = gcCompactHeader && (memberSplit?.mode() === 'two' || !!(meeting.workspace && window.FileManagerPanel?.isOpenFor?.(meeting.workspace)));
 
     const headerHtml = `
       <div class="mr-header-left">
@@ -7751,12 +7755,13 @@ if (typeof document !== 'undefined') (function () {
       <!-- 2026-06-28 maintainer：删 header 进度条（与标题旁 meta 的"已N轮·本轮N/M"文字信息重叠），保留 meta。_updateHeaderProgress 的 progEl 分支会因元素缺失自动跳过。 -->
       <div class="mr-header-right">
         ${layoutButtonsHtml ? `<div class="mr-header-primary-actions">${layoutButtonsHtml}</div>` : ''}
-        <div class="mr-header-primary-actions">${gcMembersBtnHtml}${gcMessageScopeHtml}${OrchUI.enabled(meeting) ? '' : SquadUI.headerButton(meeting)}${meeting.groupChat ? `<button type="button" class="mr-header-btn${_gcToolsExpanded[meeting.id] ? ' active' : ''}" id="mr-btn-group-tools" aria-expanded="${!!_gcToolsExpanded[meeting.id]}" aria-controls="mr-gc-tools" title="展开或收起搜索与本轮进度">群聊工具</button>` : ''}${RescueUI.headerButton(meeting)}${viewToggleHtml}</div>
+        <div class="mr-header-primary-actions">${gcMembersBtnHtml}${gcMessageScopeHtml}${OrchUI.enabled(meeting) ? '' : SquadUI.headerButton(meeting)}${meeting.groupChat ? `<button type="button" class="mr-header-btn${_gcToolsExpanded[meeting.id] ? ' active' : ''}" id="mr-btn-group-tools" aria-expanded="${!!_gcToolsExpanded[meeting.id]}" aria-controls="mr-gc-tools" title="展开或收起搜索与本轮进度">搜索与进度</button>` : ''}${RescueUI.headerButton(meeting)}${viewToggleHtml}</div>
         <div class="mr-header-secondary-actions" aria-label="会议工具">
-          <button class="mr-header-btn" id="mr-btn-add-sub" title="${meeting.groupChat ? '添加新的 AI 成员' : '添加子会话'}">${meeting.groupChat ? '+ 成员' : '+ 添加'}</button>
-          ${meeting.workspace ? `<button class="btn-zoom btn-file-manager-toggle" id="mr-btn-files" title="打开当前工作目录的文件管理" aria-label="打开当前工作目录的文件管理" aria-pressed="false"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 4.4A1.4 1.4 0 0 1 3.2 3h3l1.3 1.4h5.3a1.4 1.4 0 0 1 1.4 1.4v6a1.4 1.4 0 0 1-1.4 1.4H3.2a1.4 1.4 0 0 1-1.4-1.4Z"/><path d="M5 7.2h6M5 9.5h4"/></svg></button>` : ''}
-          <button class="btn-zoom" id="mr-btn-zoom-out" title="Shrink UI">A−</button>
-          <button class="btn-zoom" id="mr-btn-zoom-in" title="Enlarge UI">A+</button>
+          ${gcCompactHeader ? `<button type="button" class="mr-header-btn${gcMoreActive ? ' active' : ''}" id="mr-btn-more" aria-haspopup="menu" aria-expanded="false" title="更多群聊视图与操作">⋯</button>` : ''}
+          <button class="mr-header-btn" id="mr-btn-add-sub"${gcCompactHeader ? ' hidden' : ''} title="${meeting.groupChat ? '添加新的 AI 成员' : '添加子会话'}">${meeting.groupChat ? '+ 成员' : '+ 添加'}</button>
+          ${meeting.workspace ? `<button class="btn-zoom btn-file-manager-toggle" id="mr-btn-files"${gcCompactHeader ? ' hidden' : ''} title="打开当前工作目录的文件管理" aria-label="打开当前工作目录的文件管理" aria-pressed="false"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 4.4A1.4 1.4 0 0 1 3.2 3h3l1.3 1.4h5.3a1.4 1.4 0 0 1 1.4 1.4v6a1.4 1.4 0 0 1-1.4 1.4H3.2a1.4 1.4 0 0 1-1.4-1.4Z"/><path d="M5 7.2h6M5 9.5h4"/></svg></button>` : ''}
+          <button class="btn-zoom" id="mr-btn-zoom-out"${gcCompactHeader ? ' hidden' : ''} title="缩小界面">A−</button>
+          <button class="btn-zoom" id="mr-btn-zoom-in"${gcCompactHeader ? ' hidden' : ''} title="放大界面">A+</button>
           <button class="btn-close-session" id="mr-btn-close" title="关闭群聊：成员休眠、收起面板，什么都不删（要删除请在左侧右键「删除群聊」）" aria-label="关闭群聊（不删除）"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg></button>
         </div>
       </div>
@@ -7903,6 +7908,62 @@ if (typeof document !== 'undefined') (function () {
     // Arch refactor 2026-05-02: 沉浸/调试 toggle 删除，无需 binding。
     document.getElementById('mr-btn-zoom-out').addEventListener('click', () => { if (typeof applyZoom === 'function') applyZoom(currentZoom - 5); }); // 界面大小每档 5%（2026-12-08）
     document.getElementById('mr-btn-zoom-in').addEventListener('click', () => { if (typeof applyZoom === 'function') applyZoom(currentZoom + 5); });
+    const moreBtn = document.getElementById('mr-btn-more');
+    if (moreBtn) {
+      const closeMore = () => {
+        document.getElementById('mr-gc-more-pop')?.remove();
+        moreBtn.setAttribute('aria-expanded', 'false');
+      };
+      moreBtn.addEventListener('click', () => {
+        if (document.getElementById('mr-gc-more-pop')) { closeMore(); return; }
+        const cur = live();
+        const isTwo = memberSplit?.mode() === 'two';
+        const onlyOrch = OrchUI.enabled(cur) && OrchUI.onlyOrchestrator(cur);
+        const filesOpen = !!(cur.workspace && window.FileManagerPanel?.isOpenFor?.(cur.workspace));
+        const pop = document.createElement('div');
+        pop.id = 'mr-gc-more-pop';
+        pop.className = 'mr-gc-more-pop';
+        pop.setAttribute('role', 'menu');
+        pop.setAttribute('aria-label', '更多群聊操作');
+        pop.innerHTML = [
+          `<button type="button" role="menuitemradio" aria-checked="${!isTwo}" data-gc-more="layout-overview"><span>群聊总览</span>${!isTwo ? '<b>✓</b>' : ''}</button>`,
+          `<button type="button" role="menuitemradio" aria-checked="${isTwo}" data-gc-more="layout-two"><span>成员双屏</span>${isTwo ? '<b>✓</b>' : ''}</button>`,
+          OrchUI.enabled(cur) ? `<button type="button" role="menuitemcheckbox" aria-checked="${onlyOrch}" data-gc-more="scope"><span>只看负责人</span>${onlyOrch ? '<b>✓</b>' : ''}</button>` : '',
+          cur.workspace ? `<button type="button" role="menuitemcheckbox" aria-checked="${filesOpen}" data-gc-more="files"><span>文件管理</span>${filesOpen ? '<b>✓</b>' : ''}</button>` : '',
+          '<hr class="mr-gc-more-sep">',
+          '<button type="button" role="menuitem" data-gc-more="add"><span>+ 成员</span></button>',
+          `<div class="mr-gc-more-zoom" role="group" aria-label="字号"><span>字号</span><button type="button" data-gc-more="zoom-out" title="缩小界面">A−</button><button type="button" data-gc-more="zoom-in" title="放大界面">A+</button></div>`,
+        ].filter(Boolean).join('');
+        document.body.appendChild(pop);
+        moreBtn.setAttribute('aria-expanded', 'true');
+        const r = moreBtn.getBoundingClientRect();
+        const w = Math.max(200, pop.getBoundingClientRect().width || 210);
+        pop.style.top = `${Math.round(r.bottom + 6)}px`;
+        pop.style.left = `${Math.max(8, Math.min(Math.round(r.right - w), window.innerWidth - w - 8))}px`;
+        const onDown = e => { if (!pop.contains(e.target) && !moreBtn.contains(e.target)) cleanup(); };
+        const onKey = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cleanup(); moreBtn.focus(); } };
+        function cleanup() {
+          document.removeEventListener('mousedown', onDown, true);
+          document.removeEventListener('keydown', onKey, true);
+          closeMore();
+        }
+        document.addEventListener('mousedown', onDown, true);
+        document.addEventListener('keydown', onKey, true);
+        pop.addEventListener('click', e => {
+          const item = e.target.closest('[data-gc-more]');
+          if (!item) return;
+          const act = item.dataset.gcMore;
+          if (act === 'zoom-out') { document.getElementById('mr-btn-zoom-out')?.click(); return; }
+          if (act === 'zoom-in') { document.getElementById('mr-btn-zoom-in')?.click(); return; }
+          cleanup();
+          if (act === 'layout-overview') el.querySelector('[data-group-layout="overview"]')?.click();
+          else if (act === 'layout-two') el.querySelector('[data-group-layout="two"]')?.click();
+          else if (act === 'scope') document.getElementById('mr-btn-message-scope')?.click();
+          else if (act === 'files') document.getElementById('mr-btn-files')?.click();
+          else if (act === 'add') showAddSubMenu(cur.id, moreBtn);
+        });
+      });
+    }
     // 顶栏 ✕ = 关闭群聊（成员休眠、收起面板，什么都不删），和左侧右键「关闭会议室」同一个动作（suspend-meeting）。
     // 以前这里直接调 close-meeting 永久删除群聊、不确认（负责人 #1075，反馈 #775）；删除只在右键「删除群聊…」里，先确认。
     // 按真实结果收尾（renderer/groupchat-close.js）：全部休眠 → 清外层选中、收起面板、回主页；有成员没休眠 → 面板不关，
@@ -7971,7 +8032,10 @@ if (typeof document !== 'undefined') (function () {
     // 3 人上限只对非群聊的多标签会议生效；群聊不限人数（实际基本停在 3 人，但那是用户的选择）。
     if (!meeting || (!meeting.groupChat && meeting.subSessions.length >= 3)) return;
 
-    const btn = anchorEl || document.getElementById('mr-btn-add-sub');
+    let btn = anchorEl || document.getElementById('mr-btn-add-sub');
+    if (btn && (btn.hidden || !btn.getBoundingClientRect().width)) {
+      btn = document.getElementById('mr-btn-more') || btn;
+    }
     if (!btn) return;
     const rect = btn.getBoundingClientRect();
 
@@ -7982,7 +8046,7 @@ if (typeof document !== 'undefined') (function () {
     menu.id = 'mr-add-sub-menu';
     menu.className = 'mr-quote-menu';
     menu.style.top = rect.bottom + 4 + 'px';
-    menu.style.left = rect.left + 'px';
+    menu.style.left = Math.max(8, Math.min(rect.left, (window.innerWidth || 1440) - 200)) + 'px';
 
     // 群聊入口只提供 Claude / Codex / DeepSeek 三种 runtime（主力矩阵）。
     // 但不去重、不封顶：同一种 AI 可以加多个（两个 Claude 跑不同模型/角色是有效用法）。

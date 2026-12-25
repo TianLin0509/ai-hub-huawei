@@ -305,9 +305,10 @@ function installFixture() {
     await click('[data-act=export]');await until('m3Fixture.calls.filter(x=>x.channel==="company-assistant:meeting-export").length===1','live export');
     result.checks.push('prewarm stays static; only real minutes work animates the minutes lane; separate questions do not animate minutes; errors stop animation; live export retained');
     await click('[data-m=more] > summary');await shot('03-more');
-    // 「…」只留历史会议、打开材料文件夹、刷新共享窗口列表、隐藏原话，一屏放下不滚动。
-    const more=await c.eval(`(()=>{const p=document.querySelector('.meeting-more-panel');return {fits:p.scrollHeight<=p.clientHeight+1&&p.getBoundingClientRect().bottom<=innerHeight,items:[...p.querySelectorAll('select,button')].filter(e=>e.getBoundingClientRect().width>0).map(e=>e.dataset.m||e.dataset.act||e.dataset.actLocal)};})()`);
-    assert.ok(more.fits,'more panel fits without scrolling');assert.deepEqual(more.items,['history','open-folder','sources','toggle-transcript'],'more panel keeps four items');
+    // 「…」保留精简操作项（398 起含「打开桌宠」与「会议设置」，一屏放下不滚动）。
+    const more=await c.eval(`(()=>{const p=document.querySelector('.meeting-more-panel');const petBtn=p.querySelector('[data-act-local="pet-on"]');const petOn=!!petBtn&&petBtn.getBoundingClientRect().width>0;return {fits:p.scrollHeight<=p.clientHeight+1&&p.getBoundingClientRect().bottom<=innerHeight,petOn,items:[...p.querySelectorAll('select,button')].filter(e=>e.getBoundingClientRect().width>0).map(e=>e.dataset.m||e.dataset.act||e.dataset.actLocal)};})()`);
+    const expectedMore=more.petOn?['history','open-folder','pet-on','meeting-settings','sources','toggle-transcript']:['history','open-folder','meeting-settings','sources','toggle-transcript'];
+    assert.ok(more.fits,'more panel fits without scrolling');assert.deepEqual(more.items,expectedMore,'more panel keeps expected compact items');
     await click('[data-m=more] > summary');
     await click('[data-aside-tab=room]');await until(`!document.querySelector('[data-aside-panel=room]').hidden`,'本场 tab');await noOverflow();await shot('m4-04-room-tab');
     // 男女标注：未改名的按声音推测为「发言人男1」并带悬停说明；用户改过名的（王工）用用户名、不带说明。
@@ -319,7 +320,7 @@ function installFixture() {
     await c.eval('void window.__hubOpenConfigModal()');await until(`!document.getElementById('config-modal').classList.contains('hidden')&&!!document.querySelector('#cfg-meeting-section [data-m=interval]')`,'settings meeting group mounted');
     await c.eval(`window.__hubSettingsTabs.activate('meeting')`);await until(`document.querySelector('[data-cfg-tab-btn=meeting]').getAttribute('aria-selected')==='true'`,'meeting settings tab');
     const settings=await c.eval(`(()=>{const b=document.querySelector('#config-modal .config-modal-body');const sec=document.getElementById('cfg-meeting-section').getBoundingClientRect(),box=b.getBoundingClientRect();return {fits:b.scrollHeight<=b.clientHeight+1&&sec.bottom<=box.bottom+1&&[...document.querySelectorAll('#cfg-meeting-section .meeting-settings-col')].every(c=>c.scrollHeight<=c.clientHeight+1&&c.getBoundingClientRect().bottom<=box.bottom+1),current:document.querySelector('#cfg-meeting-section [data-m=settings-meeting]').textContent,crop:document.querySelectorAll('#cfg-meeting-section [data-crop]').length,install:!!document.querySelector('#cfg-meeting-section [data-act=install]')};})()`);
-    assert.deepEqual(settings,{fits:true,current:'当前会议：界面验收夹具 · 算法评审',crop:4,install:true},'meeting settings group: '+JSON.stringify(settings));
+    assert.deepEqual(settings,{fits:true,current:'仅此会议：界面验收夹具 · 算法评审',crop:4,install:true},'meeting settings group: '+JSON.stringify(settings));
     const tabsRow=await c.eval(`(()=>{const tops=[...document.querySelectorAll('#cfg-tabs [data-cfg-tab-btn]')].filter(b=>!b.hidden).map(b=>Math.round(b.getBoundingClientRect().top));const v=document.getElementById('config-main-view');const m=document.querySelector('[data-cfg-tab-btn=meeting]');return {tabs:tops.length,meeting:!!m&&!m.hidden,rows:new Set(tops).size,mainScroll:v.scrollHeight-v.clientHeight};})()`);
     // 328 起设置按组分页：只渲染当前组「模型与账号」的子页（接入与默认模型、日常功能、PPT 功能、会议功能）
     assert.ok(tabsRow.tabs>=4&&tabsRow.meeting&&tabsRow.rows===1&&tabsRow.mainScroll<=1,'settings tabs on one row and #config-main-view does not scroll: '+JSON.stringify(tabsRow));

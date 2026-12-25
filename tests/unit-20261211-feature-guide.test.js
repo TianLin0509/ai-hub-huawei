@@ -145,7 +145,7 @@ test('精简首页（干活 / 办公）收进「更多」的入口照样直达�
     for (const sel of ['#btn-company-assistant', '#btn-company-meeting', '#btn-company-ppt', '#btn-company-rooms', '#btn-company-attendance', '#btn-company-forum', '#btn-community', '#btn-weclaw', '#btn-avatar', '#btn-welink-blackboard']) buttons[sel] = keep.includes(sel) ? {} : { _simpleHidden: true };
     const on = ['assistant', 'forum', 'attendance', 'rooms'].map(id => ({ id, on: true }));
     const d = fakeDom({ buttons, optional: on, layout });
-    for (const name of ['会议', 'PPT', '员工助手 Beta', '分身 Beta', '社区 Beta', 'WeLink 公共黑板 Beta', '助理', '会议室', '考勤', '帖子']) {
+    for (const name of ['会议', 'PPT', '员工助手', '分身', '社区', 'WeLink 公共黑板', '助理', '会议室', '考勤', '帖子']) {
       assert.equal(search.availability(d.doc, d.win, pick(name)), 'go', `${layout}：${name}`);
     }
     assert.equal(d.doc._attrs.has('data-hub-probe'), false, '探测完把标记去掉');

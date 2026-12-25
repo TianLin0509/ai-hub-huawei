@@ -163,6 +163,11 @@ function preferredModel(models, id) {
 }
 function savedPick(kind, provider, { codeagentInstalled = null } = {}) {
   if (!provider) return null;
+  const lp = provider.launchPick;
+  if (lp && SOURCE_ID.test(String(lp.gatewayId || '')) && lp.gatewayId !== 'default') {
+    const hit = apiSources(provider).find(s => s.id === lp.gatewayId);
+    if (hit) return { source: 'gateway', gatewayId: hit.id, model: preferredModel(hit.models, hit.models.some(m => m.id === lp.model) ? lp.model : hit.model) };
+  }
   const untouched = provider.companyDefault === true && provider.backend === 'local';
   if (untouched && codeagentInstalled === false) {
     const gateway = gatewayModels(provider);
@@ -224,6 +229,18 @@ function saveRequest(kind, provider, pick) {
   if (provider.apiProfiles?.length) return { kind, useLocal: true };
   if (provider.backend === 'proxy' || provider.companyDefault === true) return { kind, backend: 'own', ...remember };
   return remember.ownModel ? { kind, ...remember } : null;
+}
+
+// 启动中心点选非默认命名 API 源（src_*）时的默认记忆请求（#3119）：不改写全局 backend（旧会话线路不受影响），
+// 仅持久化该工具下次打开启动中心默认选中的源与模型；当用户切回默认源/公司模型/自有接口时自动清除。
+function launchPickRequest(kind, provider, pick) {
+  if (!pick || !provider || !COMPANY_KINDS.has(kind)) return null;
+  if (pick.source === 'gateway' && !sameSource(pick, 'default') && SOURCE_ID.test(String(pick.gatewayId || ''))) {
+    const cur = provider.launchPick;
+    if (cur && cur.gatewayId === pick.gatewayId && cur.model === (pick.model || '')) return null;
+    return { kind, launchPick: { gatewayId: pick.gatewayId, model: pick.model || '' } };
+  }
+  return provider.launchPick ? { kind, launchPick: null } : null;
 }
 
 // 群聊成员（建群 / 加成员）选了 Claude Code、Codex、DSH：每个成员各带各的模型，但同一种工具的来源（公司模型 / 自有来源）
@@ -446,5 +463,5 @@ function renderCards(cards, escapeHtml) {
     + '</button>').join('');
 }
 
-module.exports = { COMPANY_KINDS, ZONE_NEEDED, unavailableNote, proxyReason, proxyBadge, companyModels, gatewayModels, preferredModel, apiSources, gatewayCardId, parseGatewayCardId, sourceLaunchOpts, sourceProblem, ownModelList, profileModels, parseCardId, defaultPick, saveRequest, memberSaveRequests, cardsFor, renderCards, codeagentGatewayHint, codeagentCatalogFailure, createCatalogRetry, gatewayLaunchTarget, foldCards,
+module.exports = { COMPANY_KINDS, ZONE_NEEDED, unavailableNote, proxyReason, proxyBadge, companyModels, gatewayModels, preferredModel, apiSources, gatewayCardId, parseGatewayCardId, sourceLaunchOpts, sourceProblem, ownModelList, profileModels, parseCardId, defaultPick, saveRequest, launchPickRequest, memberSaveRequests, cardsFor, renderCards, codeagentGatewayHint, codeagentCatalogFailure, createCatalogRetry, gatewayLaunchTarget, foldCards,
   modelOptions, sessionRoute, sessionLine, optionsForSession };

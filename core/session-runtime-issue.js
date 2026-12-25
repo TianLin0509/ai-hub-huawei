@@ -64,7 +64,7 @@ const QUOTA_RE = /hit your .{0,24}limit|reached your .{0,24}limit|usage[ _]limit
 const CRASH_RE = /stdout ended|EPIPE|stream (?:ended|closed)|后端已退出|退出到系统终端|CodeAgent (?:程序自己崩溃了|就退出了|后台服务中途退出)|意外退出|exited unexpectedly|\bcrash(?:ed)?\b|启动超时|startup failed|停止当前回合失败|DSH_CANCEL_FAILED|DSH_TURN_UNSETTLED|结果未确认|结果不明|结果未知|不明：|需要核对|停止结果待核对|是否送达待核对|状态待核对|非 JSON 输出|返回数据异常/i;
 
 // 会自动恢复的网络与服务端临时故障（不含裸「超时」、不含 ECONNREFUSED / 连不上网关 / 进程退出）。
-const NETWORK_RE = /ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|fetch failed|\bnetwork error\b|Connection (?:dropped|reset|error|closed)|overloaded|Service Unavailable|Bad Gateway|Gateway Time-?out|Internal Server Error|\b5(?:00|02|03|04|29)\b|transport error|网关排队太久|网关太久没开始回答|网关可能正在排队|模型网关超时|网关出错了|公司服务端出错|公司模型反代(?:还没准备好|正在启动|意外退出，正在自动重启)|公司上游还没准备好|FIRST_FRAME_TIMEOUT|STREAM_BROKEN_BEFORE_FIRST_FRAME|EMPTY_STREAM|等待公司上游超时|公司模型的回复中途超时断开|和公司上游的连接中途断开|上游的流没有正常结束|和模型服务的连接中途断了|模型服务长时间没有回应|模型服务暂时连不上|连接断过一次，已自动接上|服务繁忙|网络波动|断网/i;
+const NETWORK_RE = /ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|fetch failed|\bnetwork error\b|Connection (?:dropped|reset|error|closed)|overloaded|Service Unavailable|Bad Gateway|Gateway Time-?out|Internal Server Error|\b5(?:00|02|03|04|29)\b|transport error|网关排队太久|网关太久没开始回答|网关可能正在排队|模型网关超时|网关出错了|公司服务端出错|公司模型反代(?:还没准备好|正在启动|意外退出，正在自动重启)|公司上游还没准备好|FIRST_FRAME_TIMEOUT|STREAM_BROKEN_BEFORE_FIRST_FRAME|EMPTY_STREAM|等待公司上游超时|公司模型的回复中途超时断开|和公司上游的连接中途断开|上游在流里报了错|上游的流没有正常结束|和模型服务的连接中途断了|模型服务长时间没有回应|模型服务暂时连不上|连接断过一次，已自动接上|服务繁忙|网络波动|断网/i;
 
 const FAULT_KINDS = Object.freeze([
   { kind: 'no-access', re: NO_ACCESS_RE, title: '账号暂无权限', hint: '这个账号暂无 CodeAgent 模型权限，可先改用免费模型或联系部门开通', action: 'free-model' },

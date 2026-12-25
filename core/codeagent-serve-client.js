@@ -608,6 +608,7 @@ class CodeAgentServeClient extends EventEmitter {
     this.toolsSeen = new Set();
     this.completedTools = new Set(); // 成功上报去重，跨轮次保留
     this.activeTools = new Set();    // 已开始但未收到结束事件的调用
+    this.endedBackgroundTasks = new Map();
     this.backgroundTasks = new Map(); // run_in_background 启动后尚未结束的后台任务
     this.sessionCrons = new Map();    // CronCreate 创建的会话级定时任务
     this.userMessages = new Set();
@@ -1607,7 +1608,8 @@ class CodeAgentServeClient extends EventEmitter {
     }
     if (seen) return;
     const text = userText(info).trim();
-    if (!text) return;
+    // 同一条消息可能先到空正文、后补正文：空的不算见过，否则补来的后台通知没人接，续答不进卡片（#3144）。
+    if (!text) { this.userMessages.delete(info.id); return; }
     this.emit('external-user-message', info.id);
     // 事件顺序不保证：用户消息先到时记下来，等 busy 到了再接管。
     if (!this.busyWithoutPrompt) { this.unclaimedUser = text; this.unclaimedUserAt = messageCreatedAt(info); this.unclaimedUserId = info.id; return; }
@@ -1640,7 +1642,7 @@ class CodeAgentServeClient extends EventEmitter {
     this.unownedText = false;
     this.unclaimedUser = '';
     if (this.adopting) this.adopting.idle = true;
-    if (unowned) this.emit('unowned-idle');
+    if (unowned) { this.unownedIdleAt = Date.now(); this.emit('unowned-idle'); }
     // 只给已确认提交、事件流完整、服务端明确报错后回到空闲的空回合出具证据。
     // 超时、断线后补账、工具、权限、任何字块均不能靠“最终文本空”推断未执行。
     // 卡片没跟上后台（identityMismatch：后台可能已换了会话号在跑）时看不全事件，同样不出证据，免得重发成两遍。
@@ -1701,7 +1703,7 @@ class CodeAgentServeClient extends EventEmitter {
       this.completedTools.add(part.callID);
       this.emit('tool-finished', { callID: part.callID, tool: String(part.tool || ''), input: state.input || {}, output: String(state.output ?? '').slice(0, 4000) });
       this.noteBackgroundAndTimer(part, state);
-    } else if (status === 'failed' && this.backgroundTasks.delete(part.callID)) {
+    } else if (status === 'failed' && this.endBackgroundTask(part.callID)) {
       this.emit('background-tasks', [...this.backgroundTasks.values()].map(t => ({ ...t })));
     }
     const tool = this.liteParity.toolDisplay ? normalizeTool(part) : null;
@@ -1741,7 +1743,8 @@ class CodeAgentServeClient extends EventEmitter {
       const taskId = idMatch ? idMatch[1] : part.callID;
       const type = /^(?:task|agent)$/i.test(tool) ? 'local_agent' : 'local_bash';
       const desc = String(input.description || input.command || tool || '后台任务').replace(/\s+/g, ' ').trim().slice(0, 160);
-      this.backgroundTasks.set(part.callID, { id: taskId, callId: part.callID, type, description: desc, startedAt: now });
+      this.backgroundTasks.set(part.callID, { id: taskId, callId: part.callID, type, description: desc, startedAt: now,
+        ...(type === 'local_bash' && input.command ? { command: String(input.command).slice(0, 400) } : {}) });
       if (this.backgroundTasks.size > 16) this.backgroundTasks.delete(this.backgroundTasks.keys().next().value);
       this.emit('background-tasks', [...this.backgroundTasks.values()].map(t => ({ ...t })));
       return;
@@ -1756,7 +1759,7 @@ class CodeAgentServeClient extends EventEmitter {
         let changed = false;
         for (const [key, task] of this.backgroundTasks) {
           if (key === refId || task.id === refId || task.callId === refId) {
-            this.backgroundTasks.delete(key);
+            this.endBackgroundTask(key);
             changed = true;
             break;
           }
@@ -1819,6 +1822,14 @@ class CodeAgentServeClient extends EventEmitter {
       if (deleted) this.emit('session-crons', [...this.sessionCrons.values()].map(c => ({ ...c })));
     }
   }
+  // 收到结束的后台任务另记一份：断线清空列表不算结束（#3144）。
+  endBackgroundTask(key) {
+    const task = this.backgroundTasks.get(key);
+    if (!task) return false;
+    this.endedBackgroundTasks.set(key, { ...task, endedAt: Date.now() });
+    if (this.endedBackgroundTasks.size > 64) this.endedBackgroundTasks.delete(this.endedBackgroundTasks.keys().next().value);
+    return this.backgroundTasks.delete(key);
+  }
   noteTaskNotification(text) {
     const raw = String(text || '');
     if (!this.backgroundTasks.size || !raw.includes('<task-notification')) return;
@@ -1835,12 +1846,12 @@ class CodeAgentServeClient extends EventEmitter {
       if (!/<status>\s*(completed|failed|killed|stopped|error|cancelled|canceled)\s*<\/status>/i.test(block)) continue;
       const toolId = (/<tool-use-id>\s*([^<\s]+)\s*<\/tool-use-id>/i.exec(block) || [])[1];
       const taskId = (/<task-id>\s*([^<\s]+)\s*<\/task-id>/i.exec(block) || [])[1];
-      if (toolId && this.backgroundTasks.delete(toolId)) {
+      if (toolId && this.endBackgroundTask(toolId)) {
         changed = true;
       } else if (taskId) {
         for (const [k, v] of this.backgroundTasks) {
           if (k === taskId || v.id === taskId || v.callId === taskId) {
-            this.backgroundTasks.delete(k);
+            this.endBackgroundTask(k);
             changed = true;
             break;
           }

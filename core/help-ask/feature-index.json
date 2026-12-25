@@ -1,12 +1,12 @@
 {
  "$comment": "设置页搜索与 Ctrl+K 命令面板用的功能/设置索引，由 tools/help-manual/build-help-manual.js 从界面代码生成，不要手改。",
- "version": "5.6.400",
+ "version": "5.6.403",
  "items": [
   {
    "id": "f001",
    "kind": "page",
    "name": "主页",
-   "where": "左侧「会话」",
+   "where": "左侧栏",
    "desc": "新建普通会话、新建 AI 群聊；还没连上 AI 时会出一行提示，可就地粘贴部门 API Key",
    "steps": [
     {
@@ -23,27 +23,8 @@
   {
    "id": "f002",
    "kind": "page",
-   "name": "Token",
-   "where": "左下角头像菜单",
-   "desc": "模型来源与用量",
-   "steps": [
-    {
-     "click": "#btn-rail-accounts"
-    }
-   ],
-   "aliases": [
-    "账号",
-    "登录"
-   ],
-   "labelFrom": "#btn-rail-accounts .btn-label",
-   "scene": "开始用 AI",
-   "when": "AI 提示没登录、额度用完，或者想看模型来源和用量时"
-  },
-  {
-   "id": "f003",
-   "kind": "page",
    "name": "助理",
-   "where": "左侧「助理」",
+   "where": "左侧栏",
    "desc": "今天的工作与对话（只读 WeLink，数据只留本机）；可选功能，默认关",
    "steps": [
     {
@@ -66,10 +47,10 @@
    "when": "早上想一眼看完今天待回的 WeLink 消息和工作安排时"
   },
   {
-   "id": "f004",
+   "id": "f003",
    "kind": "page",
    "name": "会议",
-   "where": "左侧「办公」→ 顶部页签",
+   "where": "左侧栏",
    "desc": "采集、回放与会议理解",
    "steps": [
     {
@@ -80,10 +61,10 @@
    "when": "开会时想自动记录，会后要回放、整理纪要时"
   },
   {
-   "id": "f005",
+   "id": "f004",
    "kind": "page",
    "name": "PPT",
-   "where": "左侧「办公」→ 顶部页签",
+   "where": "左侧栏",
    "desc": "AI 找页与图片转可编辑",
    "steps": [
     {
@@ -94,10 +75,10 @@
    "when": "想从旧 PPT 里找某一页，或者把一张图片转成可编辑的页面时"
   },
   {
-   "id": "f006",
+   "id": "f005",
    "kind": "page",
    "name": "会议室",
-   "where": "左侧「办公」→ 顶部页签",
+   "where": "左侧「更多」（可固定）",
    "desc": "自动抢订与计划；可选功能，默认关",
    "steps": [
     {
@@ -120,10 +101,10 @@
    "when": "会议室总是订不到，想每天放号时自动帮你抢时"
   },
   {
-   "id": "f007",
+   "id": "f006",
    "kind": "page",
    "name": "考勤",
-   "where": "左侧「信息」→ 顶部页签",
+   "where": "左侧「更多」（可固定）",
    "desc": "打卡记录、加班统计与 80 小时红线（数据只留本机）；可选功能，默认关",
    "steps": [
     {
@@ -146,10 +127,10 @@
    "when": "想知道这个月加了多少班、离 80 小时红线还有多远时"
   },
   {
-   "id": "f008",
+   "id": "f007",
    "kind": "page",
    "name": "帖子",
-   "where": "左侧「信息」→ 顶部页签",
+   "where": "左侧「更多」（可固定）",
    "desc": "公司发文和心声、稼先今天的热帖与摘要（数据只留本机）；可选功能，默认关",
    "steps": [
     {
@@ -172,10 +153,10 @@
    "when": "想快速看公司新发文、心声和稼先当天热帖的摘要时"
   },
   {
-   "id": "f009",
+   "id": "f008",
    "kind": "page",
    "name": "规则",
-   "where": "左侧「能力」→ 顶部页签",
+   "where": "左侧「更多」（可固定）",
    "desc": "Agent 默认带上的规则",
    "steps": [
     {
@@ -186,77 +167,109 @@
    "when": "想让所有 AI 会话都默认遵守某条要求（比如回复一律用中文）时"
   },
   {
-   "id": "f010",
+   "id": "f009",
    "kind": "page",
-   "name": "员工助手 Beta",
-   "where": "左侧「能力」→ 顶部页签",
+   "name": "员工助手",
+   "where": "左侧「更多」（可固定）",
    "desc": "让员工助手用 HUB-H 的公司模型；只在公司版、本机有员工助手服务时显示",
    "steps": [
     {
      "click": "#btn-weclaw"
     }
    ],
-   "scene": "社区、个人与 Beta",
+   "scene": "社区与个人",
    "when": "想让员工助手用上 HUB-H 的公司模型时"
   },
   {
-   "id": "f011",
+   "id": "f010",
    "kind": "page",
-   "name": "分身 Beta",
-   "where": "左侧「分身」",
+   "name": "分身",
+   "where": "左侧「更多」（可固定）",
    "desc": "替你盯消息、写回复，你点了才发；只在公司电脑上有服务时显示",
    "steps": [
     {
      "click": "#btn-avatar"
     }
    ],
-   "scene": "社区、个人与 Beta",
+   "scene": "社区与个人",
    "when": "消息多到回不过来，想让 AI 先替你拟好回复、你点了再发时"
   },
   {
-   "id": "f012",
+   "id": "f011",
    "kind": "page",
-   "name": "社区 Beta",
-   "where": "左侧「信息」→ 顶部页签",
+   "name": "社区",
+   "where": "左侧「更多」（可固定）",
    "desc": "广场与排行榜",
    "steps": [
     {
      "click": "#btn-community"
     }
    ],
-   "scene": "社区、个人与 Beta",
+   "scene": "社区与个人",
    "when": "想看看同事都怎么用 AI，或在排行榜上比一比时"
   },
   {
-   "id": "f013",
+   "id": "f012",
    "kind": "page",
-   "name": "WeLink 公共黑板 Beta",
-   "where": "左侧「信息」→ 顶部页签",
+   "name": "WeLink 公共黑板",
+   "where": "左侧「更多」（可固定）",
    "desc": "登录、限流与调用情况",
    "steps": [
     {
      "click": "#btn-welink-blackboard"
     }
    ],
-   "scene": "社区、个人与 Beta",
+   "scene": "社区与个人",
    "when": "想看 WeLink 相关功能的登录状态、限流和调用情况时"
   },
   {
-   "id": "f014",
+   "id": "f013",
    "kind": "page",
    "name": "个人（头像）",
-   "where": "左下角头像菜单",
+   "where": "左侧栏底部",
    "desc": "个人页：等级、成就与使用热力图",
    "steps": [
     {
      "click": "#btn-profile"
     }
    ],
-   "scene": "社区、个人与 Beta",
+   "scene": "社区与个人",
    "when": "想看自己的使用等级、成就和每天用了多少时"
   },
   {
+   "id": "f014",
+   "kind": "page",
+   "name": "Token",
+   "where": "左侧栏底部",
+   "desc": "模型来源与用量",
+   "steps": [
+    {
+     "click": "#btn-rail-accounts"
+    }
+   ],
+   "aliases": [
+    "账号",
+    "登录"
+   ],
+   "labelFrom": "#btn-rail-accounts .btn-label",
+   "scene": "开始用 AI",
+   "when": "AI 提示没登录、额度用完，或者想看模型来源和用量时"
+  },
+  {
    "id": "f015",
+   "kind": "page",
+   "name": "设置",
+   "where": "左侧栏底部",
+   "desc": "打开设置窗口（见 2.4、2.5）",
+   "steps": [
+    {
+     "click": "#btn-options"
+    }
+   ],
+   "when": "找不到某个开关、设置或工具在哪时"
+  },
+  {
+   "id": "f016",
    "kind": "page",
    "name": "主题",
    "where": "设置 → 界面与侧栏 → 主题与动画",
@@ -268,19 +281,6 @@
    ],
    "scene": "设置与外观",
    "when": "想换一套界面皮肤或 AI 头像时"
-  },
-  {
-   "id": "f016",
-   "kind": "page",
-   "name": "设置",
-   "where": "左下角头像菜单",
-   "desc": "打开设置窗口（见 2.4、2.5）",
-   "steps": [
-    {
-     "click": "#btn-options"
-    }
-   ],
-   "when": "找不到某个开关、设置或工具在哪时"
   },
   {
    "id": "f017",
@@ -1752,6 +1752,30 @@
    ]
   },
   {
+   "id": "settings-cfg-rail-mode",
+   "kind": "config",
+   "name": "左侧功能栏",
+   "aliases": [
+    "精简侧栏",
+    "完整侧栏",
+    "6 大类",
+    "左侧功能归成 6 类",
+    "侧边栏",
+    "精简导航"
+   ],
+   "where": "设置 → 界面与侧栏 → 侧栏与主页",
+   "desc": "在精简侧栏（默认）、完整侧栏和 6 大类分组之间单选切换。",
+   "steps": [
+    {
+     "click": "#options-settings",
+     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
+    },
+    {
+     "highlight": "#cfg-rail-mode"
+    }
+   ]
+  },
+  {
    "id": "settings-cfg-home-layout",
    "kind": "config",
    "name": "首页样式",
@@ -1934,26 +1958,6 @@
     },
     {
      "highlight": "#cfg-meeting-section"
-    }
-   ]
-  },
-  {
-   "id": "settings-compact",
-   "kind": "config",
-   "name": "精简侧栏",
-   "where": "设置 → 界面与侧栏 → 侧栏与主页",
-   "aliases": [
-    "侧边栏",
-    "精简导航"
-   ],
-   "desc": "",
-   "steps": [
-    {
-     "click": "#options-settings",
-     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
-    },
-    {
-     "highlight": "[data-setting-action=\"options-compact-rail\"]"
     }
    ]
   }

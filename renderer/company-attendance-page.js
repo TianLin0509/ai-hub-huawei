@@ -34,6 +34,32 @@ function viewModel(status, now = new Date()) {
   return { all, hrAll, days, today, ym, month, year, opts, work: r };
 }
 
+/* 本月首屏的补齐情况（#3168）：考勤页只给最近 8 天，更早的日子靠园区门禁估算，只画在日历和年度里。
+ * 返回 { est, blank, fail }：est = 本月有几天是门禁估算；blank = 本月到昨天还有几个工作日什么记录都没有；
+ * fail = 读取失败的原因（没失败为空）。登录、域名两类失败页面上另有提示，这里不重复。 */
+function monthGap(status, vm) {
+  const out = { est: 0, blank: 0, fail: '' };
+  if (!status?.records?.length || status.syncing || status.hicampus?.running) return out;
+  const have = new Map(vm.all.map(x => [x.date, x]));
+  for (let k = vm.ym + '-01'; k < vm.today; k = A.shiftDay(k, 1)) {
+    const x = have.get(k);
+    if (x?.estimated) out.est += 1;
+    else if (!x && !vm.opts.forms[k] && A.isWorkKind(A.dayKind(k, vm.opts))) out.blank += 1;
+  }
+  // service.capture 会拼上「Edge：」「Hub 窗口：」以及多页尝试的「员工考勤页：」「OD 考勤页：」前缀，先剥掉再识别中断。
+  const interrupt = /^(?:(?:员工考勤页|OD 考勤页)：)?(?:(?:Edge|Hub 窗口)：)?(?:已取消|临时页面未能完成操作|登录中心查询失败)$/;
+  const reason = e => {
+    const head = String(e || '').split('详情：')[0].replace(/[。；\s]+$/, '');
+    if (!head) return '原因未知';
+    const parts = head.split('；').map(s => s.trim()).filter(Boolean);
+    return parts.length && parts.every(s => interrupt.test(s)) ? '读到一半被打断了' : head;
+  };
+  const hr = status.lastResult, hc = status.hicampus;
+  if (hr && !hr.ok) { if (!hr.needsLogin && !hr.dnsFail) out.fail = `上次读取考勤没成功：${reason(hr.error)}`; }
+  else if (out.blank && hc?.on && hc.lastResult && !hc.lastResult.ok) out.fail = `本月有 ${out.blank} 个工作日没补上：${hc.lastResult.needsLogin ? '园区门户需要登录 w3' : reason(hc.lastResult.error)}`;
+  return out;
+}
+
 function createCompanyAttendancePage({ document, window, ipcRenderer, closeOtherPanels = () => {}, showMessage }) {
   let page = null, status = null, vm = null, timer = null, gate = null, panelOpen = false;
   let drawer = { open: false, ym: '', view: 'time', focus: '' };
@@ -408,7 +434,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
     }
     if (tab === 'calendar') return calendarHtml();
     if (tab === 'year') return yearHtml();
-    const m = vm.month;
+    const m = vm.month, gap = monthGap(status, vm);
     const formula = vm.work.company ? `按公司班次${vm.work.shiftCode ? ' ' + esc(vm.work.shiftCode) : ''}：多出 ${h1(m.gross)} − 不足 ${h1(m.owe)}（${m.workdays} 个工作日，每天 ${vm.work.flexSettings.dailyHours} 小时）${m.formDays ? `；${m.formDays} 天请假/公干已计入` : ''}${m.singlePunchDays ? `；${m.singlePunchDays} 天缺卡未计` : ''}`
       : vm.work.flex ? `弹性制：多出 ${h1(m.gross)} − 不足 ${h1(m.owe)}（${m.workdays} 个工作日，每天规定 ${vm.work.flexSettings.dailyHours} 小时）${m.coreMiss ? `；${m.coreMiss} 天没覆盖弹性制必在时段` : ''}${m.singlePunchDays ? `；${m.singlePunchDays} 天缺卡未计` : ''}`
       : `加班 ${h1(m.gross)} − 扣除 ${h1(m.owe)}（${m.workdays} 个工作日 × ${h1(vm.work.owePerWorkday)}）`;
@@ -434,8 +460,9 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
         : m.leftWorkdays && m.leaveBy != null && m.perDayAllowance >= 0
         ? kpi('守住 80 小时', A.formatLeaveBy(m.leaveBy), '前离开', `剩 ${m.leftWorkdays} 个工作日 · 每天净加班 ≤ ${h1(m.perDayAllowance)}h`, m.willExceed ? 'red' : '')
         : kpi('离红线还剩', h1(Math.max(0, m.budget)), '小时', m.over ? '本月已超过红线' : '本月工作日已过完', m.over ? 'red' : '')}</div></section>`;
-    const days = m.days.length ? `<section class="att-card att-days${rows <= 2 ? ' few' : ''}"><div class="att-card-head"><h2>本月每天<small>${m.days.length} 天</small></h2><span class="att-keys"><i class="dot"></i>22 点后离开<i class="txt">周末</i>周末或节假日</span><button type="button" class="att-link" data-att="tab" data-tab="calendar">日历 ›</button></div>${strip(m.days)}</section>` : '';
-    return alerts() + hero + days;
+    const days = m.days.length ? `<section class="att-card att-days${rows <= 2 ? ' few' : ''}"><div class="att-card-head"><h2>本月每天<small>${m.days.length} 天${gap.est ? ` · 更早的 ${gap.est} 天按门禁估算，在日历里看` : ''}</small></h2><span class="att-keys"><i class="dot"></i>22 点后离开<i class="txt">周末</i>周末或节假日</span><button type="button" class="att-link" data-att="tab" data-tab="calendar">日历 ›</button></div>${strip(m.days)}</section>` : '';
+    const gapHtml = gap.fail ? `<div class="att-alert warn" data-att-gap><span>${esc(gap.fail)}。</span><button type="button" class="att-btn" data-att="sync">重新读取</button></div>` : '';
+    return alerts() + gapHtml + hero + days;
   }
 
   // 周末、节假日的一段在岗：午休、晚饭不算加班，画成普通在岗（蓝），其余画成加班（橙）。
@@ -749,6 +776,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
   }
 
   const onResize = () => place();
+  const onVisible = () => { if (page && !page.hidden && !document.hidden) void load().catch(() => {}); };
   async function open() {
     build(); closeOtherPanels();
     window.__companyRoomsHide?.();
@@ -758,6 +786,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
     page.hidden = false; document.body.classList.add('company-attendance-page-open'); place();
     nav()?.classList.add('active');
     window.addEventListener('resize', onResize);
+    document.addEventListener?.('visibilitychange', onVisible);
     clearInterval(timer); timer = null;
     if (await gate.check()) await startData();
   }
@@ -766,7 +795,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
     // 打开考勤页时按需确认 w3 登录（不定时巡检，Cookie 未过期不开浏览器）。
     void ipcRenderer.invoke('w3-login:ensure', { page: 'attendance' }).catch(() => {});
     try { w3 = await ipcRenderer.invoke('w3-login:status'); } catch { w3 = null; }
-    clearInterval(timer); timer = setInterval(() => { void load().catch(() => {}); }, 30000);
+    clearInterval(timer); timer = setInterval(() => { if (!document.hidden && page && !page.hidden) void load().catch(() => {}); }, 30000);
     if (!bgs) await loadBgs();
     try { status = await call('ensure-today'); render(); } catch (error) { showMessage?.('考勤状态读取失败：' + error.message); }
   }
@@ -775,6 +804,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
     page.hidden = true; document.body.classList.remove('company-attendance-page-open');
     document.getElementById('btn-company-attendance')?.classList.remove('active');
     clearInterval(timer); timer = null; window.removeEventListener('resize', onResize);
+    document.removeEventListener?.('visibilitychange', onVisible);
     ticker.stop();
     drawer.open = false; renderDrawer();
     // 被别的页面切走时，分享弹层和设置面板一起收起，不残留在其他页面上（终审 r2 备注）。
@@ -803,4 +833,4 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
   return { open, close, isOpen: () => !!page && !page.hidden };
 }
 
-module.exports = { createCompanyAttendancePage, viewModel };
+module.exports = { createCompanyAttendancePage, viewModel, monthGap };

@@ -705,14 +705,16 @@ class AgcInstaller {
       }
       this.fs.mkdirSync(agentsDir, { recursive: true });
       stage = this.fs.mkdtempSync(path.join(path.dirname(agentsDir), '.market-stage-'));
-      this.fs.cpSync(from, stage, { recursive: true, force: false, errorOnExist: true, filter: file => {
+      // mkdtempSync 已建好外层临时目录；Node 24.22+ 在目标目录已存在时对 force:false + errorOnExist:true 会报 EEXIST，
+      // 因此把技能复制到外层临时目录内尚不存在的子目录，核对后再原子改名到目标位置，finally 清理外层空目录。
+      const staged = path.join(stage, 'skill');
+      this.fs.cpSync(from, staged, { recursive: true, force: false, errorOnExist: true, filter: file => {
         const st = this.fs.lstatSync(file);
         if (!st.isDirectory() && !st.isFile()) throw new Error('技能包中包含链接或特殊文件');
         return true;
       } });
-      if (!skillEntry(this.fs, stage)) return '未找到完整的共享技能，请检查文件后重试';
-      this.fs.renameSync(stage, to);
-      stage = null;
+      if (!skillEntry(this.fs, staged)) return '未找到完整的共享技能，请检查文件后重试';
+      this.fs.renameSync(staged, to);
       return true;
     } catch (e) { return '复制技能失败：' + shortReason(e.message); }
     finally { if (stage) try { this.fs.rmSync(stage, { recursive: true, force: true }); } catch { /* 不影响原目录 */ } }

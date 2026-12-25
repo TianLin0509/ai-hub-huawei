@@ -103,7 +103,7 @@ function createMeetingFlow({
     // away：离会后用户又点了「接着录」，他比检测更清楚会开没开完；等再次看到在会，才重新按离会收尾。
     if (rec?.ours && !rec.away && !autoStopping && t - presence.leftAt >= LEAVE_MS) void stop({ auto: true });
     if (t - presence.leftAt >= REJOIN_MS) { presence = null; choice = ''; }
-    if (card?.kind === 'ask') { choice = 'parked'; card = null; }
+    if (card?.kind === 'ask' || (card?.kind === 'error' && !rec && !after)) { choice = 'parked'; card = null; }
   }
 
   // ---------- 会议页命令：一次一条，等它回结果 ----------
@@ -290,7 +290,7 @@ function createMeetingFlow({
     regBusy = true; const mine = epoch;
     try {
       if (askOn() || rec?.ours) seen(await detect());
-      else if (presence) { presence = null; choice = ''; if (card?.kind === 'ask') card = null; }
+      else if (presence) { presence = null; choice = ''; if (card?.kind === 'ask' || (card?.kind === 'error' && !rec && !after)) card = null; }
       if (disposed || mine !== epoch) return;
       const id = liveId();
       if (!rec && id && !pending) {   // 用户自己在会议页开的录制：也看得到、能结束；关掉桌宠前由它开的那场，重新打开后照样归它收尾
@@ -332,7 +332,7 @@ function createMeetingFlow({
     if (action === 'close') { if (kind === 'ask') choice = 'parked'; show(null); return true; }
     if (action === 'start') { if (kind !== 'ask' && kind !== 'error') return false; void start(); return true; }   // 只有问句和「再试一次」能开始
     if (action === 'decline') { choice = 'declined'; show(null); return true; }
-    if (action === 'never') { choice = 'declined'; saveSettings({ meetAsk: false }); show({ kind: 'note', title: '好，以后不问了', text: '想改回来：会议页右上「更多」，或「助理 → 设置 → 桌宠」。', until: now() + 8000 }); return true; }
+    if (action === 'never') { presence = null; choice = 'declined'; saveSettings({ meetAsk: false }); show(null); return true; }
     if (action === 'stop') { void stop(); return true; }
     if (action === 'continue') { void resume(); return true; }
     if (action === 'page') { show(null); openPage(); return true; }
@@ -346,7 +346,7 @@ function createMeetingFlow({
   function state() {
     const pill = rec ? { kind: 'rec', since: startedAt(), paused: rec.capture === 'paused' || peek(rec.id)?.state === 'paused', ...(rec.capture === 'lost' ? { lost: true } : {}) }
       : presence?.confirmed && !presence.leftAt && choice === 'parked' && askOn() ? { kind: 'offer' } : null;
-    const shown = card && !(hidden && CONTENT.has(card.kind)) ? card : null;   // 正在放映：带会议内容的先不露出来
+    const shown = card && !(card.kind === 'ask' && !askOn()) && !(hidden && CONTENT.has(card.kind)) ? card : null;   // 正在放映：带会议内容的先不露出来
     if (!pill && !shown) return null;
     const { at: _a, until: _u, ...c } = shown || {};
     return { pill, card: shown ? c : null };

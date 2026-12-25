@@ -671,7 +671,7 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
       // 多开时计划文件可能是另一个窗口写的：版本对不上就不动；要等退出的进程换成自己。
       if (staged.plan && written.version !== staged.plan.version) return false;
       const next = { ...written, pid: process.pid, relaunch: false, quiet: true };
-      fs.writeFileSync(planFile, JSON.stringify(next, null, 2), 'utf8');
+      require('../core/atomic-write').writeFileAtomic(fs, planFile, JSON.stringify(next, null, 2));
       try { fs.rmSync(staged.paths.started, { force: true }); fs.rmSync(staged.paths.cancel, { force: true }); } catch (_) {}
       launchHelper(staged.paths, { env, spawnImpl });
       staged = null;
@@ -684,7 +684,7 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
   function setQuietEnabled(on) {
     try {
       if (on) fs.rmSync(quietOffFile(), { force: true });
-      else { fs.mkdirSync(path.dirname(quietOffFile()), { recursive: true }); fs.writeFileSync(quietOffFile(), new Date().toISOString(), 'utf8'); }
+      else { fs.mkdirSync(path.dirname(quietOffFile()), { recursive: true }); require('../core/atomic-write').writeFileAtomic(fs, quietOffFile(), new Date().toISOString()); }
     } catch (error) { logger.warn?.('[app-update] 保存自动更新开关失败：', error.message); }
     return emit({ quietEnabled: quietEnabled(), ...(quietEnabled() ? {} : { quietPending: false }) });
   }

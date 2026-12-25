@@ -236,3 +236,23 @@ test('窗口一直不响应时取消退出，移除临时监听后允许重试',
   assert.equal(f.counts.cleanup, 0);
   assert.equal(f.db.prepare('SELECT value FROM retry_probe').get().value, 'ready');
 });
+
+test('退出被取消（窗口拒绝关闭、有会话没收尾）后，小队模式照常可用，不悄悄变成普通群聊', async t => {
+  const { createSquadEngine } = require('../main/groupchat/squad-engine');
+  for (const options of [{ veto: true }, { drainSafe: false }]) {
+    const f = setup(t, options), dataDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'squad-unfreeze-'));
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const list = [{ memberId: 'm1', sid: 's1', index: 0, label: '负责人' }, { memberId: 'm2', sid: 's2', index: 1, label: '小查' }], seen = [];
+    const engine = createSquadEngine({ getHubDataDir: () => dataDir, meetingManager: { getMeeting: () => ({ id: 'g', groupChat: true }) }, getMembers: () => list, ensureMemberReady: async () => {},
+      logger: { log() {}, warn() {}, error() {} }, sendToRenderer() {}, getDispatcher: () => ({ dispatchGroupChatTurn: async () => ({ status: 'completed', turnNum: 1, results: [] }) }) });
+    engine.configure('g', { enabled: true, leaderMemberId: 'm1' });
+    f.context.global.__squadEngine = engine;
+    const say = () => engine.userTurn('g', { userInput: '查一下' }, async (_id, args) => { seen.push(args); return { status: 'completed', turnNum: 1, results: [{ sid: 's1', status: 'completed', text: '好的' }] }; });
+    await say();
+    assert.deepEqual([...seen[0].targetMemberIds], ['m1'], '退出前只派给负责人');
+    const result = await f.context.beginGracefulHubShutdown('before-quit');
+    assert.equal(result.safeToQuit, false);
+    await say();
+    assert.deepEqual([...(seen[1].targetMemberIds || [])], ['m1'], '取消退出后仍由负责人接');
+  }
+});

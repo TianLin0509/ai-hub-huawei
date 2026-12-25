@@ -259,3 +259,11 @@
 .lc-f1-adv-toggle.open .lc-f1-adv-chev { transform: rotate(45deg); margin-top: -3px; }
 .lc-f1-adv-sum { min-width: 0; margin-left: 8px; color: var(--brand-text, var(--fg-muted)); font-size: 12px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lc-f1-adv-sum:empty { display: none; }
+/* R2-1 方案 A（2026-12-25）：统一模型下拉搜索过滤 + 单层更多设置内的账号归属区 */
+.lc-f1-model-search { padding: 4px 4px 8px; border-bottom: 1px solid var(--border-subtle, rgba(0,0,0,.08)); margin-bottom: 6px; }
+.lc-f1-model-search[hidden] { display: none; }
+.lc-f1-model-search-input { width: 100%; height: 32px; padding: 0 10px; border: 1px solid var(--border-mid, rgba(0,0,0,.14)); border-radius: 7px; background: var(--surface-canvas, transparent); color: var(--fg-default); font: inherit; font-size: 13px; box-sizing: border-box; }
+.lc-f1-model-search-input:focus { outline: 2px solid var(--brand); outline-offset: -1px; }
+.lc-f1-card-filtered { display: none !important; }
+.lc-f1 [data-f1-row="account"] .lc-f1-cell { display: flex; flex-direction: column; gap: 8px; align-items: stretch; }
+.lc-f1 [data-f1-row="account"] #new-session-config-section { margin: 0; padding: 0; border: 0; background: transparent; }
