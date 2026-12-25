@@ -463,7 +463,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     const kind = button?.dataset.kind || snap.kind;
     const meta = KIND_META[kind] || { name: snap.kindLabel, sub: '' };
     const logo = button?.querySelector('.ai-logo');
-    const html = `${logo ? logo.outerHTML : ''}<div><h2>${esc(meta.name)}</h2><small>${esc(meta.sub)}</small></div>`;
+    const html = `${logo ? logo.outerHTML : ''}<div><h2>${esc(meta.name)}</h2><small>${esc(button?.dataset.ownCli || meta.sub)}</small></div>`;
     if (title.dataset.html !== html) { title.innerHTML = html; title.dataset.html = html; }
   }
   function paintStatus(snap) {

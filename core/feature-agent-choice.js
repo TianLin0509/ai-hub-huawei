@@ -147,7 +147,7 @@ function harnessRow(kind, { env, findCommand, codeagentAvailable, providers }) {
       // 一键安装或 npm 全局装的 DSH 不写 entryPath：和启动中心、DSH 单次问答同一套查找（dsh-cli-profile resolveDshCliRuntime）。
       const entry = require('./hub-config').getConfig().acp?.providers?.[kind];
       cli = entry?.entryPath && require('node:fs').existsSync(entry.entryPath) ? entry.entryPath : '';
-      if (!cli) try { cli = require('./dsh-cli-profile').resolveDshCliRuntime(entry, env)?.entryPath || ''; } catch { cli = ''; }
+      if (!cli) try { cli = require('./dsh-cli-profile').resolveDshCliRuntime(entry, env, { card: true })?.entryPath || ''; } catch { cli = ''; }
     }
   } catch { cli = ''; }
   const usable = models.filter(m => !m.unavailable);

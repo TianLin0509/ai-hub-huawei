@@ -7,7 +7,9 @@ function visibleQueuedText(text) {
 }
 // These are unsent user intents, never a replay of an uncertain native RPC.
 class AcpPromptQueue {
-  constructor(session) { this.session=session;this.records=[];this.launching=null; }
+  constructor(session) { this.session=session;this.records=[];this.launching=null;this.guards=new WeakMap(); }
+  // 排队的这条被停止了没有。取消条件是函数，只在本进程里记着，不随记录落盘。
+  cancelled(record) { try { const ok=this.guards.get(record);return !!ok && !ok(); } catch { return false; } }
   restore(records = []) { this.records=records.map(r=>({...r,status:'held',reason:'会话已恢复，请确认后发送'}));this.publish(); }
   // 预览只给界面看：剥掉 Hub 自己附带的规则 / 记忆索引块（core/hub-memory-service.js），只留用户原话（与点停止退回输入框同一口径）。
   snapshot() { return this.records.map(({id,text,status,reason})=>({id,preview:visibleQueuedText(text).slice(0,1200),length:text.length,status,reason})); }
@@ -40,6 +42,7 @@ class AcpPromptQueue {
     // 图片附带计划随记录保存并透传（2026-12-04）：_send 不再重新规划，卡片下的灰字说明不丢。
     const record={id,digest,text,attachments:options.attachments || [],...(options.imagesPlanned?{imagesPlanned:true,imageNote:options.imageNote || ''}:{}),
       ...(options.requireTranscriptIdentity ? {requireTranscriptIdentity:true}:{}),status:'queued',createdAt:Date.now()};
+    if(typeof options.shouldSubmit==='function')this.guards.set(record,options.shouldSubmit);
     this.records.push(record);
     try {this.save();}catch(error){this.records=this.records.filter(r=>r!==record);this.publish();error.notSent=true;throw error;}
     if(!s.active && !this.launching)return this.dispatch(record);
@@ -59,11 +62,18 @@ class AcpPromptQueue {
           if (binding?.turnId) s.lifecycle('submission-bound', { ...binding, clientSubmissionId: record.id });
         },
         beforeStart:()=>{
+          if(this.cancelled(record))throw Object.assign(new Error('消息已取消，未发送'),{notSent:true,stopped:true});
           if(record.status!=='queued' || s.closed || !this.records.includes(record))throw new Error('消息已暂停，未发送');
           dequeued=true;
           this.records=this.records.filter(r=>r!==record);this.publish();
         }});
     } catch(error) {
+      // 已停止的不留在待发送里等人确认，直接去掉。
+      if(!durable && this.cancelled(record)) {
+        this.records=this.records.filter(r=>r!==record);
+        try{this.save();}catch(storageError){error.queueStorageError=storageError;this.publish();}
+        throw Object.assign(error,{notSent:true,stopped:true});
+      }
       if(!durable && dequeued && !this.records.includes(record))this.records.unshift(record);
       if(this.records.includes(record)) {
         record.status='held';record.reason=error.message;
@@ -82,7 +92,7 @@ class AcpPromptQueue {
       if(s.closed || s.active || this.launching || s.storageError || s.runtime.connection!=='connected'
           || s.configuring)return;
       const record=this.records.find(r=>r.status==='queued');
-      if(record)this.dispatch(record).catch(error=>s.emit('action-error','待发送消息未完成：'+error.message));
+      if(record)this.dispatch(record).catch(error=>error?.stopped ? null : s.emit('action-error','待发送消息未完成：'+error.message));
     });
   }
   removeUnsent(id, { heldOnly = false } = {}) {

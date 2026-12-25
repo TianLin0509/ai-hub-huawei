@@ -142,10 +142,13 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
   // 否则本机 Node 22 + 借用 CodeAgent 的 Node 24 时，体检绿灯、建会话却用 22 起不来。
   let locatorNode = null;
   if (companyRoute && !profile.nodePath) { try { const l = require('./harness-locator').launchSpec('dsh', { env: baseEnv }); locatorNode = l && !l.pending && l.node ? l.node.path : null; } catch (_) {} }
-  const nodePath = profile.nodePath || (companyRoute ? locatorNode || hubNode || localNode.findNode({ env: baseEnv }) : '');
+  // 用户自己装的内源 DSH（core/harness-locator/inner-dsh.js）：客户端用它自己的程序当 Node，压缩包 / 源码版用试跑时选中的那份 Node。
+  const inner = kind === 'deepseek-acp' ? opts.dshCliRuntime?.inner : null;
+  const nodePath = inner?.command || profile.nodePath || (companyRoute ? locatorNode || hubNode || localNode.findNode({ env: baseEnv }) : '');
   if (companyRoute && !nodePath) throw new Error(`DSH 需要本机的 Node.js 22 或更新版本，在${localNode.SEARCHED_HINT}里都没找到：请安装 Node.js 22+（装好后不用重启 Hub）再新建会话`);
   if (!entry?.entryPath || !nodePath || (!entry.model && !companyRoute)) throw new Error('请配置原生 Harness 路径、Node 路径和套餐模型');
-  for (const file of [entry.entryPath, nodePath]) {
+  // 客户端的入口在 app.asar 里：不去读它（Electron 会一直占着文件，用户升级不了），只核对程序在不在。
+  for (const file of inner?.desktop ? [nodePath] : [entry.entryPath, nodePath]) {
     if (!path.isAbsolute(file) || !fs.statSync(file).isFile()) throw new Error('Harness 可执行文件不存在或不是绝对路径');
   }
   const catalog = require('./acp-model-catalog');
@@ -242,6 +245,7 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
     });
   } else if (kind === 'deepseek-acp') {
     if (process.platform === 'win32') args.unshift('--require', dshRuntimeFile('dsh-windows-link-retry.cjs'));
+    if (inner) { args.unshift(...inner.nodeArgs); Object.assign(env, inner.env); }
     if(!opts.dshCliRuntime && !entry.bridgePath)throw new Error('DeepSeek 完整交互需要配置 ACP 扩展包目录');
     env.DSH_HOME = path.join(home, '.dsh');
     const providerId = companyRoute ? companyRoute.providerId : 'bailian-tpp';
@@ -270,8 +274,9 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
     const routePatches = [{ id: 'llm-pi-ai', config: settings['llm-pi-ai'] },
       { id: 'agent-default-model', config: settings['agent-default-model'] },
       { id: 'acp', config: { provider: providerId, model } }];
+    // 内源 DSH 的工具插件已不收 mode 字段（写了会起不来），也不去读它的包。
     if (companyRoute) routePatches.unshift(...companyRoute.disabledPatches,
-      ...require('./dsh-tools-compat').companyToolsPatch({ modules: opts.dshCliRuntime?.modules, entryPath: entry.entryPath }));
+      ...inner ? [] : require('./dsh-tools-compat').companyToolsPatch({ modules: opts.dshCliRuntime?.modules, entryPath: entry.entryPath }));
     // 启动中心选的权限模式（core/permission-modes.js dshPermission）：没选（组队、群聊、助理等后台会话）仍是完全放开。
     const dshPerm = kind === 'deepseek-acp' ? require('./permission-modes').dshPermission(opts.autonomous === true ? null : opts.permissionMode) : null;
     if (opts.dshCliRuntime && !opts.dshCardAcp) {

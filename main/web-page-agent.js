@@ -47,6 +47,26 @@ function script() {
   return pageScript;
 }
 
+// 认对话只看「网站 + 路径」：同一个对话的网址后面常带着会变的参数。
+const chatUrl = url => { try { const u = new URL(url); return u.origin + u.pathname; } catch { return ''; } };
+// 哪种路径算对话，和网页脚本用同一份（多账号的 /u/1/app/、自定义助手的 /g/…/c/ 都在里面）。
+let adapters = null;
+const chatPath = site => (adapters ||= require('vm').runInNewContext(fs.readFileSync(path.join(VENDOR, 'adapters.js'), 'utf8') + '\n;globalThis.YuanzhuoAdapters'))[site].conversation;
+const isChat = (site, url) => { try { const p = decodeURIComponent(new URL(url).pathname); return chatPath(site).test(p) && !/^\/(?:chat\/local[_-]|c\/local-chatgpt)/.test(p); } catch { return false; } };
+// 这位成员上一轮在哪个对话里问的。没问过 = null；问过却没记到对话地址 = known:false。
+function lastChat(table, round, member, site) {
+  let asked = null;
+  for (const r of table.rounds.slice(0, table.rounds.indexOf(round)).reverse()) {
+    const j = r.jobs.find(x => x.member === member && x.phase === 'attempted');
+    if (!j) continue;
+    const url = chatUrl(j.url);
+    if (isChat(site, url)) return { url, known: true };
+    asked ||= { url, known: false };
+    if (r.fresh) break;
+  }
+  return asked;
+}
+
 const atGate = wc => isProxyWarning(wc.getURL?.());
 async function run(wc, code) {
   if (atGate(wc)) throw new Error('公司网络拦截了网页，请先打开原网页放行。');
@@ -395,20 +415,23 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
     try {
       set(job, { status: 'preparing' });
       // Explicit retries must check the existing editor before navigating away from a draft.
-      const { wc, restoredUrl } = await web.pageFor(job.member, retry ? {} : { fresh: round.fresh, url: round.url || '' }, observer);
+      // 重新发送也照此核对；命令行带着对话网址来追问，等于指定了原对话。
+      const past = round.url ? (isChat(item.site, round.url) ? { url: chatUrl(round.url), known: true } : null) : round.fresh ? null : lastChat(table, round, job.member, item.site);
+      const { wc, restoredUrl } = await web.pageFor(job.member, { ...(retry ? {} : { fresh: round.fresh, url: round.url || '' }), ...(past ? { past } : {}) }, observer);
       acquiredWc = wc;
       if (cancelled()) { wc.release?.(); return; }
       const stale = table.rounds.slice(-6).flatMap(r => r.jobs).filter(j => j.member === job.member && j.id !== job.id && j.prompt).map(j => j.prompt);
       if (retry) stale.push(job.prompt); // still requires live proof from the very same editor
-      let target;
-      if (retry || restoredUrl) {
+      let target = past ? { url: past.url, fresh: false } : undefined;
+      if ((retry && !past) || restoredUrl) {
         const prior = table.rounds.slice(0,table.rounds.indexOf(round)).reverse()
           .map(r => r.jobs.find(j => j.member === job.member && j.url)).find(Boolean);
-        const url = job.url || round.url || (!round.fresh && prior?.url) || '';
+        const url = past ? past.url : chatUrl(job.url || round.url || (!round.fresh && prior?.url) || '');
         if (!url && !round.fresh && table.rounds.indexOf(round) > 0)
           throw new Error('无法确认原对话，本轮未发送。请在原网页核对后手动提问。');
         target = {url, fresh:!url};
         if (restoredUrl) {
+          if (past && !past.known) throw new Error('上一轮没记到对话地址，无法确认接着哪个对话问，本轮未发送。请勾选「在新对话里问」。');
           if (url && url !== restoredUrl) throw new Error('放行后对话已切换，本轮未发送。请打开原网页核对。');
           target = {url:restoredUrl, fresh:!url && !!round.fresh};
           // No draft cleanup on resumption, even for a previous round's identical prompt.
@@ -546,7 +569,8 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
         patch.error = event.error || event.hint || '';
         set(job, patch);
         if (event.status === 'done') {
-          try { const u = w.wc.getURL(); if (u && new URL(u).origin === new URL(job.url || u).origin) job.url = u; } catch {}
+          // 答完那一刻用户可能已经切走：记到过对话地址就不再改。
+          if (!isChat(w.provider, job.url)) try { const u = w.wc.getURL(); if (u && new URL(u).origin === new URL(job.url || u).origin) job.url = chatUrl(u); } catch {}
         }
         if (!ACTIVE.has(event.status)) {
           w.wc?.release?.();

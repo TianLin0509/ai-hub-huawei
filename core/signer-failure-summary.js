@@ -1,0 +1,72 @@
+'use strict';
+// 一键反馈里的「签名失败类别」（2026-12-25）：公司模型反代最近一次签名没做成时，带上是哪一类，维护人不用再追问用户要完整诊断包。
+// 这一行会进公开 Issue：只输出下面写死的几个词，日志里的其他内容（路径、目录名、文件名、模型名、报错原文、耗时）一律不带。
+// 不认得的词写「其他」，不原样带出。
+const fs = require('node:fs');
+const path = require('node:path');
+
+const TAIL_BYTES = 1024 * 1024;
+const MAX_AGE_MS = 3 * 86400000; // 和「近期关键错误」同一个范围
+// 签名这一步的失败码（core/company-proxy/upstream-profile.mjs）。登录、区域、版本等别的「未就绪」不算签名失败。
+const CODES = new Map([
+  ['SIGNER_NATIVE_FILES_MISSING', '找不到签名运行库'],
+  ['SIGNER_INIT_TIMEOUT', '初始化超时'],
+  ['SIGNER_INIT_NO_STAMP', '没取到签名信息'],
+  ['SIGNER_INIT_CLI_FAILED', 'CodeAgent 命令行没起来'],
+  ['SIGNER_INIT_SPAWN_BLOCKED', '签名模块要启动别的程序被拦下'],
+  ['SIGNER_INIT_CACHE_WRITE', '签名信息写不进本机'],
+  ['SIGNER_INIT_FAILED', '签名模块加载失败'],
+  ['SIGNER_VERSION', '签名模块版本不符'],
+  ['ADAPTER_CHANGED', '签名模块内容变了'],
+]);
+// 探测命令行时的细分原因（core/company-proxy/native-stamp.mjs）。
+const PROBE_ERRORS = new Map([
+  ['CLI_START_FAILED', '命令行启动失败'],
+  ['CLI_TIMEOUT', '命令行超时'],
+  ['CLI_MODEL_REJECTED', '模型被拒'],
+  ['CLI_INPUT_MISSING', '命令行没收到输入'],
+  ['STAMP_VERSION_MISMATCH', '签名信息版本不符'],
+]);
+const VERDICTS = new Set(['no-signer-dir', 'renamed-files', 'unreadable', 'pair-present']);
+const verdictOf = v => (v == null || v === '' ? '' : VERDICTS.has(v) ? v : '其他');
+
+const NOT_READY = /^(\d{4}-\d\d-\d\dT[\d:.]+Z) upstream not ready: ([A-Z0-9_]{1,60})(?= |$)/;
+const READY = /^\d{4}-\d\d-\d\dT[\d:.]+Z signer ready \(/;
+
+function readTail(file, fsModule) {
+  const fd = fsModule.openSync(file, 'r');
+  try {
+    const { size } = fsModule.fstatSync(fd);
+    const length = Math.min(size, TAIL_BYTES);
+    const buf = Buffer.alloc(length);
+    const read = fsModule.readSync(fd, buf, 0, length, size - length);
+    return buf.toString('utf8', 0, read);
+  } finally { fsModule.closeSync(fd); }
+}
+
+// 最近一次签名是失败的才返回一句固定词；做成了、没试过、不是签名的问题、日志读不到都返回空串。
+function signerFailureSummary({ dataDir = '', now = Date.now(), fsModule = fs } = {}) {
+  if (!dataDir) return '';
+  let lines;
+  try { lines = readTail(path.join(dataDir, 'diagnostics', 'company-model-proxy.log'), fsModule).split(/\r?\n/); } catch { return ''; }
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (READY.test(lines[i])) return '';
+    const m = NOT_READY.exec(lines[i]);
+    if (!m) continue;
+    const label = CODES.get(m[2]) || (m[2].startsWith('SIGNER_') ? '其他签名问题' : '');
+    if (!label || !(now - Date.parse(m[1]) <= MAX_AGE_MS)) return '';
+    let probe = null;
+    const at = lines[i].indexOf(' first-init=');
+    if (at >= 0) { try { probe = JSON.parse(lines[i].slice(at + ' first-init='.length))?.probe; } catch { /* 只有失败码 */ } }
+    const parts = [label];
+    const detail = PROBE_ERRORS.get(probe?.error);
+    if (detail) parts.push(detail);
+    const first = verdictOf(probe?.nativeMiss?.verdict), again = verdictOf(probe?.nativeRetry?.missVerdict);
+    if (first) parts.push(`运行库 ${first}`);
+    if (again) parts.push(`重试 ${again}`);
+    return parts.join('，');
+  }
+  return '';
+}
+
+module.exports = { signerFailureSummary };

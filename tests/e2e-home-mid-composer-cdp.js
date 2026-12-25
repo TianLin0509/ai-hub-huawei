@@ -90,7 +90,15 @@ async function run() {
     assert(created?.id, JSON.stringify(created));
     await c.eval(`selectSession(${JSON.stringify(created.id)})`);
     await wait(`(()=>{const b=document.querySelector('#terminal-panel .floating-input-box');return b&&b.offsetParent!==null})()`, 'composer visible');
-    await sleep(1500);
+    // 新建会话后约 1–1.6 秒，整条输入栏会重挂一次、消失约 0.2 秒（398、399 都有）。等同一条输入栏连续 2 秒没换没消失再查（空档在第 1–1.6 秒，2 秒才跨得过去）；
+    // 最多等 15 秒，一直不稳就算失败。这里只等「稳」，不等麦克风出现：真缺按钮，下面照样失败。
+    await c.eval(`window.__qaBar=null;true`);
+    for (let since = 0, end = Date.now() + 15000; ;) {
+      const same = await c.eval(`(()=>{const b=document.querySelector('#terminal-panel .floating-input-bar');const ok=!!b&&b.getClientRects().length>0&&b===window.__qaBar;window.__qaBar=b;return ok})()`);
+      if (!same) since = 0; else if (!since) since = Date.now(); else if (Date.now() - since >= 2000) break;
+      assert(Date.now() < end, '输入栏 15 秒内没有稳定下来');
+      await sleep(50);
+    }
 
     // 工具条右侧：麦克风 + 整理 Prompt + 收起 + 发送 / 停止；整理的 Agent 入口、展开大输入框不挂（收起 12-07 恢复，麦克风、整理 Prompt 12-09 恢复）。
     const REMOVED = ['.fa-entry', '.composer-expand-editor'];

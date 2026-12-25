@@ -74,6 +74,8 @@ function assistant(model, text = 'answer', extra = {}) {
   return { type: 'assistant', timestamp: new Date().toISOString(), message: { role: 'assistant', model,
     content: [{ type: 'text', text }] }, ...extra };
 }
+// CodeAgent 换成后写进会话记录的那一行（早于随后的回答）
+const picked = id => ({ type: 'user', timestamp: new Date(Date.now() - 50).toISOString(), message: { role: 'user', content: `<local-command-stdout>Set model to ${id}</local-command-stdout>` } });
 function transcript(f, entries) {
   f.current.transcriptPath = path.join(f.dir, 'transcript.jsonl');
   fs.writeFileSync(f.current.transcriptPath, entries.map(row => JSON.stringify(row)).join('\n') + '\n');
@@ -84,7 +86,7 @@ test('a bound assistant model follows GLM and updates the launch pin only after 
   ipc.type(f.sid, '/model\r\x1b[B\r');
   f.manager.emit('output', { sessionId: f.sid, data: MENU + ECHO(GLM) });
   assert.equal(f.current.fixedModel, DS, 'no screen listener is registered');
-  transcript(f, [assistant(DS), assistant(GLM)]);
+  transcript(f, [assistant(DS), picked(GLM), assistant(GLM)]);
   await obs.refresh({ modelId: DS });
   assert.equal(f.current.fixedModel, GLM, 'the file overrides stale event caches');
   assert.equal(f.current.currentModel.id, GLM);
@@ -113,7 +115,8 @@ test('no transcript, a missing model, synthetic entries and sidechains never inf
 
 test('a launch settings write failure still displays the confirmed model and leaves the old pin intact', async t => {
   const f = fixture(t);
-  transcript(f, [assistant(GLM)]);
+  register(f.manager).type(f.sid, '/model\r\x1b[B\r');
+  transcript(f, [picked(GLM), assistant(GLM)]);
   const obs = observer(f, name => name === './core/session-manager' ? { _private: {
     writeCodeAgentLaunchSettings() { throw Error('read-only fixture'); },
   } } : null);
@@ -137,6 +140,25 @@ test('Auto aliases keep their usable launch name without claiming a terminal swi
   assert.equal(f.current.fixedModel, GLM, 'Auto may route to another backend version');
   assert.equal(f.current.actualModel.id, 'maas-glm-5-2-260617');
   assert.equal(f.current.actualModel.terminalSwitch, undefined);
+});
+
+test('点名 Auto 却由别家作答：会话固定模型和启动设置都不改；用户在终端提交 /model 换过才跟着改（2026-12-24 绿区）', async t => {
+  const f = fixture(t), ipc = register(f.manager), obs = observer(f);
+  Object.assign(f.current, { fixedModel: GLM, codeagentUserModel: GLM, currentModel: { id: GLM } }); json(f.file, { model: GLM });
+  transcript(f, [assistant(DS)]);
+  await obs.refresh();
+  assert.deepEqual([f.current.fixedModel, f.current.currentModel.id, f.current.actualModel.id], [GLM, GLM, DS]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.file, 'utf8')), { model: GLM });
+  assert.equal(obs.events.some(e => e.name === 'session-notice'), false, '不弹提示');
+  assert.ok(!f.current.modelSwitchMismatch);
+  ipc.type(f.sid, '/model\r\x1b[B\r');
+  transcript(f, [assistant(DS), assistant(DS)]); await obs.refresh();
+  assert.equal(f.current.fixedModel, GLM, '只有按键、记录里没写换成：不改');
+  const later = ms => ({ timestamp: new Date(Date.now() + ms).toISOString() });
+  transcript(f, [assistant(DS), { ...picked(DS), ...later(50) }, assistant(DS, 'answer', later(100))]);
+  await obs.refresh();
+  assert.equal(f.current.fixedModel, DS);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.file, 'utf8')), { model: DS });
 });
 
 test('a stale answer from before a Hub Auto selection cannot undo that choice', async t => {

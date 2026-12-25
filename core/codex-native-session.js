@@ -752,6 +752,8 @@ class CodexNativeSession extends EventEmitter {
       await require('./chatgpt-web-startup').ensureWebReady(this.options.turnParams.model, this.options.env);
     }
     this.checkSendable(intent);
+    // 等启动、等空闲期间被停止：还没登记，不发。
+    if (options.shouldSubmit && !options.shouldSubmit()) throw Object.assign(new Error('本条已取消，消息未发出'), { stopped: true, notSent: true });
     const client = intent.client, epoch = intent.epoch, threadId = intent.threadId;
     const submittedAt = Date.now();
     const id = options.clientSubmissionId || randomUUID();

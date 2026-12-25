@@ -91,7 +91,7 @@ async function handleCardRunFallback({ sessionId, reason } = {}, deps = {}) {
   const ok = outcome?.ok === true;
   const message = ok ? '' : (outcome?.message || '未知错误');
   try { sm.emit?.('card-run-fallback-result', { sessionId, ok, ...(ok ? {} : { message }) }); } catch { /* 监听方出错不影响收尾 */ }
-  sendToRenderer('session-notice', { sessionId: outcome?.id || sessionId, level: ok ? 'warning' : 'error', persistent: true,
+  sendToRenderer('session-notice', { sessionId: outcome?.id || sessionId, level: ok ? 'warning' : 'error', persistent: true, ...(ok ? {} : { fallbackFailed: true }), // 界面据此收起「正在唤醒」、给重试
     message: ok ? NOTICE_OK : `自动改回终端失败：${message}，可从侧栏休眠后恢复。` });
   return { ok, ...(ok ? {} : { message }) };
 }

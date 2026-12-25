@@ -1326,6 +1326,16 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
       throw Object.assign(new Error(`终端里有一个${what}在等你选（${String(menu.question || '').slice(0, 60)}），这条消息未发送：`
         + '现在发，回车会替你选中高亮的那一项。请先在终端里选好，再重发这条。'), { notSent: true, code: 'cli-choice-pending', choiceKind: menu.kind });
     }
+    // 已经粘贴、还没回车时被停：清掉输入框里残留的原文，免得手动按回车又发出去。
+    const clearPasted = async () => {
+      try {
+        if (isCodexCliKind(kind)) return await clearCodexInputLine(sessionManager, sid, kind);
+        const guard = isCodeAgentKind(kind) && require('./codeagent-input-guard').codeAgentInputGuard(sessionManager);
+        const latest = guard ? await guard.inspect(sid) : null;
+        return latest && latest.input ? !!(await guard.clear(sid, latest.input.token))?.ok : !!latest && !latest.readFailed;
+      } catch { return false; }
+    };
+    if (sendCancelled(options)) return { ...CANCELLED_BEFORE_SEND }; // 编辑器载入会直接改输入框，先问一次
     const usedCodexEditorInput = isCodexCliKind(kind)
       && await sessionManager.tryLoadCodexEditorInput?.(sid, prompt, { attachments: options.attachments || [] });
     if (!usedCodexEditorInput) await clearCodexInputLine(sessionManager, sid, kind);
@@ -1365,6 +1375,8 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
     // writeBracketedPaste 已保证每段都带文字（pty-prompt-submit.js mergeBlankPieces）。原来投递前「清掉剪贴板图片、不放回」
     // 的保护（codeagent-clipboard-guard.js）认不出图、又会吞掉用户的截图，已撤。
     assertCodeAgentSubmission(options);
+    // 上面几道屏幕检查都要等：等的时候被停了就不写；编辑器已经把正文载进输入框的，清掉。
+    if (sendCancelled(options)) return { ...CANCELLED_BEFORE_SEND, ...(usedCodexEditorInput ? { cleared: await clearPasted() } : {}) };
     const ticket = options.codeagentSubmission;
     let pasteOpen = false, pasteTail = '';
     const pasteManager = ticket ? { writeToSession(id, data) {
@@ -1408,7 +1420,7 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
       echoNeedle: usedCodexEditorInput ? null : echoNeedle(prompt),
       readOutputSince: typeof sessionManager.getSessionOutputSince === 'function'
         ? () => sessionManager.getSessionOutputSince(sid, outputMarkBefore) : null });
-    if (options.shouldSubmit && !options.shouldSubmit()) return {ok:false,stopped:true,notSent:true,reason:'派工已暂停或取消，本条未提交'};
+    if (options.shouldSubmit && !options.shouldSubmit()) return {ok:false,stopped:true,notSent:true,cleared:await clearPasted(),reason:'派工已暂停或取消，本条未提交'};
     if (options.submissionReceipt?.resolved) return alreadySubmitted();
     // One Enter first.  Extra Enters are conditional on the absence of a
     // semantic work-start acknowledgement, rather than being fired blindly.
@@ -1565,12 +1577,8 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
         assertCodeAgentSubmission(options);
         // 补回车也过闸（队友来访：分身配置已改、旧会话已撤销）：不补，并清掉输入框里残留的原文。
         if (options.shouldSubmit && !options.shouldSubmit()) {
-          let cleared = false;
-          try {
-            const guard = isCodeAgentKind(kind) && require('./codeagent-input-guard').codeAgentInputGuard(sessionManager);
-            const latest = guard ? await guard.inspect(sid) : null;
-            cleared = latest && latest.input ? !!(await guard.clear(sid, latest.input.token))?.ok : !!latest && !latest.readFailed;
-          } catch { cleared = false; }
+          // Codex 的清行不认内容：原文已经不在输入框里时不清，框里可能是用户自己刚打的字。
+          const cleared = isCodexCliKind(kind) && !pasteStillPending ? true : await clearPasted();
           return { ok: false, stopped: true, notSent: pasteStillPending, cleared, enterAttempts: enterAttempts - 1, sendStatus: 'stopped', reason: '提交条件已不满足，未补回车' };
         }
         console.warn(`[group-chat] ${kind} prompt has no agent work-start acknowledgement for ${sid.slice(0, 8)}${pasteStillPending ? ' and pending text is still sitting in the input box' : ''}; sending late Enter recovery ${attempt}/${retryMax}`);

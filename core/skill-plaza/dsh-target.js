@@ -12,7 +12,9 @@ const LEGACY_TUI = '@deepseek-harness-tui/dsh-tui';
 const SKILL_PLUGIN = '@deepseek-ai/dsh-skill-filesystem';
 
 // 仅支持验过的整套托管运行时。读取实际包清单，不执行插件，也不按版本范围推断其他旧版。
-function marketMode({ modules, entryPath, tuiPackage, split } = {}, io = fs, env = process.env) {
+function marketMode({ modules, entryPath, tuiPackage, split, inner } = {}, io = fs, env = process.env) {
+  // 用户自己装的内源 DSH：按试跑读到的版本判，不读它的包。
+  if (inner) { const m = /^(\d+)\.(\d+)\./.exec(inner.version || ''); return m && (+m[1] > 0 || +m[2] >= 3) ? 'default' : null; }
   let root = modules;
   if (!root && entryPath) {
     let dir = path.dirname(entryPath);
@@ -55,10 +57,10 @@ function marketSkillPatch(runtime, dir, env) {
 function dshTarget(dataDir, homeDir, io = fs) {
   const dir = dshSkillRoot(dataDir);
   if (!dir) return [];
-  let present = false;
+  let present = false, currentHome = false, env = {};
   try {
-    const currentHome = path.resolve(homeDir) === path.resolve(require('node:os').homedir());
-    const env = currentHome
+    currentHome = path.resolve(homeDir) === path.resolve(require('node:os').homedir());
+    env = currentHome
       ? { ...process.env, CLAUDE_HUB_DATA_DIR: dataDir } : { AI_HUB_CLI_TOOLS_DIR: path.join(dataDir, 'tools') };
     if (env.AI_HUB_DSH_CLI_ROOT) {
       // 指定运行时时沿用会话启动的选择逻辑，工具缓存目录不应遮住已配置的运行时。
@@ -76,6 +78,8 @@ function dshTarget(dataDir, homeDir, io = fs) {
         : !!mode;
     }
   } catch { /* 未检测到安装 */ }
+  // 只装了自己那份内源 DSH：卡片会话用它，技能照样带得进去。
+  if (!present && currentHome) { try { present = acceptsMarketSkills(require('../dsh-cli-profile').resolveDshCliRuntime({}, env, { card: true }), io, env); } catch { /* 没装 */ } }
   return [{ id: 'dsh', label: 'DSH', present, dir }];
 }
 function installedDshRoot(dataDir) {

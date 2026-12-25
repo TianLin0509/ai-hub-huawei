@@ -20,7 +20,6 @@
 .tkp-nf{background:var(--hw-surface);border-radius:var(--hw-r-md);padding:12px;display:flex;flex-direction:column;gap:6px;box-shadow:var(--hw-e1)}
 .tkp-nfl{font-size:12px;color:var(--hw-text-3)}.tkp-nfl b{color:var(--hw-text-1)}
 .tkp-nfv{display:flex;align-items:baseline;gap:4px}.tkp-nfv b{font-size:28px;line-height:1}.tkp-nfv span{font-size:12px;color:var(--hw-text-3)}
-.tkp-nfs{display:flex;gap:4px}.tkp-nfs i{flex:1;height:5px;border-radius:3px;background:var(--hw-surface-3)}.tkp-nfs i.on{background:var(--hw-brand)}.tkp-nfs i.fail{background:var(--hw-red)}
 .tkp-main{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0}
 .tkp-hd{display:flex;align-items:center;gap:12px;padding:14px 22px 10px}
 .tkp-hdt{min-width:0}.tkp-hd h1{margin:0;font-size:19px;line-height:1.3}.tkp-hd small{font-size:12.5px;color:var(--hw-text-3)}
@@ -112,7 +111,7 @@
 .tkp-sh.ok .tkp-shi{background:var(--hw-green)}.tkp-sh.warn .tkp-shi{background:var(--hw-amber)}.tkp-shi b{font-size:20px}
 .tkp-sht{min-width:0}.tkp-sht b{font-size:17px;display:block}.tkp-sht small{font-size:12.5px;color:var(--hw-text-2)}
 .tkp-sec{display:flex;align-items:center;gap:10px;font-size:13.5px;margin-top:2px}
-.tkp-rg{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.tkp-rg{display:grid;grid-template-columns:repeat(6,1fr);gap:8px}.tkp-rg>*{grid-column:span 2}.tkp-rg>:nth-child(n+4){grid-column:span 3}
 .tkp-rt{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:var(--hw-r-md);background:var(--hw-surface-2);min-width:0;min-height:62px}
 .tkp-ri{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;flex:none;color:var(--hw-text-on);background:var(--hw-text-3)}
 .tkp-rt.ok .tkp-ri{background:var(--hw-green)}.tkp-rt.fail .tkp-ri{background:var(--hw-red)}.tkp-rt.skip .tkp-ri{background:var(--hw-amber)}.tkp-rt.run .tkp-ri{background:var(--hw-brand-soft)}
@@ -120,10 +119,6 @@
 .tkp-rx{flex:1;min-width:0;display:flex;flex-direction:column}.tkp-rx b{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tkp-rx small{font-size:12px;line-height:1.4;color:var(--hw-text-3);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .tkp-rt.fail small{color:var(--hw-red)}.tkp-rt.skip small{color:var(--hw-amber)}
-.tkp-cg{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
-.tkp-cm{display:flex;align-items:center;gap:10px;padding:12px 14px;border:1px solid var(--hw-line);border-radius:var(--hw-r-md);min-width:0;background:var(--hw-surface);cursor:pointer;text-align:left;color:var(--hw-text-1)}
-.tkp-cm:hover{background:var(--hw-surface-2)}
-.tkp-cmx{flex:1;min-width:0;display:flex;flex-direction:column}.tkp-cmx b{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.tkp-cmx small{font-size:12px;color:var(--hw-text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tkp-b3{display:grid;grid-template-columns:1fr 1fr 1.1fr;gap:10px;flex:1;min-height:0}
 .tkp-bal,.tkp-us,.tkp-nx{display:flex;flex-direction:column;gap:9px;min-height:0;overflow:hidden}
 .tkp-bv{display:flex;align-items:baseline;gap:8px}.tkp-bv b{font-size:30px;line-height:1.1}.tkp-bv span{font-size:12px;color:var(--hw-text-3)}
@@ -142,18 +137,11 @@
 /* 免费 API */
 .tkp-free{display:flex;flex-direction:column;gap:12px;flex:1;min-height:0}
 .tkp-fg3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
-.tkp-fg2{display:grid;grid-template-columns:1.4fr 1fr;gap:12px}
 .tkp-fc{display:flex;flex-direction:column;gap:10px;min-height:200px}
 .tkp-fb{flex:1;min-height:0;overflow:hidden}
 .tkp-fa{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.tkp-ol{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:13px}.tkp-ol li{display:list-item}.tkp-ol .tkp-tag{margin-left:6px}
-.tkp-fold{display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:var(--hw-r-md);background:var(--hw-surface-2);min-width:0}
-.tkp-fold-t{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
-/* CodeAgent 子页：扩展模型一行 + 号池紧凑 */
-.tkp-ext{display:flex;align-items:center;gap:10px;padding:9px 14px;border-radius:var(--hw-r-md);background:var(--hw-surface);border:1px solid var(--hw-line);min-width:0;font-size:13px}
-.tkp-ext .tkp-si{color:var(--hw-brand)}
-.tkp-ext-t{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* CodeAgent 子页：号池紧凑 */
 .tkp-body .caa-main[data-tk-view="codeagent"] .caa-page{gap:8px;padding:2px 22px 12px}
 .tkp-body .caa-main[data-tk-view="codeagent"] .caa-page-head{padding:0 2px 2px}
 .tkp-body .caa-main[data-tk-view="codeagent"] .caa-page-title{font-size:15px}

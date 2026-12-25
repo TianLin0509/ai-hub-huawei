@@ -1474,5 +1474,12 @@
   "检测为已安装后，点「去登录 CodeAgent」或到「Token」页登录，再创建会话。": "Once detected as installed, click \"Sign in to CodeAgent\" or sign in on the Token page, then create a session.",
   "。点右下「去登录 CodeAgent」即可完成登录。": ". Click \"Sign in to CodeAgent\" at bottom right to sign in.",
   "没能打开登录：": "Could not open sign-in: ",
-  "请到 Token 页登录": "Sign in on the Token page"
+  "请到 Token 页登录": "Sign in on the Token page",
+  "直接用你装的 DSH 客户端 v{0}": "Using your installed DSH desktop app v{0}",
+  "直接用你装的 DSH v{0}（压缩包或源码版）": "Using your installed DSH v{0} (archive or source build)",
+  "直接用你装的 DSH v{0}": "Using your installed DSH v{0}",
+  "你装的 DSH（压缩包或源码版）": "Your installed DSH (archive or source build)",
+  "后台终端还缺配套的界面包": "The background terminal still needs its companion UI package",
+  "你自己装的 DSH 已经认出，卡片会话直接用它，不受影响。只有后台终端要多一个终端界面包：点「一键补齐」由 Hub 另装配套的一份（约 1 分钟），不动你装的 DSH。": "Your own DSH was recognized and card sessions use it directly. Only the background terminal needs an extra UI package: click \"Complete setup\" and Hub installs its own matching copy (about 1 minute) without touching yours.",
+  "一键补齐": "Complete setup"
 }

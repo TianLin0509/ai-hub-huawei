@@ -139,7 +139,7 @@ test('team member can restart, suspend, and resume through the sidebar IPC', asy
   const listeners = new Map();
   const context = { sessions: new Map([[created.id, dormant]]), activeSessionId: created.id,
     dormantResumeWatch: { start() {}, finish() {}, isTimedOut: () => false }, selectSession() {},
-    preserveWakeComposer() {}, wakeSurface: { settle() {} }, setTimeout,
+    preserveWakeComposer() {}, wakeSurface: { settle() {} }, setTimeout, dropLeftComposer() {},
     sessionOpenIntent: 1, _pendingDormantResumes: new Map(), buildSessionResumeMeta,
     ipcRenderer: { on: (name, handler) => listeners.set(name, handler), invoke },
     require: id => require(path.join(__dirname, '../renderer', id)),

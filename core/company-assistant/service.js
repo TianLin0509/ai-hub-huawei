@@ -39,6 +39,7 @@ const { PPT_INSTRUCTIONS, PPT_MAKE_INSTRUCTIONS, POWERPOINT_RULE } = require('./
 const { PetReminders } = require('./pet-reminders');
 const AC = require('./answer-context');
 const TL = require('./toolloop-job');
+const PL = require('./phone-lookup');
 const { AssistantDigest, DIGEST_HOURS, visibleDigest, SOURCE_KEEP_MS } = require('./digest');
 const { prepareDataRoot, validateDataRoot } = require('./data-root');
 const isDirectory = dir => { try { return fs.statSync(dir).isDirectory(); } catch { return false; } };
@@ -184,7 +185,8 @@ function sumUsage(steps = []) {
 }
 const JOB_TIMEOUT_MS = 12 * 60000;
 const PPT_TIMEOUT_MS = 25 * 60000;
-const CLI_NOT_READY_RETRY_MS = 15000;
+// 2026-12-24 由 15 秒改短：发送入口自己已经会等 60 秒看输入框出现，这里只是两次之间的空档，15 秒会让刚好启动好的会话白等（#2994）。
+const CLI_NOT_READY_RETRY_MS = 2000;
 const CLI_NOT_READY_MAX_MS = 5 * 60000;
 const UNDELIVERED_MS = 90000;
 const FRESH_MS = 3 * 60000;
@@ -3460,6 +3462,7 @@ class CompanyAssistant {
     FR = this.featureRuntime(); if (!FR) return 'legacy';
     try { rt = FR.resolveRuntime(feature, { dataDir: this.deps.dataDir }); } catch { return 'legacy'; }
     if (!rt || rt.mode !== 'toolloop' || !this.tools) return 'legacy';
+    if (feature === 'phone' && !rt.manual) { const look = await this.tryPhoneLookup(job, laneName); if (look) return look; }
     if (TL.SESSION_FIRST.has(feature) && !rt.manual) return this.tryQuickAnswer(job, lane, laneName, feature, FR, rt);
     if (job.handoff) { this.patchChat(job.chatId, { runtimeNotice: '已按你的确认交给会话' }); return 'legacy'; }
     // 这一问的工具循环已经决定改走会话（转交写文件、失败降级）：会话没起来 / 没送进去由 resendOrFail 换新会话重发时，
@@ -3605,6 +3608,21 @@ class CompanyAssistant {
       job.toolLoopAbort = null;
       this.settleToolActions(job.chatId, false);
     }
+  }
+  // 手机上的「下一场会几点在哪」「谁在等我回复」（用户 2026-12-24 放开，只有这两类）：按本机快照直接拼答案，不开会话、不问模型。
+  // 返回 'done'：已答；'legacy'：是这两类但快照答不了，直接开会话（不再先问一次模型，那样会没有依据地答）；空串：不是这两类。
+  async tryPhoneLookup(job, laneName) {
+    if (job.stopped || job.handoff || job.carryTaint || job.toolLoopLegacy || job.attachments?.length) return '';
+    const kind = PL.kindOf(job.question ?? job.prompt);
+    if (!kind) return '';
+    const started = this.now(), auth = this.auth.status() || {};
+    let r = null;
+    try { r = PL.answer(kind, this.snapshot(D.dayKey(started)), { now: started, settings: this.judgeSettings(), done: this.doneSet(), owner: auth.state === 'online' && auth.login?.ok && !auth.login.unverified ? auth.login.uid : null }); } catch { r = { text: '', why: 'error' }; }
+    if (!r.text) { console.log(`[company-assistant] phone-lookup ${kind} 改走会话：${r.why}`); return 'legacy'; } // 只记类别，不记内容
+    // 回答里有同事原话，按外部材料标记；digest 让手机上写明数据截至几点。
+    Object.assign(job, { runtime: 'toolloop', toolLoopExternal: true, digest: r.coverage, toolLoopStats: { steps: 0, ms: this.now() - started, usage: sumUsage([]), actions: [], tools: [], model: null } });
+    await this.deliverAnswer(job, laneName, r.text, { runtime: 'toolloop', toolLoop: job.toolLoopStats, phoneText: `${PL.forPhone(r.text)}\n\n（查询范围：${r.coverage.line}）` });
+    return 'done';
   }
   // 会话优先的功能（手机助理）：不查资料的短问题先直接问一次模型，几秒答完；要查的、答不了的、出错的都照旧走会话（#2994）。
   // 没有工具，做不了任何动作，所以失败后再走会话不会重复执行；一问只试一次，也不记「降级」。
@@ -3803,7 +3821,8 @@ class CompanyAssistant {
     for (;;) {
       const knownFailure = this.sessionGone?.(id, job.apiErrorBaseline);
       if (knownFailure) throw new Error(knownFailure);
-      const receipt = await this.deps.sendPrompt(id, prompt, randomUUID());
+      // 等会话就绪最长 60 秒：这期间点了停止，发送层在真正写进终端前会再问一次，不发已经停掉的问题。
+      const receipt = await this.deps.sendPrompt(id, prompt, randomUUID(), { shouldSubmit: () => !job.stopped });
       if (!receipt?.notSent || receipt.error !== 'cli-not-ready' || job.stopped || this.closed) {
         if (this.lastSessionFailure?.sessionId === id && (!receipt?.notSent || receipt.error !== 'cli-not-ready')) this.lastSessionFailure = null;
         return receipt;

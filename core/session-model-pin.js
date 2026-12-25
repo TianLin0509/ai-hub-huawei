@@ -26,8 +26,11 @@ function modelPinFields(session = {}) {
   const fields = {};
   if (models.isSafeModelId(session.actualModel?.id) && models.isSafeModelId(session.actualModel?.launchModel)) {
     fields.actualModel = { id: session.actualModel.id, launchModel: session.actualModel.launchModel,
-      ...(session.actualModel.terminalSwitch === true ? { terminalSwitch: true } : {}) };
+      ...(session.actualModel.terminalSwitch === true ? { terminalSwitch: true } : {}), ...(session.actualModel.card === true ? { card: true } : {}),
+      ...(session.actualModel.offList === true ? { offList: true } : {}), ...(session.actualModel.restarted === true ? { restarted: true } : {}) };
   }
+  // 启动时没切成、先用 CodeAgent 当前模型发出（main/ipc/session-handlers.js）：要跟着落盘，恢复时才知道所选仍以用户的为准。
+  if (typeof session.codeagentPickFallback === 'boolean') fields.codeagentPickFallback = session.codeagentPickFallback;
   for (const key of ['fixedModel', 'codeagentUserModel']) {
     if (models.isSafeModelId(session[key])) fields[key] = session[key].trim();
   }

@@ -67,7 +67,11 @@ function packageOf(fsImpl, script) {
 
 function nodeForm(fsImpl, script, shimDir) {
   const shimNode = shimDir && isFile(fsImpl, path.join(shimDir, 'node.exe')) ? path.join(shimDir, 'node.exe') : null;
-  return { kind: 'node', script, shimNode, pkg: packageOf(fsImpl, script) };
+  const pkg = packageOf(fsImpl, script);
+  // 压缩包 / 源码装的 DSH：包里的 engines 是给构建用的，运行按安装说明的下限算（inner-dsh.js CHECKOUT_NODE）。
+  const inner = require('./inner-dsh');
+  if (pkg && pkg.name === '@deepseek-ai/dsh' && inner.checkoutRoot(realpath(fsImpl, script))) pkg.engines = { node: inner.CHECKOUT_NODE };
+  return { kind: 'node', script, shimNode, pkg };
 }
 
 function resolveFile(file, { fs: fsImpl, platform = process.platform } = {}) {
@@ -81,7 +85,11 @@ function resolveFile(file, { fs: fsImpl, platform = process.platform } = {}) {
     const text = readText(fsImpl, file);
     // DSH 桌面版的壳：用桌面程序自带的 Electron 当 Node 跑（ELECTRON_RUN_AS_NODE=1，入口 dsh-desktop-host 的 cli.js 或 desktop-cli.js）。
     // 不能拆出 JS 入口换成本机 Node 跑，原样经 cmd 运行。
-    if (/ELECTRON_RUN_AS_NODE|dsh-desktop-host|desktop-cli.js/i.test(text)) return { kind: ext === '.ps1' ? 'ps1' : 'cmd', file, electron: true };
+    // 写法认得、程序也在时另给 electronApp（程序 + 入口）：直接起客户端程序，不经 cmd（inner-dsh.js）。
+    if (/ELECTRON_RUN_AS_NODE|dsh-desktop-host|desktop-cli.js/i.test(text)) {
+      const app = ext === '.ps1' ? null : require('./inner-dsh').electronApp(fsImpl, file, text);
+      return { kind: ext === '.ps1' ? 'ps1' : 'cmd', file, electron: true, ...(app ? { electronApp: app } : {}) };
+    }
     const paths = quotedPaths(text, dir);
     const js = paths.filter(p => JS_RE.test(p));
     const exes = paths.filter(p => /\.exe$/i.test(p) && !/[\\/]node\.exe$/i.test(p));

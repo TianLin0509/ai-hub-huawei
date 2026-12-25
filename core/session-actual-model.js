@@ -77,6 +77,22 @@ function actualModelFields(session, id, target = followTargetFor(session, id)) {
   return fields;
 }
 
+// 卡片会话这一轮实际由谁作答：读它自己的原生记录。记录偶尔比回合结束晚落盘，读到的还是上一轮就等一下再读一次，仍旧就不改。
+async function cardAnswerFields(session, client, { startedAt = 0, wait = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
+  let last = null;
+  for (let i = 0; i < 2; i++) {
+    if (i) await wait(1500);
+    let file = ''; try { file = client?.locateTranscript?.() || ''; } catch { file = ''; }
+    last = file ? await require('./read-last-assistant').readLastAssistantMessage(file) : null;
+    if (last && (!(startedAt > 0) || last.ts >= startedAt)) break;
+    last = null;
+  }
+  if (!last || !models.isSafeModelId(last.model)) return null;
+  const chosen = session.currentModel?.id || session.fixedModel || last.model;
+  if (session.actualModel?.id === last.model && session.actualModel?.launchModel === chosen && session.actualModel.card === true) return null;
+  return { actualModel: { id: last.model, launchModel: chosen, card: true } };
+}
+
 // 大小写、Claude 的上下文后缀（如 [1m]）不算不一致。
 const modelKey = id => String(id || '').trim().toLowerCase().replace(/\[[^\]]*\]$/, '');
 function sameModelId(a, b) { return !!modelKey(a) && modelKey(a) === modelKey(b); }
@@ -88,9 +104,14 @@ function actualModelStatus(session) {
   if (session?.modelSwitchUnverified) return '已改设置，下一条回答时核对实际模型';
   const actual = session?.actualModel;
   if (!models.isSafeModelId(actual?.id)) return '';
+  // 卡片里刚换了模型、还没有新回答：上一轮是旧模型那时答的，不写。
+  if (actual.card && session?.codeagentRunMode === 'serve' && session?.currentModel?.id && !sameModelId(actual.launchModel, session.currentModel.id)) return '';
   // 和模型选择框里的所选模型一致时不写（选择框已经说明了，2026-12-06 用户要求只在不一致时显示）。
   if (sameModelId(actual.id, session?.currentModel?.id)) return '';
-  return actual.terminalSwitch ? `实际在用：${actual.id} · 终端里已切到 ${actual.id}` : `实际在用：${actual.id}`;
+  if (actual.offList && actual.restarted && session?.currentModel?.id) return `本次用的是 ${session.currentModel.id}，上次终端里切到的 ${actual.id} 没有沿用`;
+  // 终端里换成的是所选那个，作答的可能是它分流到的别家：写所选的名字。
+  const switched = session?.modelPinSource === 'cli' && session?.currentModel?.id || actual.id;
+  return actual.terminalSwitch ? `实际在用：${actual.id} · 终端里已切到 ${switched}` : `实际在用：${actual.id}`;
 }
 
 // 状态行的悬停说明（ⓘ）：换模型没在菜单里确认的原因。
@@ -99,4 +120,4 @@ function actualModelHint(session) {
   return typeof reason === 'string' ? reason.slice(0, 300) : '';
 }
 
-module.exports = { transcriptKind, readActualModel, actualModelFields, actualModelStatus, actualModelHint, matchRouteModel, routeIdsFor };
+module.exports = { transcriptKind, readActualModel, actualModelFields, cardAnswerFields, actualModelStatus, actualModelHint, matchRouteModel, routeIdsFor };

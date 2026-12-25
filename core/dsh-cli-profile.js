@@ -183,11 +183,17 @@ function* candidateRoots(env) {
   for (const root of programsRoots(env)) yield { root, source: 'programs' };
 }
 
+// 用户自己装的内源 DSH（客户端、压缩包、源码），核心自带 ACP：只能给卡片会话用（core/harness-locator/inner-dsh.js）。
+function innerRuntime(env) {
+  try { return require('./harness-locator').dshCardRuntime({ env }); } catch { return null; }
+}
+
 // 一句话讲清「在哪找到了什么、缺什么」，体检、报错卡、会话错误都用它。
 function describeRuntimeIssue(d) {
   const at = x => (x && x.root) || '';
   const ver = x => (x && x.version ? ' v' + x.version : '');
   const list = names => names.slice(0, 4).join('、') + (names.length > 4 ? ` 等 ${names.length} 个` : '');
+  if (d.inner) return `找到了${d.inner.name}，卡片会话直接用它；终端方式还缺配套的终端界面包（TUI）`;
   switch (d.state) {
     case 'ready': return `DSH 核心${ver(d.core)} + 终端界面包${ver(d.tui)}（${at(d.core)}）`;
     case 'split': return `DSH 核心${ver(d.core)} 在 ${at(d.core)}，终端界面包${ver(d.tui)} 在 ${at(d.tui)}，版本配套，Hub 会把两边接起来用`;
@@ -217,7 +223,7 @@ function diagnoseDshRuntime(entry = {}, env = process.env, { forLaunch = false }
     // 桌面版只能用于诊断。正常启动不扫它，完整体检、启动失败仍给出原来的提示。
     const desktop = forLaunch && extra.runtime ? null : findDshDesktop(env);
     return { state: state === 'none' && desktop ? 'desktop-only' : state, core: core || null, tui: tui || null,
-      desktop, missing: [], wrong: [], userRoot: userOwn ? userOwn.root : null, ...extra };
+      desktop, inner: extra.runtime ? null : innerRuntime(env), missing: [], wrong: [], userRoot: userOwn ? userOwn.root : null, ...extra };
   };
   const runtimeOf = (core, tui) => ({ root: core.root, modules: core.modules, entryPath: core.entryPath, tuiPackage: tui.name });
   if (explicit) {
@@ -272,9 +278,22 @@ function diagnoseDshRuntime(entry = {}, env = process.env, { forLaunch = false }
   return result('none', null, null);
 }
 
-function resolveDshCliRuntime(entry = {}, env = process.env) {
+// card：卡片会话（DSH 原生 ACP）。没有配套的核心 + 界面包时，直接用用户自己装的那份内源 DSH；终端方式仍要界面包。
+function resolveDshCliRuntime(entry = {}, env = process.env, { card = false } = {}) {
   const d = diagnoseDshRuntime(entry, env, { forLaunch: true });
+  const own = inner => ({ root: null, modules: null, tuiPackage: null, entryPath: inner.entryPath, inner });
+  // 用户手动指定了自己那份，或找到的整套缺件跑不起来、界面已改用自己那份：卡片会话跟着界面走。其余情况整套优先，老用户不换来源。
+  if (card && d.runtime) {
+    let chosen = '';
+    try { chosen = require('./harness-locator').dshCardChosen({ env }); } catch { /* 按整套走 */ }
+    const inner = (chosen === 'manual' || (chosen && ['incomplete', 'mismatch'].includes(d.state))) && innerRuntime(env);
+    if (inner) return own(inner);
+  }
   if (d.runtime) return d.runtime;
+  if (card && d.inner) return own(d.inner);
+  let gone = '';
+  try { gone = card && d.state !== 'configured-incomplete' ? require('./harness-locator').dshCardGone({ env }) : ''; } catch { /* 按原来的说法报 */ }
+  if (gone) throw Object.assign(new Error(`请先安装 DSH CLI 终端运行环境：上次用的那份 DSH 不在了（${gone}），可能已卸载或搬走。Hub 正在重新查找，搬到新位置的稍等几秒再新建会话就行。${DSH_REPAIR_HINT}`), { dshState: 'gone' });
   const text = d.state === 'configured-incomplete' ? `${d.message}。${DSH_REPAIR_HINT}`
     : `请先安装 DSH CLI 终端运行环境：${describeRuntimeIssue(d)}。${DSH_REPAIR_HINT}`;
   throw Object.assign(new Error(text), { dshState: d.state });
@@ -362,12 +381,12 @@ function pairedModules(runtime, env = process.env) {
 }
 
 function buildDshCliOptions(kind, opts, config, dataDir, env) {
-  const runtime = pairedModules(resolveDshCliRuntime(config.acp?.providers?.['deepseek-acp'], env), env);
+  const runtime = pairedModules(resolveDshCliRuntime(config.acp?.providers?.['deepseek-acp'], env, { card: opts.dshCardAcp === true }), env);
   const acp = config.acp || {};
   return require('./acp-profiles').buildAcpOptions(kind, { ...opts, dshCliRuntime: runtime }, {
     ...config, acp: { ...acp, providers: { ...acp.providers,
       'deepseek-acp': { ...acp.providers?.['deepseek-acp'], entryPath: runtime.entryPath } } },
   }, dataDir, env);
 }
-module.exports = { resolveDshCliRuntime, diagnoseDshRuntime, describeRuntimeIssue, findDshDesktop, pairedModules, buildDshCliOptions, userInstalledRoots, tuiPackageAt, DSH_REPAIR_HINT,
+module.exports = { innerRuntime, resolveDshCliRuntime, diagnoseDshRuntime, describeRuntimeIssue, findDshDesktop, pairedModules, buildDshCliOptions, userInstalledRoots, tuiPackageAt, DSH_REPAIR_HINT,
   TUI_PACKAGES, RUNTIME_FILES, coreAt, tuiAt, tuiNear, peerCheck };

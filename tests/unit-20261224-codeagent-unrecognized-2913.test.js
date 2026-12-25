@@ -52,7 +52,7 @@ async function launch(t, { input = NEW_INPUT, escWorks, menuFrame, before, reply
     isAutomaticCodeAgent: () => automatic, recordCodeAgentUsage() {}, require: name => stubs[name] || real(name) });
   vm.runInContext(source.slice(start, end), context);
   const started = tui.state.clock;
-  const pick = () => tui.picker.schedulePick('s2913', async () => { before?.(tui); return context.runCodeAgentPick('s2913', WANT, reason, selection); });
+  const pick = () => tui.picker.schedulePick('s2913', async () => { before?.(tui, session); return context.runCodeAgentPick('s2913', WANT, reason, selection); });
   const result = await pick();
   tui.waitedMs = tui.state.clock - started;
   return { result, session, notices, tui, watch, pick };
@@ -411,4 +411,23 @@ test('没认出的菜单还开着时，用户在界面上重新选模型：不�
   tui.state.mode = 'input';
   await pick();
   assert.equal(tui.state.models, typed + 1, '菜单关掉后照常选');
+});
+
+// 恢复旧会话时 CLI 报上来新对话号，或用户自己在终端里操作。输入框晚 5 秒画出来。
+async function resumed(t, { change, prev, ...options }) {
+  let tui, session, once = false;
+  return launch(t, { ...options, session: { ccSessionId: 'old-id', ...(prev ? { codeagentActualModel: prev } : {}), ...options.session },
+    before: (a, b) => { tui = a; session = b; },
+    input: state => { if (state.clock > 1500 && !once) { once = true; change({ tui, session }); } return state.clock >= 6000 ? options.frame || KNOWN_INPUT : []; } });
+}
+const newId = ({ session }) => { session.ccSessionId = 'new-id'; };
+const typing = ({ tui }) => tui.picker.noteUserInput('s2913', 'h');
+const PREV = [undefined, WANT, 'maas-glm-5-3-260814'];
+test('恢复时只换了对话号：和没换号一模一样——照常敲 /model，放行、提示、会话记录都相同', async t => {
+  for (const options of [{}, { session: { codeagentModelProvider: 'p1' } }, { policy: 'stop-and-ask' }, { frame: NEW_INPUT }, { escWorks: false }]) for (const prev of PREV) {
+    const view = r => ({ ok: r.result.ok, took: !!r.result.tookOver, models: r.tui.state.models, fixed: r.session.fixedModel, fallback: r.session.codeagentPickFallback, ask: r.session.modelConfirmationRequired, notices: r.notices.map(n => n.message) });
+    const changed = view(await resumed(t, { ...options, change: newId, prev }));
+    assert.deepEqual(changed, view(await resumed(t, { ...options, change() {}, prev })), JSON.stringify(options));
+    assert.deepEqual([changed.models, changed.took, changed.fixed], [1, false, WANT]);
+  }
 });

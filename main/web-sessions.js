@@ -121,7 +121,7 @@ function handoffPage(siteName, text) {
 }
 
 function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow, session, shell, Menu, clipboard, app, getProxy = () => '', gateBudget = null, onChanged = () => {}, now = Date.now, logger = console,
-  googleLogin = null, env = process.env, createDock = null, getIdleMs = () => IDLE_MS, getBackgroundProbeMs = () => 0 }) {
+  googleLogin = null, env = process.env, createDock = null, getIdleMs = () => IDLE_MS, getBackgroundProbeMs = () => 0, composerWaitMs = 9000 }) {
   const login = googleLogin || googleLoginLib.createGoogleLogin({
     dataDir, getProxy,
     chromeExecutable: e => require('../core/hub-chrome').chromeExecutable(e),
@@ -536,10 +536,11 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     void wc.loadURL(handoffPage(site.name, tip)).catch(() => {});
     try {
       const result = await login.run({ identity: item.identity || 'main', mode, url, siteUrl: siteUrl(item.site, env) });
-      if (wc.isDestroyed()) return;
+      if (gone(wc)) return;
       if (mode === 'oauth') {
         if (Array.isArray(result.googleCookies) && result.googleCookies.length) {
           await importCookies(wc.session, result.googleCookies).catch(() => {});
+          if (gone(wc)) return;
         }
         const options = { httpReferrer: googleLoginLib.signInOrigin(env) + '/' };
         if (result.method === 'POST') Object.assign(options, { postData: [{ type: 'rawData', bytes: Buffer.from(result.postData || '', 'utf8') }], extraHeaders: `Content-Type: ${result.contentType || 'application/x-www-form-urlencoded'}\n` });
@@ -548,13 +549,14 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
         await wc.loadURL(result.callbackUrl, options).catch(e => { if (e.code !== 'ERR_ABORTED') throw e; });
       } else {
         const written = await importCookies(wc.session, result.cookies);
+        if (gone(wc)) return;
         if (!written) throw googleLoginLib.loginError('rejected', '没有可写入的登录信息');
         l.handedAt = now();
         setNotice(l, '');
         await wc.loadURL(result.continueUrl || siteUrl(item.site, env)).catch(e => { if (e.code !== 'ERR_ABORTED') throw e; });
       }
     } catch (e) {
-      if (wc.isDestroyed()) return;
+      if (gone(wc)) return;
       // 带上结构化原因：用户关窗、取消、助手 Chrome 没起来时界面不推荐 AI圆桌lite（审查第 3 项）。
       setNotice(l, '谷歌登录没有完成：' + e.message, true, googleLoginLib.failureReason(e));
       const home = /^https?:/i.test(back) ? back : item.url || siteUrl(item.site, env);
@@ -657,9 +659,9 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     };
     const load = () => l.load(item.url || siteUrl(item.site, env));
     const runInitialLoad = () => {
-      if (wc.isDestroyed()) return;
+      if (gone(wc)) return;
       if (site.honest || !wc.debugger) void load();
-      else void applyBrowserProfile(wc).finally(() => { if (!wc.isDestroyed()) void load(); });
+      else void applyBrowserProfile(wc).finally(() => { if (!gone(wc)) void load(); });
     };
     if (prepMigration || sessionProxyPending.has(partition)) {
       void (async () => {
@@ -672,17 +674,23 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     return l;
   }
 
+  // 正在关的网页：没回来的调试命令会在它销毁的半路上报错，这时 isDestroyed() 还是 false，再载入网页整个 Hub 就会崩（退出码 0x80000003）。
+  const closing = new WeakSet();
+  const gone = wc => closing.has(wc) || wc.isDestroyed();
+  // 登录小窗是用户自己关的，没处登记：出错后先让它销毁完，再看还在不在。
+  const goneAfterError = async wc => { await new Promise(r => setImmediate(r)); return gone(wc); };
   async function applyBrowserProfile(wc, { blank = true } = {}) {
-    if (!wc?.debugger) return;
+    if (!wc?.debugger || gone(wc)) return;
     const within = (promise, label) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(label + ' 超时')), 4000))]);
     try {
       if (blank && !wc.getURL()) await within(wc.loadURL('about:blank'), '空白页');
+      if (gone(wc)) return;
       if (!wc.debugger.isAttached()) wc.debugger.attach('1.3');
       const cleanUa = browserUserAgent(wc.getUserAgent?.() || app?.userAgentFallback || '');
       await within(wc.debugger.sendCommand('Emulation.setUserAgentOverride', userAgentOverride(cleanUa, process.versions.chrome)), '浏览器描述');
       await within(wc.debugger.sendCommand('Page.enable'), '页面事件');
       await within(wc.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: CHROME_SHIM }), '页面补齐');
-    } catch (e) { logger.warn('[web-sessions] 浏览器描述未能完整设置，按默认打开：', e.message); }
+    } catch (e) { if (!await goneAfterError(wc)) logger.warn('[web-sessions] 浏览器描述未能完整设置，按默认打开：', e.message); }
   }
   function remember(item, url) {
     try {
@@ -740,12 +748,13 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
         identity: item.identity || 'main',
         url: targetUrl,
         siteOrigin,
+        fromHome: forceHome,
         browserKey: item.browser || '',
         browserExe: item.browserExe || '',
         css: slotInfo?.bounds || null,
         zoom: zoomOf(),
         background: background && !isShownAnywhere(item.id),
-        enableCdp: background && warming.has(item.id),
+        enableCdp: isRoundtableMember(item.id),
       });
     })().then(r => {
       l.opening--;
@@ -1014,6 +1023,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     if (l.handoff) { const item = find(id); if (item) login.cancel(item.identity || 'main', '这个网页已休眠或关闭'); }
     clearTimeout(l.noticeTimer);
     if (attachedTo && !attachedTo.isDestroyed()) attachedTo.contentView.removeChildView(l.view);
+    closing.add(l.view.webContents);
     if (!l.view.webContents.isDestroyed()) l.view.webContents.close({ waitForBeforeUnload: false });
     live.delete(id);
     emit();
@@ -1152,7 +1162,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     const restore = async () => {
       if (own) { try { if (dbg.isAttached()) dbg.detach(); } catch { /* 网页已关 */ } return; }
       for (const [method, params] of [['Emulation.clearDeviceMetricsOverride'], ['Emulation.setFocusEmulationEnabled', { enabled: false }]]) {
-        for (let left = 2; left && !wc.isDestroyed() && dbg.isAttached(); left--) {
+        for (let left = 2; left && !gone(wc) && dbg.isAttached(); left--) {
           let timer;
           try { await Promise.race([dbg.sendCommand(method, params), new Promise((_, no) => { timer = setTimeout(() => no(new Error('超时')), 2000); })]); break; }
           catch (e) { if (left === 1) logger.warn('[web-sessions] 放行后没能恢复网页尺寸或焦点：', method, e.message); }
@@ -1213,14 +1223,14 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     gate.resumeRequested = false;
     gate.running = true;
     const active = () => !disposed && settings.autoPassGate && isRoundtableMember(id) && live.get(id) === l && l.gate === gate &&
-      !gate.cancelled && !gate.returned && !wc.isDestroyed();
+      !gate.cancelled && !gate.returned && !gone(wc);
     void runGate({state:gate, site:item.site, home, one, active, budget:gateBudget, current:()=>wc.getURL(), notify,
       prepare:()=>prepareHiddenGate(id,wc),
       dispatchMouse:(point,stillHere,checkHover)=>dispatchMouse(wc,point,stillHere,checkHover),
       evaluate:code=>evaluateGate(wc,code)}).catch(()=>{}).finally(()=>{
       gate.running = false;
       if (gate.resumeRequested && !disposed && settings.autoPassGate && live.get(id) === l &&
-          l.gate === gate && !gate.returned && !wc.isDestroyed() && wc.getURL() === gate.url) {
+          l.gate === gate && !gate.returned && !gone(wc) && wc.getURL() === gate.url) {
         observeGate(item,l,wc,{resume:true});
       }
       if (active() && !wc.isLoading() && !isProxyWarning(wc.getURL())) observeGate(item,l,wc);
@@ -1363,7 +1373,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     return current === home && info?.unused === true && info.ready === true;
   }
 
-  async function pageFor(id, { fresh = false, url = '', warm = false } = {}, beforeSend) {
+  async function pageFor(id, { fresh = false, url = '', warm = false, past = null } = {}, beforeSend) {
     const task = !warm && warming.get(id);
     if (task) {
       await task.done;
@@ -1404,7 +1414,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
       });
       if (cached && cached !== wc) cached.release();
       try {
-        return await preparePage(item,l,wc,{fresh,url},beforeSend);
+        return await preparePage(item,l,wc,{fresh,url,past},beforeSend);
       } catch (e) {
         wc.release?.();
         throw e;
@@ -1415,11 +1425,37 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     ensureTimer();
     item.lastActiveAt = now();
     emit();
-    return preparePage(item,l,l.view.webContents,{fresh,url},beforeSend);
+    return preparePage(item,l,l.view.webContents,{fresh,url,past},beforeSend);
   }
-  async function preparePage(item,l,wc,{fresh,url},beforeSend) {
+  // 追问只能进上一轮那个对话。网页不在那里时先确认没有没发出的字、也不在回答，才跳回去；
+  // 探不出来算「不知道」，一律不跳也不发。返回要跳去的网址，已经在原对话就返回空。
+  async function backToChat(wc, item, past, beforeSend) {
+    const stay = message => Object.assign(new Error(message), {code:'PAGE_MOVED', notSent:true});
+    const clean = u => { try { const x = new URL(u); return x.origin + x.pathname; } catch { return ''; } };
+    const at = clean(wc.getURL());
+    if (past.known && !sameOrigin(past.url,item.site)) throw stay('要接着问的网址不是这个网站的，本轮未发送。');
+    if (past.known && at === past.url) return '';
+    // 网页刚醒来时输入框要晚一会儿才出来：没有草稿就再等等，等不到才算不知道。
+    let info;
+    for (const until = Date.now() + composerWaitMs;; await new Promise(r => setTimeout(r,250))) {
+      info = await probeComposer(wc,item.site);
+      if (info?.ready === true || info?.draft || info?.login || Date.now() >= until || clean(wc.getURL()) !== at || beforeSend?.cancelled()) break;
+    }
+    if (beforeSend?.cancelled()) throw new Error('已停止');
+    if (clean(wc.getURL()) !== at) throw stay('核对对话时网页跳走了，本轮未发送。请打开原网页核对后再试。');
+    if (!past.known) {
+      if (past.url && at === past.url && info?.ready === true && info.unused === false) return '';
+      throw stay('上一轮没记到对话地址，无法确认接着哪个对话问，本轮未发送。请勾选「在新对话里问」。');
+    }
+    if (info?.draft === true) throw stay('原网页切到了别的对话，输入框里还有没发出的字。已保留草稿，本轮未发送。请处理后再试。');
+    if (info?.busy === true) throw stay('原网页切到了别的对话，正在回答。本轮未发送，请等它答完再试。');
+    if (info?.ready !== true || info.draft !== false || info.busy !== false)
+      throw stay('原网页不在上一轮的对话，也查不出有没有没发出的字，本轮未发送。请打开原网页核对。');
+    return past.url;
+  }
+  async function preparePage(item,l,wc,{fresh,url,past},beforeSend) {
     const home = siteUrl(item.site,env);
-    const expected = fresh ? home : url || (l.gate && !l.gate.checked ? l.gate.expected : item.url) || home;
+    let expected = fresh ? home : url || (l.gate && !l.gate.checked ? l.gate.expected : item.url) || home;
     // Only a completed, earlier visit may be left for an explicitly requested new chat.
     // A dock can already be back on the site before settle first observes the return.
     const previous = fresh && l.gate && !l.gate.checked && !wc.isLoading() &&
@@ -1435,19 +1471,21 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
       return {wc, item, restoredUrl:actual.origin + actual.pathname};
     };
     if (await settle(item, l, wc, beforeSend)) {
-      if (!previous || previous !== l.gate || previous.expected === home ||
+      if (past?.known && !isProxyWarning(wc.getURL()) && wc.getURL().split(/[?#]/)[0] !== past.url) { if (l.gate) l.gate.checked = true; }   // 放行后停在别的对话：下面核对过再跳回
+      else if (!previous || previous !== l.gate || previous.expected === home ||
           previous.expected !== wc.getURL()) return restored();
-      previous.checked = true;
+      else previous.checked = true;
     }
     if (beforeSend?.cancelled()) throw new Error('已停止');
     const target = fresh ? (await reusable(wc,item,previous) ? '' : home)
-      : url && sameOrigin(url,item.site) && url !== wc.getURL() ? url : '';
+      : past ? await backToChat(wc,item,past,beforeSend) : url && sameOrigin(url,item.site) && url !== wc.getURL() ? url : '';
     if (target && isProxyWarning(wc.getURL())) {
       if (await settle(item, l, wc, beforeSend)) return restored();
     }
     if (target) {
       if (beforeSend?.cancelled()) throw new Error('已停止');
-      l.intended = target;
+      if (gone(wc)) throw new Error('网页已关闭');
+      l.intended = expected = target;
       if (l.dock) {
         await wc.loadURL(target);
         await new Promise(r => setTimeout(r, 1200));
@@ -1464,7 +1502,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     let deadline = 0;
     for (;;) {
       if (beforeSend?.cancelled()) throw new Error('已停止');
-      if (wc.isDestroyed()) throw new Error('网页已关闭');
+      if (gone(wc)) throw new Error('网页已关闭');
       const url = wc.getURL();
       if (isProxyWarning(url)) {
         observeGate(item,l,wc);

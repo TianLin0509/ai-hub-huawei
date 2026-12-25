@@ -32,6 +32,13 @@ function installState(kind, locator, dshDiagnose) {
   const id = LOCATOR_IDS[kind];
   let seen = null;
   try { seen = locator.peek(id); } catch { seen = null; }
+  // 组队成员用终端方式跑：手动指定了自己的 DSH、但 Hub 自管那份已装齐的照样能当成员；只认出用户自己装的内源 DSH（没有终端界面包）时还不能当成员。
+  if (seen?.verdict === 'ok' && seen.chosen?.cardOnly) {
+    let ready = false;
+    // 缺件、不配套的半套也会给出 runtime，但界面已判它跑不起来，不算装好。
+    try { const d = dshDiagnose(); ready = !!d?.runtime && !['incomplete', 'mismatch'].includes(d.state); } catch { ready = false; }
+    return ready ? { installed: true } : { installed: false, reason: `${seen.reason}，普通会话可用；当组队成员还缺配套的终端界面包，可在启动中心一键补齐` };
+  }
   if (seen) return seen.verdict === 'ok' ? { installed: true } : { installed: false, reason: seen.reason || `${LABELS[kind]} 不能用` };
   // 定位中心这次启动还没检测过：按同步查找结果判断，不试跑。Not checked yet this run: quick lookup only.
   let launch = null;

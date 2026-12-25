@@ -132,7 +132,7 @@ test('P1: backstage dropdown is open for a missed avatar session; every successf
   assert.match(src, /reason === 'switch' && \(session\.codeagentModelPick === true \|\| selection\.recovery === true \|\| !!session\.codeagentPickMiss\)/);
   // runCodeAgentPick、fixCodeAgentModel、serve 切换、settings-only 四处成功都清。
   assert.ok((src.match(/codeagentPickMiss: null/g) || []).length >= 4, 'cleared on every success path');
-  assert.match(src, /codeagentPickFallback: undefined, codeagentModelPick: false, codeagentPickMiss: null/);
+  assert.match(src, /codeagentPickFallback: false, codeagentModelPick: false, codeagentPickMiss: null/);
   // 同名不同组不算选上；提示带供应商；写完通知分身页。
   assert.match(src, /result\.ok && using && !session\.codeagentModelProvider && using\.toLowerCase\(\)/);
   assert.match(src, /want: providerLabel \? `\$\{modelId\} · \$\{providerLabel\}` : modelId/);

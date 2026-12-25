@@ -8,19 +8,19 @@ const assert = require('node:assert/strict');
 const models = require('../core/codeagent-models');
 
 // 已由 DeepSeek 答过一轮（codeagentActualModel），之后后台终端里换到 GLM。
+const typed = model => ({ at: Date.now() - 1000, model }); // 会话记录里写着用户在终端里换成了它（12-24 起没有这个依据不改所选）
 const session = () => ({ id: 'x678-' + Math.random().toString(36).slice(2), kind: 'codeagent', fixedModel: 'DeepSeek-V4.1', currentModel: { id: 'DeepSeek-V4.1' }, codeagentActualModel: 'maas-DeepSeek-V4.1' });
 
-test('#678：后台跨家族换到 GLM，对不回清单时卡片显示实际模型、不报没生效、固定模型不换成后端名', () => {
+test('#678：后台跨家族换到 GLM，对不回清单：所选不动，旁边写明实际在用的，不报没生效（399 起，负责人 #4947）', () => {
   const s = session();
-  const r = models.observeModel(s, 'maas-glm-5-3-260814', { at: Date.now(), followActual: true, resolveSwitch: () => '' });
-  assert.equal(r.fields.currentModel?.id, 'maas-glm-5-3-260814');
-  assert.equal(r.mismatch, null);
-  assert.notEqual(r.fields.fixedModel, 'maas-glm-5-3-260814');
+  const r = models.observeModel(s, 'maas-glm-5-3-260814', { at: Date.now(), followActual: true, terminalChoice: { ...typed(''), label: 'GLM-5.3' }, resolveSwitch: () => '' });
+  assert.deepEqual([r.fields.currentModel, r.fields.fixedModel, r.mismatch], [undefined, undefined, null]);
+  assert.match(require('../core/session-actual-model').actualModelStatus({ ...s, ...r.fields }), /^实际在用：maas-glm-5-3-260814/);
 });
 
 test('#678：对得回清单（GLM-5.3-WX）时卡片与固定模型都换成清单里的那一项', () => {
   const s = session();
-  const r = models.observeModel(s, 'maas-glm-5-3-260814', { at: Date.now(), followActual: true, resolveSwitch: () => 'GLM-5.3-WX' });
+  const r = models.observeModel(s, 'maas-glm-5-3-260814', { at: Date.now(), followActual: true, terminalChoice: typed('GLM-5.3-WX'), resolveSwitch: () => 'GLM-5.3-WX' });
   assert.equal(r.fields.currentModel?.id, 'GLM-5.3-WX');
   assert.equal(r.fields.fixedModel, 'GLM-5.3-WX');
   assert.equal(r.mismatch, null);
@@ -35,10 +35,11 @@ test('Hub 发起的切换没生效（要的 GLM，答的 DeepSeek）仍报没生
 
 // 审查 e007c714 P1-1：首轮就偏离（CLI 因没权限 / 下线静默退回）不是用户换的，照旧报没生效、不改固定模型。
 // （对得回清单时跟随清单项是 11-29 起的既有设计，见 unit-codeagent-terminal-model-switch / unit-codeagent-resume-model，本轮不改。）
-test('首轮回答就是别家模型（对不回清单）：卡片照实显示，但保留没生效提示、不改固定模型', () => {
+test('首轮回答就是别家模型（对不回清单）：另写实际作答的模型，保留没生效提示、不改所选', () => {
   const s = { ...session(), codeagentActualModel: '' };
   const r = models.observeModel(s, 'maas-glm-5-3-260814', { at: Date.now(), followActual: true, resolveSwitch: () => '' });
-  assert.equal(r.fields.currentModel?.id, 'maas-glm-5-3-260814');
+  assert.equal(r.fields.currentModel, undefined, '所选不变');
+  assert.equal(r.fields.actualModel.id, 'maas-glm-5-3-260814', '旁边照实写实际作答的');
   assert.ok(r.mismatch, '首轮偏离要提示');
   assert.equal(r.fields.fixedModel, undefined);
 });

@@ -250,7 +250,10 @@ function dormantDisplayModel(meta) {
   const actual = clean(meta && meta.codeagentActualModel);
   const savedId = clean(saved && saved.id);
   if (savedId) {
-    const conflict = actual && isSafeModelId(actual) && meta.codeagentModelPick !== true
+    // 选的是 Auto（会分流到别家），或启动没切成、先用当前模型发出的：所选仍是用户的，实际作答的另有一行显示。
+    // 会话固定的、或用户选过的就是它（界面换了模型却仍由旧模型作答 #3118），也以所选为准。
+    const picked = [meta.fixedModel, meta.codeagentUserModel].some(id => clean(id).toLowerCase() === savedId.toLowerCase());
+    const conflict = actual && isSafeModelId(actual) && meta.codeagentModelPick !== true && !picked && !isAutoModel(savedId) && !meta.codeagentPickFallback
       && savedId.toLowerCase() !== actual.toLowerCase() && modelFamily(savedId) !== modelFamily(actual);
     return conflict ? { id: actual, displayName: modelLabel(actual) } : { ...saved };
   }
@@ -322,7 +325,8 @@ function resolveObservedSwitch(actualId, { options = [], defaultModel = '' } = {
 }
 
 // resolveSwitch(actualId)：可选，后台换模型时把实际模型对回清单里的一项（main.js 用 resolveObservedSwitch 接账号清单和默认模型）。
-function observeModel(session, value, { at = Date.now(), resolveSwitch = null, followActual = false } = {}) {
+// terminalChoice（{ at, label, model }）：这个会话的原生记录里用户最近一次 /model 换成的模型（codeagent-terminal-model-choice.js）；label 是菜单里的名字，model 是对回账号清单的那一项，对不回为空。
+function observeModel(session, value, { at = Date.now(), resolveSwitch = null, followActual = false, terminalChoice = null } = {}) {
   if (!isCodeAgentSession(session)) return null;
   const id = clean(value);
   if (!isSafeModelId(id)) return null;
@@ -348,9 +352,39 @@ function observeModel(session, value, { at = Date.now(), resolveSwitch = null, f
   if (session.codeagentActualModel !== id) fields.codeagentActualModel = id;
   const sameId = currentId.toLowerCase() === id.toLowerCase();
   const sameFamily = !!modelFamily(id) && modelFamily(id) === modelFamily(currentId);
-  const expected = pending?.auto ? null : pending?.model;
+  // 用户在终端里换得比 Hub 这次切换还晚：以终端里的为准。
+  const picked = followActual && terminalChoice && terminalChoice.at > 0 && Number.isFinite(at) && at > terminalChoice.at
+    && !(terminalChoice.at <= Math.max(pending?.after || 0, settingsOnly?.after || 0)) ? terminalChoice : null;
+  const expected = picked || pending?.auto ? null : pending?.model;
   pendingModelSwitches.delete(sessionId);
   const switchMismatch = expected && !observedMatches(expected);
+  // 用户选的模型只有用户自己能改（2026-12-24）。会话自己的记录里写着用户在终端里换成了清单里的哪个模型：不管这轮由谁作答，都跟着改。
+  const same = (a, b) => !!clean(a) && clean(a).toLowerCase() === clean(b).toLowerCase();
+  const inList = value => { try { return typeof resolveSwitch === 'function' ? clean(resolveSwitch(value)) : ''; } catch { return ''; } };
+  const chosen = clean(picked?.model), label = chosen || clean(picked?.label);
+  if (session.codeagentPickFallback && same(label, currentId)) fields.codeagentPickFallback = false;
+  if (chosen && !same(chosen, currentId)) {
+    Object.assign(fields, { actualModel: { id, launchModel: currentId || chosen, terminalSwitch: true }, currentModel: { id: chosen, displayName: modelLabel(chosen) },
+        fixedModel: chosen, modelPinSource: 'cli', modelChange: null, modelSwitchConfirmedAt: picked.at, codeagentUserModel: chosen, codeagentBackendSwitch: null, ...(session.codeagentPickFallback ? { codeagentPickFallback: false } : {}) });
+    return { fields, mismatch: null };
+  }
+  if (label && same(label, currentId)) fields.modelSwitchConfirmedAt = picked.at; // 换成的就是现在所选（启动时 Hub 替用户选的，或换走又换回）：处理过了
+  // 用户在终端里换成的模型对不回账号清单（#678）：拿它启动会失败，所选不动；旁边写明实际在用的，也不报没生效。
+  const offList = !!label && !chosen && !same(label.split(/\s+/)[0], currentId);
+  // 其余情况：作答的不是所选，都只记实际作答的模型，不改所选（Auto 分流到别家、启动没切成先用当前模型发出、界面换了模型却仍由旧模型作答 #3118）。
+  // 以前按「终端里换了」处理，会把会话文件和启动设置写回旧模型，重启又用旧模型。
+  if (followActual && currentId && !sameId) {
+    Object.assign(fields, require('./session-actual-model').actualModelFields(session, id, ''));
+    // 清单外标记跟着这一轮重写：重启后又换回同一个、或接着换成另一个清单外模型，都不能沿用上一次的标记。
+    if (offList ? fields.actualModel || !session.actualModel?.offList || session.actualModel.restarted : session.actualModel?.offList) fields.actualModel = { ...(fields.actualModel || { id, launchModel: session.actualModel?.launchModel || currentId }), ...(offList ? { offList: true } : {}) };
+    if (session.codeagentBackendSwitch) fields.codeagentBackendSwitch = null;
+    // 要提示「没生效」的只有两种：Hub 刚发起的切换没成；选的是具体模型、作答的是别家而且清单里也对不回（多半没权限或已下线）。
+    const failed = switchMismatch ? expected : !offList && !session.codeagentPickFallback && !isAutoModel(currentId) && !sameFamily && !inList(id) ? currentId : '';
+    if (failed) fields.codeagentRequestedModel = failed;
+    return Object.keys(fields).length || settingsOnlyVerification ? { fields,
+      mismatch: failed ? { requested: failed, requestedLabel: modelLabel(failed), actual: id, ...(switchMismatch ? { manualSwitch: true } : {}) } : null,
+      ...(settingsOnlyVerification ? { settingsOnlyVerification } : {}) } : null;
+  }
   let mismatch = null;
   let backendSwitch = null;
   // 2026-11-19 反馈（5.6.2 用户）：在后台（终端里 /model）把 maas-glm-5.2… 换成 GLM-5.3 后，回答已是 maas-glm-5-3-…，

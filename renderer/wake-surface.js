@@ -13,6 +13,7 @@ const STEP_TEXT = {
   starting: '启动 {engine} 进程',
   connecting: '连接 {engine}',
   terminal: '{engine} 终端启动中',
+  fallback: '卡片模式暂不可用，改用终端方式',
 };
 const WAIT_FALLBACK_MS = 120000;
 

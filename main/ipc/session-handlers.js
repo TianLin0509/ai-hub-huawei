@@ -2003,7 +2003,7 @@ function registerSessionIpc(ipcMain, deps) {
           codeagentModels.appendModelLog(dataDir, { event: 'pick-fallback-kept', session: String(sessionId).slice(0, 8), want: session.fixedModel, actual: actual || '(空)' });
         } else {
           fallback = false;
-          sessionManager.updateSessionMeta(sessionId, { codeagentModelPick: true, codeagentPickFallback: undefined, modelConfirmationRequired: true, modelUnavailableReason: '启动模型菜单未能选择原模型' });
+          sessionManager.updateSessionMeta(sessionId, { codeagentModelPick: true, codeagentPickFallback: false, modelConfirmationRequired: true, modelUnavailableReason: '启动模型菜单未能选择原模型' });
           result = { ...result, message: `原模型 ${session.fixedModel} 不可用，请手动选择可用模型后继续。` };
           sendToRenderer('session-notice', { sessionId, level: 'error', persistent: true, modelUnavailable: true,
             originalModel: session.fixedModel, suggestedModel: known.models.find(id => id.toLowerCase() === String(actual).toLowerCase()) || known.models[0] || '',
@@ -2062,7 +2062,7 @@ function registerSessionIpc(ipcMain, deps) {
     }
     if (result.ok) {
       // 真选上了模型：熔断期留下的暂缓线路、启动回退标记都作废（core/codeagent-assistant-route.js matchesSession）。
-      const updated = sessionManager.updateSessionMeta(sessionId, { ...(result.provider ? { codeagentModelProvider: result.provider } : {}), currentModel: { id: picked, displayName: codeagentModels.modelLabel(picked) }, codeagentRequestedModel: undefined, codeagentRouteDeferred: undefined, codeagentPickFallback: undefined, codeagentModelPick: false, codeagentPickMiss: null,
+      const updated = sessionManager.updateSessionMeta(sessionId, { ...(result.provider ? { codeagentModelProvider: result.provider } : {}), currentModel: { id: picked, displayName: codeagentModels.modelLabel(picked) }, codeagentRequestedModel: undefined, codeagentRouteDeferred: undefined, codeagentPickFallback: false, codeagentModelPick: false, codeagentPickMiss: null,
         // 用户明确选中过的模型：CLI 自己退出、Hub 原地重拉时据此再选一次（core/session-manager.js 的 relaunch）。
         codeagentUserModel: picked, fixedModel: picked, ...(reason === 'switch' ? { modelConfirmationRequired: false, modelUnavailableReason: '' } : {}), modelPinSource: reason === 'switch' || result.userPicked ? 'user' : session.modelPinSource || 'created',
         ...(reason === 'switch' ? { modelChange: null } : {}) });
@@ -2155,7 +2155,7 @@ function registerSessionIpc(ipcMain, deps) {
       const reasonText = settingsBypassed ? '会话实际请求了不可用模型，已通过模型菜单切回可用模型' : '原模型请求被拒绝，已按可用模型清单修复';
       const change = { from: previousModel, to: result.model || target, reason: reasonText, at: Date.now() };
       sessionManager.updateSessionMeta(sessionId, { fixedModel: change.to, modelPinSource: 'auto-switch', modelChange: change, codeagentRouteDeferred: undefined,
-        currentModel: { id: change.to, displayName: codeagentModels.modelLabel(change.to) }, codeagentModelPick: false, codeagentPickFallback: undefined, codeagentPickMiss: null });
+        currentModel: { id: change.to, displayName: codeagentModels.modelLabel(change.to) }, codeagentModelPick: false, codeagentPickFallback: false, codeagentPickMiss: null });
       codeagentModels.appendModelLog(dataDir, { event: 'model-auto-switch', session: sessionId, ...change, ...(settingsBypassed && avoidModel ? { actualRejected: avoidModel } : {}) });
       sendToRenderer('session-notice', { sessionId, level: 'warning', persistent: true, noticeType: 'model-downgrade', message: pin.modelChangeMessage(change) });
     }
@@ -2437,7 +2437,7 @@ function registerSessionIpc(ipcMain, deps) {
       const updated = sessionManager.updateSessionMeta(sessionId, { currentModel: { id: modelId, displayName: models.modelLabel(modelId) },
         codeagentRequestedModel: undefined, codeagentModelPick: false, codeagentUserModel: modelId, fixedModel: modelId, modelConfirmationRequired: false, modelUnavailableReason: '', modelPinSource: 'user', modelChange: null, codeagentPickMiss: null,
         // 只改了设置文件、菜单没确认：模型标签标「待核对」，状态行写「已改设置，下一条回答时核对实际模型」，原因放悬停说明；下一条回答核对后自动复原。
-        modelSwitchUnverified: { model: modelId, reason: message, at: Date.now() }, codeagentPickFallback: undefined, modelSwitchMismatch: null });
+        modelSwitchUnverified: { model: modelId, reason: message, at: Date.now() }, codeagentPickFallback: false, modelSwitchMismatch: null });
       if (session.codeagentPickMiss) sendToRenderer('avatar:changed', {});
       if (updated) sendToRenderer('session-updated', { session: updated });
       return { ...failure, ok: true, mode: 'settings-only', confirmed: false, message };

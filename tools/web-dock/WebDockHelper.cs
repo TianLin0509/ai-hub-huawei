@@ -477,7 +477,8 @@ static class Program
             if ((ex & N.WS_EX_TOOLWINDOW) != 0) return true;
             N.RECT r; N.GetWindowRect(h, out r);
             int least = shown ? 120 : 600;
-            if (r.R - r.L < least || r.B - r.T < least) return true;
+            // 最小化的窗口尺寸只剩标题那一小条，照样是用户的窗口。
+            if (!N.IsIconic(h) && (r.R - r.L < least || r.B - r.T < least)) return true;
             if (!processOk(PidOf(h))) return true;
             list.Add(h);
             return true;

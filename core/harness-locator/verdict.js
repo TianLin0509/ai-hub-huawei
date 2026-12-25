@@ -102,7 +102,7 @@ function fixes(spec, result, { isCompany = false } = {}) {
       else add(install);
       add(recheck); return out;
     default: // broken
-      if ((code === 'missing-tui' || code === 'missing-core') && spec.repair) add(spec.repair);
+      if ((code === 'missing-tui' || code === 'missing-core' || code === 'not-built') && spec.repair) add(spec.repair);
       if (code === 'no-node') { if (spec.id === 'pi') add(spec.install); if (spec.repair) add(spec.repair); add({ label: '下载 Node.js', act: 'open-url', url: 'https://nodejs.org/zh-cn/download' }); }
       if (code === 'placeholder-exe' || code === 'spawn-failed' || code === 'bad-output') add(install);
       add(pick); add(recheck); return out;

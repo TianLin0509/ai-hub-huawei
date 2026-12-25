@@ -81,7 +81,9 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
 
   let mcpDiagnostics = '';
   let mcpRead = Promise.resolve();
-  const bundleInfo = () => ({ ...info(), ...(mcpDiagnostics ? { mcpDiagnostics } : {}) });
+  // 最近一次签名没做成时带上类别（只有固定的几个词，core/signer-failure-summary.js）。
+  const signerFailure = () => { try { return require('../core/signer-failure-summary').signerFailureSummary({ dataDir, now: now() }); } catch { return ''; } };
+  const bundleInfo = () => ({ ...info(), signerFailure: signerFailure(), ...(mcpDiagnostics ? { mcpDiagnostics } : {}) });
   // devMetrics：会话体检算出的本会话开发者指标（renderer/session-health-view.js），只进给维护人的精简反馈，不进公开 Issue。
   function preview({ description = '', contact = '', sessionId = null, kind = '', view = '', wantGroup = false, devMetrics = '', versionNote = '' } = {}) {
     const ctx = { kind, view, wantGroup, devMetrics, versionNote };

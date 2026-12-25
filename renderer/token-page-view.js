@@ -1,7 +1,7 @@
 'use strict';
 // Token 页外壳与新增子页的 HTML（2026-12-09，T2 向导控制台定稿）：只拼字符串，不碰 DOM、不发 IPC，便于单测。
 // 号池、局域网、用量统计、连接与安装沿用原有渲染（codeagent-accounts-view / lan-pool-settings / account-token-view / community-welcome），
-// 这里只负责页内子导航、页头签到状态行、概览（一键配齐向导与配置结果）、免费 API、部门 API 列表与 CodeAgent 扩展模型卡。
+// 这里只负责页内子导航、页头签到状态行、概览（一键配齐向导与配置结果）、免费 API、部门 API 列表。
 const { STEPS, TOTAL_EST, findChannel, hasGroup, usd } = require('./token-wizard');
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -21,7 +21,7 @@ const ICON = {
   building: s => svg('<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 7h2M13 7h2M9 11h2M13 11h2M9 15h2M13 15h2"/>', s),
   chev: s => svg('<path d="M9 6l6 6-6 6"/>', s || 14, 2),
 };
-const STEP_ICON = { w3: 'shield', key: 'key', def: 'key', ck: 'cal', wc: 'users', ca: 'bolt', wb: 'shield', auto: 'cal' };
+const STEP_ICON = { w3: 'shield', key: 'key', def: 'key', ck: 'cal', auto: 'cal' };
 const spin = '<span class="tkp-spin" aria-hidden="true"></span>';
 const btn = (action, label, cls = '', attrs = '') => `<button type="button" class="tkp-btn ${cls}" data-tk="${action}" ${attrs}>${label}</button>`;
 const tag = (text, tone = '') => `<span class="tkp-tag ${tone}">${esc(text)}</span>`;
@@ -29,9 +29,9 @@ const sw = (on, action, attrs = '') => `<button type="button" class="tkp-sw${on 
 
 const VIEWS = Object.freeze([
   { id: 'overview', name: '概览', icon: 'bolt', title: '概览', sub: '一键配齐免费模型，查看配置结果与签到状态' },
-  { id: 'codeagent', name: 'CodeAgent', icon: 'users', title: 'CodeAgent', sub: '号池账号、局域网共享与扩展模型' },
+  { id: 'codeagent', name: 'CodeAgent', icon: 'users', title: 'CodeAgent', sub: '号池账号与局域网共享' },
   { id: 'dept', name: '部门 API', icon: 'building', title: '部门 API', sub: '部门模型网关与自有接口的 API Key，以及本机 Agent 工具安装' },
-  { id: 'free', name: '免费 API', icon: 'gift', title: '免费 API', sub: '模型网关 free / default 分组、员工助手与 WeBotClaw' },
+  { id: 'free', name: '免费 API', icon: 'gift', title: '免费 API', sub: '模型网关 free / default 分组' },
   { id: 'usage', name: '用量统计', icon: 'chart', title: '用量统计', sub: '本机各工具、模型与账号的 Token 消耗，只在本机统计' },
 ]);
 // 旧页签名（账号 / Token 开销 / 连接与安装）→ 新子页，外部入口照旧可用。
@@ -67,22 +67,19 @@ function navBadge(id, m) {
   if (id === 'codeagent') return m.pool && m.pool.loaded ? `<span class="tkp-nb tkp-num">${m.pool.usable}/${m.pool.total} 可用</span>` : '<span class="tkp-nb">—</span>';
   if (id === 'dept') return `<span class="tkp-nb tkp-num">${(m.deptSources || []).length}</span>`;
   if (id === 'free') {
-    const list = ['ascend', 'weclaw'].map(x => findChannel(m, x)).filter(Boolean);
-    return `<span class="tkp-nb tkp-num">${list.filter(c => c.state === 'ready').length}/2</span>`;
+    // 对应「免费 API」页的两张网关卡：free、default 两个分组各领到几个。
+    const a = findChannel(m, 'ascend');
+    return `<span class="tkp-nb tkp-num">${['free', 'default'].filter(g => hasGroup(a, g) || (g === 'default' && a && a.hasDefaultGroup)).length}/2</span>`;
   }
   return `<span class="tkp-nb tkp-num">${m.todayTokens ? formatTokens(m.todayTokens) : '—'}</span>`;
 }
 
 function navHtml(m) {
   const a = findChannel(m, 'ascend');
-  const bars = [['ascend', '模型网关'], ['weclaw', '员工助手'], ['codeagent-extra', 'CodeAgent 扩展'], ['webotclaw', 'WeBotClaw']].map(([id, name]) => {
-    const ch = findChannel(m, id), st = ch ? ch.state : 'none';
-    return `<i class="${st === 'ready' ? 'on' : st === 'bad' ? 'fail' : ''}" title="${esc(name + '：' + (st === 'ready' ? '可用' : ch && ch.message || '未接入'))}"></i>`;
-  }).join('');
   const foot = a && a.balanceUsd != null ? `余额 <b class="tkp-num">${esc(usd(a.balanceUsd))}</b>` : a && a.state !== 'unavailable' && !configured(m) ? '尚未领取模型网关 API Key' : '模型网关余额待读取';
   return `<aside class="tkp-nav" aria-label="Token 页导航"><div class="tkp-brand"><span class="tkp-bi">${ICON.key(18)}</span><div><b>Token</b><small>模型来源与用量</small></div></div>`
     + VIEWS.map(v => `<button type="button" class="tkp-ni${m.view === v.id ? ' on' : ''}" data-tk="nav" data-v="${v.id}" aria-current="${m.view === v.id ? 'page' : 'false'}"><span class="tkp-nic">${ICON[v.icon]()}</span><span class="tkp-nn">${esc(v.name)}</span>${navBadge(v.id, m)}</button>`).join('')
-    + `<span class="tkp-sp"></span><div class="tkp-nf"><div class="tkp-nfl">可用模型</div><div class="tkp-nfv"><b class="tkp-num">${availableModels(m)}</b><span>款</span></div><div class="tkp-nfs">${bars}</div><div class="tkp-nfl">${foot}</div></div></aside>`;
+    + `<span class="tkp-sp"></span><div class="tkp-nf"><div class="tkp-nfl">可用模型</div><div class="tkp-nfv"><b class="tkp-num">${availableModels(m)}</b><span>款</span></div><div class="tkp-nfl">${foot}</div></div></aside>`;
 }
 
 // 页头签到状态行：「今日已签到 +$X.XX · 余额 $XXX.XX」+ 立即签到 + 每日自动签到开关。仅模型网关可用时显示。
@@ -90,7 +87,7 @@ function checkinLine(m) {
   const a = findChannel(m, 'ascend');
   if (!a || a.state === 'unavailable') return '';
   const ck = a.checkin || {}, has = configured(m), bal = a.balanceUsd != null ? ' · 余额 ' + usd(a.balanceUsd) : '';
-  const text = !has ? '尚未领取模型网关 API Key' : ck.disabled ? `模型网关今日未开放签到${bal}` : ck.today ? `今日已签到${ck.awardedUsd != null ? ' +' + usd(ck.awardedUsd) : ''}${bal}` : `今日未签到${bal}`;
+  const text = !has ? '尚未领取模型网关 API Key' : ck.disabled ? `模型网关今日未开放签到${bal}` : ck.today ? `今日已签到${ck.awardedUsd != null ? ' +' + usd(ck.awardedUsd) : ''}${bal}` : `${a.state === 'bad' ? '上次签到未成功' : '今日未签到'}${bal}`;
   const busy = m.ckBusy || (m.wiz && m.wiz.running && m.wiz.cur === 'ck');
   const action = !has ? btn('start', `${ICON.bolt(13)}一键配齐`, 'sm pri', m.wiz && m.wiz.running ? 'disabled' : '')
     : busy ? `<button type="button" class="tkp-btn sm" disabled>${spin}签到中…</button>`
@@ -110,7 +107,7 @@ function stepRight(s) {
   if (s.st === 'run') return `<span class="tkp-est run">已用 <b class="tkp-num" data-tk-sec="${s.id}">${s.sec}</b> 秒</span>`;
   if (s.st === 'ok') return `<span class="tkp-est">${s.sec ? s.sec + ' 秒' : ''}</span>${tag('完成', 'green')}`;
   if (s.st === 'fail') return `${tag('失败', 'red')}${btn('retry', `${ICON.retry()}重试`, 'sm pri', `data-step="${s.id}"`)}`;
-  return `${tag(s.fold ? '已折叠' : '已跳过', s.fold ? '' : 'amber')}${s.id === 'ca' && s.code === 'no_codeagent' ? btn('nav', '绑定账号', 'sm', 'data-v="codeagent"') : ''}`;
+  return tag('已跳过', 'amber');
 }
 function stepRow(s, i) {
   const dot = s.st === 'run' ? spin : s.st === 'ok' ? ICON.check() : s.st === 'fail' ? ICON.x() : s.st === 'skip' ? ICON.skip() : `<span class="tkp-num">${i + 1}</span>`;
@@ -139,12 +136,10 @@ function heroHtml(m) {
   }
   const gain = [
     ['ascend', '模型网关', 'free · default 两个分组 · 每日签到补充额度', '对话、长上下文、图像理解、生图与语音模型'],
-    ['weclaw', '员工助手模型通道', '全员免费 · 可作模型网关限流时的备用线路', '需 W3 登录态'],
-    ['codeagent-extra', 'CodeAgent 扩展模型', '需 CodeAgent 账号，无账号时自动跳过', '清单外旗舰模型'],
   ];
   return `<section class="tkp-card tkp-hero"><div class="tkp-hic">${ICON.bolt(26)}</div><h2>一键配齐免费模型</h2>`
-    + '<p class="tkp-hp">自动完成 W3 身份认证、领取模型网关 API Key、首次签到与各通道检测，并开启每日自动签到。全程后台运行，无需输入密码。</p>'
-    + `<div class="tkp-chips">${tag(`约 ${Math.round(TOTAL_EST / 10) * 10} 秒`, 'brand')}${tag('8 个步骤')}${tag('可随时转入后台')}${tag('失败步骤可单独重试')}</div>`
+    + '<p class="tkp-hp">自动完成 W3 身份认证、领取模型网关 API Key 和首次签到，并开启每日自动签到。全程后台运行，无需输入密码。</p>'
+    + `<div class="tkp-chips">${tag(`约 ${Math.round(TOTAL_EST / 10) * 10} 秒`, 'brand')}${tag(`${STEPS.length} 个步骤`)}${tag('可随时转入后台')}${tag('失败步骤可单独重试')}</div>`
     + `<button type="button" class="tkp-go" data-tk="start">${ICON.bolt(18)}开始一键配齐</button>`
     + `<div class="tkp-gain"><div class="tkp-gt">完成后可用</div>${gain.map(([, n, d, ms]) => `<div class="tkp-gw"><div class="tkp-gi"><b>${esc(n)}</b><span class="tkp-gd">${esc(d)}</span></div><div class="tkp-gm">${esc(ms)}</div></div>`).join('')}`
     + `<div class="tkp-gi s"><span class="tkp-gd">也可在「免费 API」中逐个开通，或在「部门 API」接入已有 Key</span><span class="tkp-sp"></span><button type="button" class="tkp-lk" data-tk="nav" data-v="free">查看免费 API ${ICON.chev(12)}</button></div></div></section>`;
@@ -153,38 +148,27 @@ function resultTile(s) {
   const ic = s.st === 'ok' ? ICON.check() : s.st === 'fail' ? ICON.x() : s.st === 'skip' ? ICON.skip() : s.st === 'run' ? spin : `<span class="tkp-num">·</span>`;
   const msg = s.st === 'ok' ? (s.msg || '已完成') : s.st === 'run' ? '进行中…' : s.st === 'wait' ? (s.msg || '待执行') : s.msg;
   const act = s.st === 'fail' ? btn('retry', `${ICON.retry()}重试`, 'sm pri', `data-step="${s.id}"`)
-    : s.st === 'skip' && s.id === 'ca' && s.code === 'no_codeagent' ? btn('nav', '绑定账号', 'sm', 'data-v="codeagent"')
       : s.st === 'run' ? `<span class="tkp-gd">已用 <b class="tkp-num" data-tk-sec="${s.id}">${s.sec}</b> 秒</span>`
         : s.st === 'wait' ? btn('retry', '执行', 'sm', `data-step="${s.id}"`) : '';
-  return `<div class="tkp-rt ${s.fold ? 'fold' : s.st}" data-step-tile="${s.id}" title="${esc(s.name + '：' + msg)}"><span class="tkp-ri">${ic}</span><div class="tkp-rx"><b>${esc(s.name)}</b><small>${esc(msg)}</small></div>${act}</div>`;
-}
-function channelMini(m, id, name, view) {
-  const ch = findChannel(m, id);
-  const st = ch ? ch.state : 'none';
-  const text = st === 'ready' ? `${(ch.models || []).length} 款模型可用` : ch && ch.message ? ch.message : st === 'run' ? '正在开通…' : '未接入';
-  const t = st === 'ready' ? tag('可用', 'green') : st === 'bad' ? tag('连接失败', 'red') : st === 'run' ? tag('开通中', 'brand') : st === 'unavailable' ? tag('不可用') : tag('未接入');
-  return `<button type="button" class="tkp-cm${st === 'ready' ? '' : ' dim'}" data-tk="nav" data-v="${view}" title="${esc(name + '：' + text)}"><div class="tkp-cmx"><b>${esc(name)}</b><small>${esc(text)}</small></div>${t}</button>`;
+  return `<div class="tkp-rt ${s.st}" data-step-tile="${s.id}" title="${esc(s.name + '：' + msg)}"><span class="tkp-ri">${ic}</span><div class="tkp-rx"><b>${esc(s.name)}</b><small>${esc(msg)}</small></div>${act}</div>`;
 }
 function summaryHtml(m) {
   const w = m.wiz, running = w.steps.find(s => s.st === 'run'), f = w.fails.length;
-  const caSkip = w.steps.find(s => s.id === 'ca' && s.st === 'skip');
-  const head = running ? `正在重试 · <span class="tkp-num">${availableModels(m)}</span> 款模型可用` : f ? `部分完成 · <span class="tkp-num">${availableModels(m)}</span> 款模型可用` : `${caSkip ? '免费通道已就绪' : '配置完成'} · <span class="tkp-num">${availableModels(m)}</span> 款模型可用`;
+  const rest = w.steps.find(s => s.st !== 'ok'); // 没有失败时，如实写还没做或跳过的那一步
+  const head = running ? `正在重试 · <span class="tkp-num">${availableModels(m)}</span> 款模型可用` : f ? `部分完成 · <span class="tkp-num">${availableModels(m)}</span> 款模型可用` : `配置完成 · <span class="tkp-num">${availableModels(m)}</span> 款模型可用`;
   const sub = running ? `${esc(running.name)} · 已用 <span class="tkp-num" data-tk-sec="${running.id}">${running.sec}</span> 秒，完成后自动更新结果`
-    : f ? `${f} 项未成功，其余通道已可正常使用` : caSkip ? 'CodeAgent 扩展模型已跳过；绑定账号后可再检测' : '全部步骤已结束，免费通道与签到均已就绪';
+    : f ? `${f} 项未成功，处理后可重试` : rest ? `${esc(rest.name)}：${esc(rest.msg || '待执行')}` : '全部步骤已结束，免费模型与签到均已就绪';
   const took = w.ran && w.elapsed ? ` · 用时 ${w.elapsed} 秒` : '';
   const a = findChannel(m, 'ascend') || {}, ck = a.checkin || {};
   const u = m.usageToday || { total: 0, tools: [], days: [] };
   const max = Math.max(1, ...u.days.map(d => d.v));
   const tips = [];
   if (!(m.deptSources || []).length) tips.push(['接入部门 API Key', '部门模型网关或自建服务，与免费通道统一管理', 'dept', '前往添加']);
-  if (caSkip && caSkip.code === 'no_codeagent') tips.push(['绑定 CodeAgent 账号', '绑定后可检测清单外的 CodeAgent 扩展模型', 'codeagent', '绑定账号']);
   if (!tips.length) tips.push(['全部来源已就绪', '每日自动签到已开启；用量明细见「用量统计」', 'usage', '查看用量']);
   return `<div class="tkp-sum"><section class="tkp-card tkp-sh ${running ? 'run' : f ? 'warn' : 'ok'}"><div class="tkp-shi">${running ? spin : f ? '<b>!</b>' : ICON.check(22)}</div><div class="tkp-sht"><b>${head}</b><small>${sub}${took}</small></div><span class="tkp-sp"></span>`
-    + `${f && !running ? btn('retry-failed', `${ICON.retry()}重试未成功项（${f}）`, 'pri') : ''}${btn('timeline', '查看配置步骤', '', 'title="展开 8 个步骤的时间线与各步用时"')}${btn('start', '重新检测', '', running ? 'disabled' : 'title="重新执行全部步骤；已完成的步骤只做确认，不重复领取"')}</section>`
+    + `${f && !running ? btn('retry-failed', `${ICON.retry()}重试未成功项（${f}）`, 'pri') : ''}${btn('timeline', '查看配置步骤', '', `title="展开 ${STEPS.length} 个步骤的时间线与各步用时"`)}${btn('start', '重新检测', '', running ? 'disabled' : 'title="重新执行全部步骤；已完成的步骤只做确认，不重复领取"')}</section>`
     + `<div class="tkp-sec"><b>配置结果</b><span class="tkp-gd">${w.steps.filter(s => s.st === 'ok').length} 项完成 · ${w.steps.filter(s => s.st === 'skip').length} 项跳过 · ${f} 项失败</span></div>`
     + `<div class="tkp-rg">${w.steps.map(resultTile).join('')}</div>`
-    + `<div class="tkp-sec"><b>通道</b><span class="tkp-sp"></span><button type="button" class="tkp-lk" data-tk="nav" data-v="free">全部免费 API ${ICON.chev(12)}</button></div>`
-    + `<div class="tkp-cg">${channelMini(m, 'ascend', '模型网关', 'free')}${channelMini(m, 'weclaw', '员工助手模型通道', 'free')}${channelMini(m, 'codeagent-extra', 'CodeAgent 扩展模型', 'codeagent')}</div>`
     + `<div class="tkp-b3"><section class="tkp-card tkp-bal"><div class="tkp-kh"><b>额度与签到</b><span class="tkp-sp"></span>${tag(ck.auto !== false ? '自动签到已开启' : '自动签到未开启', ck.auto !== false ? 'green' : '')}</div>`
     + `<div class="tkp-bv"><b class="tkp-num">${a.balanceUsd != null ? esc(usd(a.balanceUsd)) : '—'}</b><span>模型网关账户余额</span></div><div class="tkp-gd">free 分组与 default 分组均从该余额扣除；倍率以模型网关为准</div>`
     + `<div class="tkp-bk"><div><span>今日签到</span><b class="tkp-num">${ck.disabled ? '未开放' : ck.today ? (ck.awardedUsd != null ? '+' + esc(usd(ck.awardedUsd)) : '已签到') : '—'}</b></div><div><span>上次签到</span><b>${esc(ck.lastDate || '—')}</b></div></div></section>`
@@ -199,7 +183,7 @@ function overviewHtml(m) {
 }
 
 // ---------- 免费 API ----------
-const STATE_TAG = { ready: ['可用', 'green'], bad: ['连接失败', 'red'], run: ['开通中', 'brand'], none: ['未开通', ''], unavailable: ['不可用', ''], hidden: ['已折叠', ''] };
+const STATE_TAG = { ready: ['可用', 'green'], bad: ['连接失败', 'red'], run: ['开通中', 'brand'], none: ['未开通', ''], unavailable: ['不可用', ''] };
 function stepOf(m, id) { return (m.wiz && m.wiz.steps || []).find(s => s.id === id) || {}; }
 const hms = t => new Date(t).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 function stepAction(m, id, idleLabel, idleAttrs = '') {
@@ -233,24 +217,7 @@ function freeHtml(m) {
     + `<div class="tkp-bk"><div><span>今日签到</span><b class="tkp-num">${ck.disabled ? '未开放' : ck.today ? (ck.awardedUsd != null ? '+' + esc(usd(ck.awardedUsd)) : '已签到') : '—'}</b></div><div><span>上次签到</span><b>${esc(ck.lastDate || '—')}</b></div></div>`
     + `<div class="tkp-gd">规则：每日首次连通公司内网时在后台签到 1 次，失败最多再试 1 次；关闭开关后不再自动签到。</div>`
     + `<div class="tkp-fa">${m.balBusy ? `<button type="button" class="tkp-btn sm" disabled title="后台浏览器读取余额，通常 10–40 秒">${spin}读取余额中 · <span data-tk-bal-sec>${m.balSec || 0}</span> 秒</button>` : btn('balance', '刷新余额', 'sm', free || def ? '' : 'disabled title="领取 API Key 后可读取余额"')}</div></section>`;
-  const wc = findChannel(m, 'weclaw'), wcStep = stepOf(m, 'wc');
-  const wcState = wcStep.st === 'run' ? 'run' : wc ? wc.state : wcStep.st === 'fail' ? 'bad' : 'none';
-  const wcCard = card('员工助手模型通道', '全员免费，复用 W3 登录态；可作模型网关限流时的备用线路', wcState,
-    wc && wc.state === 'ready' ? `<div class="tkp-chips">${(wc.models || []).map(chip).join('')}</div>` : `<p class="tkp-msg${wcStep.st === 'fail' ? ' fail' : ''}">${esc((wc && wc.message) || wcStep.msg || '尚未检测。')}</p>`,
-    stepAction(m, 'wc', wc && wc.state === 'ready' ? '重新检测' : '检测并接入'));
-  const wb = findChannel(m, 'webotclaw'), wbStep = stepOf(m, 'wb');
-  const wbText = wbStep.st === 'run' ? '正在检查白名单…' : wb && wb.state === 'ready' ? `已开通 · ${(wb.models || []).length} 款模型` : (wb && wb.message) || wbStep.msg || '仅限 GDE MaaS 白名单用户；不在白名单时自动折叠。';
-  const wbRow = `<section class="tkp-fold" aria-label="WeBotClaw"><b>WeBotClaw</b><span class="tkp-gd">GDE MaaS · 仅限白名单用户</span>${wb && wb.state === 'ready' ? tag('可用', 'green') : tag('已折叠')}<span class="tkp-gd tkp-fold-t" title="${esc(wbText)}">${esc(wbText)}</span><span class="tkp-sp"></span>${stepAction(m, 'wb', '检查白名单')}</section>`;
-  return `<div class="tkp-free"><div class="tkp-fg3">${freeCard}${defCard}${balCard}</div><div class="tkp-fg2">${wcCard}<section class="tkp-card tkp-fc"><div class="tkp-kh"><b>备用线路</b><span class="tkp-sp"></span></div><div class="tkp-gd">模型网关限流（429）时，新请求可改走员工助手模型通道；两条线路的模型目录以各自通道为准。</div><ol class="tkp-ol"><li>模型网关 free 分组 ${free ? tag('可用', 'green') : tag('未开通')}</li><li>模型网关 default 分组 ${def ? tag('可用', 'green') : tag('未开通')}</li><li>员工助手模型通道 ${wc && wc.state === 'ready' ? tag('可用', 'green') : tag('未接入')}</li></ol></section></div>${wbRow}</div>`;
-}
-
-// ---------- CodeAgent 扩展模型卡（放在 CodeAgent 子页） ----------
-function extCardHtml(m) {
-  const ch = findChannel(m, 'codeagent-extra'), s = stepOf(m, 'ca');
-  const st = s.st === 'run' ? 'run' : ch ? ch.state : s.st === 'fail' ? 'bad' : 'none';
-  const [t, tone] = STATE_TAG[st] || STATE_TAG.none;
-  const text = s.st === 'run' ? '正在逐个探测清单外模型…' : ch && ch.state === 'ready' ? `${(ch.models || []).length} 款清单外模型可用：${(ch.models || []).slice(0, 4).map(x => x.id).join('、')}` : (ch && ch.message) || s.msg || '需 CodeAgent 账号；检测清单外旗舰模型的可用性。';
-  return `<section class="tkp-ext" aria-label="CodeAgent 扩展模型"><span class="tkp-si">${ICON.bolt(15)}</span><b>CodeAgent 扩展模型</b>${tag(t, tone)}<span class="tkp-gd tkp-ext-t" title="${esc(text)}">${esc(text)}</span><span class="tkp-sp"></span>${stepAction(m, 'ca', ch && ch.state === 'ready' ? '重新检测' : '检测')}</section>`;
+  return `<div class="tkp-free"><div class="tkp-fg3">${freeCard}${defCard}${balCard}</div></div>`;
 }
 
 // ---------- 部门 API ----------
@@ -262,4 +229,4 @@ function deptHtml(m) {
     // 没有「连接与安装」模块的发行版不画空卡片（与旧版守卫一致）。
     + (m.hasDock === false ? '' : '<section class="tkp-card tkp-dock" aria-label="连接与安装"><div class="tkp-kh"><b>连接与安装</b><span class="tkp-gd">本机 Agent 工具安装状态</span></div><div class="caa-setup-slot" data-ca-setup-slot></div></section>') + '</div>';
 }
-module.exports = { VIEWS, LEGACY_VIEW, normalizeView, navHtml, headHtml, checkinLine, overviewHtml, freeHtml, deptHtml, extCardHtml, availableModels, configured, formatTokens, esc };
+module.exports = { VIEWS, LEGACY_VIEW, normalizeView, navHtml, headHtml, checkinLine, overviewHtml, freeHtml, deptHtml, availableModels, configured, formatTokens, esc };

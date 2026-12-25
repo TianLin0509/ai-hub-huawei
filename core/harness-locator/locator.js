@@ -15,12 +15,13 @@ const path = require('node:path');
 const { SPECS, IDS, spec: specOf } = require('./specs');
 const { placesFor, SOURCE_LABELS, pathDirs, settingValue } = require('./sources');
 const { resolveFile, packageEntry } = require('./shim');
-const { nodeCandidates, pickNode, requiredNode, parseNodeVersion } = require('./node-pick');
+const { nodeCandidates, pickNode, requiredNode, parseNodeVersion, versionAtLeast } = require('./node-pick');
 const { buildLaunch, probeEnv, companions, skipsNode } = require('./launch');
 const { classify, fixes: fixesFor, RANK, minVersionFor, defaultParse } = require('./verdict');
 const runner = require('./runner');
 const { sanitizeText } = require('./sanitize');
 const { isIdeShell, IDE_SHELL_NOTE } = require('../tool-discovery/ide-shell');
+const innerDsh = require('./inner-dsh');
 
 const CACHE_TTL_MS = 2 * 60 * 1000;
 const POLL_MS = 2 * 60 * 1000;
@@ -64,6 +65,9 @@ function locatorIdsForSessionKind(kind) {
   return [];
 }
 
+// 候选真正运行的文件（看它有没有被原地升级）。DSH 客户端看它的程序，不碰 app.asar。
+function entryOf(form) { return (form.electronApp && form.electronApp.exe) || form.script || form.exe || form.file; }
+
 class HarnessLocator {
   constructor(options = {}) {
     this.env = options.env || process.env;
@@ -82,6 +86,8 @@ class HarnessLocator {
     this.readRegistryPath = options.readRegistryPath || (testInstance ? async () => [] : () => require('../tool-discovery/npm-global-dirs').registryPathDirs({ env: this.env, platform: this.platform }));
     this.readCodeagentInstalls = options.readCodeagentInstalls || (testInstance ? async () => [] : () => require('../tool-discovery/codeagent-install-dirs').registryInstallDirs({ env: this.env, platform: this.platform }));
     // Hub 设置（config.json）：DSH 的 cliRoot / nodePath、CodeAgent 的 command 这类显式指定的路径（specs.js 的 envOverrides / nodeSetting）。
+    // 用户自己装的 DSH（客户端自选目录、压缩包、源码）：安装记录和快捷方式（inner-dsh.js）。
+    this.readDshInstalls = options.readDshInstalls || (testInstance && !require('./sources').realDshAllowed(this.env) ? async () => ({ dirs: [], drives: [], ok: false }) : () => require('./inner-dsh').readInstallRecords({ env: this.env, platform: this.platform }));
     this.readConfig = options.readConfig || (() => require('../hub-config').getConfig());
     this.hubManaged = options.hubManaged || (id => { try { return require('../cli-tools/registry').managed(id, this.env); } catch { return null; } });
     this.tmpDir = options.tmpDir || os.tmpdir();
@@ -94,7 +100,7 @@ class HarnessLocator {
     this.registry = { dirs: null, at: 0 };
     this.codeagent = { dirs: null, at: 0 };
     this.nodeVersions = new Map();
-    this.state = { manual: {}, nodePins: {}, results: {} };
+    this.state = { manual: {}, nodePins: {}, results: {}, dshInstalls: {} };
     this.timers = [];
     this.started = false;
     this.failRecheckAt = new Map();
@@ -110,13 +116,15 @@ class HarnessLocator {
     if (!file) return;
     try {
       const raw = JSON.parse(this.fs.readFileSync(file, 'utf8'));
-      if (raw && typeof raw === 'object') this.state = { manual: raw.manual || {}, nodePins: raw.nodePins || {}, results: raw.results || {} };
+      if (raw && typeof raw === 'object') this.state = { manual: raw.manual || {}, nodePins: raw.nodePins || {}, results: raw.results || {}, dshInstalls: raw.dshInstalls || {} };
     } catch { /* 第一次用 */ }
     for (const [id, r] of Object.entries(this.state.results)) {
       if (!r || !IDS.includes(id)) continue;
       // 旧版本存下的 CodeAgent 结论选中的是 Node 运行时等「不是入口」的文件（会显示成 v24.x 能用）：丢掉，等首检重查（2026-12-16）。
       if (id === 'codeagent' && r.chosen && require('../codeagent-entry').isNonEntry(r.chosen.path)) continue;
       this.cache.set(id, { ...r, fromDisk: true });
+      // 上次试跑读到的 Node 版本一并记回来（文件没变才对得上）：不然重启后还没试跑时会先拿 PATH 上第一份，可能是太旧的。
+      for (const c of r.candidates || []) if (c && c.nodeSig && c.runtime && c.runtime.node && c.runtime.nodeVersion) this.nodeVersions.set(`${c.runtime.node}|${c.nodeSig}`, c.runtime.nodeVersion);
     }
   }
   // onlyIfChanged（定时复查用，2026-11-25 R40b）：和上次写盘的相比只差查找时刻、用时这类每次都变的字段时不写，
@@ -189,6 +197,14 @@ class HarnessLocator {
     return this.codeagentPending;
   }
 
+  // 用户自己装的 DSH 在哪（inner-dsh.js）：记在 state.json，启动时只核对记下的位置和几个小目录；主动检测才重读注册表。
+  async refreshDshInstalls({ full = false } = {}) {
+    if (this.platform !== 'win32') return;
+    try {
+      this.state.dshInstalls = await require('./inner-dsh').findInstalls({ env: this.env, fsp: this.fs.promises || fsDefault.promises, prev: this.state.dshInstalls, full, readRecords: this.readDshInstalls });
+    } catch { /* 没查成就沿用上次记下的 */ }
+  }
+
   ctx(spec, overrides = {}) {
     const env = overrides.env || this.env;
     let config = {};
@@ -196,6 +212,7 @@ class HarnessLocator {
     return { env, fs: this.fs, platform: overrides.platform || this.platform,
       registryDirs: overrides.env && overrides.env !== this.env ? [] : (this.registry.dirs || []),
       codeagentInstalls: overrides.env && overrides.env !== this.env ? [] : (this.codeagent.dirs || []),
+      dshInstalls: this.sameUser(overrides.env) ? this.state.dshInstalls : {},
       hubManaged: overrides.env && overrides.env !== this.env ? (id => { try { return require('../cli-tools/registry').managed(id, env); } catch { return null; } }) : this.hubManaged,
       manual: 'manual' in overrides ? overrides.manual : this.savedManual(spec.id),
       nodePin: this.state.nodePins[spec.id] || '', config, nodeExplicit: spec.nodeSetting ? settingValue(config, spec.nodeSetting).trim() : '' };
@@ -290,6 +307,17 @@ class HarnessLocator {
   }
   // DSH 组装试跑：临时 DSH_HOME/profiles/hub-cli 写和 Hub 一样的 package.json，node_modules 链到核心所在目录的 node_modules（和 Hub 一样），
   // 命令 = 启动命令（Windows 上和 Hub 一样先 --require 链接重试补丁）+ --profile hub-cli --dump-config。结束后只摘链接、再删临时目录。
+  // 卡片会话的组装试跑：dsh --profile acp --dump-config，DSH 拼完配置就退出，不连模型。主目录用临时的，不碰用户的 ~/.dsh。
+  async dshAcpCheck(launch) {
+    const home = path.join(this.tmpDir, `hub-harness-dsh-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    try {
+      this.fs.mkdirSync(home, { recursive: true });
+      const t = await runner.trial({ command: launch.command, args: [...launch.args, '--profile', 'acp', '--dump-config'], env: { ...(launch.env || this.env), DSH_HOME: home }, cwd: this.tmpDir, timeoutMs: 20000 },
+        { run: this.run, limit: this.limit, sleep: this.sleep });
+      return { ok: !t.timedOut && t.code === 0 && /dsh-acp/.test(t.stdout || ''), timedOut: !!t.timedOut };
+    } catch { return { ok: false }; }
+    finally { try { this.fs.rmSync(home, { recursive: true, force: true }); } catch { /* 临时目录，留着也无害 */ } }
+  }
   async dshBootCheck(launch, bootCheck, ctx) {
     const fs = this.fs;
     const home = path.join(this.tmpDir, `hub-harness-dsh-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
@@ -340,6 +368,11 @@ class HarnessLocator {
     }
     return list;
   }
+  // 压缩包 / 源码装的 DSH：没有说明里要求的那么新的 Node 时，用最新的一份去试跑，能不能用由试跑说了算。
+  pickFor(spec, form, list, versions, required) {
+    const pick = pickNode(list, versions, required);
+    return pick.tooOld && innerDsh.checkoutRoot(form.script) ? pickNode(pick.all, versions, spec.nodeMin) : pick;
+  }
   // 按优先级逐个读版本，读到第一份够新的就停（少起进程）。
   async chooseNode(spec, form, ctx) {
     const required = requiredNode(spec.nodeMin, form.pkg && form.pkg.engines);
@@ -350,13 +383,13 @@ class HarnessLocator {
       versions.set(c.file, v);
       if (v && pickNode([c], versions, required).node) break;
     }
-    return pickNode(list, versions, required);
+    return this.pickFor(spec, form, list, versions, required);
   }
   chooseNodeSync(spec, form, ctx) {
     const required = requiredNode(spec.nodeMin, form.pkg && form.pkg.engines);
     const list = this.nodeList(form, ctx);
     const versions = new Map(list.map(c => [c.file, this.cachedNodeVersion(c.file)]));
-    const pick = pickNode(list, versions, required);
+    const pick = this.pickFor(spec, form, list, versions, required);
     if (pick.node || pick.none) return pick;
     // 还没读过版本：先按优先级用第一份（和以前「PATH 上的 node」一致），后台试跑时再纠正。
     const unread = list.find(c => !versions.get(c.file));
@@ -368,7 +401,7 @@ class HarnessLocator {
   fileSig(file) { try { const st = this.fs.statSync(file); return `${st.size}|${st.mtimeMs}`; } catch { return ''; } }
   candSig(cand) {
     const form = cand.form || {};
-    return [cand.path, form.script || form.exe || form.file || cand.path].map(f => this.fileSig(f)).join(';');
+    return [cand.path, entryOf(form) || cand.path].map(f => this.fileSig(f)).join(';');
   }
   // 检查已缓存的选中 CLI 及其运行时 Node 是否被删或原地升级（文件大小/修改时刻变化）。
   hasFingerprintChanged(id) {
@@ -409,6 +442,17 @@ class HarnessLocator {
       const comp = (quick.verdict === 'ok' || quick.verdict === 'too-old') ? companions(spec, form, quick.version, cand.source) : null;
       verdict = comp && !comp.ok ? classify({ spec, form, node, trial, companions: comp }) : quick;
       if (comp && comp.runtime) cand.dshRuntime = comp.runtime;
+      // 缺终端界面包、但核心自带 ACP 的（用户自己装的内源 DSH）：按 Hub 卡片会话的方式试组装一次，通过就能直接用它开会话。
+      if (comp && !comp.ok && comp.reasonCode === 'missing-tui' && quick.verdict === 'ok' && innerDsh.hasAcp(form)) {
+        const root = innerDsh.checkoutRoot(form.script), unbuilt = innerDsh.missingPluginBuilds(this.fs, root);
+        const boot = unbuilt ? { ok: false } : await this.dshAcpCheck(launch);
+        if (boot.timedOut) verdict = { ...quick, verdict: 'unavailable', reasonCode: 'timeout', reason: `找到了${innerDsh.innerName(form, quick.version)}，试着组装会话时 20 秒没有回应（电脑忙时会这样），稍后会再试` };
+        else if (unbuilt) verdict = { ...quick, verdict: 'broken', reasonCode: 'not-built', reason: `找到了${innerDsh.innerName(form, quick.version)}，但还没构建完整（缺 ${unbuilt} 个内置插件）。${/\s/.test(root) ? '它的目录名带空格，DSH 构建会失败，请换到不带空格的目录，再' : '请在它的目录里'}运行 pnpm install 和 pnpm run build` };
+        else if (boot.ok) { cand.cardOnly = true; verdict = { ...quick, reason: `直接用${innerDsh.innerName(form, quick.version)}` }; }
+        else if (node && node.version && root && !versionAtLeast(node.version, requiredNode(spec.nodeMin, form.pkg.engines))) {
+          verdict = { ...quick, verdict: 'too-old', reasonCode: 'node-too-old', reason: `找到了${innerDsh.innerName(form, quick.version)}，但本机的 Node ${node.version} 跑不起来，要 24.9 以上` };
+        }
+      }
       if (comp && comp.ok && comp.note) verdict = { ...verdict, reason: `${verdict.reason}（${comp.note}）` };
       // DSH：按 Hub 建会话的方式在隔离的临时 DSH_HOME 里组装 hub-cli profile（bundles = dsh-base + 界面包），跑同一条命令加 --dump-config。
       // 组装成功 = Hub 的会话能起；失败按 DSH 自己的报错说清缺什么。不连模型、不起界面，不碰用户自己的 ~/.dsh。
@@ -439,9 +483,9 @@ class HarnessLocator {
       path: cand.path, source: cand.source, sourceLabel: cand.sourceLabel,
       version: v.version || (form.pkg && form.pkg.version) || null, minVersion: minVersionFor(spec) || null,
       runtime: { kind: form.kind === 'node' ? 'node' : 'native', node: null, nodeVersion: null, nodeSource: null, ...(form.kind === 'node' ? nodeInfo : {}), shell: v.launch && v.launch.shell || null },
-      entry: form.script || form.exe || form.file || cand.path, launchKind: form.kind, package: form.pkg ? form.pkg.name : null,
+      entry: entryOf(form) || cand.path, launchKind: form.kind, package: form.pkg ? form.pkg.name : null,
       verdict: v.verdict, reasonCode: v.reasonCode || null, reason: v.reason || '', verifyMs: v.verifyMs || 0,
-      order: cand.order, ...(cand.dshRuntime ? { dsh: { tuiRoot: cand.dshRuntime.tui.root, tuiPackage: cand.dshRuntime.tui.name, tuiVersion: cand.dshRuntime.tui.version, ...(cand.dshBoot ? { boot: cand.dshBoot } : {}) } } : {}),
+      order: cand.order, ...(cand.cardOnly ? { cardOnly: true } : {}), ...(cand.dshRuntime ? { dsh: { tuiRoot: cand.dshRuntime.tui.root, tuiPackage: cand.dshRuntime.tui.name, tuiVersion: cand.dshRuntime.tui.version, ...(cand.dshBoot ? { boot: cand.dshBoot } : {}) } } : {}),
     };
   }
 
@@ -454,6 +498,9 @@ class HarnessLocator {
       const r = RANK[a.verdict] - RANK[b.verdict];
       if (r) return r;
       if (a.verdict === 'unavailable' && lastOkPath) { const x = a.path === lastOkPath ? 0 : 1, y = b.path === lastOkPath ? 0 : 1; if (x !== y) return x - y; }
+      // DSH：核心和终端界面包都齐的排前（卡片、终端都能开，老用户用的那份不变）；只能开卡片的几份之间取新的。
+      if (a.verdict === 'ok' && !!a.cardOnly !== !!b.cardOnly) return a.cardOnly ? 1 : -1;
+      if (a.verdict === 'ok' && a.cardOnly) { const c = innerDsh.compareDshVersions(b.version, a.version); if (c) return c; }
       if (a.verdict === 'ok' && spec.prefer === 'newest') { const c = cmp(b.version, a.version); if (c) return c; }
       return a.order - b.order;
     })[0];
@@ -478,6 +525,7 @@ class HarnessLocator {
     const t0 = this.now();
     await this.refreshRegistry({ force: fresh && reason !== 'poll' ? true : false });
     if ((spec.extra || []).includes('codeagent-installs')) { this.migrateCodeAgentManual(); await this.refreshCodeagent({ force: fresh }); }
+    if ((spec.extra || []).includes('dsh-desktop')) await this.refreshDshInstalls({ full: fresh && reason !== 'startup' && reason !== 'poll' });
     const ctx = this.ctx(spec, manualOverride !== undefined ? { manual: manualOverride } : {});
     const { candidates, checked } = this.discover(spec, ctx);
     const prev = this.cache.get(spec.id) || null;
@@ -507,6 +555,11 @@ class HarnessLocator {
       const hint = this.notFoundHint(spec, ctx);
       if (hint) { verdict = hint.verdict; reasonCode = hint.reasonCode; text = hint.reason; }
       else text = `这台电脑上没找到 ${spec.label}：查了 ${checked.length} 处（PATH、注册表里最新的 PATH、npm / pnpm / volta / nvm / fnm 的目录、官方安装位置和 Hub 一键安装的位置）`;
+    }
+    // 用了 Hub 配套的那份、又认出用户自己装的：说清两份各归各。
+    if (spec.hook === 'dsh' && chosen && verdict === 'ok' && !chosen.cardOnly) {
+      const own = candidates.find(c => c.cardOnly && c.verdict === 'ok');
+      if (own) text = `${text}；也认出了你自己装的 DSH v${own.version}（${own.path}），没有动它`;
     }
     const at = this.now();
     const lastOk = verdict === 'ok' && chosen ? { version: chosen.version, path: chosen.path, at } : (prev && prev.lastOk) || null;
@@ -555,6 +608,12 @@ class HarnessLocator {
       'AI_HUB_CLI_TOOLS_DIR', 'CLAUDE_HUB_DATA_DIR', 'CODEX_INSTALL_DIR', 'AI_HUB_CODEAGENT_COMMAND', 'AI_HUB_ANTIGRAVITY_COMMAND', 'AI_HUB_CLAUDE_PATH', 'AI_HUB_CODEX_PATH', 'AI_HUB_DSH_PATH', 'AI_HUB_PI_PATH'];
     return keys.every(k => envGet(env, k) === envGet(this.env, k));
   }
+  // 同一个用户的环境：会话环境会往 PATH 里补 Hub 的工具目录，不算换了环境；用户自己装的 DSH 在哪、试跑结论照样能用。
+  sameUser(env) {
+    if (!env || env === this.env) return true;
+    const { envGet } = require('./specs');
+    return ['USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'AI_HUB_DSH_CLI_ROOT', 'AI_HUB_DSH_PATH'].every(k => envGet(env, k) === envGet(this.env, k));
+  }
   // 全部候选（同步，不试跑），按查找顺序；同一份环境且缓存里有选中的那份时，它排第一。
   quickAll(id, { env, platform } = {}) {
     const spec = specOf(id);
@@ -591,6 +650,36 @@ class HarnessLocator {
     if (launch.node) out.node = launch.node;
     if (launch.pending) out.pending = true; // 没有够新的 Node：node 是那份太旧的，只供诊断显示，不能拿去启动
     return out;
+  }
+  // 卡片会话能直接用的那份「用户自己装的 DSH」（没有配套的核心 + 界面包时由 dsh-cli-profile.js 用它）。还没试跑过的先按文件结构认，
+  // 试跑过不行的跳过。返回 { command, nodeArgs, entryPath, env, desktop, version, path, name } 或 null。
+  dshCardRuntime({ env } = {}) {
+    const cached = this.sameUser(env) ? this.cache.get('dsh') : null;
+    const seen = new Map(((cached && cached.candidates) || []).map(c => [keyOf(c.path, this.platform, this.fs), c]));
+    const list = this.quickAll('dsh', { env }).filter(c => innerDsh.hasAcp(c.form)).map(c => ({ c, r: seen.get(keyOf(c.path, this.platform, this.fs)) }))
+      .filter(({ r }) => !r || r.cardOnly || r.verdict === 'unavailable');
+    const { c, r } = list.find(x => x.r && x.r.cardOnly && x.r.verdict === 'ok' && cached.chosen && x.r.path === cached.chosen.path) || list.find(x => x.r && x.r.cardOnly) || list[0] || {};
+    if (!c) return null;
+    // 试跑通过时用的那份 Node 没变，就还用它：会话环境的 PATH 可能把别的 Node 排在前面，也可能一份够新的都找不到（借的是 CodeAgent 自带的）。
+    const node = r && r.cardOnly && !c.form.electronApp && r.runtime && r.runtime.node;
+    const launch = node && this.fileSig(node) === r.nodeSig ? { command: node } : this.launchFor('dsh', c, { env });
+    if (!launch || launch.pending) return null;
+    const app = c.form.electronApp;
+    const version = (r && r.version) || (c.form.pkg && c.form.pkg.version) || '';
+    return { command: launch.command, nodeArgs: app ? app.nodeArgs : [], entryPath: app ? app.script : c.form.script, env: app ? { ELECTRON_RUN_AS_NODE: '1' } : {}, desktop: !!app,
+      version, path: c.path, name: innerDsh.innerName(c.form, version) };
+  }
+  // 上次直接用的那份「用户自己装的 DSH」现在不在了（卸载、搬走）：返回它的位置，报错时说清原因。
+  // 界面上选中的就是用户自己那份（只能开卡片的）：'manual' = 用户手动指定，'auto' = 自动选出；否则 ''。启动按它走，和界面一致。
+  dshCardChosen({ env } = {}) {
+    const last = this.sameUser(env) && this.cache.get('dsh');
+    const c = last && last.verdict === 'ok' && last.chosen;
+    return c && c.cardOnly ? (['manual', 'env-override'].includes(c.source) ? 'manual' : 'auto') : '';
+  }
+  dshCardGone({ env } = {}) {
+    const last = this.sameUser(env) && this.cache.get('dsh');
+    const c = last && last.chosen;
+    return c && c.cardOnly && !(isFile(this.fs, c.path) && isFile(this.fs, c.entry || c.path)) ? c.path : '';
   }
   launchSpec(id, opts = {}) {
     if (this.sameEnv(opts.env) && this.hasFingerprintChanged(id) && !this.inflight.has(id)) {

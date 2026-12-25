@@ -967,6 +967,8 @@ function buildCodeAgentPtyLaunch(id, kind, opts, cwd, env, config, auth = null, 
     const file = findNativeClaudeHistory(opts.resumeCCSessionId, { cwd, env: historyEnv });
     if (file) opts = { ...opts, ...require('./codeagent-resume-model').resumeModelFields({ ...opts, id }, file, pinOptions) };
   }
+  // 上次在终端里换成了清单外的模型：这次按所选启动，旁边写明没有沿用（core/session-actual-model.js），答过一轮就撤。
+  if (opts.resumeCCSessionId && opts.actualModel?.offList === true) opts = { ...opts, actualModel: { ...opts.actualModel, restarted: true } };
   let pin = require('./session-model-pin').resolveCodeAgentPin(opts, pinOptions);
   // 模型被换掉（自动替代、按终端选择改回等）：原线路是给旧模型的，下面按无线路处理，不拿旧线路配新模型（#2998）。
   if (pin.providerStale) opts = { ...opts, codeagentModelProvider: undefined, codeagentModelProviderLabel: undefined, codeagentModelMenuLabel: undefined };
@@ -4116,8 +4118,12 @@ class SessionManager extends EventEmitter {
       id,
       ...require('./session-model-pin').modelPinFields(opts),
       ...(require('./codeagent-models').isSafeModelId(opts.actualModel?.id) && (opts.fixedModel || currentModel?.id) ? { actualModel: {
-        id: opts.actualModel.id, launchModel: opts.fixedModel || currentModel.id,
+        id: opts.actualModel.id, ...(opts.actualModel.card === true ? { launchModel: opts.actualModel.launchModel || opts.fixedModel || currentModel.id, card: true }
+          : { launchModel: opts.fixedModel || currentModel.id }),
+        ...(opts.actualModel.offList === true ? { offList: true, ...(opts.actualModel.restarted === true ? { restarted: true } : {}) } : {}),
       } } : {}),
+      // 这次启动会重新按所选模型来（--settings 或再开菜单），上次的回退标记作废。
+      ...(opts.codeagentPickFallback === true ? { codeagentPickFallback: false } : {}),
       ...(opts.fixedModel || currentModel?.id ? { fixedModel: opts.fixedModel || currentModel.id, modelPinSource: opts.modelPinSource || 'created' } : {}),
       kind,
       freshLaunch,
@@ -5833,7 +5839,8 @@ ${treeKill}
     const candidateInfo = { ...originalInfo, ...fields };
     // Every provider commits user selections here. Keep a persistent floor:
     // a newly started observation can still read an answer from before the pick.
-    if (fields.modelPinSource === 'user' && fields.fixedModel) {
+    // 自动替代同理：更早的旧选择、旧回答不能把替代好的模型撤回去。
+    if ((fields.modelPinSource === 'user' || fields.modelPinSource === 'auto-switch') && fields.fixedModel) {
       candidateInfo.modelSwitchConfirmedAt = Date.now();
     }
     // 详细配置里存过、还没生效的模型：之后在会话里又换了模型，以后换的为准。
@@ -6855,7 +6862,7 @@ ${treeKill}
       s.cliGenerationToken = { pty: s.pty || null, gen: s.cliGeneration };
       Object.assign(s.info, { ccSessionId: undefined, transcriptPath: undefined, codeagentIdentityPending: true, codeagentModelPick: false });
       // 上一个进程的「没切成、用当前模型」不带到新进程；清掉后那条提示也随之收起。
-      if (s.info.codeagentPickFallback) this.updateSessionMeta(sessionId, { codeagentPickFallback: undefined });
+      if (s.info.codeagentPickFallback) this.updateSessionMeta(sessionId, { codeagentPickFallback: false });
       this.emit('session-cli-relaunched', { sessionId });
       cmd = launch.cmd;
     } else if (isCodexCliKind(runtimeKind)) {

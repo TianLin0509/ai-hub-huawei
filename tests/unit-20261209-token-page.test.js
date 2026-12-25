@@ -65,7 +65,6 @@ test('怠速零开销：一键配齐执行器建好后不建定时器；执行�
   let intervals = 0, cleared = 0;
   const ipc = fakeIpc({
     'token-channels:status': () => ({ ok: true, channels: [{ id: 'ascend', state: 'ready', sources: [{ sourceId: 'a', group: 'free' }, { sourceId: 'b', group: 'default' }], hasDefaultGroup: true, checkin: { auto: true, today: true, awardedUsd: 1.5 }, models: [] }] }),
-    'token-channels:probe': () => ({ ok: false, code: 'unsupported' }),
     'token-channels:set-auto-checkin': () => ({ ok: true, enabled: true }),
   });
   const w = createTokenWizard({ ipcRenderer: ipc, setInterval: () => { intervals++; return 1; }, clearInterval: () => { cleared++; } });
@@ -87,9 +86,8 @@ test('怠速零开销：一键配齐执行器建好后不建定时器；执行�
   for (const s of finished.steps) assert.ok(['ok', 'fail', 'skip'].includes(s.st), s.id + ' 有终态：' + s.st);
   const by = Object.fromEntries(finished.steps.map(s => [s.id, s]));
   assert.equal(by.key.st, 'ok'); assert.match(by.key.msg, /沿用/, '已有令牌不重复领取');
-  assert.equal(by.wc.st, 'skip'); assert.match(by.wc.msg, /暂未提供/, '后端还没有的通道如实跳过');
-  assert.equal(by.ca.st, 'skip'); assert.match(by.ca.msg, /未绑定 CodeAgent/);
-  assert.equal(by.wb.fold, true, 'WeBotClaw 跳过时按折叠显示');
+  assert.deepEqual(finished.steps.map(s => s.id), ['w3', 'key', 'def', 'ck', 'auto'], '只列主进程真做得了的步骤');
+  assert.ok(!ipc.calls.includes('token-channels:probe'), '没有后台的通道不再去探测');
 });
 
 test('一键配齐：W3 未登录时第 1 步失败给原因，第 2–4 步跳过并说明依赖；单步重试成功后后续自动补上', async () => {
@@ -101,7 +99,6 @@ test('一键配齐：W3 未登录时第 1 步失败给原因，第 2–4 步跳�
     'api-gateway:claim-free': () => { if (!claimOk) return { ok: false, code: 'needs_login', error: 'x' }; hasKey = true; return { ok: true, target: 'source' }; },
     'token-channels:claim-default': () => ({ ok: false, code: 'rate_limited', channels: [ascend()] }),
     'token-channels:checkin': () => ({ ok: true, awardedUsd: 2 }),
-    'token-channels:probe': () => ({ ok: false, code: 'unsupported' }),
     'token-channels:set-auto-checkin': () => ({ ok: true, enabled: true }),
   });
   const w = createTokenWizard({ minRunMs: 0, ipcRenderer: ipc, setInterval: () => 1, clearInterval: () => {} });
@@ -137,7 +134,6 @@ test('审查返工：W3 核对登录中途不提前标绿；领取时顺手签�
     },
     'token-channels:claim-default': () => ({ ok: true, already: true, channels: [ascend()] }),
     'token-channels:checkin': () => { throw new Error('不该再起一趟签到'); },
-    'token-channels:probe': () => ({ ok: false, code: 'unsupported' }),
     'token-channels:set-auto-checkin': () => ({ ok: true, enabled: true }),
   });
   const w = createTokenWizard({ minRunMs: 0, ipcRenderer: ipc, setInterval: () => 1, clearInterval: () => {} });
@@ -186,9 +182,50 @@ test('页面外壳：子导航顺序为 概览 → CodeAgent → 部门 API → 
   assert.match(head, /role="switch"[^>]*aria-checked="true"[^>]*data-tk="auto"/, '每日自动签到默认开');
   const over = V.overviewHtml(m);
   assert.match(over, /开始一键配齐/);
-  assert.equal((over.match(/data-step-row=/g) || []).length, 8, '全新态列出 8 步');
+  assert.equal((over.match(/data-step-row=/g) || []).length, 5, '全新态列出 5 步');
+  assert.match(over, />5 个步骤</, '步骤数跟着实际步数写');
   // 公开文案不出现平台名
   for (const f of ['renderer/token-page-view.js', 'renderer/token-wizard.js', 'renderer/styles/token-page.css']) assert.doesNotMatch(read(f), /昇/, f);
+});
+
+test('员工助手模型、CodeAgent 扩展模型、WeBotClaw 没有后台：Token 页各处不再出现，也不引导去绑账号；领取免费模型的两把令牌照旧显示可用', () => {
+  const V = require('../renderer/token-page-view');
+  const { createTokenWizard, STEPS } = require('../renderer/token-wizard');
+  const wizard = createTokenWizard({ ipcRenderer: fakeIpc(), setInterval: () => 1, clearInterval: () => {} });
+  const channels = [{ id: 'ascend', state: 'ready', balanceUsd: 100, hasDefaultGroup: true, sources: [{ sourceId: 'a', group: 'free' }, { sourceId: 'b', group: 'default' }],
+    checkin: { auto: true, today: true, awardedUsd: 1 }, models: [{ id: 'GLM-5.3-Flash', group: 'free' }, { id: 'Qwen-Image-2.1', group: 'default' }] }];
+  for (const list of [[{ id: 'ascend', state: 'none', sources: [], checkin: { auto: true }, models: [] }], channels]) {
+    wizard.adopt({ channels: list });
+    for (const view of ['overview', 'free']) for (const timeline of [false, true]) {
+      const m = { view, timeline, wiz: wizard.view(), channels: list, pool: { loaded: true, usable: 1, total: 2 }, deptSources: [] };
+      const html = V.navHtml(m) + V.headHtml(m) + V.overviewHtml(m) + V.freeHtml(m);
+      assert.doesNotMatch(html, /员工助手|备用线路|扩展模型|CodeAgent 扩展|WeBotClaw|白名单|绑定账号|绑定 CodeAgent|暂未提供/, `${view} / timeline=${timeline}`);
+    }
+  }
+  assert.ok(!STEPS.some(s => /员工助手|扩展模型|WeBotClaw/.test(s.name + s.desc)));
+  assert.equal(V.extCardHtml, undefined); assert.doesNotMatch(read('renderer/codeagent-accounts-page.js'), /extCardHtml|扩展模型/, 'CodeAgent 子页不再插这一行');
+  const m = { view: 'free', wiz: wizard.view(), channels, pool: { loaded: true, usable: 1, total: 2 }, deptSources: [] };
+  assert.match(V.freeHtml(m), /GLM-5\.3-Flash/); assert.match(V.freeHtml(m), /Qwen-Image-2\.1/);
+  assert.match(V.navHtml(m), /tkp-num">2\/2</, '免费 API 角标按两把令牌计');
+});
+
+test('后台自动签到没成：概览写明原因并可重试；签到未开放、还没签时不写「均已就绪」', () => {
+  const V = require('../renderer/token-page-view');
+  const { createTokenWizard } = require('../renderer/token-wizard');
+  const show = (state, checkin, code = '') => {
+    const channels = [{ id: 'ascend', state, code, message: code ? '主进程原文' : '', balanceUsd: 5, hasDefaultGroup: true, sources: [{ sourceId: 'a', group: 'free' }, { sourceId: 'b', group: 'default' }], checkin: { auto: true, ...checkin }, models: [] }];
+    const wizard = createTokenWizard({ ipcRenderer: fakeIpc(), setInterval: () => 1, clearInterval: () => {} });
+    wizard.adopt({ channels });
+    const m = { view: 'overview', wiz: wizard.view(), channels, pool: { loaded: true, usable: 1, total: 1 }, deptSources: [] };
+    return { over: V.overviewHtml(m), head: V.headHtml(m) };
+  };
+  const bad = show('bad', { today: false }, 'needs_login');
+  assert.match(bad.over, /data-step-tile="ck"[^>]*>[\s\S]*?Edge 未登录 W3/); assert.match(bad.over, /data-tk="retry" data-step="ck"|data-step="ck"/);
+  assert.match(bad.over, /1 项未成功，处理后可重试/); assert.match(bad.head, /上次签到未成功/);
+  const closed = show('ready', { today: true, disabled: true }, 'checkin_disabled').over;
+  assert.match(closed, /今日未开放签到/); assert.doesNotMatch(closed, /均已就绪/);
+  assert.doesNotMatch(show('ready', { today: false }).over, /均已就绪/);
+  assert.match(show('ready', { today: true }).over, /免费模型与签到均已就绪/);
 });
 
 test('签到状态行：今日已签到 +$X.XX · 余额 $XXX.XX；失败态与部门 API 删除需二次确认', () => {

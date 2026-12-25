@@ -2,7 +2,7 @@
 // 由解析结果拼出启动命令（定位中心）。试跑用的就是这条命令再加 --version，建会话也用它：两边永远是同一条。
 //   native  → { command: exe, args: [] }
 //   node    → { command: <选中的 node.exe>, args: [<JS 入口>], node: { path, version, source } }
-//   cmd/ps1 → { command: 壳本身, args: [], shell: 'cmd' | 'ps1' }
+//   cmd/ps1 → { command: 壳本身, args: [], shell: 'cmd' | 'ps1' }；DSH 客户端的壳拆得开时 → { command: 客户端程序, args: [入口], env 带 ELECTRON_RUN_AS_NODE }
 // 个别 CLI 的特殊处理（spec.hook）：
 //   codex  npm 包里的 bin/codex.js 只是转发器（转发时不隐藏窗口），直接换成包里自带的原生 codex.exe；
 //   dsh    检查终端界面包（TUI）和同代插件，缺了判「跑不起来」并说清缺什么；
@@ -15,6 +15,7 @@ function skipsNode(spec, form) { return spec.hook === 'codex' && !!form.pkg && f
 function buildLaunch(spec, form, node, env) {
   if (!form) return null;
   if (form.kind === 'native') return { command: form.exe, args: [], env };
+  if (form.electronApp) return { command: form.electronApp.exe, args: [...form.electronApp.nodeArgs, form.electronApp.script], env: { ...env, ELECTRON_RUN_AS_NODE: '1' } };
   if (form.kind === 'cmd') return { command: form.file, args: [], env, shell: 'cmd' };
   if (form.kind === 'ps1') return { command: form.file, args: [], env, shell: 'ps1' };
   if (form.kind === 'node') {

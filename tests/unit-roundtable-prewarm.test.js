@@ -1013,7 +1013,7 @@ test('dock target: closing the table stops the search for its pages',async t=>{
   const {tableId}=f.rt.create({sites:['chatgpt','gemini']});
   for(let i=0;i<4;i++)await f.step(250);
   assert.ok(f.check.lists>2);
-  f.rt.remove({tableId,closeMembers:false});await f.step(250);
+  f.rt.remove({tableId,closeMembers:false});await f.step(250);await f.step(300);   // 收口时会数一遍还剩几页，只此一次
   const before=f.check.lists;
   for(let i=0;i<8;i++)await f.step(250);
   assert.equal(f.check.lists,before);

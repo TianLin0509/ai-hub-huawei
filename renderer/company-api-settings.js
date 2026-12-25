@@ -112,14 +112,19 @@
     const button = document.querySelector(`.new-session-option[data-kind="${kind}"]`);
     const result = located[hxView.KIND_TO_ID[kind]];
     if (!button || !result?.verdict) return false;
-    const b = hxView.badge(result);
+    const b = hxView.badge(result), state = () => [button.dataset.installed, button.dataset.harness, button.dataset.ownCli || ''].join('|'), before = state();
     // 能用、暂时不可用（沿用上次能用的那份）都照常新建会话；其余点卡片时先说明怎么处理。
     button.dataset.installed = result.verdict === 'ok' || result.verdict === 'unavailable' ? '1' : '0';
     button.dataset.harness = result.verdict;
+    // 直接用同事自己装的那份（内源 DSH）：启动窗口标题下面写明是哪一份、什么版本（renderer/launch-f1.js）。
+    button.dataset.ownCli = result.verdict === 'ok' && result.chosen?.cardOnly ? result.reason : '';
+    button.title = button.dataset.ownCli;
     const badge = badgeOf(button);
     badge.textContent = b.text; badge.hidden = !b.text; badge.title = b.title;
     badge.dataset.verdict = result.verdict;
     if (!document.getElementById('harness-badge-style')) document.head.append(Object.assign(document.createElement('link'), { id: 'harness-badge-style', rel: 'stylesheet', href: 'styles/harness-badge.css' }));
+    // 结论常晚于窗口打开才到：有变化就让启动窗口重画一次（按帧合并，窗口关着时不画）。
+    if (state() !== before) { try { window.dispatchEvent(new CustomEvent('launch-center:painted')); } catch { /* 下次重画时补上 */ } }
     return true;
   }
   function acceptLocated(all) {

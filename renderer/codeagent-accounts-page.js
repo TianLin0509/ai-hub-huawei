@@ -95,7 +95,6 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
     // 号池内网共享卡片（renderer/lan-pool-settings.js）：主机看同事用量，同事看共享号额度。
     if (state.view === 'codeagent') {
       window.__lanPoolMountAccount?.(page.querySelector('.caa-page'));
-      page.querySelector('.caa-page > .caa-account-top')?.insertAdjacentHTML('beforebegin', V.extCardHtml(model));
     }
     if (state.view === 'dept') dock?.attach?.(page.querySelector('[data-ca-setup-slot]'));
     attachConn();
@@ -318,7 +317,6 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
   function wizard() {
     if (wizardRef) return wizardRef;
     wizardRef = require('./token-wizard').createTokenWizard({ ipcRenderer,
-      hasCodeAgent: () => !!pool && pool.ok !== false && (pool.personal?.state === 'ready' || (!pool.personal?.state && pool.personal?.present) || (pool.accounts || []).some(a => a.state === 'ready')),
       onChange: () => { railProgress(); if (page && !page.hidden) render(); },
       onTick: v => { railProgress(); if (page && !page.hidden) tick(v); },
       onFinish: v => {
@@ -333,7 +331,7 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
     page.querySelectorAll('[data-tk-elapsed]').forEach(el => { el.textContent = v.elapsed; });
     page.querySelectorAll('[data-tk-sec]').forEach(el => { const s = v.steps.find(x => x.id === el.dataset.tkSec); if (s) el.textContent = s.sec; });
   }
-  // 后台进行中：左栏 Token 按钮上显示进度点和「n/8」提示。
+  // 后台进行中：左栏 Token 按钮上显示进度点和「已完成/总步数」提示。
   function railProgress() {
     const b = document.getElementById('btn-rail-accounts'), v = wizardRef?.view();
     if (!b || !v) return;

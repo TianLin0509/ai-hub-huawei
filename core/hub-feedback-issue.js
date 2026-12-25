@@ -397,6 +397,7 @@ function buildPublicIssue({
   // 一键反馈前查版本（2026-12-16）：版本落后仍反馈 / 版本检查失败，写进环境行给维护人分诊；不进标题和指纹，不影响去重。
   if (ctx.versionNote) envParts.push(`版本检查：${sanitizeForPublicIssue(String(ctx.versionNote).replace(/[\r\n]+/g, ' ').slice(0, 200), redactOpts)}`);
   if (info.codeagentVersion) envParts.push(`CodeAgent：${sanitizeForPublicIssue(String(info.codeagentVersion).slice(0, 80), redactOpts)}`);
+  if (info.signerFailure) envParts.push(`签名失败：${sanitizeForPublicIssue(String(info.signerFailure).slice(0, 120), redactOpts)}`);
   const envLine = `> 环境：${envParts.join(' · ')}`;
 
   const blocks = cleanDesc ? [cleanDesc, '', '---', envLine] : ['---', envLine];

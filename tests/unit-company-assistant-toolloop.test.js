@@ -318,7 +318,7 @@ test('页面：等确认时显示「助理要执行」卡和执行/不执行按�
 
 test('手机助理默认仍走会话路径（同题质量不如终端）；用户手动选了接口才走工具循环', async t => {
   const f = fixture(t, { phoneManual: false, script: async () => assert.fail('默认不该走工具循环') });
-  f.a.ask('下一场会几点', { via: 'phone' }); await f.settle();
+  f.a.ask('这周四前要交什么', { via: 'phone' }); await f.settle(); // 「下一场会几点」2026-12-24 起默认直接答（unit-20261224-phone-two-kinds）
   assert.equal(f.calls.length, 0);
   assert.equal(f.sessions.size, 1);
   const g = fixture(t, { script: async () => ({ ok: true, text: '15:00 B203', steps: [{}], actions: [] }) });

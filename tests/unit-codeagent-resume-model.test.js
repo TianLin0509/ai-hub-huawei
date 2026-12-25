@@ -43,12 +43,16 @@ function fixture(t, list = [GLM, DS]) {
   return { root, cfg, history, answer, launch, settings: () => JSON.parse(fs.readFileSync(path.join(root, 'codeagent-launch/n3.json'), 'utf8')) };
 }
 
-for (const lifecycle of ['休眠唤醒', '关闭重开']) test(`${lifecycle}：GLM 创建、终端 DS 作答后，--resume 的 --settings 仍用 DS`, t => {
+for (const lifecycle of ['休眠唤醒', '关闭重开']) test(`${lifecycle}：GLM 创建、用户在终端换成 DS 并作答后，--resume 的 --settings 仍用 DS`, t => {
   const f = fixture(t);
   assert.equal(f.launch().fixedModel, GLM);
   f.answer(GLM, Date.now() - 1000);
   f.answer(DS);
-  const built = f.launch({ resumeCCSessionId: NATIVE, resumeTranscriptPath: f.history });
+  // 用户换过的凭据（终端里提交 /model、账号默认已是 DS）在线核对时就把固定模型改成 DS，恢复时沿用。
+  const target = require('../core/codeagent-resume-model').resolveAccountModel(DS, { dataDir: f.root, configDir: f.cfg });
+  const observed = models.observeModel({ id: 'n3', kind: 'codeagent', fixedModel: GLM, currentModel: { id: GLM } }, DS,
+    { followActual: true, resolveSwitch: () => target, terminalChoice: { at: Date.now() - 1000, model: DS } });
+  const built = f.launch({ ...observed.fields, resumeCCSessionId: NATIVE, resumeTranscriptPath: f.history });
   assert.match(built.cmd, new RegExp('--resume ' + NATIVE));
   assert.match(built.cmd, /--settings/);
   assert.equal(built.settingsModel, DS);
@@ -56,10 +60,6 @@ for (const lifecycle of ['休眠唤醒', '关闭重开']) test(`${lifecycle}：G
   assert.equal(built.modelPinSource, 'cli');
   assert.equal(built.actualModel.id, DS);
   assert.equal(f.settings().model, DS);
-  // 与在线观察共用账号映射来源，恢复后的首轮仍保持 DS。
-  const target = require('../core/codeagent-resume-model').resolveAccountModel(DS, { dataDir: f.root, configDir: f.cfg });
-  const observed = models.observeModel({ id: 'n3', kind: 'codeagent', fixedModel: GLM, currentModel: { id: GLM } }, DS,
-    { followActual: true, resolveSwitch: () => target });
   assert.equal(observed.fields.currentModel.id, built.fixedModel);
   assert.equal(f.launch({ ...built, resumeCCSessionId: NATIVE }).settingsModel, DS);
 });
@@ -86,12 +86,13 @@ test('找不到实际回答、记录缺失、新会话和分支均保留原来�
   assert.equal(f.launch({ forkCCSessionId: NATIVE }).settingsModel, GLM);
 });
 
-test('显式选型后的旧回答不能把新选择撤回；更新的回答仍可跟随', t => {
+test('显式选型后的旧回答不能把新选择撤回；选的是 Auto 时，更新的回答由别家模型作答也不改所选', t => {
   const f = fixture(t), now = Date.now();
   f.answer(DS, now - 1000);
   assert.equal(f.launch({ resumeCCSessionId: NATIVE, modelSwitchConfirmedAt: now }).settingsModel, GLM);
   f.answer(DS, now + 1);
-  assert.equal(f.launch({ resumeCCSessionId: NATIVE, modelSwitchConfirmedAt: now }).settingsModel, DS);
+  const kept = f.launch({ resumeCCSessionId: NATIVE, modelSwitchConfirmedAt: now });
+  assert.deepEqual([kept.settingsModel, kept.fixedModel, kept.actualModel.id], [GLM, GLM, DS]);
 });
 
 test('Auto 后端名称映射回菜单模型，大小写采用账号原名', t => {
@@ -99,7 +100,8 @@ test('Auto 后端名称映射回菜单模型，大小写采用账号原名', t =
   f.answer('GLM-5.2-WX');
   assert.equal(f.launch({ resumeCCSessionId: NATIVE }).settingsModel, GLM);
   f.answer(DS.toUpperCase());
-  assert.equal(f.launch({ resumeCCSessionId: NATIVE }).settingsModel, DS);
+  assert.equal(f.launch({ resumeCCSessionId: NATIVE, fixedModel: GLM.toUpperCase() }).settingsModel, GLM, '所选不变，写法用账号原名');
+  f.answer(GLM); assert.equal(f.launch({ resumeCCSessionId: NATIVE, fixedModel: DS.toUpperCase() }).settingsModel, DS, '具体模型也一样');
 });
 
 test('号池恢复只使用该号的清单，不借用个人账号的权限', t => {
@@ -108,4 +110,10 @@ test('号池恢复只使用该号的清单，不借用个人账号的权限', t 
   const options = { dataDir: f.root, configDir: f.cfg, pool: { account: { models: [GLM], modelsAuthoritative: true } } };
   const fields = require('../core/codeagent-resume-model').resumeModelFields({ fixedModel: GLM }, f.history, options);
   assert.equal(fields.fixedModel, undefined);
+});
+
+test('启动没切成、先用当前模型发出的会话：恢复仍按用户所选启动（2026-12-24）', t => {
+  const f = fixture(t, ['GLM-5.2-WX', DS]); f.answer(DS);
+  const built = f.launch({ fixedModel: 'GLM-5.2-WX', codeagentPickFallback: true, resumeCCSessionId: NATIVE });
+  assert.deepEqual([built.fixedModel, f.settings().model], ['GLM-5.2-WX', 'GLM-5.2-WX']);
 });

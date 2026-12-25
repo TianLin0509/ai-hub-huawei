@@ -40,12 +40,14 @@ const KNOWN_ISSUES = [
   { id: 'dsh-package-mismatch',
     test: /(?:Cannot find|ERR_MODULE_NOT_FOUND|missing|未找到|找不到)[^\n]{0,180}(?:dsh-user-questions|dsh-llm-pi-ai)|DSH CLI 终端运行环境(?:不完整|.*请先安装)|找到了 DSH 桌面版[^\n]*桌面版不是终端版|请先安装 DSH CLI 终端运行环境|DSH 需要本机的 Node\.js 22/i,
     // 完全没装、缺 Node.js 22（2026-12-11 D3）同样一键装：DSH 组件声明要 Node，没有时安装器一并装上。
-    title: m => /桌面版不是终端版/.test(m.input) ? '装的是 DSH 桌面版，Hub 要用终端版' : /没找到 DSH|Node\.js 22/.test(m.input) ? 'DSH 没装好，会话起不来' : 'DSH 与终端界面包没有配套装好',
-    fix: m => /桌面版不是终端版/.test(m.input)
+    title: m => /卡片会话直接用它/.test(m.input) ? '后台终端还缺配套的界面包' : /桌面版不是终端版/.test(m.input) ? '装的是 DSH 桌面版，Hub 要用终端版' : /没找到 DSH|Node\.js 22/.test(m.input) ? 'DSH 没装好，会话起不来' : 'DSH 与终端界面包没有配套装好',
+    fix: m => /卡片会话直接用它/.test(m.input)
+      ? '你自己装的 DSH 已经认出，卡片会话直接用它，不受影响。只有后台终端要多一个终端界面包：点「一键补齐」由 Hub 另装配套的一份（约 1 分钟），不动你装的 DSH。'
+      : /桌面版不是终端版/.test(m.input)
       ? '桌面版的核心封在桌面程序里、也不带终端界面包（TUI），Hub 借用不了；你的桌面版照常可用。点「一键安装终端版」由 Hub 装一份自管的终端运行环境（约 1 分钟，不改全局 npm），装好后重新新建会话。'
       : '点「一键修复 DSH」：Hub 装一份自管的运行环境，按 @deepseek-harness-tui/dsh-tui 要求配套 @deepseek-ai/dsh 及同代插件（约 1 分钟，不改你的全局 npm），装好后重新新建会话。想装进自己的 npm 全局目录就点「装到我的全局 npm」。',
     action: { label: '一键修复 DSH', act: 'known:dsh-repair' },
-    actionLabel: m => /桌面版不是终端版/.test(m.input) ? '一键安装终端版' : null,
+    actionLabel: m => /卡片会话直接用它/.test(m.input) ? '一键补齐' : /桌面版不是终端版/.test(m.input) ? '一键安装终端版' : null,
     more: [{ label: '装到我的全局 npm', act: 'known:dsh-repair-global' }] },
   { id: 'welink-proxy-unreachable', areas: ['welink', 'hub-alert', 'notice', 'toast'],
     // 排在登录过期前面：自动续期因连不上代理失败时，提示同时含「自动续期没成功」和「连不上公司代理」，要给打开代理设置。

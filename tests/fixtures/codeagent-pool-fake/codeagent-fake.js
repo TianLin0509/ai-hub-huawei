@@ -27,7 +27,8 @@ if (args[0] === '--help') {
 // This PTY fixture has no HTTP serve protocol. Capability/model probes must
 // fail promptly instead of starting an interactive CLI with no consumer.
 if (args[0] === 'serve') {
-  process.stderr.write('PTY fixture does not implement serve\n', () => process.exit(1));
+  // CODEAGENT_POOL_FAKE_SERVE_DELAY_MS：晚几毫秒才失败，模拟真机上后台启动几秒后才报错。
+  setTimeout(() => process.stderr.write('PTY fixture does not implement serve\n', () => process.exit(1)), Number(process.env.CODEAGENT_POOL_FAKE_SERVE_DELAY_MS) || 0);
   return;
 }
 const configDir = process.env.CODEAGENT3_CONFIG_DIR || '';

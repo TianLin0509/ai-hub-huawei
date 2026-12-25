@@ -95,6 +95,22 @@ async function scanLastAssistant(transcriptPath, maxBytes) {
   return null;
 }
 
+// 从文件尾往前逐行交给 visit：返回 { value } 就停并给出 value，返回 null 接着往前。读不到或扫完上限返回 null。
+async function scanBack(file, visit, maxBytes = MAX_TAIL_BYTES) {
+  let fh;
+  try {
+    fh = await fs.promises.open(file, 'r');
+    const { size } = await fh.stat(), lines = new ReverseLines();
+    for (let pos = size, scanned = 0; pos > 0 && scanned < maxBytes;) {
+      const readLen = Math.min(CHUNK, pos, maxBytes - scanned), buf = Buffer.alloc(readLen);
+      pos -= readLen; scanned += readLen;
+      await fh.read(buf, 0, readLen, pos);
+      for (const line of lines.feed(buf, pos === 0)) { const hit = visit(line); if (hit) return hit.value; }
+    }
+  } catch { /* 读不到按没有处理 */ } finally { if (fh) { try { await fh.close(); } catch { /* 已关 */ } } }
+  return null;
+}
+
 // 同一回合 Stop hook 和回合结束事件各来读一次（main.js observeCodeAgentModel）：文件没变（大小、修改时间都一样）时
 // 复用上一次的结果，正在读的也共用同一次读取；文件变了才重读。
 const recentReads = new Map();
@@ -165,4 +181,4 @@ function readLastAssistantModelSync(transcriptPath, opts) {
   return readLastAssistantMessageSync(transcriptPath, opts)?.model?.trim() || '';
 }
 
-module.exports = { readLastAssistantMessage, readLastAssistantMessageSync, readLastAssistantModelSync, MAX_TAIL_BYTES };
+module.exports = { readLastAssistantMessage, readLastAssistantMessageSync, readLastAssistantModelSync, MAX_TAIL_BYTES, assistantEntry, scanBack };

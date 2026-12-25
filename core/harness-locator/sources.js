@@ -16,6 +16,7 @@ const SOURCE_LABELS = Object.freeze({
   path: 'Hub 进程的 PATH',
   'registry-path': '注册表里最新的 PATH（装完没重启 Hub 也认得）',
   'dsh-desktop': 'DSH 桌面版自带命令',
+  'dsh-checkout': '你装的 DSH（压缩包或源码版）',
   'npm-prefix': 'npm 全局目录',
   'npmrc-prefix': 'npm 全局目录（.npmrc 里的 prefix）',
   pnpm: 'pnpm 全局目录',
@@ -45,7 +46,9 @@ function insideTestHome(env, p) {
   return [envGet(env, 'USERPROFILE'), envGet(env, 'CLAUDE_HUB_HOME_DIR'), envGet(env, 'AI_HUB_CLI_TOOLS_DIR')].filter(Boolean)
     .map(r => path.resolve(r).toLowerCase()).some(r => k === r || k.startsWith(r.endsWith(path.sep) ? r : r + path.sep));
 }
-function testInstanceAllows(env, source, p) { return TEST_OPEN_SOURCES.has(source) || insideTestHome(env, p); }
+// AI_HUB_E2E_REAL_DSH=1：专测「认出真机上装的 DSH」的隔离实例，只对 DSH 的几个来源放行。
+function realDshAllowed(env) { return envGet(env, 'AI_HUB_E2E_REAL_DSH') === '1'; }
+function testInstanceAllows(env, source, p) { if (/^dsh-/.test(source) && realDshAllowed(env)) return true; return TEST_OPEN_SOURCES.has(source) || insideTestHome(env, p); }
 function exists(fsImpl, p) { try { fsImpl.statSync(p); return true; } catch { return false; } }
 function unquote(p) { return String(p || '').trim().replace(/^"|"$/g, ''); }
 function pathDirs(env) { return envGet(env, 'PATH').split(path.delimiter).map(unquote).filter(Boolean); }
@@ -138,12 +141,18 @@ function dshDesktopDirs(ctx) {
   if (out.length === before && app === 'DSH Desktop') out.push({ path: path.join(root, 'host-commands'), source: 'dsh-desktop', note: '桌面版 host-commands', empty: true });
   }
   const local = envGet(env, 'LOCALAPPDATA');
+  const { CLI_BIN } = require('./inner-dsh');
   if (local) {
     const programs = path.join(local, 'Programs');
     for (const name of subdirs(fsImpl, programs).filter(n => /deepseek|^dsh/i.test(n))) {
-      const bin = path.join(programs, name, 'resources', 'runtime', 'cli', 'bin');
+      const bin = path.join(programs, name, CLI_BIN);
       if (isDir(fsImpl, bin)) out.push({ path: bin, source: 'dsh-desktop', note: name + ' 安装目录' });
     }
+  }
+  // 安装时自选了位置的：按安装记录和快捷方式找到、记下来的目录（inner-dsh.js）。
+  for (const dir of (ctx.dshInstalls && ctx.dshInstalls.desktops) || []) {
+    const bin = path.join(dir, CLI_BIN);
+    if (isDir(fsImpl, bin) && !out.some(d => sameKey(d.path, ctx.platform) === sameKey(bin, ctx.platform))) out.push({ path: bin, source: 'dsh-desktop', note: '安装记录里的位置' });
   }
   return out;
 }
@@ -204,6 +213,7 @@ function placesFor(spec, ctx) {
   for (const dir of ctx.registryDirs || []) { const k = sameKey(dir, platform); if (!seenDirs.has(k)) { seenDirs.add(k); add('dir', dir, 'registry-path', { group: 'registry-path' }); } }
   // 3. 已知安装形态。
   if ((spec.extra || []).includes('dsh-desktop')) for (const d of dshDesktopDirs(ctx)) add('dir', d.path, d.source, { note: d.note, empty: d.empty });
+  if ((spec.extra || []).includes('dsh-desktop')) for (const dir of (ctx.dshInstalls && ctx.dshInstalls.checkouts) || []) add('file', path.join(dir, require('./inner-dsh').CHECKOUT_ENTRY), 'dsh-checkout');
   for (const dir of spec.official ? spec.official(env) : []) add('dir', dir, 'official');
   if ((spec.extra || []).includes('codeagent-installs')) for (const d of codeagentDirs(ctx)) add('dir', d.path, d.source);
   if (!spec.isNode) for (const p of nodeManagerPlaces(ctx)) {
@@ -226,4 +236,4 @@ function placesFor(spec, ctx) {
   return exclusive.some(p => p.hubFallback) ? places.filter(p => p.exclusive || p.source === 'hub-managed') : exclusive;
 }
 
-module.exports = { isTestInstance, testInstanceAllows, placesFor, settingValue, nodeManagerPlaces, dshDesktopDirs, codeagentDirs, pathDirs, npmrcPrefix, byVersionDesc, SOURCE_LABELS, unquote };
+module.exports = { isTestInstance, realDshAllowed, testInstanceAllows, placesFor, settingValue, nodeManagerPlaces, dshDesktopDirs, codeagentDirs, pathDirs, npmrcPrefix, byVersionDesc, SOURCE_LABELS, unquote };

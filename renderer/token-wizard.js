@@ -1,17 +1,15 @@
 'use strict';
-// Token 页「一键配齐」（2026-12-09，T2 向导控制台）：8 步依次执行，每步必有终态——
+// Token 页「一键配齐」（2026-12-09，T2 向导控制台）：5 步依次执行，每步必有终态——
 // 完成、失败（原因 + 重试）或跳过（原因 + 下一步）。点下去立即进入「进行中」；页面关掉也继续跑，跑完由宿主提示。
 // 只在用户点「一键配齐 / 重试」时触网；没点过不建任何定时器（怠速零开销）。数据全部来自现有 IPC：
-//   api-gateway:claim-free（W3 认证 + free 令牌 + 首签）、token-channels:*（default 令牌、签到、探测、自动签到开关）。
+//   api-gateway:claim-free（W3 认证 + free 令牌 + 首签）、token-channels:*（default 令牌、签到、自动签到开关）。
 
+// 以后要接：先在 main/ipc/token-channels-handlers.js 的 providers 注册后台，再在这里加步骤。
 const STEPS = Object.freeze([
   { id: 'w3', name: 'W3 身份认证', desc: '复用本机 Edge 的 W3 登录态', est: 8 },
   { id: 'key', name: '领取模型网关 API Key', desc: '创建 free 分组令牌（AI HUB-H · 机器码）', est: 15 },
   { id: 'def', name: '创建 default 分组令牌', desc: '用于主力、生图与语音模型', est: 15 },
   { id: 'ck', name: '完成首次签到', desc: '领取当日签到额度', est: 4 },
-  { id: 'wc', name: '接入员工助手模型通道', desc: '获取模型目录并测试连接', est: 5 },
-  { id: 'ca', name: '检测 CodeAgent 扩展模型', desc: '逐个探测清单外模型的可用性', est: 6 },
-  { id: 'wb', name: '检查 WeBotClaw 白名单', desc: '查询 GDE MaaS 白名单（可选通道）', est: 2 },
   { id: 'auto', name: '开启每日自动签到', desc: '每日首次连通内网时在后台执行', est: 1 },
 ]);
 const TOTAL_EST = STEPS.reduce((s, x) => s + x.est, 0);
@@ -36,12 +34,12 @@ const usd = v => (v == null || !Number.isFinite(Number(v)) ? '' : '$' + Number(v
 // 网关额度单位：500000 = 1 美元（与 main/ascend-free-key.js 的 QUOTA_PER_USD 一致）。
 const QUOTA_PER_USD = 500000;
 
-function freshSteps() { return Object.fromEntries(STEPS.map(s => [s.id, { st: 'wait', msg: '', ms: 0, startedAt: 0, code: '', fold: false }])); }
+function freshSteps() { return Object.fromEntries(STEPS.map(s => [s.id, { st: 'wait', msg: '', ms: 0, startedAt: 0, code: '' }])); }
 const findChannel = (snap, id) => (snap && Array.isArray(snap.channels) ? snap.channels.find(c => c && c.id === id) : null) || null;
 const hasGroup = (ch, group) => !!(ch && Array.isArray(ch.sources) && ch.sources.some(s => s && s.group === group));
 
 // 按当前真实状态推出每一步的结论（没跑过一键配齐、或重开页面时用）；推不出的保持「待执行」。
-function deriveSteps(snap, { hasCodeAgent = false } = {}) {
+function deriveSteps(snap) {
   const steps = freshSteps();
   const ascend = findChannel(snap, 'ascend');
   if (ascend && ascend.state === 'unavailable') {
@@ -52,19 +50,14 @@ function deriveSteps(snap, { hasCodeAgent = false } = {}) {
     const ck = ascend.checkin;
     if (ck && ck.disabled) Object.assign(steps.ck, { st: 'skip', msg: REASONS.checkin_disabled, code: 'checkin_disabled' });
     else if (ck && ck.today) Object.assign(steps.ck, { st: 'ok', msg: ck.awardedUsd != null ? '今日已签到 +' + usd(ck.awardedUsd) : '今日已签到' });
+    // 后台自动签到没成：把原因写在这一步上，可就地重试。
+    else if (ascend.state === 'bad' && ascend.code) Object.assign(steps.ck, { st: 'fail', msg: reason(ascend), code: ascend.code });
     if (ck && ck.auto && (hasGroup(ascend, 'free') || hasGroup(ascend, 'default'))) Object.assign(steps.auto, { st: 'ok', msg: '已开启' });
-  }
-  for (const [stepId, chId] of [['wc', 'weclaw'], ['ca', 'codeagent-extra'], ['wb', 'webotclaw']]) {
-    const ch = findChannel(snap, chId);
-    if (!ch) continue;
-    if (ch.state === 'ready') Object.assign(steps[stepId], { st: 'ok', msg: (ch.models || []).length ? `${ch.models.length} 款模型可用` : '已接入' });
-    else if (ch.state === 'bad') Object.assign(steps[stepId], { st: 'fail', msg: ch.message || REASONS.failed, code: ch.code || '' });
-    else if (ch.state === 'unavailable' || ch.state === 'hidden') Object.assign(steps[stepId], { st: 'skip', msg: stepId === 'wb' ? '不在白名单，已折叠（可选通道）' : (ch.message || '当前条件不满足，已跳过'), code: ch.code || '', fold: stepId === 'wb' });
   }
   return steps;
 }
 
-function createTokenWizard({ ipcRenderer, hasCodeAgent = () => false, onChange = () => {}, onTick = null, onFinish = () => {}, now = () => Date.now(), minRunMs = 400, setInterval: si = globalThis.setInterval, clearInterval: ci = globalThis.clearInterval }) {
+function createTokenWizard({ ipcRenderer, onChange = () => {}, onTick = null, onFinish = () => {}, now = () => Date.now(), minRunMs = 400, setInterval: si = globalThis.setInterval, clearInterval: ci = globalThis.clearInterval }) {
   const state = { running: false, cur: '', startedAt: 0, finishedAt: 0, ran: false, steps: freshSteps(), progress: '', bg: false };
   let snap = null, ticker = null, queue = [];
   const emit = () => { try { onChange(view()); } catch { /* 界面已关 */ } };
@@ -85,7 +78,7 @@ function createTokenWizard({ ipcRenderer, hasCodeAgent = () => false, onChange =
     if (left > 0) await new Promise(r => setTimeout(r, left));
     settleNow(id, ...rest);
   };
-  const begin = id => { state.cur = id; set(id, { st: 'run', msg: '', startedAt: now(), ms: 0, code: '', fold: false }); };
+  const begin = id => { state.cur = id; set(id, { st: 'run', msg: '', startedAt: now(), ms: 0, code: '' }); };
   async function status(refresh = false) {
     try { const r = await ipcRenderer.invoke('token-channels:status', refresh ? { refresh: true } : {}); if (r && Array.isArray(r.channels)) snap = r; } catch { /* 读不到沿用上一份 */ }
     return snap;
@@ -156,20 +149,6 @@ function createTokenWizard({ ipcRenderer, hasCodeAgent = () => false, onChange =
     if (r && r.code === 'checkin_disabled') return settle('ck', 'skip', REASONS.checkin_disabled, { code: r.code });
     return settle('ck', 'fail', reason(r), { code: (r && r.code) || 'failed' });
   }
-  async function stepProbe(stepId, chId) {
-    begin(stepId);
-    if (stepId === 'ca' && !hasCodeAgent()) return settle('ca', 'skip', '未绑定 CodeAgent 账号，已跳过', { code: 'no_codeagent' });
-    let r;
-    try { r = await ipcRenderer.invoke('token-channels:probe', { id: chId, force: true }); }
-    catch (error) { r = { ok: false, code: 'failed', message: error.message }; }
-    if (r && Array.isArray(r.channels)) snap = { ...(snap || {}), channels: r.channels };
-    if (r && r.code === 'unsupported') return settle(stepId, 'skip', '当前版本暂未提供此通道', { code: 'unsupported', fold: stepId === 'wb' });
-    const ch = findChannel(snap, chId);
-    if (ch && ch.state === 'ready') return settle(stepId, 'ok', (ch.models || []).length ? `${ch.models.length} 款模型可用` : '已接入');
-    if (ch && (ch.state === 'unavailable' || ch.state === 'hidden')) return settle(stepId, 'skip', stepId === 'wb' ? '不在白名单，已折叠（可选通道）' : (ch.message || '当前条件不满足，已跳过'), { code: ch.code || '', fold: stepId === 'wb' });
-    if (r && r.ok && !ch) return settle(stepId, 'ok', '已接入');
-    return settle(stepId, 'fail', (ch && ch.message) || reason(r), { code: (ch && ch.code) || (r && r.code) || 'failed' });
-  }
   async function stepAuto() {
     begin('auto');
     const a = ascend();
@@ -180,7 +159,7 @@ function createTokenWizard({ ipcRenderer, hasCodeAgent = () => false, onChange =
     catch (error) { r = { ok: false, code: 'failed', message: error.message }; }
     return r && r.ok ? settle('auto', 'ok', '已开启') : settle('auto', 'fail', reason(r), { code: (r && r.code) || 'failed' });
   }
-  const RUNNERS = { def: stepDefault, ck: stepCheckin, wc: () => stepProbe('wc', 'weclaw'), ca: () => stepProbe('ca', 'codeagent-extra'), wb: () => stepProbe('wb', 'webotclaw'), auto: stepAuto };
+  const RUNNERS = { def: stepDefault, ck: stepCheckin, auto: stepAuto };
 
   async function runIds(ids) {
     state.running = true; state.ran = true; state.bg = false; state.startedAt = now(); state.finishedAt = 0;
@@ -210,7 +189,7 @@ function createTokenWizard({ ipcRenderer, hasCodeAgent = () => false, onChange =
       if (next) void runIds(next);
     }
   }
-  // 一键配齐：跑全部 8 步（已完成的步骤会快速确认后沿用，不重复领取）。
+  // 一键配齐：跑全部 5 步（已完成的步骤会快速确认后沿用，不重复领取）。
   function start() { if (state.running) return false; void runIds(STEPS.map(s => s.id)); return true; }
   // 单步重试：失败的这一步，加上因它而跳过的后续步骤。
   function retry(id) {
@@ -232,12 +211,12 @@ function createTokenWizard({ ipcRenderer, hasCodeAgent = () => false, onChange =
   function adopt(snapshot) {
     if (snapshot && Array.isArray(snapshot.channels)) snap = snapshot;
     if (state.running) return;
-    const derived = deriveSteps(snap, { hasCodeAgent: hasCodeAgent() });
+    const derived = deriveSteps(snap);
     for (const s of STEPS) {
       const mine = state.steps[s.id], real = derived[s.id];
       const oldCheckin = s.id === 'ck' && (mine.st === 'ok' || mine.code === 'checkin_disabled') &&
         findChannel(snap, 'ascend')?.checkin && state.claimCheckin?.date !== new Date(now()).toDateString();
-      if (real.st === 'ok' || !state.ran || mine.st === 'wait' || real.code === 'checkin_disabled' || oldCheckin) Object.assign(mine, { st: real.st, msg: real.msg, code: real.code, fold: real.fold, ms: mine.st === real.st ? mine.ms : 0 });
+      if (real.st === 'ok' || !state.ran || mine.st === 'wait' || real.code === 'checkin_disabled' || oldCheckin) Object.assign(mine, { st: real.st, msg: real.msg, code: real.code, ms: mine.st === real.st ? mine.ms : 0 });
     }
   }
   function toBackground() { state.bg = true; emit(); }

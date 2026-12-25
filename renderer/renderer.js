@@ -2078,6 +2078,11 @@ function suspendInactiveTerminalRenderers(activeId) {
   }
 }
 
+function rememberComposerPickers(sessionId) {
+  for (const bar of document.querySelectorAll('.floating-input-bar')) {
+    if (bar.dataset.sessionId === String(sessionId)) require('./composer-codeagent-skills').rememberOpenPicker(sessionId, bar._codeagentSkills);
+  }
+}
 function disposeCachedTerminal(sessionId) {
   const cached = terminalCache.get(sessionId);
   if (!cached) return false;
@@ -2100,6 +2105,7 @@ function disposeCachedTerminal(sessionId) {
   try { cached.terminal.dispose(); } catch {}
   try { cached.container.remove(); } catch {}
   terminalCache.delete(sessionId);
+  composerHandover.drop(sessionId);
   return true;
 }
 
@@ -3650,6 +3656,30 @@ function preserveWakeComposer(sessionId) {
   if (box && document.activeElement === box) { _wakeRefocus.add(sessionId); setTimeout(() => focusSessionComposer(sessionId), 0); }
 }
 const _wakeRefocus = new Set();
+// 卡片后台没起来、原地改用终端方式：切换途中用户多半正在打字，输入栏原样留着；新终端挂上的同一刻才换成新输入栏
+//（renderer/composer-handover.js）。以前先拆掉输入栏等新终端，空档里的按键全部丢失，光标也不回来。
+const composerHandover = require('./composer-handover').createComposerHandover({ document, window });
+function holdComposerForFallback(sessionId) {
+  if (currentView !== 'card' || activeSessionId !== sessionId || activeMeetingId || _restartKeepOpen.has(sessionId)
+      || isAccountLocked(sessionId) || terminalPanelEl.classList.contains('home-active')) return false;
+  return composerHandover.hold(sessionId, terminalPanelEl.querySelector('.floating-input-bar'));
+}
+const heldComposerOnScreen = id => composerHandover.isHeld(id, 15000) && wakeSurface.isWaking(id)
+  && terminalPanelEl.querySelector('.floating-input-bar')?.dataset.sessionId === id;
+// 切换途中用户已走开：旧终端不留着，下次打开（含放进右屏）按新终端重画。
+function dropLeftComposer(sessionId) {
+  if (activeSessionId !== sessionId && composerHandover.isHeld(sessionId) && !sessionSplit?.isVisible(sessionId)) disposeCachedTerminal(sessionId);
+}
+// 切换没成：输入栏照留，状态行写原因并给「重试」；排队的话放回输入框。
+function failHeldFallback(sessionId, message) {
+  const session = sessions.get(sessionId);
+  if (!composerHandover.isHeld(sessionId) || session?.status !== 'dormant') return false;
+  session._resumePending = false;
+  paintSidebarResumePending(sessionId, false);
+  wakeSurface.fail(sessionId, new Error(message));
+  scheduleSessionListRender();
+  return true;
+}
 function showTerminal(sessionId, opts = { focus: true }) {
   if (_wakeKeepOptimistic.delete(sessionId)) opts = { ...opts, keepOptimistic: true };
   for (const [sid, entry] of terminalCache) if (sid !== sessionId && !sessionSplit?.isVisible(sid)) entry._codexBackstage?.setVisible(false);
@@ -3657,6 +3687,13 @@ function showTerminal(sessionId, opts = { focus: true }) {
 
   const session = sessions.get(sessionId);
   if (!session) return;
+  // 留着的旧输入栏到此交接：记下光标，连同旧终端一起换掉（拆的时候会把框里的字存进草稿）。
+  const heldComposer = composerHandover.isHeld(sessionId);
+  const heldCaret = composerHandover.take(sessionId, () => {
+    rememberComposerPickers(sessionId);
+    disposeCachedTerminal(sessionId);
+  });
+  if (heldComposer && !heldCaret) _wakeRefocus.delete(sessionId); // 等组字时用户点了别处：不把光标抢回来
   const existingInput = terminalPanelEl.querySelector('.floating-input-bar');
   if (opts.reuseCardHistory && !opts.mountTarget && currentView === 'card'
       && existingInput?.dataset.sessionId === sessionId && cardHistoryViews.ready(session)) {
@@ -3846,6 +3883,7 @@ function showTerminal(sessionId, opts = { focus: true }) {
     const box = cached._floatingInput?.inputBox || [...document.querySelectorAll('.floating-input-bar')].find(b => b.dataset.sessionId === sessionId)?.querySelector('.floating-input-box');
     if (box && activeSessionId === sessionId) { box.focus(); placeCaretAtContenteditableEnd(box); }
   }
+  if (heldCaret && activeSessionId === sessionId) composerHandover.restore(heldCaret, cached._floatingInput?.inputBox || terminalPanelEl.querySelector('.floating-input-box'), placeCaretAtContenteditableEnd);
 
   // === Spec 2 · S7: 切换 session 时加载真实历史卡片 ===
   if (!embedded && currentView === 'card') {
@@ -6800,6 +6838,7 @@ window.__hubForceSendFloating = sessionId => {
 function restartInPlaceFailed(sessionId, message) {
   const session = sessions.get(sessionId);
   if (!session || session.status !== 'dormant') return;
+  if (failHeldFallback(sessionId, message)) return;
   session._resumePending = false;
   paintSidebarResumePending(sessionId, false);
   if (activeSessionId === sessionId) showDormantResumePlaceholder(session, new Error(message));
@@ -8413,7 +8452,9 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
           else {
             // 输入框不在页面上（整屏超时页）：接在草稿后面，下次打开输入框时都在。
             const kept = floatingInputDrafts.get(sessionId);
-            floatingInputDrafts.set(sessionId, kept ? `${kept}\n\n${userText}` : userText);
+            const back = kept ? `${kept}\n\n${userText}` : userText;
+            floatingInputDrafts.set(sessionId, back);
+            nativeDraftControllers.get(sessionId)?.change(back); // 存盘那份也要改，否则再打开时会用发送后的空稿盖掉
           }
         }
         clearFloatingInputStuck(bar);
@@ -9316,6 +9357,8 @@ async function selectSession(id, opts = {}) {
   // CLI restart never looks like a dropped click.
   if (session.status === 'dormant') {
     if (opts.inspectOnly) return;
+    // 正在原地改用终端方式、输入栏还留在屏上：主进程已经在换，再点一次侧栏只把光标放回去，不另起一次唤醒（15 秒还没换好就照常唤醒）。
+    if (heldComposerOnScreen(id)) { if (!opts.keepFocus) focusSessionComposer(id); return; }
     // 账号用不了：只画历史卡片和只读条，不再尝试唤醒（每次都会被同一个原因拦下）。
     // 占位页上的「重试」：先清掉旧的账号锁再唤醒；仍是账号问题会重新上锁（移植审查 P1-3）。
     if (opts.resumeRetry) accountLockedSessions.delete(id);
@@ -11838,6 +11881,7 @@ function handleSessionNotice(_event, payload = {}) {
     if (typeof noticeGate !== 'undefined') { noticeGate.forget(undefined, payload.dismissKey); noticeGate.forget(undefined, payload.dismissKey + ':'); }
   }
   if (!payload || !payload.message) return;
+  if (payload.level === 'error' && (payload.reasonKey === 'codeagent-serve-fallback' || payload.fallbackFailed === true)) failHeldFallback(payload.sessionId, payload.message);
   const session = payload.sessionId ? sessions.get(payload.sessionId) : null;
   const infoNotes = require('./session-info-notes');
   // 会话刚启动时主进程的说明（如 Claude PTY 连接说明）比 session-created 先到，界面还没有这个会话：
@@ -13537,6 +13581,7 @@ ipcRenderer.on('session-created', async (_e, { session }) => {
       observedAt: Date.now(),
     });
   }
+  dropLeftComposer(session.id);
   if (sessionSplit?.handlesCreated(session.id)) {
     scheduleSessionListRender();
     return;
@@ -13602,6 +13647,11 @@ ipcRenderer.on('session-created', async (_e, { session }) => {
   // 的后台/工作流唤醒会在上面的 meeting 分支返回，因此仍保留休眠前的未读标记。
   const activatedSession = sessions.get(session.id);
   if (activatedSession) clearSessionAttention(activatedSession, { clearUnread: true });
+  // 正在用输入法组字：等这个词打完再换输入栏，否则拼音会断在半截。等的时候用户走开了就不再挂回来（点回来时照常画出）。
+  if (composerHandover.isComposing(session.id)) {
+    await composerHandover.composed(session.id);
+    if (activeSessionId !== session.id || activeMeetingId || !composerHandover.isHeld(session.id)) { dropLeftComposer(session.id); scheduleSessionListRender(); schedulePersist(); return; }
+  }
   void savePreviewState({ nonBlocking: true });
   clearPreviewUI();
   activeSessionId = session.id;
@@ -13762,13 +13812,12 @@ ipcRenderer.on('session-suspended', (_e, { sessionId, session }) => {
   clearRuntimeTruthExpiryTimer(sessionId);
   clearTerminalActivitySession(sessionId);
   // 卡片改回终端：输入框马上要拆掉重建，开着的技能列表先记下，新输入框挂好后原样打开。
-  if (session?.suspendReason === 'serve-fallback') {
-    for (const bar of document.querySelectorAll('.floating-input-bar')) {
-      if (bar.dataset.sessionId === String(sessionId)) require('./composer-codeagent-skills').rememberOpenPicker(sessionId, bar._codeagentSkills);
-    }
+  const heldComposer = session?.suspendReason === 'serve-fallback' && holdComposerForFallback(sessionId);
+  if (!heldComposer) {
+    if (session?.suspendReason === 'serve-fallback') rememberComposerPickers(sessionId);
+    disposeCachedTerminal(sessionId);
+    nativeDraftControllers.delete(sessionId);
   }
-  disposeCachedTerminal(sessionId);
-  nativeDraftControllers.delete(sessionId);
   // CodeAgent-Lite 改回终端（suspendReason=serve-fallback）：用户正看着它时同样原地保持，新终端建好后由 session-created 挂回；
   // 已切去别处的不动画面（新会话后台接上）。
   const serveFallbackKeepOpen = session?.suspendReason === 'serve-fallback' && !activeMeetingId;
@@ -13779,8 +13828,11 @@ ipcRenderer.on('session-suspended', (_e, { sessionId, session }) => {
     local._resumePending = true;
     paintSidebarResumePending(sessionId, true);
     ipcRenderer.send('focus-session', { sessionId: null });
-    cardMultiSelectController.setVisible(false);
-    showDormantResumePlaceholder(local, null, { switching: serveFallbackKeepOpen && !_restartKeepOpen.has(sessionId) });
+    if (heldComposer) wakeSurface.begin(sessionId, 'fallback');
+    else {
+      cardMultiSelectController.setVisible(false);
+      showDormantResumePlaceholder(local, null, { switching: serveFallbackKeepOpen && !_restartKeepOpen.has(sessionId) });
+    }
   } else if (activeSessionId === sessionId) {
     activeSessionId = null;
     // 和关掉 / 删掉会话同一套回主页（原来手写半套，卡片视图下关会话会留下卡片层和问题目录）。

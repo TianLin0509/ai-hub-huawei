@@ -139,7 +139,51 @@ function extractLatestOriginUrlFromBuffer(buf, siteOrigin, opts = {}) {
   return latest;
 }
 
-function readLatestProfileUrl(profileDir, siteOrigin) {
+// 独立窗口（--app）的会话记在 Apps_* 里：每个窗口一个标签页，编号按打开先后递增，关掉后记录还在。
+// 实测 Chrome 159 / Edge 147：浏览器开着时这个文件被独占、读不到，退出后才是完整的（2026-12-24）。
+// 返回按打开先后排好的 [{ first: 打开时的网址, last: 最后停在的本站网址 }]。
+function parseAppTabs(buf, siteOrigins) {
+  if (!Buffer.isBuffer(buf) || buf.length < 12 || buf.subarray(0, 4).toString('ascii') !== 'SNSS') return [];
+  const tabs = new Map();
+  const tabOf = id => { if (!tabs.has(id)) tabs.set(id, { navs: new Map(), selected: -1 }); return tabs.get(id); };
+  for (let offset = 8; offset + 3 <= buf.length;) {
+    const recSize = buf.readUInt16LE(offset), end = offset + 2 + recSize, p = offset + 3;
+    if (recSize === 0 || end > buf.length) break;
+    if (buf[offset + 2] === 6 && recSize >= 17) {
+      const urlLen = buf.readUInt32LE(p + 12);
+      if (urlLen <= 4096 && p + 16 + urlLen <= end) tabOf(buf.readInt32LE(p + 4)).navs.set(buf.readInt32LE(p + 8), buf.subarray(p + 16, p + 16 + urlLen).toString('utf8'));
+    } else if (buf[offset + 2] === 7 && recSize === 9) tabOf(buf.readInt32LE(p)).selected = buf.readInt32LE(p + 4);
+    else if (buf[offset + 2] === 7 && recSize >= 13) tabOf(buf.readInt32LE(p + 4)).selected = buf.readInt32LE(p + 8);
+    offset = end;
+  }
+  return [...tabs].filter(([, t]) => t.navs.size).sort((a, b) => a[0] - b[0]).map(([, t]) => {
+    const index = [...t.navs.keys()].sort((a, b) => a - b), at = t.selected >= 0 ? t.selected : index.at(-1);
+    const usable = u => siteOrigins.includes(originOf(u)) && !isIntermediateAuthUrl(u);
+    const last = index.filter(i => i <= at && usable(t.navs.get(i))).at(-1);
+    return { first: index[0] === 0 ? t.navs.get(0) : '', last: last === undefined ? '' : t.navs.get(last) };
+  });
+}
+const pageKey = u => { try { const x = new URL(u); return x.origin + x.pathname; } catch { return ''; } };
+// 这一次浏览器里先后开过的窗口（opened，按打开先后）各自最后停在哪。认不准的不给，调用方保留原来记的。
+function matchAppTabs(opened, tabs, complete = true) {
+  const hit = new Array(opened.length).fill('');
+  const fits = (o, t) => !!t.last && originOf(t.last) === o.siteOrigin && !!t.first && pageKey(t.first) === pageKey(o.url);
+  if (complete && opened.length === tabs.length) opened.forEach((o, i) => { if (fits(o, tabs[i])) hit[i] = tabs[i].last; });
+  // 数目对不上（弹过小窗、记录被浏览器精简过），或这一轮不是从头记的：打开时的网址独一无二才认。
+  else opened.forEach((o, i) => {
+    const same = tabs.filter(t => t.first && pageKey(t.first) === pageKey(o.url));
+    if (same.length === 1 && fits(o, same[0]) && opened.filter(x => pageKey(x.url) === pageKey(o.url)).length === 1) hit[i] = same[0].last;
+  });
+  return hit;
+}
+function readAppTabs(profileDir, siteOrigins, since) {
+  const dir = path.join(profileDir, 'Default', 'Sessions');
+  const files = fs.readdirSync(dir).filter(n => /^Apps_/i.test(n)).map(n => ({ full: path.join(dir, n), st: fs.statSync(path.join(dir, n)) }))
+    .filter(f => f.st.mtimeMs >= since && f.st.size <= 4 * 1024 * 1024).sort((a, b) => b.st.mtimeMs - a.st.mtimeMs);
+  return files.length ? parseAppTabs(fs.readFileSync(files[0].full), siteOrigins) : [];
+}
+
+function readLatestProfileUrl(profileDir, siteOrigin, since = 0) {
   if (!profileDir || !siteOrigin) return '';
   const sessionsDir = path.join(profileDir, 'Default', 'Sessions');
   try {
@@ -155,7 +199,7 @@ function readLatestProfileUrl(profileDir, siteOrigin) {
         } catch {}
         return { name, full, mtimeMs, size, isTabs: /^Tabs_/i.test(name) };
       })
-      .filter(f => f.size > 0 && f.size <= 4 * 1024 * 1024)
+      .filter(f => f.size > 0 && f.size <= 4 * 1024 * 1024 && f.mtimeMs >= since)
       .sort((a, b) => b.mtimeMs - a.mtimeMs);
     for (const f of files.slice(0, 3)) {
       const buf = fs.readFileSync(f.full);
@@ -196,6 +240,7 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
   const logFile = path.join(root, 'dock-log.jsonl');
   const docks = new Map();            // id → { hwnd, pid, browser, profile, identity, siteOrigin, shown, popped, title, url, debugPort }
   const browserPids = new Map();      // profile → pid
+  const runs = new Map();             // profile → { since, partial, opened: [{ id, url, siteOrigin }] }，浏览器这一轮开过的窗口
   const profilePorts = new Map();     // profile → port (only non-zero during active Roundtable lease!)
   const activePlacements = new Map(); // id → { id, css, zoom }
   const cdpClients = new Map();       // profile → Promise<Cdp>
@@ -329,13 +374,30 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     if (!disposed) startHelper().catch(e => log('helper-error', { error: e.message }));
   }
 
-  function syncUrlFromProfile(id, d) {
-    if (!d?.profile || !d.siteOrigin) return;
-    const hit = readLatestProfileUrl(d.profile, d.siteOrigin);
-    if (hit && hit !== d.url) {
-      d.url = hit;
-      onUrl(id, hit);
+  // 每次浏览器从启动到退出算一轮，记下这一轮先后开过哪些窗口。只在浏览器退出后读它留下的会话文件，
+  // 逐个窗口对号入座：开着时读到的只会是上一轮的旧文件，按「最近一个」取又分不清同一家的两个窗口（2026-12-24，追问发进别的对话）。
+  function settleRun(profile, goingHome = '') {
+    const run = runs.get(profile), found = new Map();
+    if (!run || fs.existsSync(path.join(profile, 'lockfile'))) return found;
+    runs.delete(profile);
+    let urls = [];
+    try { urls = matchAppTabs(run.opened, readAppTabs(profile, [...new Set(run.opened.map(o => o.siteOrigin))], run.since), !run.partial); } catch { /* 没有会话文件 */ }
+    // 只开过一个窗口就不会认错人：老版本浏览器没有 Apps_ 文件时，照旧从别的会话文件里取。
+    if (!urls.some(Boolean) && run.opened.length === 1 && !run.partial) urls = [readLatestProfileUrl(profile, run.opened[0].siteOrigin, run.since)];
+    run.opened.forEach((o, i) => { found.set(o.id, urls[i] || ''); });   // 同一会话开过几次，以最后一次为准
+    for (const [id, url] of found) {
+      if (!url) found.delete(id);
+      else if (!docks.has(id) && id !== goingHome) onUrl(id, url);
     }
+    log('run-settled', { profile: path.basename(profile), windows: run.opened.length, matched: found.size });
+    return found;
+  }
+  // 这份资料的窗口全关了：等浏览器退干净就去读；还有窗口开着、或又开了新的，就留到下一次。
+  // 认准是哪一轮：等的时候可能已经重新打开、开始了新的一轮，那一轮不归这里管。
+  function settleSoon(profile, run = runs.get(profile), tries = 40) {
+    if (disposed || !run || runs.get(profile) !== run || [...docks.values()].some(d => d.profile === profile)) return;
+    if (!fs.existsSync(path.join(profile, 'lockfile'))) { settleRun(profile); return; }
+    if (tries > 0) setTimeout(() => settleSoon(profile, run, tries - 1), 250).unref?.();
   }
 
   function onLine(line) {
@@ -376,8 +438,8 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
   function closeRegistration(id, m = {}) {
     const d = docks.get(id);
     if (!d) return;
-    syncUrlFromProfile(id, d);
     docks.delete(id);
+    settleSoon(d.profile);
     noteHidden(d.profile);
     activePlacements.delete(id);
     cdpHandles.delete(id);
@@ -495,7 +557,7 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     chain = job.catch(() => {});
     return job;
   }
-  async function doOpen(id, { identity = 'main', url, siteOrigin = '', browserKey = '', browserExe = '', css = null, zoom = 1, background = false, enableCdp = false } = {}) {
+  async function doOpen(id, { identity = 'main', url, siteOrigin = '', browserKey = '', browserExe = '', css = null, zoom = 1, background = false, enableCdp = false, fromHome = false } = {}) {
     if (disposed) throw new Error('Hub 正在关闭');
     const t0 = now();
     const win = getWindow();
@@ -524,8 +586,14 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
       if (!serving) await waitLock(20000);
       else hasRunning = true;
     }
+    if (!hasRunning) {
+      // 刚关掉就重开：上一轮停在哪这时才读得到，别用旧网址打开。
+      const last = settleRun(profile, fromHome ? id : '').get(id);
+      if (last && !fromHome) url = last;
+      runs.set(profile, { since: Date.now(), partial: false, opened: [] });
+    } else if (!runs.has(profile)) runs.set(profile, { since: 0, partial: true, opened: [] });
 
-    // 平时绝不开 --remote-debugging-port；仅当圆桌按需临时接入（enableCdp=true 或该 profile 正持有活跃圆桌租约）才开启
+    // 平时绝不开 --remote-debugging-port；仅当打开的是圆桌成员（enableCdp=true）或该 profile 正持有活跃圆桌租约才开启；用完由 scheduleProfileRelease 关掉
     const wantCdp = !!enableCdp || (cdpLeases.get(profile) || 0) > 0;
     let debugPort = 0;
     if (wantCdp && (!hasRunning || profilePorts.has(profile))) {
@@ -568,6 +636,7 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
       throw new Error(f?.error || '浏览器窗口没有出现');
     };
 
+    if (hasRunning) await bindTarget(profile);   // 上一个窗口刚开时端口可能还没好，趁新窗口出来前补上
     let found = await launchOnce(15000);
     if (!found.ok && (!found.exited() || (found.code() === 0 && (await profileBrowsers()).length > 0))) {
       log('open-wait-more', { id, error: found.error, launcherExit: found.code() });
@@ -596,6 +665,7 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
       hwnd: found.hwnd, pid: found.pid, browser: b, profile, identity,
       siteOrigin: siteOrigin || originOf(url), shown: false, popped: false, title, url, debugPort,
     });
+    runs.get(profile)?.opened.push({ id, url, siteOrigin: siteOrigin || originOf(url) });
     cdpHandles.delete(id);
     if (background) {
       fire('place', { key: id, x: -16000, y: 0, w: 1120, h: 780, show: true, nudge: false, activate: false });
@@ -605,7 +675,9 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     if (early && (early.m.key !== id || now() - early.at > 60000)) closedEarly.delete(found.hwnd);
     else if (early) { closedEarly.delete(found.hwnd); setImmediate(() => { if (docks.get(id)?.hwnd === found.hwnd) closeRegistration(id, { ...early.m, early: true }); }); }
     activePlacements.delete(id);
+    if (debugPort && !cdpLeases.has(profile) && !cdpReleaseTimers.has(profile)) scheduleProfileRelease(profile, 60000);
     bindWindow(win);
+    await bindTarget(profile);
     log('open', { id, browser: b.key, identity, ms: now() - t0, windowMs: found.ms, frame: ad.frame, reusedProcess: found.pid !== child.pid, replaced: !!old, background, startedVisible: found.visible, cdp: !!debugPort });
     return { browserKey: b.key, browserName: b.name, browserExe: b.exe, title, foreground: background ? false : !!ad.foreground };
   }
@@ -615,7 +687,7 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     if (!d || d.popped || d.moving || !css) return false;
     const nudge = force || (show && !d.shown);
     if (show) {
-      d.shown = true;
+      d.shown = d.seen = true;
       noteShown(d.profile);
       activePlacements.set(id, { id, css, zoom });
     }
@@ -671,7 +743,7 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     activePlacements.delete(id);
     d.moving = true;
     try { await call('release', { key: id }, 8000); } finally { d.moving = false; }
-    d.popped = true; d.shown = true;
+    d.popped = true; d.shown = d.seen = true;
     noteShown(d.profile);
     log('pop-out', { id });
     return true;
@@ -694,18 +766,11 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     activePlacements.delete(id);
     cdpHandles.delete(id);
     if (!d) return;
-    syncUrlFromProfile(id, d);
     docks.delete(id);
     noteHidden(d.profile);
     remember(d.hwnd, d.pid);
     fire('close', { key: id });
-    // 窗口关闭后浏览器会把最新会话 URL 刷入 Sessions 文件，延迟再补读一次确保重开回到原对话
-    const snap = { profile: d.profile, siteOrigin: d.siteOrigin, prevUrl: d.url };
-    const t = setTimeout(() => {
-      const hit = readLatestProfileUrl(snap.profile, snap.siteOrigin);
-      if (hit && hit !== snap.prevUrl) onUrl(id, hit);
-    }, 550);
-    t.unref?.();
+    settleSoon(d.profile);
     log('close', { id });
   }
   async function info(id) {
@@ -722,6 +787,20 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     const r = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(2000) }).catch(() => null);
     if (!r || !r.ok) return null;
     return r.json().catch(() => null);
+  }
+
+  const keepError = message => Object.assign(new Error(message), { code: 'DOCK_IN_USE', notSent: true });
+
+  // 窗口一打开就把它和自己的网页绑上：没对上号的窗口和网页各剩一个时才绑。
+  // 等到提问时再按网址、标题认，同一家都停在首页就分不清了。
+  async function bindTarget(profile) {
+    const port = profilePorts.get(profile);
+    if (!port) return;
+    const list = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1000) }).then(r => (r.ok ? r.json() : [])).catch(() => []);
+    const claimed = new Set([...cdpHandles.values()].map(h => h.targetId));
+    const pages = (Array.isArray(list) ? list : []).filter(t => t?.type === 'page' && t.id && !claimed.has(t.id));   // 绑不上只是回到按网址、标题认，不能拦住开窗口
+    const waiting = [...docks].filter(([id, d]) => d.profile === profile && !cdpHandles.has(id));
+    if (pages.length === 1 && waiting.length === 1) cdpHandles.set(waiting[0][0], { targetId: pages[0].id });
   }
 
   function profileInUse(profile) {
@@ -790,7 +869,8 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
 
   async function shutdownProfileWindows(profile, idleOnly = false) {
     const existingCdp = cdpClients.get(profile);
-    const c = existingCdp && await existingCdp.catch(() => null);
+    let c = existingCdp && await existingCdp.catch(() => null);
+    if (idleOnly && (!c || c.closed) && profilePorts.has(profile)) c = await connectProfileCdp(profile, true).catch(() => null);
     const protectedNow = () => disposed || cdpLeases.has(profile) || profileInUse(profile) ||
       releaseDue(profile) > now();
     if (idleOnly && protectedNow()) return null;
@@ -800,9 +880,13 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
       // Showing even briefly during a probe must start a new grace period.
       if (protectedNow() || c.closed || entries.some(([id,d])=>docks.get(id)!==d)) return null;
     }
+    // 收口也只关归 Hub 管的：浏览器里还有别的网页（弹出的小窗之类），就先留着。
+    else if (idleOnly && c && !c.closed) {
+      const pages = await c.send('Target.getTargets').then(r => r.targetInfos.filter(t => t.type === 'page').length).catch(() => Infinity);
+      if (pages > entries.length || protectedNow()) return null;
+    }
     hiddenSince.delete(profile);
     const snapshots = entries.map(([eid, ed]) => {
-      syncUrlFromProfile(eid, ed);
       return {
         id: eid,
         identity: ed.identity || 'main',
@@ -840,9 +924,24 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     browserPids.delete(profile);
     profilePorts.delete(profile);
     clearPortFiles(profile);
+    const settled = settleRun(profile);
+    for (const s of snapshots) s.url = settled.get(s.id) || s.url;
     return snapshots;
   }
 
+  // （用户自己开的停靠网页、点开看过的成员网页、不归 Hub 管的窗口），就不关不重开。
+  async function windowsToKeep(profile) {
+    const mine = [...docks].filter(([, d]) => d.profile === profile);
+    const keep = mine.filter(([id, d]) => !isMember(id) || d.seen).map(([, d]) => d.title);
+    const exe = mine[0]?.[1].browser.exe;
+    if (exe) {
+      const { pids = [] } = await call('profilePids', { exe, userDataDir: profile });
+      const { windows = [] } = pids.length ? await call('windows', { pids }) : {};
+      const known = new Set([...[...docks.values()].map(d => d.hwnd), ...closing.keys()]);
+      keep.push(...windows.filter(w => !known.has(w.hwnd)).map(w => w.title));
+    }
+    return keep;
+  }
   async function ensureTemporaryProfileCdp(profile) {
     const curPort = profilePorts.get(profile) || 0;
     if (curPort && await probeDebugPort(curPort)) return curPort;
@@ -850,6 +949,12 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     const job = chain.then(async () => {
       const p2 = profilePorts.get(profile) || 0;
       if (p2 && await probeDebugPort(p2)) return p2;
+      const keep = await windowsToKeep(profile).catch(e => { throw keepError(`查不出这份登录里还开着哪些网页（${e.message}），没有重开浏览器，本轮未发送。请稍后再试。`); });
+      if (keep.length) {
+        log('cdp-keep-windows', { profile: path.basename(profile), windows: keep.length });
+        const names = [...new Set(keep.map(t => String(t || '').trim().slice(0, 24)).filter(Boolean))].slice(0, 2).map(t => `「${t}」`).join('、');
+        throw keepError(`同一份登录里还开着你自己的网页${names}，圆桌要用就得重开它，可能丢掉没发出的字。没有动它，本轮未发送。请先在侧栏休眠或关闭它，再重新发送。`);
+      }
       const snapshots = await shutdownProfileWindows(profile);
       for (const s of snapshots) {
         await doOpen(s.id, {
@@ -984,7 +1089,10 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
         // 剩下的是别的网站就不认：那是用户自己另外打开的，接管会把它导走。
         else if (!candidates.length && pages.length === 1 && (!pages[0].url || pages[0].url === 'about:blank' || isLoginPage(pages[0].url)) &&
           [...docks].every(([k, v]) => k === id || v.profile !== profile || claimed.has(cdpHandles.get(k)?.targetId))) target = pages[0];
-        else if (!gates.length) target = exact.find(t=>d.title && t.title === d.title);
+        else if (!gates.length) {
+          const named = exact.filter(t=>d.title && t.title === d.title);
+          if (named.length === 1) target = named[0];   // 两页同名就不认：可能是用户自己的那页
+        }
         if (!target) seen.push([pages.length, exact.length, gates.length].join('/'));
         return target;
       };
@@ -1105,4 +1213,4 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
   };
 }
 
-module.exports = { createWebDock, describeBrowser, knownPath, cscPath, CHROMIUM, readLatestProfileUrl, extractLatestOriginUrlFromBuffer };
+module.exports = { createWebDock, parseAppTabs, matchAppTabs, describeBrowser, knownPath, cscPath, CHROMIUM, readLatestProfileUrl, extractLatestOriginUrlFromBuffer };

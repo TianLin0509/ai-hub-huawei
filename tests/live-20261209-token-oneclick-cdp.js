@@ -1,6 +1,6 @@
 'use strict';
 // Token 页「一键配齐」真机实测（2026-12-09）：只在有公司内网与本机 Edge W3 登录态的电脑上跑（绿区）。
-// 全新数据目录起隔离 Hub（后台无头）→ 左栏 Token → 开始一键配齐 → 等 8 步全部有终态 → 逐步记录结论与耗时、截图。
+// 全新数据目录起隔离 Hub（后台无头）→ 左栏 Token → 开始一键配齐 → 等 5 步全部有终态 → 逐步记录结论与耗时、截图。
 // 只输出状态、原因与耗时；key、cookie、令牌不打印不落盘。
 //   node tests/live-20261209-token-oneclick-cdp.js [--out 目录] [--timeout-sec 360]
 const fs = require('node:fs');

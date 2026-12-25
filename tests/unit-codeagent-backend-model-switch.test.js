@@ -17,7 +17,7 @@ test('会话记录里的实际模型去前缀后唯一对应账号清单，同�
   assert.equal(models.resolveObservedSwitch('ascend/glm-5.3-flash', { options: ['glm-5.3-flash'] }), 'glm-5.3-flash');
   assert.equal(models.resolveObservedSwitch('glm-5.3-flash', { options: ['ascend/glm-5.3-flash', 'provider/glm-5.3-flash'], defaultModel: 'ascend/glm-5.3-flash' }), '');
   const session = { id: 'prefix-switch', kind: 'codeagent', fixedModel: 'ascend/glm-5.3-pro', currentModel: { id: 'ascend/glm-5.3-pro' } };
-  const result = models.observeModel(session, 'glm-5.3-flash', { resolveSwitch, followActual: true });
+  const result = models.observeModel(session, 'glm-5.3-flash', { resolveSwitch, followActual: true, terminalChoice: { at: Date.now() - 1000, model: resolveSwitch('glm-5.3-flash') } });
   assert.equal(result.fields.currentModel.id, 'ascend/glm-5.3-flash');
   assert.equal(result.fields.fixedModel, 'ascend/glm-5.3-flash');
   assert.equal(result.fields.actualModel.id, 'glm-5.3-flash');
@@ -93,7 +93,7 @@ test('Auto routing, Hub-requested switches and unknown versions keep the existin
 
 test('main passes the account catalog and the CodeAgent default model to the resolver and logs the switch kind', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
-  assert.match(source, /observeModel\(session, modelId, \{ at: modelAt, resolveSwitch, followActual: true \}\)/);
+  assert.match(source, /observeModel\(session, modelId, \{ at: modelAt, resolveSwitch, followActual: true, terminalChoice \}\)/);
   assert.match(source, /resolveAccountModel\(actual, \{/);
   assert.match(source, /backendSwitch: observed\.backendSwitch\.resolved \? 'menu' : 'display-only'/);
 });

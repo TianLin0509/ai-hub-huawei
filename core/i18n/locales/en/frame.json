@@ -823,6 +823,7 @@
   "部分功能降级 ⓘ": "Some features degraded ⓘ",
   "本轮执行失败（没有拿到具体原因）": "Turn failed (no specific reason was reported)",
   "正在切换到终端方式…": "Switching to terminal mode…",
+  "卡片模式暂不可用，改用终端方式": "Card mode is unavailable. Switching to Terminal mode.",
   "卡片模式暂不可用，正在改用终端方式继续": "Card mode is unavailable. Switching to Terminal mode.",
   "卡片模式暂不可用，已自动改用终端方式继续": "Card mode is unavailable. The session has switched to Terminal mode.",
   "卡片模式暂不可用，已自动改用终端方式继续；有 {0} 条待发消息未自动发送，请重新发送": "The session has switched to Terminal mode. Resend the {0} pending messages.",

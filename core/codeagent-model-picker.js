@@ -1267,7 +1267,11 @@ async function pickModel({ manager, sid, kind, modelId, provider = '', providerL
   // 「菜单不见了」不等于「没人选」：用户可能在后台终端里自己选了别的模型、正在打字，或者会话已经重拉/关掉。
   // 只有同一个会话、开始以来没有用户按键、输入行是空的，才由 Hub 重开菜单再选；否则一个键都不再写。
   let startedAt = Date.now();
+  // 只认终端、进程和重拉轮次，不认对话号：恢复旧会话时 CLI 可能报上来一个新对话号，会话和终端都没变，要照常替用户选模型。
+  // 399 把它当成会话重拉：输入框没画出来就停手，首条一直发不出去；更早的版本是不选模型、用账号默认的发（2026-12-25）。
+  // 用户自己 /clear 换号时有按键记录，仍会停手。
   const execution = sessionExecution(manager, sid);
+  if (execution) execution.snapshot = { ...execution.snapshot, nativeId: '' };
   const linesAtStart = await screen.lines().catch(() => []);
   const modelBefore = statusModel(linesAtStart);
   // Hub 敲 /model 之前输入框是空闲的普通输入框：只有这样，收尾时亮着的回合标记才能当成 Stop 后的残留（终审：回答末尾恰好是伪菜单块时不能放宽）。

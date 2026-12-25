@@ -98,7 +98,7 @@ test('进展卡：首次只从末尾 2 MB 读；休眠 / 已关会话不读（�
 // ---------- 4. 网页会话 ----------
 test('网页会话：闲置挂起时长与非前台探测间隔走档位；正在答题、当前显示、自动化中的照常', () => {
   const src = read('main/web-sessions.js');
-  assert.match(src, /getIdleMs = \(\) => IDLE_MS, getBackgroundProbeMs = \(\) => 0 \}\) \{/);
+  assert.match(src, /getIdleMs = \(\) => IDLE_MS, getBackgroundProbeMs = \(\) => 0[, ]/);
   assert.match(src, /const slow = bgProbeMs > 0 && !foreground && !l\.generating && !automated\.has\(id\) && t - \(l\.probedAt \|\| 0\) < bgProbeMs;/);
   assert.match(src, /if \(id !== shownId && !l\.generating && !automated\.has\(id\) && t - \(item\.lastActiveAt \|\| 0\) > idleMs\) suspend\(id, 'idle'\);/);
   const main = read('main.js');

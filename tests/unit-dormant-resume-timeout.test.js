@@ -36,6 +36,7 @@ function rendererFixture() {
     sessions: new Map([[dormant.id, dormant]]), _pendingDormantResumes: new Map(), activeSessionId: dormant.id, sessionOpenIntent: 1,
     paintSidebarResumePending() {}, scheduleSessionListRender() {}, buildSessionResumeMeta: s => ({ hubId: s.id }),
     // 唤醒即可打字的卡片画不出来时（终端视图偏好、只读）走的就是这里的整屏占位路径：用它核对占位与超时行为不变。
+    heldComposerOnScreen: () => false, dropLeftComposer() {},
     wakeSurface: { begin() {}, clear() {}, fail() {}, settle() {}, paint() {}, isWaking: () => false, waitAwake: async () => 'ok', stateOf: () => null },
     showDormantWakeCard: () => false, preserveWakeComposer() {},
     // 搜索历史浮层引入的只读打开与「用户是否走开」判断（与产品同口径：当前已不是该会话即走开；本夹具无整页）。

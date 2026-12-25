@@ -437,6 +437,7 @@ function registerPromptSubmitIpc(ipcMain, deps) {
           const controller = channelManaged(sessionId) ? sessionManager.getChannelController() : null;
           const refusedNow = controller ? holdRefusal(controller.getState(sessionId)) : null;
           if (refusedNow) return refusedNow;
+          if (request.shouldSubmit && !request.shouldSubmit()) return { ok: false, stopped: true, notSent: true, sendStatus: 'stopped' }; // 等恢复时已停止：不进待发箱
           const queued = controller
             ? controller.queueForRecovery(sessionId, text, request.channelSource || 'auto',
               queueOptions(request, request.clientSubmissionId), error.message) : null;
@@ -446,6 +447,7 @@ function registerPromptSubmitIpc(ipcMain, deps) {
         try {
           return await sendWithMemory(request, sessionId, text, kind, {
             clientSubmissionId: request.clientSubmissionId, attachments: request.attachments,
+            ...(typeof request.shouldSubmit === 'function' ? { shouldSubmit: request.shouldSubmit } : {}),
           });
         } catch (error) {
           // A write that reached the engine but lost its confirmation is not a

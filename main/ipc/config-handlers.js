@@ -609,7 +609,7 @@ function registerConfigIpc(ipcMain, deps) {
         try { return !!file && require('path').isAbsolute(file) && fs.statSync(file).isFile(); } catch { return false; }
       });
       let dshCliReady = false;
-      try { require('../../core/dsh-cli-profile').resolveDshCliRuntime(raw.acp?.providers?.['deepseek-acp']); dshCliReady = true; } catch { dshCliReady = false; }
+      try { require('../../core/dsh-cli-profile').resolveDshCliRuntime(raw.acp?.providers?.['deepseek-acp'], process.env, { card: true }); dshCliReady = true; } catch { dshCliReady = false; }
       return { ok: true, providers: companyApi.settings(raw), dshRuntimeInstalled, dshCliReady,
         proxy: proxyStatus(), gateway: companyApi.gatewayView() };
     });

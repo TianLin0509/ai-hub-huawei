@@ -1070,20 +1070,33 @@ async function observeCodeAgentModel(hubSessionId, ev, transcriptPath, source = 
     const codeAgentModels = require('./core/codeagent-models');
     const actualModels = require('./core/session-actual-model');
     const file = before.transcriptPath;
+    // 等待读取期间会话已关闭、又发了新一轮或换了模型：这次读到的作废（终端和卡片同一套）。
+    const superseded = now => !now || sessionManager.sessions.get(hubSessionId) !== writer
+      || ['closed', 'dormant', 'exited'].includes(now.status)
+      || writer.closeRequestedAt || writer.suspendRequestedAt || writer.confirmedExit || writer.pty?.closed
+      || codeAgentModelObservations.get(writer) !== observation
+      || now.currentModel?.id !== requestedModel
+      || now.fixedModel !== before.fixedModel
+      || now.ccSessionId !== before.ccSessionId || now.codexSid !== before.codexSid
+      || writer.modelSubmissionEpoch !== observation.epoch
+      || now.transcriptPath !== before.transcriptPath;
+    // 卡片会话（共享后台）：所选模型由卡片自己管，这里只读 CodeAgent 原生记录，记下实际由谁作答，不改所选、不算用量。远程会话的记录不在本机，不读。
+    if (before.codeagentRunMode === 'serve' && writer.cardDriver) {
+      const patch = before.codeagentRemote ? null : await actualModels.cardAnswerFields(before, writer.pty?.client,
+        { startedAt: Number(ev?.completedAt) - Number(ev?.durationMs) || 0 });
+      if (superseded(sessionManager.getSession(hubSessionId))) return;
+      const updated = patch && sessionManager.updateSessionMeta(hubSessionId, patch);
+      if (updated) { sessionStore.markDirty(hubSessionId, updated); sendToRenderer('session-updated', { session: updated }); }
+      if (!file || before.codeagentRemote) return; // 恢复来的卡片有记录文件：往下只更新用量和上次成功线路，所选和「实际在用」不再动
+    }
     const last = await actualModels.readActualModel(before, { file,
       parserService: typeof transcriptParserService === 'undefined' ? null : transcriptParserService });
     if (!last) return;
     const modelId = last.model.trim(), modelAt = last.ts, usage = last.usage || null;
     let session = sessionManager.getSession(hubSessionId);
-    if (!session || sessionManager.sessions.get(hubSessionId) !== writer
-      || ['closed', 'dormant', 'exited'].includes(session.status)
-      || writer.closeRequestedAt || writer.suspendRequestedAt || writer.confirmedExit || writer.pty?.closed
-      || codeAgentModelObservations.get(writer) !== observation
-      || session.currentModel?.id !== requestedModel
-      || session.fixedModel !== before.fixedModel
-      || session.ccSessionId !== before.ccSessionId || session.codexSid !== before.codexSid
-      || writer.modelSubmissionEpoch !== observation.epoch
-      || session.transcriptPath !== before.transcriptPath) return;
+    if (superseded(session)) return;
+    const card = before.codeagentRunMode === 'serve' && !!writer.cardDriver;
+    if (card && !(modelAt >= (Number(ev?.completedAt) - Number(ev?.durationMs) || 0))) return; // 这一轮的记录还没落盘，读到的是上一轮
     // Apply the same confirmation floor to every provider, before any model
     // or usage update. Missing/equal timestamps cannot prove a newer answer.
     if (Number.isFinite(session.modelSwitchConfirmedAt)
@@ -1116,7 +1129,23 @@ async function observeCodeAgentModel(hubSessionId, ev, transcriptPath, source = 
         dataDir: getHubDataDir(), configDir: dir, accountKey: session.codeagentPoolAccount || 'personal',
       });
     };
-    const observed = session && modelId ? codeAgentModels.observeModel(session, modelId, { at: modelAt, resolveSwitch, followActual: true }) : null;
+    // 用户在终端里用 /model 换过没有：只看这个会话自己的原生记录。已处理到哪条回答记在内存里，下次只往前读到那里。
+    let terminalChoice = null;
+    try {
+      const choices = require('./core/codeagent-terminal-model-choice');
+      // 只看这次启动之后写的：更早的（启动时 Hub 替用户选的、上次的切换）不算。
+      const seen = Math.max(writer.terminalChoiceCheckedAt || 0, Number(writer.startedAt) || 0, Number(session.spawnedAt) || 0);
+      terminalChoice = before.codeagentRunMode === 'serve' ? null : await choices.lastChoice(file, Math.max(seen, Number(session.modelSwitchConfirmedAt) || 0));
+      session = sessionManager.getSession(hubSessionId);
+      if (superseded(session)) return;
+      if (terminalChoice) {
+        const dir = require('./core/codeagent-default-model-guard').sessionConfigDir(session, { dataDir: getHubDataDir() });
+        terminalChoice.model = choices.matchList(terminalChoice.label, require('./core/codeagent-resume-model').listedModels({ dataDir: getHubDataDir(), configDir: dir, accountKey: session.codeagentPoolAccount || 'personal' }));
+      }
+    } catch { terminalChoice = null; } // 读不到就按「用户没换过」处理，保留所选
+    if (card && modelId && session.codeagentActualModel !== modelId) sessionManager.updateSessionMeta(hubSessionId, { codeagentActualModel: modelId });
+    const observed = session && modelId && !card ? codeAgentModels.observeModel(session, modelId, { at: modelAt, resolveSwitch, followActual: true, terminalChoice }) : null;
+    let choiceSaved = !terminalChoice || !!terminalChoice.model; // 清单外的不记成处理过：之后每轮都要认得，不误报没生效
     // 分身启动没选上、用户到后台终端里手动 /model 选上了：回答的实际模型就是所选的，撤掉分身页的提示（R53b）。
     try {
       // 回答里报的是后端名（maas-glm-5-3-*）时，按观察到的会话模型名、再按对回号清单的模型名认（复审 2 P2-1）。
@@ -1152,6 +1181,7 @@ async function observeCodeAgentModel(hubSessionId, ev, transcriptPath, source = 
     if (observed?.mismatch) verifyFields.modelSwitchMismatch = { requested: observed.mismatch.requested, actual: observed.mismatch.actual, at: Date.now() };
     else if (session.modelSwitchMismatch && modelId && Number.isFinite(modelAt) && modelAt > Number(session.modelSwitchMismatch.at || 0)) verifyFields.modelSwitchMismatch = null;
     if (!observed) {
+      if (choiceSaved && modelId && Number.isFinite(modelAt)) writer.terminalChoiceCheckedAt = modelAt;
       if (Object.keys(verifyFields).length) {
         const cleared = sessionManager.updateSessionMeta(hubSessionId, verifyFields);
         if (cleared) { sessionStore.markDirty(hubSessionId, cleared); sendToRenderer('session-updated', { session: cleared }); }
@@ -1169,10 +1199,13 @@ async function observeCodeAgentModel(hubSessionId, ev, transcriptPath, source = 
         delete observed.fields.codeagentUserModel;
         delete observed.fields.modelPinSource;
         delete observed.fields.modelChange;
+        delete observed.fields.modelSwitchConfirmedAt;
+        choiceSaved = false; // 下一轮重试
         sendToRenderer('session-notice', { sessionId: hubSessionId, level: 'warning',
           message: `实际模型已确认，但同步会话启动设置失败：${error.message}` });
       }
     }
+    if (choiceSaved && Number.isFinite(modelAt)) writer.terminalChoiceCheckedAt = modelAt;
     if (observed.settingsOnlyVerification) codeAgentModels.appendModelLog(getHubDataDir(), { event: 'switch-settings-only-verified',
       session: String(hubSessionId).slice(0, 8), ...observed.settingsOnlyVerification });
     const updated = Object.keys(observed.fields).length ? sessionManager.updateSessionMeta(hubSessionId, observed.fields) : null;
@@ -4092,7 +4125,9 @@ try {
       renameSession: (id, title) => { const updated = sessionManager.updateSessionMeta(id, { title }); if (updated) { sessionStore.markDirty(id, updated); sendToRenderer('session-updated', { session: updated }); } },
       // options.attachments：会议卡片会话随消息附的截图（core/company-assistant/meeting.js slideDelivery）。带图时卡片改回终端不自动重发原文
       // （原文说了附图，终端收不到图），由会议自己等改建完成后发不带图的版本。
+      // options.shouldSubmit：助理那一问被停止后不再写进会话（发送层等就绪之后、写入和回车之前都会问）。
       sendPrompt: (sessionId, text, clientSubmissionId, options) => promptOperations.submitPrompt(null, { sessionId, text, clientSubmissionId, waitForCliReady: true,
+        ...(typeof options?.shouldSubmit === 'function' ? { shouldSubmit: options.shouldSubmit } : {}),
         ...(Array.isArray(options?.attachments) && options.attachments.length ? { attachments: options.attachments, noServeFallbackRetry: true } : {}) }),
       waitServeFallback: id => (sessionManager.serveFallbackPending?.(id) ? sessionManager.waitServeFallback(id).catch(() => false) : Promise.resolve(true)),
       // 会议卡片会话附图被 serve 拒收、已去图重发（core/codeagent-serve-session.js images-rejected）的时刻。

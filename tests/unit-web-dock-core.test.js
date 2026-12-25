@@ -9,11 +9,11 @@ const os = require('os');
 const path = require('path');
 const { EventEmitter } = require('events');
 const { PassThrough } = require('stream');
-const { createWebDock, readLatestProfileUrl } = require('../main/web-dock');
+const { createWebDock, readLatestProfileUrl, parseAppTabs, matchAppTabs } = require('../main/web-dock');
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-function harness() {
+function harness(extra = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'web-dock-core-'));
   // 助手按源码哈希取名：先放一个同名空文件，就不会去编译
   const hash = crypto.createHash('sha256').update(fs.readFileSync(path.join(__dirname, '..', 'tools', 'web-dock', 'WebDockHelper.cs'))).digest('hex').slice(0, 12);
@@ -63,7 +63,7 @@ function harness() {
   const events = [];
   const dock = createWebDock({ dataDir: dir, getWindow: () => win, logger: { log() {}, warn() {} },
     env: { HUB_WEB_DOCK_BROWSER: chrome, HUB_WEB_DOCK_PROFILE_ROOT: path.join(dir, 'profiles') },
-    onClosed: (id, o) => events.push(['closed', id, o.reason]), onTitle: () => {}, spawnImpl });
+    onClosed: (id, o) => events.push(['closed', id, o.reason]), onTitle: () => {}, onUrl: (id, url) => events.push(['url', id, url]), spawnImpl, ...extra });
   const sentOf = cmd => h.sent.filter(m => m.cmd === cmd);
   const helper = () => h.helpers[h.helpers.length - 1];
   // 等假助手退干净再删目录：它退出时还会写一行排障日志，先删的话日志会把目录重新建出来、留在临时目录里。
@@ -358,4 +358,147 @@ test('temporary CDP lease closes debug port and removes HubDockPort after early 
     }
     await t.done();
   }
+});
+
+for (const [name, setup, title] of [
+  ['another page the user opened', async t => {
+    t.h.waits.push(found('1301', 5000));
+    await t.dock.open('mine', { url: 'https://chatgpt.com/' });
+    t.helper().stdout.write(JSON.stringify({ event: 'title', key: 'mine', hwnd: '1301', title: '我的对话' }) + '\n');
+    await sleep(20);
+  }, /我的对话/],
+  ['a member page the user has looked at', async t => { t.dock.place('member', { x: 0, y: 0, width: 800, height: 600 }); }, /没有动它/],
+  ['a window the Hub does not manage', async t => {
+    t.h.handlers.profilePids = () => ({ ok: true, pids: [5000] });
+    t.h.handlers.windows = m => ({ ok: true, windows: m.pids ? [{ hwnd: '1302', pid: 5000, title: '成员' }, { hwnd: '1399', pid: 5000, title: '登录小窗' }] : [] });
+  }, /登录小窗/],
+  ['windows that cannot be listed', async t => { t.h.handlers.profilePids = () => ({ ok: false, error: '助手报错' }); }, /查不出/],
+]) test('the browser is not restarted for a debug port while it holds ' + name, async () => {
+  const t = harness({ isMember: id => id === 'member' });
+  try {
+    t.h.waits.push(found('1302', 5000));
+    await t.dock.open('member', { url: 'https://chatgpt.com/' });
+    await setup(t);
+    const before = t.h.browsers.length;
+    t.h.waits.push(found('1303', 5009), found('1304', 5009));
+    await assert.rejects(t.dock.cdpPageFor('member', { siteUrl: 'https://chatgpt.com/' }), e => e.notSent === true && title.test(e.message));
+    assert.equal(t.h.browsers.length, before, '没有重开浏览器');
+    assert.deepEqual(t.sentOf('close'), [], '没有关任何窗口');
+    assert.equal(t.dock.has('member'), true);
+  } finally { await t.done(); }
+});
+
+// 照 Chrome 159 真实 Apps_* 的写法拼：标签页编号按打开先后递增；6 = 换网址（带 pickle 头），7 = 选中第几步（8 字节，不带头）。
+const appsFile = tabs => {
+  const rec = body => { const n = Buffer.alloc(2); n.writeUInt16LE(body.length, 0); return Buffer.concat([n, body]); };
+  const nav = (tab, index, url) => {
+    const u = Buffer.from(url), b = Buffer.alloc(17 + u.length + ((4 - u.length % 4) % 4) + 4);
+    b[0] = 6; b.writeUInt32LE(b.length - 5, 1); b.writeInt32LE(tab, 5); b.writeInt32LE(index, 9); b.writeUInt32LE(u.length, 13); u.copy(b, 17); return rec(b);
+  };
+  const pick = (tab, index) => { const b = Buffer.alloc(9); b[0] = 7; b.writeInt32LE(tab, 1); b.writeInt32LE(index, 5); return rec(b); };
+  return Buffer.concat([Buffer.from('SNSS\x03\0\0\0', 'binary'), ...tabs.flatMap(([tab, urls, at = urls.length - 1]) => [...urls.map((u, i) => nav(tab, i, u)), pick(tab, at)])]);
+};
+const GPT = 'https://chatgpt.com';
+const writeSession = (t, name, bytes) => {
+  const dir = path.join(t.dock.profileRoot(), 'chrome-main', 'Default', 'Sessions');
+  fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, name), bytes); return path.join(dir, name);
+};
+
+test('two windows of one site each keep their own chat after both are closed', async () => {
+  const t = harness();
+  try {
+    t.h.waits.push(found('1401', 5000), found('1402', 5000));
+    await t.dock.open('a', { url: GPT + '/' }); await t.dock.open('b', { url: GPT + '/' });
+    writeSession(t, 'Apps_1', appsFile([[11, [GPT + '/', GPT + '/c/A', GPT + '/c/A2']], [13, [GPT + '/', GPT + '/c/B']]]));
+    t.dock.close('a'); t.dock.close('b');
+    await sleep(700);
+    assert.deepEqual(t.events.filter(e => e[0] === 'url'), [['url', 'a', GPT + '/c/A2'], ['url', 'b', GPT + '/c/B']]);
+  } finally { await t.done(); }
+});
+test('files of an earlier browser run, or of a run that is still open, are not read', async () => {
+  const t = harness();
+  try {
+    const old = writeSession(t, 'Session_1', appsFile([[5, [GPT + '/', GPT + '/c/earlier']]]));
+    fs.utimesSync(old, new Date(Date.now() - 60000), new Date(Date.now() - 60000));
+    t.h.waits.push(found('1501', 5000), found('1502', 5000));
+    await t.dock.open('a', { url: GPT + '/' }); await t.dock.open('b', { url: GPT + '/' });
+    t.dock.close('a'); await sleep(700);
+    assert.deepEqual(t.events.filter(e => e[0] === 'url'), [], 'b 还开着');
+    t.dock.close('b'); await sleep(700);
+    assert.deepEqual(t.events.filter(e => e[0] === 'url'), [], '只有上一轮的旧文件');
+  } finally { await t.done(); }
+});
+test('a window reopened at once goes back to where it was, unless it was sent home', async () => {
+  for (const [fromHome, want] of [[false, GPT + '/c/A'], [true, GPT + '/']]) {
+    const t = harness();
+    try {
+      t.h.waits.push(found('1601', 5000), found('1602', 5001));
+      await t.dock.open('a', { url: GPT + '/' });
+      writeSession(t, 'Apps_1', appsFile([[11, [GPT + '/', GPT + '/c/A']]]));
+      const lock = path.join(t.dock.profileRoot(), 'chrome-main', 'lockfile'); fs.writeFileSync(lock, '');
+      t.dock.close('a'); setTimeout(() => fs.rmSync(lock), 150);
+      await t.dock.open('a', { url: GPT + '/', fromHome });
+      assert.equal(t.h.browsers.at(-1).args.at(-1), '--app=' + want);
+    } finally { await t.done(); }
+  }
+});
+test('windows are matched by opening order; anything uncertain is left alone', () => {
+  const at = url => ({ url, siteOrigin: GPT }), tabs = parseAppTabs(appsFile([
+    [21, [GPT + '/', GPT + '/c/1', GPT + '/c/2'], 1], [22, [GPT + '/c/9', GPT + '/auth/login']], [25, ['https://gemini.google.com/app', 'https://gemini.google.com/app/x']]]), [GPT]);
+  assert.deepEqual(tabs.map(x => x.last), [GPT + '/c/1', GPT + '/c/9', ''], '退回过的算退回后的；登录页、别的网站不算');
+  assert.deepEqual(matchAppTabs([at(GPT + '/'), at(GPT + '/c/9'), at(GPT + '/')], tabs), [GPT + '/c/1', GPT + '/c/9', '']);
+  assert.deepEqual(matchAppTabs([at(GPT + '/'), at(GPT + '/')], tabs), ['', ''], '少了一个窗口，两个都从首页开：不猜');
+  assert.deepEqual(matchAppTabs([at(GPT + '/'), at(GPT + '/c/9')], tabs), [GPT + '/c/1', GPT + '/c/9'], '打开时的网址独一无二：认');
+  const blank = parseAppTabs(appsFile([[31, ['https://chatgpt.com/', 'https://auth.example/x'], 0], [32, [GPT + '/', GPT + '/c/B']], [33, [GPT + '/c/9']]]), [GPT]);
+  blank[0].last = '';
+  assert.deepEqual(matchAppTabs([at(GPT + '/'), at(GPT + '/c/9')], blank), ['', GPT + '/c/9'], '同样从首页开的有两个，其中一个没读到最后网址：也不能把另一个的当成它的');
+  assert.deepEqual(matchAppTabs([at(GPT + '/'), at(GPT + '/c/9'), at(GPT + '/')], tabs, false), ['', GPT + '/c/9', ''], '不是从头记的一轮不按顺序认');
+});
+
+test('with two look-alike home pages the roundtable takes its own window, never the user\'s', async () => {
+  const http = require('http'), WebSocket = require('ws');
+  const t = harness({ isMember: id => id === 'member' });
+  const pages = [], attached = []; let srv, wss;
+  const page = n => ({ id: n, targetId: n, type: 'page', url: GPT + '/', title: 'ChatGPT' });
+  try {
+    t.h.onBrowserSpawn = b => {
+      pages.push(page('p' + (pages.length + 1)));
+      const arg = (b.args || []).find(a => String(a).startsWith('--remote-debugging-port='));
+      if (!arg || srv) return;
+      const port = Number(arg.split('=')[1]);
+      srv = http.createServer((q, r) => r.end(JSON.stringify(q.url === '/json/list' ? pages : { webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/x` })));
+      wss = new WebSocket.Server({ server: srv });
+      wss.on('connection', ws => ws.on('message', raw => {
+        const m = JSON.parse(String(raw));
+        if (m.method === 'Target.attachToTarget') attached.push(m.params.targetId);
+        const result = { 'Target.getTargets': { targetInfos: [...pages].reverse() }, 'Target.attachToTarget': { sessionId: 's' },
+          'Page.getFrameTree': { frameTree: { frame: { id: 'f', url: GPT + '/' } } }, 'Page.createIsolatedWorld': { executionContextId: 1 } }[m.method] || {};
+        ws.send(JSON.stringify({ id: m.id, ...(m.sessionId ? { sessionId: m.sessionId } : {}), result }));
+      }));
+      srv.listen(port, '127.0.0.1');
+    };
+    t.h.waits.push({ ...found('1701', 5000), title: 'ChatGPT' }, { ...found('1702', 5000), title: 'ChatGPT' });
+    await t.dock.open('member', { url: GPT + '/', enableCdp: true });
+    await sleep(50);
+    await t.dock.open('mine', { url: GPT + '/' });
+    const wc = await t.dock.cdpPageFor('member', { siteUrl: GPT + '/' });
+    assert.deepEqual(attached, ['p1']);
+    wc.release();
+  } finally { for (const c of wss?.clients || []) c.terminate(); srv?.closeAllConnections?.(); srv?.close(); await t.done(); }
+});
+
+test('a browser reopened while the old run is still being settled keeps its own record', async () => {
+  const t = harness();
+  try {
+    t.h.waits.push(found('1801', 5000), found('1802', 5001));
+    await t.dock.open('a', { url: GPT + '/' });
+    const lock = path.join(t.dock.profileRoot(), 'chrome-main', 'lockfile'); fs.writeFileSync(lock, '');
+    t.dock.close('a'); setTimeout(() => fs.rmSync(lock), 120);
+    let slow; t.h.handlers.windows = () => { slow ||= Date.now(); return { ok: true, windows: [] }; };
+    t.h.handlers.waitWindow = (m, c) => { setTimeout(() => c.stdout.write(JSON.stringify({ rid: m.rid, ...found('1802', 5001) }) + '\n'), 600); return null; };   // 新浏览器起得慢，旧一轮的定时检查正好落在这中间
+    await t.dock.open('a', { url: GPT + '/' });
+    writeSession(t, 'Apps_2', appsFile([[41, [GPT + '/', GPT + '/c/second']]]));
+    t.dock.close('a'); await sleep(400);
+    assert.deepEqual(t.events.filter(e => e[0] === 'url').at(-1), ['url', 'a', GPT + '/c/second']);
+  } finally { await t.done(); }
 });

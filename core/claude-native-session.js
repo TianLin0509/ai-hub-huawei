@@ -451,6 +451,8 @@ class ClaudeNativeSession extends EventEmitter {
     if (this.reconnectPending || this.reconnecting) throw protocolError('Claude 正在重连', 'CLAUDE_RECONNECTING');
     if (this.closed || this.client.failure) throw this.client.failure || protocolError('Claude session closed', 'CLAUDE_CLOSED');
     if (this.unreconciled) throw protocolError('Claude submission requires reconciliation', 'CLAUDE_SUBMISSION_UNKNOWN');
+    // 等启动、等改设置期间被停止：还没登记，不写。
+    if (options.shouldSubmit && !options.shouldSubmit()) throw Object.assign(protocolError('本条已取消，消息未发出', 'CLAUDE_CANCELLED_BEFORE_SEND'), { stopped: true, notSent: true });
     const submissionId = options.clientSubmissionId || options.submissionId || randomUUID();
     const fingerprint = digest(content);
     const existing = this.records.get(submissionId);
@@ -470,6 +472,7 @@ class ClaudeNativeSession extends EventEmitter {
     record.ack = new Promise((resolve, reject) => { record.resolve = resolve; record.reject = reject; });
     // Queued callers get a visible queued receipt; eventual errors are also emitted.
     record.ack.catch(() => undefined);
+    if (typeof options.shouldSubmit === 'function') record.shouldSubmit = options.shouldSubmit; // 排在上一轮后面时，出队写入前再问一次
     this.records.set(submissionId, record);
     this.queue.push(record);
     this.update({});
@@ -763,8 +766,10 @@ class ClaudeNativeSession extends EventEmitter {
       return;
     }
     if (this.closed) { record.reject(protocolError('Session closed before submission', 'CLAUDE_CLOSED')); return; }
-    if (record.cancelled) {
-      this.cancelBeforeSend(record);
+    let stopped = false; try { stopped = !!record.shouldSubmit && !record.shouldSubmit(); } catch { /* 回调出错按没停处理，不当成连接故障 */ }
+    if (record.cancelled || stopped) {
+      // 被停止的带 withdrawn：待发箱据此拿掉这条，不然交接、重连时会把已经停掉的问题补发进来。
+      this.cancelBeforeSend(record, stopped ? { withdrawn: true } : {}, stopped ? { stopped: true, notSent: true } : {});
       this.pump().catch(error => this.disconnect(error));
       return;
     }
@@ -831,14 +836,14 @@ class ClaudeNativeSession extends EventEmitter {
     record.resolve(this.receipt(record));
   }
 
-  cancelBeforeSend(record, extra = {}) {
+  cancelBeforeSend(record, extra = {}, errorFields = {}) {
     this.lifecycle('submission-cancelled', record, { status: 'interrupted', accepted: false, ...extra }, () => {
       this.queue = this.queue.filter(item => item !== record);
       if (this.active === record) this.active = null;
       record.status = 'interrupted';
       this.update({ state: 'interrupted', reason: '消息在发送前已取消', completedAt: Date.now(), submission: this.receipt(record) });
     });
-    record.reject(protocolError('Claude submission cancelled before transmission', 'CLAUDE_SUBMISSION_CANCELLED'));
+    record.reject(Object.assign(protocolError('Claude submission cancelled before transmission', 'CLAUDE_SUBMISSION_CANCELLED'), errorFields));
   }
 
   disconnect(error) {
