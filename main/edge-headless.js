@@ -15,7 +15,6 @@ const OWNER_FILE = 'hub-owner.json';
 // 找 Edge：先看默认安装位置（与原来一样）；都没有时再看当前用户安装位置（%LOCALAPPDATA%，不用管理员装的 Edge 在这里）
 // 和注册表 App Paths 登记的位置（2026-12-10 用户反馈「一直提示没找到 Edge」）。注册表只在默认位置都没有时才查，结果记住，不反复起 reg.exe。
 function findEdge(env = process.env, { exists = fs.existsSync, appPath = registryEdgePath } = {}) {
-  if (env && env.AI_HUB_TEST_NO_EDGE === '1' && env.CLAUDE_HUB_DATA_DIR) return '';
   const roots = [env['ProgramFiles(x86)'], env.ProgramFiles, 'C:/Program Files (x86)', 'C:/Program Files'].filter(Boolean);
   for (const r of roots) {
     const p = path.join(r, 'Microsoft', 'Edge', 'Application', 'msedge.exe');

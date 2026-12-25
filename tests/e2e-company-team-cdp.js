@@ -11,6 +11,8 @@ const { createHash } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { launchIsolatedHub, gracefulQuit } = require('./helpers/hub-launcher');
 const { connectFirstPage } = require('./helpers/cdp-client');
+const { railClick } = require('./helpers/rail-nav');
+const { CATS } = require('../renderer/rail-categories');
 const pool = require('../core/codeagent-pool');
 const quota = require('../core/codeagent-quota');
 const { writeProbed } = require('../core/codeagent-model-probe');
@@ -66,6 +68,8 @@ async function run() {
   const evidence = { checks: [], root: ROOT, artifacts: ART, entry: ENTRY, entryIdentity: entryIdentity(), navigation: NAV,
     scriptSha256: createHash('sha256').update(fs.readFileSync(__filename)).digest('hex'), model: 'none; local CodeAgent protocol fixture' };
   const ok = (label, condition = true) => { assert(condition, label); evidence.checks.push(label); console.log('PASS ' + label); };
+  // 左栏上看得见的入口是 6 大类，会议室、PPT 都在「办公」里。
+  const navId = NAV.button.slice(1), railEntry = `#rail-cats [data-key="${CATS.find(x => x.items.includes(navId)).id}"]`;
   let hub, cdp, failure, seq = 0;
   const invoke = (channel, args) => cdp.eval(`require('electron').ipcRenderer.invoke(${JSON.stringify(channel)},${JSON.stringify(args)})`);
   const click = async selector => {
@@ -117,20 +121,20 @@ async function run() {
         await reopen();
         await wait(() => cdp.eval(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return e&&e.getBoundingClientRect().height>0})()`), kind + ' open');
         await shot(`scrim-${kind}-${viewport.width}`);
-        const bounds = await cdp.eval(`(()=>{const e=document.querySelector(${JSON.stringify(selector)}),r=e.getBoundingClientRect(),n=document.querySelector(${JSON.stringify(NAV.button)}).getBoundingClientRect();return {left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:innerWidth,height:innerHeight,coversRail:document.elementFromPoint(n.x+n.width/2,n.y+n.height/2)===e}})()`);
+        const bounds = await cdp.eval(`(()=>{const e=document.querySelector(${JSON.stringify(selector)}),r=e.getBoundingClientRect(),n=document.querySelector(${JSON.stringify(railEntry)}).getBoundingClientRect();return {left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:innerWidth,height:innerHeight,coversRail:document.elementFromPoint(n.x+n.width/2,n.y+n.height/2)===e}})()`);
         evidence.scrims ||= []; evidence.scrims.push({ kind, ...viewport, ...bounds });
         // 布局取整会留下万分之一像素的浮点误差（如 right=1440.0001），按半像素以内算贴满。
         ok(`${kind} ${viewport.width} 整屏遮罩覆盖导航区域`, Math.abs(bounds.left) < 0.5 && Math.abs(bounds.top) < 0.5 && Math.abs(bounds.right - bounds.width) < 0.5 && Math.abs(bounds.bottom - bounds.height) < 0.5 && bounds.coversRail);
         const before = await cdp.eval('window.__teamScrimNavClicks');
         // Send a real pointer click at the underlying navigation button's
         // coordinates. Its first click must hit the backdrop, not the button.
-        await click(NAV.button);
+        await click(railEntry);
         await wait(() => cdp.eval(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return !e||e.getBoundingClientRect().height===0})()`), kind + ' dismissed');
         ok(`${kind} ${viewport.width} 点击左栏位置只关闭弹窗且不穿透导航`, await cdp.eval(`window.__teamScrimNavClicks===${before}&&(!document.querySelector(${JSON.stringify(NAV.page)})||document.querySelector(${JSON.stringify(NAV.page)}).hidden)`));
-        await click(NAV.button);
+        await railClick(cdp, click, navId);
         await wait(() => cdp.eval(`!!document.querySelector(${JSON.stringify(NAV.page)})&&!document.querySelector(${JSON.stringify(NAV.page)}).hidden`), 'navigation after dismissal');
         ok(`${kind} ${viewport.width} 弹窗关闭后第二次点击正常进入${NAV.label}`, await cdp.eval('window.__teamScrimNavClicks') === before + 1);
-        await click('#btn-home');
+        await railClick(cdp, click, 'btn-home');
       }
       await setViewport(1440, 900);
     };

@@ -29,8 +29,7 @@ function createRoomBridge({ center, rooms, dataDir, now = Date.now, timers = { s
   function body() {
     const s = center.status();
     const testBlockXgate = testBlock();
-    const sharedReady = typeof center.roomSharedReady === 'function' ? !!center.roomSharedReady() : true;
-    return { enabled: !!(center.enabled() && sharedReady), paused: !!s.paused, profileDir: center.paths.profile, lockFile: center.paths.lock,
+    return { enabled: !!center.enabled(), paused: !!s.paused, profileDir: center.paths.profile, lockFile: center.paths.lock,
       testBlockXgate, ...(testBlockXgate ? { testDataDir: dataDir } : {}) };
   }
   // 写开关文件；组件目录还没建（没装过会议室组件）时不建目录、不写。返回写入的内容。
@@ -79,12 +78,7 @@ function createRoomBridge({ center, rooms, dataDir, now = Date.now, timers = { s
   function onLoginOk() { lastLoginOkAt = now(); safeWrite(); }
   function start() {
     center.on('login-ok', onLoginOk);
-    center.setRoomBridge({
-      write: safeWrite,
-      ack,
-      quiet,
-      installed: () => { const h = rooms?.home?.(); return !!(h && fs.existsSync(h)); },
-    });
+    center.setRoomBridge({ write: safeWrite, ack, quiet });
     renew = timers.setInterval(safeWrite, RENEW_MS);
     renew.unref?.();
     return safeWrite();

@@ -285,11 +285,9 @@ function sleepAbortable(ms, signal, timers) {
   });
 }
 
-function createCloudDocsTransport(opts = {}) {
-  const hasCustomRunInEdge = Object.prototype.hasOwnProperty.call(opts, 'runInEdge') && opts.runInEdge !== undefined;
-  const {
-    // 2026-12-06：默认经 w3 登录中心（开着时在它的临时页面里取 JWT，令牌只在内存）；关着时与原来一样。
-    runInEdge = require('./w3-login-route').centerRunInEdge('clouddocs'),
+function createCloudDocsTransport({
+  // 2026-12-06：默认经 w3 登录中心（开着时在它的临时页面里取 JWT，令牌只在内存）；关着时与原来一样。
+  runInEdge = require('./w3-login-route').centerRunInEdge('clouddocs'),
   w3Paused = () => {
     const route = require('./w3-login-route');
     return !!route.pausedResult(route.getCenter());
@@ -316,7 +314,7 @@ function createCloudDocsTransport(opts = {}) {
   edgeMinIntervalMs = 0,
   edgeLimitFile = '',
   borrowAuth = null,
-  } = opts;
+} = {}) {
   const tokenCache = new Map();   // cacheKey -> { userId, token, expiresAt }
   const cooldowns = new Map();    // cacheKey -> untilMs
   const lastEdgeAt = new Map();   // cacheKey -> 最近一次真正拉起无头 Edge 的时刻（用于 24h 硬限频）
@@ -465,8 +463,7 @@ function createCloudDocsTransport(opts = {}) {
           }
           const cd = cooldowns.get(key) || 0;
           if (now() < cd) return { ok: false, reason: 'auth-cooldown' };
-          const centerOk = !hasCustomRunInEdge && require('./w3-login-route').centerEnabled();
-          if (!centerOk && typeof findEdgeFn === 'function' && !findEdgeFn(env)) {
+          if (typeof findEdgeFn === 'function' && !findEdgeFn(env)) {
             cooldowns.set(key, now() + failCooldownMs);
             return { ok: false, reason: 'no-edge' };
           }

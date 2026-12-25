@@ -3,6 +3,7 @@
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), net = require('node:net'), assert = require('node:assert/strict');
 const { launchIsolatedHub, gracefulQuit, _waitMs } = require('./helpers/hub-launcher');
 const { connectFirstPage, snapshotPageTargets } = require('./helpers/cdp-client');
+const { railClick } = require('./helpers/rail-nav');
 const { performance } = require('node:perf_hooks');
 const WAIT_MS = 60000;
 const out = path.resolve(process.argv[2] || 'artifacts/meeting-flow-cdp');
@@ -237,7 +238,7 @@ function installFixture() {
     await c.send('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
     result.systemReducedMotion = await c.eval(`matchMedia('(prefers-reduced-motion: reduce)').matches`);
     await c.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
-    await until('!!document.getElementById("btn-company-meeting")','nav');await c.eval('('+installFixture.toString()+')()');observing=true;await click('#btn-company-meeting');
+    await until('!!document.getElementById("btn-company-meeting")','nav');await c.eval('('+installFixture.toString()+')()');observing=true;await railClick(c,async s=>{await until(`document.querySelector(${JSON.stringify(s)})?.getBoundingClientRect().width>0`,'rail entry '+s);await click(s);},'btn-company-meeting');
     await until('document.querySelector("[data-m=source]")?.options.length===1','setup');await noOverflow();await shot('01-idle');
     assert.match(await c.eval(`document.querySelector('[data-m=setup-asr]').textContent`), /未安装（约 .*MB）/);
     await c.eval(`document.querySelector('[data-m=system]').checked=false;document.querySelector('[data-m=mic]').checked=false;`);

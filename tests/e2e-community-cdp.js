@@ -18,6 +18,7 @@ const assert = require('node:assert/strict');
 const { execFileSync } = require('child_process');
 const { launchIsolatedHub, gracefulQuit } = require('./helpers/hub-launcher');
 const { connectFirstPage } = require('./helpers/cdp-client');
+const { railClick, railHas } = require('./helpers/rail-nav');
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const exeIndex = process.argv.indexOf('--executable');
@@ -73,6 +74,11 @@ async function main() {
     await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...point });
     await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...point });
   }
+  // 左栏默认是 6 大类，旧按钮收起来了：走大类、页签或头像菜单，等看得见再点。
+  const rail = id => railClick(cdp, async selector => {
+    await until(`document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect().width > 0`, 'rail entry ' + selector, 10000);
+    await click(selector);
+  }, id);
   async function shot(name) {
     const image = await cdp.send('Page.captureScreenshot', { format: 'png' });
     fs.writeFileSync(path.join(out, name + '.png'), Buffer.from(image.data, 'base64'));
@@ -104,7 +110,7 @@ async function main() {
     report.checks.push(`Clean machine: ${providerCount} providers reported as not installed; no private entry points on the page`);
     await openSetup();
     await shot('01-first-run');
-    await click('#btn-home');
+    await rail('btn-home');
 
     const settingsPath = path.join(home, '.claude', 'settings.json');
     assert.ok(!fs.existsSync(path.dirname(settingsPath)), 'no Claude settings before installation');
@@ -167,7 +173,7 @@ async function main() {
       assert.equal(await cdp.eval(`!!document.querySelector('[data-launch-intent="resume"]')`), kinds.some(k => ['claude', 'codex', 'gemini', 'deepseek', 'kimi', 'codeagent'].includes(k)), 'resume entry follows kinds that can resume (CodeAgent: global resume since 1.6.457)');
       if (marker.features && marker.features.quotaBar === false) assert.equal(await cdp.eval('!!document.getElementById("rail-usage")'), false, 'no quota strip');
       if (marker.target === 'company') {
-        assert.ok(await cdp.eval('document.getElementById("btn-rail-accounts").getBoundingClientRect().width > 0'), 'company accounts entry is visible');
+        assert.ok(await railHas(cdp, 'btn-rail-accounts'), 'company accounts entry is visible');
         await click('.new-session-option[data-kind="codeagent"]');
         await until('document.getElementById("new-session-submit").textContent === "查看安装说明" && document.getElementById("new-session-codeagent-account-note").textContent.includes("未安装")', 'missing installation is shown before creation');
         await click('#new-session-submit');
@@ -185,7 +191,7 @@ async function main() {
         await click('#new-session-close');
         await until('!document.getElementById("new-session-submit").getBoundingClientRect().width', 'launch form is closed');
         const accountsStart = Date.now();
-        await click('#btn-rail-accounts');
+        await rail('btn-rail-accounts');
         // 提示和安装入口由同一轮渲染生成，必须在可见账号页的同一帧同时成立。
         await until(`(() => {
           const page = document.getElementById('codeagent-accounts-page');
@@ -196,7 +202,7 @@ async function main() {
         assert.ok(await cdp.eval('document.getElementById("account-page").hidden'), 'the home account center stays hidden');
         assert.equal(await cdp.eval('document.querySelectorAll("#codeagent-accounts-page [data-ca=login]:not(:disabled),#codeagent-accounts-page [data-ca=session]:not(:disabled)").length'), 0, 'missing CLI cannot launch login or create sessions');
         await shot('03-company-accounts-empty');
-        await click('#btn-home');
+        await rail('btn-home');
         await until('document.getElementById("codeagent-accounts-page").hidden', 'returning home closes the company account page');
         assert.equal(await cdp.eval('sessions.size'), 0);
         report.checks.push('Missing CLI routes launch and account actions to the bundled guide, offers no login/session action, and creates no session; navigation closes the page');
@@ -204,7 +210,7 @@ async function main() {
         report.passed = true;
         return;
       }
-      if (marker.features && marker.features.accounts === false) assert.equal(await cdp.eval('document.getElementById("btn-rail-accounts").getBoundingClientRect().width'), 0, 'accounts entry hidden for other editions');
+      if (marker.features && marker.features.accounts === false) assert.equal(await railHas(cdp, 'btn-rail-accounts'), false, 'accounts entry hidden for other editions');
       await click(`.new-session-option[data-kind="${kinds[0]}"]`);
       await click('#new-session-submit');
       await until('document.querySelector("#new-session-error")?.innerText.includes("未找到")', 'missing CLI message');
@@ -233,7 +239,7 @@ async function main() {
     await openSetup();
     await click('#community-refresh');
     await until('document.querySelector(\'.community-provider[data-provider="claude"]\')?.dataset.installed === "1"', 'Claude detected');
-    await click('#btn-home');
+    await rail('btn-home');
 
     await click('#home-create-session');
     await until('document.querySelector("#new-session-submit")?.getBoundingClientRect().width > 0', 'new session form again');

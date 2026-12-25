@@ -16,11 +16,7 @@ const OFFSCREEN = { x: -24000, y: -24000 };
 function prepareBackgroundChromium(app) {
   // An off-screen or covered window is otherwise treated as hidden: no frames,
   // no requestAnimationFrame, timers clamped to 1 Hz.
-  // Comma-merge with any existing disable-features (such as LocalNetworkAccessChecks for W3 xGate).
-  const existing = String(app.commandLine.getSwitchValue?.('disable-features') || '').trim();
-  const feats = new Set(existing ? existing.split(',').map(s => s.trim()).filter(Boolean) : []);
-  feats.add('CalculateNativeWinOcclusion');
-  app.commandLine.appendSwitch('disable-features', [...feats].join(','));
+  app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
   app.commandLine.appendSwitch('disable-renderer-backgrounding');
   app.commandLine.appendSwitch('disable-background-timer-throttling');
   app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');

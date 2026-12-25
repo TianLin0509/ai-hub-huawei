@@ -43,16 +43,6 @@ try { require('./core/hub-control.js').removeStaleDevToolsActivePort(app.getPath
 if (_cdpMode.append) {
   app.commandLine.appendSwitch('remote-debugging-port', '0');
 }
-// 公司版内置 W3 分区启动开关：必须在 app.whenReady() 之前注册，放行登录站访问本机 SPES5 免密回环端口并声明可信域认证白名单。
-try {
-  if (require('./core/distribution').target === 'company') {
-    const cd = require('./core/company-domain');
-    const dataDir = require('./core/data-dir.js').getHubDataDir();
-    require('./main/w3-builtin-browser').configureW3AppSwitches(app, {
-      domains: [cd.DEFAULT_DOMAIN, cd.PARTNER_W3_DOMAIN, cd.knownW3Domain(dataDir).domain],
-    });
-  }
-} catch { /* 非公司版或早期环境读取失败时跳过 */ }
 const { SessionManager, clearSessionManagerConfigCache } = require('./core/session-manager.js');
 const { WorkspaceService, normalizeKey: normalizeWorkspaceKey } = require('./core/workspace-service.js');
 const stateStore = require('./core/state-store.js');
@@ -4681,28 +4671,12 @@ try {
     companyW3Service = new CompanyW3({
       dataDir: getHubDataDir(),
       noTimer: process.env.CLAUDE_HUB_W3_TIMER === '0',
-      // 2026-12-06 w3 登录中心：首选纯 HTTP 零浏览器直取（<1 秒、0 窗口）；未命中时在登录中心临时分区里读（令牌不落盘）；再兜底复制登录态路线。
+      // 2026-12-06 w3 登录中心：首选登录中心那份 w3 登录（临时页面里读，令牌不落盘）；没登上或中心起不来再走原来的复制登录态路线。
       edgeRun: async opts => {
         const o = W3_TEST_GRACE_MS ? { ...opts, loginGraceMs: W3_TEST_GRACE_MS } : opts;
+        const { runInEdge } = require('./main/company-edge-capture');
         const signOut = w3LoginCenter?.signOutSignal();
         const signal = signOut && o.signal ? AbortSignal.any([signOut, o.signal]) : (signOut || o.signal);
-        if (o.copyLoginState !== false && w3LoginCenter?.enabled() && !w3LoginCenter.isPaused()) {
-          let portalHost = '';
-          try { portalHost = new URL(String(o.url || '')).hostname; } catch { portalHost = ''; }
-          const cookieHeader = portalHost ? (w3LoginCenter.peekSsoCookiesForHost?.(portalHost) || '') : '';
-          if (cookieHeader) {
-            const fast = await require('./core/company-w3/http-collect').collectPortalViaHttp({
-              portalUrl: o.url, cookieHeader, signal,
-            });
-            if (fast.setCookies?.length) w3LoginCenter.ingestPortalSetCookies?.(fast.setCookies, portalHost);
-            if (fast.ok && fast.value?.todo && fast.value?.apply) {
-              require('./main/w3-login-route').bump(getHubDataDir(), 'portal', 'center');
-              return fast;
-            }
-            if (fast.aborted) return fast;
-          }
-        }
-        const { runInEdge } = require('./main/company-edge-capture');
         let legacyCopy;
         const r = await require('./main/w3-login-route').routeW3({ center: w3LoginCenter, feature: 'portal', readOnly: true,
           // #194 的空白资料重试直接走旧 Edge，避免再次使用同一个共享资料。

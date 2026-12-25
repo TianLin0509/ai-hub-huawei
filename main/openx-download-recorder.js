@@ -1608,7 +1608,7 @@ function createOpenxDownloadRecorder({
     if (!center) return runner(target, opts);
     const result = await center.withPage({ feature: 'openx-record', signal: opts.signal, writes: true }, async page => {
       const pe = route.pageAsEdge(page);
-      const r = await runner(target, { ...opts, signal: page.signal || opts.signal, blankProfile: true, findEdgeFn: pe.find, launchEdge: pe.launch, connect: pe.connect, listPages: pe.listPages });
+      const r = await runner(target, { ...opts, signal: page.signal || opts.signal, blankProfile: true, launchEdge: pe.launch, connect: pe.connect, listPages: pe.listPages });
       // 一个会话结果含任意已派发的项目，都交给现有结算流程逐项处理。
       if (r?.needsLogin && r.sent !== true && !r.results?.length) return { ...r, writePhaseEntered: false };
       return r;

@@ -5,6 +5,7 @@ const fs = require('node:fs'), path = require('node:path'), os = require('node:o
 const assert = require('node:assert/strict'), { createHash } = require('node:crypto'), { execFileSync } = require('node:child_process');
 const { launchIsolatedHub, gracefulQuit, _waitMs } = require('./helpers/hub-launcher');
 const { connectFirstPage } = require('./helpers/cdp-client');
+const { railClick } = require('./helpers/rail-nav');
 const repo = path.resolve(__dirname, '..'), out = path.resolve(process.argv[2] || 'artifacts/meeting-aside-cdp');
 const freePort = () => new Promise(resolve => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
 const fixtureFile = path.join(__dirname, 'e2e-company-meeting-flow-cdp.js');
@@ -85,7 +86,7 @@ function installAsideFixture() {
     await resize(1440);await c.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
     await until(`!!${q('#btn-company-meeting')}`,'meeting nav');await c.eval('('+fixtureFunction+')()');await c.eval('('+installAsideFixture.toString()+')()');
     const initialSessions=await c.eval(`ipcRenderer.invoke('get-sessions')`);
-    await click('#btn-company-meeting');await until(`${q('[data-m="source"]')}?.options.length===1`,'fixture source');
+    await railClick(c,click,'btn-company-meeting');await until(`${q('[data-m="source"]')}?.options.length===1`,'fixture source');
     const questionEntry='[data-act-local="open-question-agent"]';
     let idle=true;
     const assertQuestionEntry=async(hidden,label)=>{

@@ -86,16 +86,12 @@ function centerRunInEdge(feature) {
       const r = await center.withPage({ feature, signal: opts.signal, writes }, page => runInEdge({ ...opts, page, signal: page.signal || opts.signal }));
       bump(center.paths ? path.dirname(center.paths.root) : '', feature, r?.ok ? 'center' : 'failed');
       if (!writes && canFallback(r, { readOnly: true })) {
-        const hasExternalEdge = !!require('./edge-headless').findEdge(opts.env || process.env);
-        if (hasExternalEdge) {
-          const closed = r.busy || await center.closeIdle?.() !== false;
-          const pausedAfterClose = pausedResult(center);
-          if (pausedAfterClose) return { ...pausedAfterClose, w3Center: true };
-          if (closed) {
-            const legacy = await runInEdge(r.busy ? { ...opts, edgeWaitMs: BUSY_EDGE_WAIT_MS } : opts);
-            if (legacy?.ok) return legacy;
-            if (!r.needsLogin && !r.busy) return legacy;
-          }
+        const closed = r.busy || await center.closeIdle?.() !== false;
+        const pausedAfterClose = pausedResult(center);
+        if (pausedAfterClose) return { ...pausedAfterClose, w3Center: true };
+        if (closed) {
+          const legacy = await runInEdge(r.busy ? { ...opts, edgeWaitMs: BUSY_EDGE_WAIT_MS } : opts);
+          if (!r.busy || legacy?.ok) return legacy;
         }
       }
       return { ...r, w3Center: true };

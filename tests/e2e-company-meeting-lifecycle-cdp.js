@@ -4,6 +4,7 @@ const fs = require('node:fs'), path = require('node:path'), os = require('node:o
 const assert = require('node:assert/strict'), { createHash } = require('node:crypto'), { execFileSync } = require('node:child_process');
 const { launchIsolatedHub, gracefulQuit, _waitMs } = require('./helpers/hub-launcher');
 const { connectFirstPage } = require('./helpers/cdp-client');
+const { railClick } = require('./helpers/rail-nav');
 const repo = path.resolve(__dirname, '..'), out = path.resolve(process.argv[2] || 'artifacts/meeting-lifecycle-cdp');
 const mutateStartCatch = process.argv.includes('--mutation-start-catch');
 const startFailureOnly = process.argv.includes('--start-failure-only');
@@ -278,7 +279,7 @@ function installLifecycleFixture() {
     const next = async () => { await click('[data-act="new"]'); await until(`${q('.company-meeting')}.dataset.phase==='idle'`, 'new meeting after settled stop'); return start(); };
     await c.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await until(`!!${q('#btn-company-meeting')}`, 'nav'); await c.eval('(' + fixtureFunction + ')()'); await c.eval('(' + installLifecycleFixture.toString() + ')()');
-    await click('#btn-company-meeting'); await until(`${q('[data-m="source"]')}?.options.length===1`, 'source');
+    await railClick(c, click, 'btn-company-meeting'); await until(`${q('[data-m="source"]')}?.options.length===1`, 'source');
     await assert.rejects(until('undefined', 'undefined must not satisfy wait', 180), /timeout undefined must not satisfy wait/);
     result.waitPreflight = { undefinedRejected: true, comparison: 'strict true' }; record();
 

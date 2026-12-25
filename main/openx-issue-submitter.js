@@ -464,10 +464,9 @@ function createOpenxIssueSubmitter(opts = {}) {
       return { ok: true, enabled: false, reachable: false, hasEdge: false, silentAuthReady: false, silentAuthSource: '', canDirectSubmit: false, reason: '当前运行环境未启用内源反馈', newIssueUrl: config?.newIssueUrl || '', issuesUrl: config?.issuesUrl || '' };
     }
     const edgeOk = hasEdge();
-    const centerOk = !mockBaseUrl(env) && !hasCustomRunInEdge && require('./w3-login-route').centerEnabled();
     const silent = silentCandidate();
     const probe = await probeReachable({ force });
-    const canSubmit = !!(probe.ok && (silent.available || edgeOk || centerOk));
+    const canSubmit = !!(probe.ok && (silent.available || edgeOk));
     const reason = !probe.ok ? probe.reason : (!canSubmit ? '本机未找到 Edge 浏览器，且暂无免浏览器凭据，无法免弹窗直提内源 Issue' : '');
     return {
       ok: true,
@@ -610,9 +609,7 @@ function createOpenxIssueSubmitter(opts = {}) {
       }
     }
 
-    const edgeOk = hasEdge();
-    const centerOk = !hasCustomRunInEdge && require('./w3-login-route').centerEnabled();
-    if (!edgeOk && !centerOk) {
+    if (!hasEdge()) {
       const reason = reasons.length ? `${reasons.join('；')}；且本机没有找到 Edge 浏览器` : '本机没有找到 Edge 浏览器';
       return { ok: false, code: 'no-edge', reason, fallbackNewIssueUrl, tookMs: now() - started };
     }
@@ -620,8 +617,7 @@ function createOpenxIssueSubmitter(opts = {}) {
     const readyUrl = new RegExp('^https://' + escapeRe(host) + '/', 'i');
     let lastCode = 'needs-login';
     let totalReadPhaseRetries = 0;
-    const rawPassOrder = preferredCopyLoginState && !require('./w3-login-route').centerEnabled() ? [true, false] : [false, true];
-    const passOrder = edgeOk ? rawPassOrder : rawPassOrder.filter(copyLoginState => copyLoginState === false);
+    const passOrder = preferredCopyLoginState && !require('./w3-login-route').centerEnabled() ? [true, false] : [false, true];
 
     // 审查 P1-5：带图时页面与总预算按张数加时（每张最多 15 秒），免得上传吃掉建单时间、落进「结果不明」锁 10 分钟。
     const imageExtraMs = (Array.isArray(images) ? images.length : 0) * 15000;
