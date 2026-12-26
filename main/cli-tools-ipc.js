@@ -12,10 +12,16 @@ function registerCliToolsIpc(ipcMain, { installer = null } = {}) {
   ipcMain.handle('cli-tools:install', async (_event, request = {}) => {
     if (!installer) return { ok: false, error: '这个版本暂不支持一键安装', state: unavailable() };
     try {
-      const state = await installer.install(String(request.id || ''), { repair: request.repair === true, target: request.target === 'user-global' ? 'user-global' : undefined });
+      const state = await installer.install(String(request.id || ''), { repair: request.repair === true, target: request.target === 'user-global' ? 'user-global' : undefined, update: request.update === true });
       const tool = state.tools[request.id] || {};
       return { ok: tool.phase === 'done', error: tool.error || null, cancelled: tool.phase === 'cancelled', state };
     } catch (error) { return { ok: false, error: error.message, state: installer.snapshot() }; }
+  });
+  // 切回 Hub 保留的上一版（Kimi、Qwen 等没有定位结论的组件；Claude Code / Codex / DSH / pi 走 harness:set-path）。
+  ipcMain.handle('cli-tools:restore-previous', async (_event, request = {}) => {
+    if (!installer) return { ok: false, error: '这个版本暂不支持切回', state: unavailable() };
+    try { return { ok: true, state: await installer.restorePrevious(String(request.id || '')) }; }
+    catch (error) { return { ok: false, error: error.message, state: installer.snapshot() }; }
   });
   ipcMain.handle('cli-tools:cancel', () => installer ? installer.cancel() : unavailable());
 }

@@ -216,6 +216,26 @@ function managedPair(env) {
   return null;
 }
 
+// 定位中心里手动指定的那份 DSH，核心和终端界面包都在才算；只能开卡片的（桌面客户端、源码版）照原来的规则走。
+// 用户选的多半是 npm 的命令壳（...\npm\dsh.cmd），先解析到真正的脚本再认目录。
+function manualScript(locator) {
+  const file = locator.savedManual('dsh');
+  if (!file) return '';
+  const form = require('./harness-locator/shim').resolveFile(file, { fs: locator.fs, platform: locator.platform });
+  return form.kind === 'missing' ? '' : form.script || file;
+}
+function pinnedPair(env) {
+  try {
+    const locator = require('./harness-locator').get();
+    if (!locator.sameUser(env)) return null;
+    const m = /^(.*?)[\\/]node_modules[\\/]@deepseek-ai[\\/]dsh[\\/]/i.exec(manualScript(locator));
+    const core = m && coreAt(m[1]), tui = core && tuiAt(m[1]);
+    if (!core || !tui) return null;
+    const source = require('./cli-tools/registry').copyAt('dsh', core.entryPath, env) ? 'hub' : 'manual';
+    return { core: { ...core, source }, tui: { ...tui, source } };
+  } catch (_) { return null; }
+}
+
 function diagnoseDshRuntime(entry = {}, env = process.env, { forLaunch = false } = {}) {
   const explicit = entry.cliRoot || env.AI_HUB_DSH_CLI_ROOT;
   let userOwn = null;
@@ -226,6 +246,9 @@ function diagnoseDshRuntime(entry = {}, env = process.env, { forLaunch = false }
       desktop, inner: extra.runtime ? null : innerRuntime(env), missing: [], wrong: [], userRoot: userOwn ? userOwn.root : null, ...extra };
   };
   const runtimeOf = (core, tui) => ({ root: core.root, modules: core.modules, entryPath: core.entryPath, tuiPackage: tui.name });
+  // 界面上手动选定了一份成套的（含切回 Hub 保留的上一版）：启动就用它，和组件中心显示的一致。
+  const pinned = pinnedPair(env);
+  if (pinned) return result('ready', pinned.core, pinned.tui, { source: pinned.core.source, runtime: runtimeOf(pinned.core, pinned.tui) });
   if (explicit) {
     const core = path.isAbsolute(explicit) ? coreAt(explicit) : null, tui = path.isAbsolute(explicit) ? tuiAt(explicit) : null;
     if (core && tui) return result('ready', core, tui, { source: 'configured', runtime: runtimeOf(core, tui) });
@@ -236,6 +259,10 @@ function diagnoseDshRuntime(entry = {}, env = process.env, { forLaunch = false }
       configured: explicit, configuredIssue: message });
     return result('configured-incomplete', core, tui, { source: 'configured', configured: explicit, message });
   }
+  // 用户在 Hub 里更新过、自己装的那份更旧（registry.setPrefer）：先用 Hub 这份。
+  let preferred = null;
+  try { preferred = require('./cli-tools/registry').preferredManaged('dsh', env) && managedPair(env); } catch (_) {}
+  if (preferred) return result('ready', preferred.core, preferred.tui, { source: 'hub', runtime: runtimeOf(preferred.core, preferred.tui) });
   const cores = [], tuis = [], seen = new Set();
   let incomplete = null;
   for (const { root, source } of candidateRoots(env)) {

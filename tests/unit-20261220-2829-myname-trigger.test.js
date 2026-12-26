@@ -205,6 +205,7 @@ test('#2829 AvatarFleet：运行中改 myName 立即重标缓存、保留原拼�
   const settle = async () => { for (let i = 0; i < 200 && (fleet.running.size || fleet.ticking); i += 1) await new Promise(r => setTimeout(r, 2)); };
   const tick = async () => { await settle(); await fleet.tick(); await settle(); };
   const created = await fleet.create({
+    expectedOwner: ME,
     tpl: 'qa',
     name: '群分身',
     targets: [{ id: GROUP, type: 'group', name: '研发群' }],

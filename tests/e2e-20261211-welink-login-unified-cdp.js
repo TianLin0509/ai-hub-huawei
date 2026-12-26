@@ -152,7 +152,7 @@ async function run() {
     ev.step4 = {
       panel: await panelMetrics(),
       avatarChip: await c.eval(`document.querySelector('#avatar-page .avx-hstat')?.innerText || ''`),
-      hasTemplates: await c.eval(`document.querySelectorAll('#avatar-page .avx-tpl').length === 4`),
+      hasTemplates: await c.eval(`document.querySelectorAll('#avatar-page .avx-tpl').length === 4 || !!document.querySelector('#avatar-page [data-s3="oneclick-go"]')`),
     };
     await shot('04-login-success');
 

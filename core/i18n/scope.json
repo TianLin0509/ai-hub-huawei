@@ -69,6 +69,8 @@
   ],
   "launch": [
    "renderer/launch-f1.js",
+   "core/harness-locator/verdict.js",
+   "core/harness-locator/launch.js",
    "renderer/launch-f3-web.js",
    "renderer/launch-f4-resume.js",
    "renderer/launch-f1-conn.js",

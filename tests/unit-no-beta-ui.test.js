@@ -99,6 +99,32 @@ test('3. 各功能页、导览、帮助手册源与英文词条不含用户可�
   const featureIndex = read('core/help-ask/feature-index.json');
   assert.doesNotMatch(featureIndex, /\bbeta\b/i, 'core/help-ask/feature-index.json 不应再出现 Beta');
 
+  // 补验生成后的帮助手册问答正文零 Beta 漏网（P0-5 回归）
+  for (const rel of ['core/help-ask/manual-public.md', 'core/help-ask/manual-member.md']) {
+    const full = path.join(ROOT, rel);
+    if (IS_PUBLIC_TREE && rel.endsWith('manual-member.md') && !fs.existsSync(full)) continue;
+    const manual = fs.readFileSync(full, 'utf8');
+    // 仅放行第 5 节历史变更记录中的旧记录（如存在）；正文第 1–4 节（含第 4 节问答正文）严禁出现 Beta
+    const beforeHistory = manual.split(/\r?\n## 5\./)[0];
+    assert.doesNotMatch(beforeHistory, /\bbeta\b/i, `${rel} 现行章节与问答正文不应再出现 Beta`);
+  }
+
+  // 补验 406 新增故障提示与公司模型回退文案不含公开禁词（P0-5 回归）
+  const errCardSrc = stripJsComments(read('renderer/hub-error-card.js'));
+  const switchBlock = /if \(act === 'known:switch-claude-proxy'\) \{[\s\S]*?return settled\('已切到 Claude Code（公司模型）'\);\s*\}/.exec(errCardSrc)?.[0] || '';
+  assert.ok(switchBlock, '应找到 known:switch-claude-proxy 处理分支');
+  assert.doesNotMatch(switchBlock, /\u901a\u9053/, 'known:switch-claude-proxy 故障提示不应出现公开禁词');
+
+  const apiSetSrc = stripJsComments(read('renderer/company-api-settings.js'));
+  const fallbackBlock = /const fallbackNext =[\s\S]*?状态待确认/.exec(apiSetSrc)?.[0] || '';
+  assert.ok(fallbackBlock, '应找到 company-api-settings 回退文案区块');
+  assert.doesNotMatch(fallbackBlock, /\u901a\u9053/, 'company-api-settings 回退与状态标题不应出现公开禁词');
+
+  const serverSrc = stripJsComments(read('core/company-proxy/server.mjs'));
+  const workerExitBlock = /startup\.code = 'SIGNER_INIT_FAILED';[\s\S]*?log\('upstream not ready: SIGNER_INIT_FAILED'\);/.exec(serverSrc)?.[0] || '';
+  assert.ok(workerExitBlock, '应找到 SIGNER_INIT_FAILED 提示区块');
+  assert.doesNotMatch(workerExitBlock, /\u901a\u9053/, 'server.mjs 签名组件退出提示不应出现公开禁词');
+
   const localesDir = path.join(ROOT, 'core', 'i18n', 'locales', 'en');
   for (const file of fs.readdirSync(localesDir).filter(f => f.endsWith('.json'))) {
     const data = JSON.parse(fs.readFileSync(path.join(localesDir, file), 'utf8'));

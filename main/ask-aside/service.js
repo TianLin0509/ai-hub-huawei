@@ -64,9 +64,15 @@ function processLaunch(config, args, options, platform = process.platform) {
     : { command: config.command, args, options };
 }
 
+const { stripFeatureFlagSdkLogs } = require('../../core/strip-sdk-logs');
+
 function cleanAnswer(raw) {
-  // 输出前面可能粘着「扩展初始化中：<插件路径>.mjs」（公司实测，见 auto-title-manager）；流式输出若带终端颜色码一并去掉。
-  return String(raw || '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/扩展初始化中：\S*?\.m?js\s*/g, '').replace(/\r\n/g, '\n').trim();
+  // 输出前面可能粘着「扩展初始化中：<插件路径>.mjs」或独立调试行 [FeatureFlagSDK] ...；流式输出若带终端颜色码一并去掉。
+  return stripFeatureFlagSdkLogs(
+    String(raw || '')
+      .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+      .replace(/扩展初始化中：\S*?\.m?js\s*/g, '')
+  ).trim();
 }
 
 function childEnv(base, config) {

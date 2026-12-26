@@ -33,7 +33,7 @@ function harness(installResult) {
     if (name === 'self-distill:status') return { ok: true, enabled: false, portrait: null, archiveReady: true, running: false };
     return { ok: true };
   } };
-  const page = createAvatarPage({ document, window, ipcRenderer });
+  const page = createAvatarPage({ document, window, ipcRenderer, legacyUi: true });
   const section = () => body.children[0];
   const html = () => section().firstChild.innerHTML;
   const click = async dataset => { for (const fn of section().listeners.click) fn({ target: { closest: () => ({ dataset, disabled: false, closest: () => null }) } }); await settle(); };

@@ -15,7 +15,7 @@ const CHECK_RESULT = { found: '找到', missing: '没有', skipped: '跳过', er
 const SOURCE = {
   manual: '你手动指定的', 'env-override': '环境变量指定的', path: '系统 PATH', 'registry-path': '注册表里最新的 PATH', 'dsh-desktop': 'DSH 桌面版自带',
   'npm-prefix': 'npm 全局目录', 'npmrc-prefix': 'npm 全局目录（.npmrc 设置）', pnpm: 'pnpm 全局目录', volta: 'Volta', nvm: 'nvm', fnm: 'fnm',
-  official: '官方安装位置', 'hub-managed': 'Hub 自管目录', 'app-paths': '系统登记的程序路径', 'uninstall-key': '系统已安装程序列表', 'known-dir': '常用安装目录',
+  official: '官方安装位置', 'hub-managed': 'Hub 自管目录', 'hub-previous': 'Hub 保留的上一版', 'manual-before': '更新前你指定的那份', 'app-paths': '系统登记的程序路径', 'uninstall-key': '系统已安装程序列表', 'known-dir': '常用安装目录',
 };
 // 启动中心卡片的 data-kind → 定位中心的 id。
 const KIND_TO_ID = { claude: 'claude', codex: 'codex', deepseek: 'dsh', pi: 'pi', codeagent: 'codeagent', kimi: 'kimi', gemini: 'antigravity' };
@@ -63,17 +63,26 @@ function reasonText(result) {
   return [result.reason || verdictOf(result.verdict).label, last, sum].filter(Boolean).join('；');
 }
 
-function candidatesHtml(result) {
+// 有「改用这个」的 CLI：能更新、会同时留几份的这几个。CodeAgent 有自己的版本选择器。
+const SWITCHABLE = new Set(['claude', 'codex', 'dsh', 'pi']);
+function useButton(result, c, switching) {
+  if (!SWITCHABLE.has(result.id)) return '';
+  const label = switching === c.path ? '切换中…' : c.source === 'hub-previous' ? '切回此版' : '改用这个';
+  return `<button type="button" class="ec-btn hx-use-btn" data-hx-act="use" data-hx-id="${esc(result.id)}" data-hx-path="${esc(c.path)}"${switching ? ' disabled' : ''}>${label}</button>`;
+}
+function candidatesHtml(result, { switching = '' } = {}) {
   const list = (result && result.candidates) || [];
-  if (!list.length) return '';
+  const others = (result && result.alternates) || [];
+  if (!list.length && !others.length) return '';
   return `<div class="hx-sub">找到的位置</div><ul class="hx-cands">${list.map(c => {
     const v = verdictOf(c.verdict); const use = sameCandidate(c, result.chosen);
     return `<li class="hx-cand${use ? ' hx-chosen' : ''}"><span class="hx-verdict hx-${v.tone}">${esc(v.label)}</span>`
       + (use ? '<span class="hx-use">Hub 将用这个</span>' : '')
       + `<span class="hx-cand-meta">${esc(metaText(c))}</span>`
+      + (!use && c.verdict === 'ok' ? useButton(result, c, switching) : '')
       + `<div class="hx-path" title="${esc(c.path)}">${esc(c.path)}</div>`
       + (c.verdict !== 'ok' && c.reason ? `<div class="hx-cand-reason">${esc(c.reason)}</div>` : '') + '</li>';
-  }).join('')}</ul>`;
+  }).join('')}${others.map(c => `<li class="hx-cand"><span class="hx-cand-meta">${esc(metaText(c))}</span>${useButton(result, c, switching)}<div class="hx-path" title="${esc(c.path)}">${esc(c.path)}</div></li>`).join('')}</ul>`;
 }
 
 function checkedHtml(result, open) {
@@ -88,7 +97,7 @@ function checkedHtml(result, open) {
 // 展开后的结论卡正文：候选列表、查过的位置、手动路径和复制诊断。
 // rowActs：行右侧实际画出来的按钮（fixes 的 act）。组件中心对 Claude/Codex/DSH 只画安装按钮，fixes 里的「选择文件」「改回自动查找」
 // 并没出现在界面上（2026-11-21 审查第 3 条），所以这里按实际画出来的去重，保证每张 CLI 卡都有这两个按钮。
-function panelHtml(result, { checkedOpen = false, rowActs = [] } = {}) {
+function panelHtml(result, { checkedOpen = false, rowActs = [], switching = '' } = {}) {
   if (!result) return '';
   const shown = new Set(rowActs);
   const clearFix = (result.fixes || []).find(f => f.act === 'harness-clear-manual');
@@ -101,13 +110,22 @@ function panelHtml(result, { checkedOpen = false, rowActs = [] } = {}) {
     `<button type="button" class="ec-btn" data-hx-act="copy" data-hx-id="${esc(result.id)}" title="复制这一项查过的位置和结论，用户名已打码">复制诊断</button>`,
   ].join('');
   const when = result.checkedAt ? new Date(result.checkedAt).toLocaleTimeString('zh-CN', { hour12: false }) : '';
-  return `<div class="hx-panel" data-hx-panel="${esc(result.id)}">${candidatesHtml(result)}`
+  return `<div class="hx-panel" data-hx-panel="${esc(result.id)}">${candidatesHtml(result, { switching })}`
     + `<div class="hx-tools">${checkedHtml(result, checkedOpen)}<span class="hx-grow"></span>${when ? `<span class="hx-when">${esc(when)} 检测${result.durationMs != null ? `，用时 ${(result.durationMs / 1000).toFixed(1)} 秒` : ''}</span>` : ''}${buttons}</div></div>`;
+}
+
+// 用不了的原因，按界面语言给：去掉句末标点；「你指定的 X 跑不起来：原因」两层分开翻。
+function reasonLocal(reason) {
+  const text = String(reason || '').trim().replace(/[。.]+$/, '');
+  const { t, translate } = require('../core/i18n');
+  const m = /^你指定的 (.+?) 跑不起来：([\s\S]+)$/.exec(text);
+  return m ? t('你指定的 {0} 跑不起来：{1}', m[1], reasonLocal(m[2])) : translate(text);
 }
 
 // 选完文件后的一句提示：只有试跑结论是「能用」才算用上了（v1.2 起定位中心也只在能用时保存）；
 // 其他结论（含版本太低、跑不起来）一律按失败报，原设置没变（2026-11-21 审查第 1 条）。
-const pickSucceeded = result => !!(result && result.verdict === 'ok' && isManual(result));
+// switched：选的是 Hub 装的当前版，主进程记成「优先用 Hub 装的」，来源不是手动指定，也算用上了。
+const pickSucceeded = result => !!(result && result.verdict === 'ok' && (isManual(result) || result.switched));
 function pickMessage(result) {
   if (!result) return { text: '', bad: false };
   // manualNotice：选的是 CodeAgent 安装目录里的 Node 运行时等「不是入口」的文件，主进程已换成正确入口（或说明该选哪个）。
@@ -134,4 +152,4 @@ function appendDiagnosis(description, diagnosis) {
   return [String(description || '').trimEnd(), '', FEEDBACK_HEAD, text].join('\n');
 }
 
-module.exports = { FEEDBACK_HEAD, appendDiagnosis, VERDICT, CHECK_RESULT, SOURCE, KIND_TO_ID, esc, verdictOf, metaText, badge, candidateSummary, headHtml, reasonText, panelHtml, candidatesHtml, checkedHtml, pickMessage, pickSucceeded, isManual, maskUser };
+module.exports = { reasonLocal, FEEDBACK_HEAD, appendDiagnosis, VERDICT, CHECK_RESULT, SOURCE, KIND_TO_ID, esc, verdictOf, metaText, badge, candidateSummary, headHtml, reasonText, panelHtml, candidatesHtml, checkedHtml, pickMessage, pickSucceeded, isManual, maskUser };

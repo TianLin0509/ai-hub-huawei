@@ -98,11 +98,19 @@ function installRailCategories(doc = globalThis.document, { target = require('..
   let clickedAt = 0;
   const settled = id => id === current && (!!button(id)?.classList.contains('cw-current') || win.Date.now() - clickedAt < 1000);
   const go = id => { const b = button(id); if (b && (id === 'btn-home' || !settled(id))) { clickedAt = win.Date.now(); mark(id); b.click(); } };
-  // 先把选中态画上，再等页面打开：点下去立刻有反应。
+  const catIdFor = id => {
+    const hit = groups.find(g => g.buttons.some(b => b.id === id));
+    if (hit) return hit.id;
+    const direct = CATS.find(c => c.items.includes(id));
+    if (direct) return direct.id;
+    return !SKIP.has(id) ? (CATS.find(c => c.rest)?.id || '') : '';
+  };
+  // 先把选中态画上，再等页面打开：点下去立刻有反应。非分组模式只记当前页，不重绘隐藏的六大类 DOM。
   function mark(id) {
     current = id;
-    const cat = groups.find(g => g.buttons.some(b => b.id === id));
-    if (cat && state.last[cat.id] !== id) { state.last[cat.id] = id; save(); }
+    const catId = catIdFor(id);
+    if (catId && state.last[catId] !== id) { state.last[catId] = id; save(); }
+    if (state.classic) return;
     paint();
   }
   // 只改有变化的地方，不重建节点：切页签时焦点和悬停都不丢。
@@ -158,8 +166,8 @@ function installRailCategories(doc = globalThis.document, { target = require('..
     setBadge(me, badgeOf([...mine, button('btn-options')].filter(Boolean)));
     setTip(me, [i18n.t('个人主页、Token、主题、设置'), ...mine.map(b => titleOf(b).split('\n')[0]), ...badgeOf(mine).notes].join('\n'));
   }
-  const refresh = () => { queued = false; groups = collect(); paint(); };
-  const schedule = () => { if (!queued) { queued = true; win.requestAnimationFrame(refresh); } };
+  const refresh = () => { queued = false; if (state.classic) return; groups = collect(); paint(); };
+  const schedule = () => { if (state.classic || queued) return; queued = true; win.requestAnimationFrame(refresh); };
 
   nav.addEventListener('click', event => {
     const cat = groups.find(g => g.id === event.target.closest('.rail-cat')?.dataset.key);
@@ -243,9 +251,31 @@ function installRailCategories(doc = globalThis.document, { target = require('..
   doc.addEventListener('pointerdown', event => { if (menu && !menu.contains(event.target) && !me.contains(event.target)) closeMenu(); }, true);
   doc.addEventListener('keydown', event => { if (menu && event.key === 'Escape') { event.stopPropagation(); closeMenu(true); } }, true);
 
+  const watch = new win.MutationObserver(schedule);
+  const tools = rail.querySelector('.rail-utilities');
+  let watching = false;
+  function setWatching(on) {
+    if (on === watching) return;
+    watching = on;
+    if (!on) { watch.disconnect(); return; }
+    watch.observe(list, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'style', 'class', 'title'] });
+    if (tools) watch.observe(tools, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'class', 'title'] });
+    watch.observe(root, { attributes: true, attributeFilter: ['data-of-nav-hidden'] });
+  }
   // 6 大类只作为「设置 → 界面与侧栏」中的单选可选项保留，不再默认开启、不再弹 403 提示、不再挂进旧菜单。
+  // 非分组模式（精简/完整侧栏）下暂停观察与重绘，切回分组模式当帧立即完整重算。
   function apply() {
-    if (state.classic) delete root.dataset.railGroups; else applyRailModeAttrs(root, 'groups');
+    if (state.classic) {
+      delete root.dataset.railGroups;
+      if (typeof root.removeAttribute === 'function') root.removeAttribute('data-cat-tabs');
+      else root.toggleAttribute?.('data-cat-tabs', false);
+      tabs.hidden = true;
+      queued = false;
+      setWatching(false);
+      return;
+    }
+    applyRailModeAttrs(root, 'groups');
+    setWatching(true);
     refresh();
   }
   function switchMode(nextMode) {
@@ -278,11 +308,6 @@ function installRailCategories(doc = globalThis.document, { target = require('..
   });
   doc.addEventListener('hub:nav-current', event => { const id = event.detail || ''; if (id !== current) mark(id); });
   i18n.onLanguageChange(schedule);
-  const watch = new win.MutationObserver(schedule);
-  watch.observe(list, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'style', 'class', 'title'] });
-  const tools = rail.querySelector('.rail-utilities');
-  if (tools) watch.observe(tools, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'class', 'title'] });
-  watch.observe(root, { attributes: true, attributeFilter: ['data-of-nav-hidden'] });
   apply();
   return { setClassic, switchMode, refresh, state: () => ({ ...state, current }) };
 }

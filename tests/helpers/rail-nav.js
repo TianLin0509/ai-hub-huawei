@@ -5,7 +5,15 @@ const { CATS } = require('../../renderer/rail-categories');
 const ME = ['btn-profile', 'btn-rail-accounts', 'btn-theme', 'btn-options'];
 const js = v => JSON.stringify(v);
 const grouped = c => c.eval(`!!document.documentElement.dataset.railGroups&&document.documentElement.dataset.cardStyle!=='clean'&&!!document.querySelector('#rail-cats .rail-cat')`);
+const compact = c => c.eval(`document.documentElement.hasAttribute('data-hub-compact')&&!!document.getElementById('btn-hub-more')`);
 async function railClick(c, click, id) {
+  if (await compact(c)) {
+    const visibleOnRail = await c.eval(`(()=>{const e=document.getElementById(${js(id)});return !!e&&e.getBoundingClientRect().width>0})()`);
+    if (visibleOnRail) return click('#' + id);
+    await click('#btn-hub-more');
+    const itemSel = `.hub-compact-pop .hub-more-item[data-entry-id=${js(id)}]`;
+    return click(itemSel);
+  }
   if (!await grouped(c)) return click('#' + id);
   if (ME.includes(id)) { await click('#rail-me'); return click(`.rail-me-menu [data-key="${id}"]`); }
   const cat = CATS.find(x => x.items.includes(id)) || CATS.find(x => x.rest);
@@ -19,7 +27,7 @@ async function railClick(c, click, id) {
   throw new Error('左栏里没有找到 ' + id);
 }
 // 用户现在能不能从左栏进到这个功能（没开启、被裁掉的都算不能）。
-const railHas = async (c, id) => (await grouped(c))
+const railHas = async (c, id) => ((await grouped(c)) || (await compact(c)))
   ? c.eval(`(()=>{const b=document.getElementById(${js(id)});return !!b&&!b.hidden&&b.style.display!=='none'})()`)
   : c.eval(`(()=>{const b=document.getElementById(${js(id)});return !!b&&!b.hidden&&b.getBoundingClientRect().width>0})()`);
 module.exports = { railClick, railHas };

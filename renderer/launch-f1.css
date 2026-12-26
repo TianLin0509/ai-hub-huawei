@@ -47,7 +47,7 @@
 .lc-f1-row-text { min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
 .lc-f1-row-text strong { color: var(--fg-strong); font-size: 14px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lc-f1-row-text small { color: var(--fg-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lc-f1-row-end { display: inline-flex; align-items: center; }
+.lc-f1-row-end { display: inline-flex; align-items: center; gap: 6px; }
 .lc-f1-install { padding: 2px 10px; border-radius: 999px; background: var(--brand-tint); color: var(--brand-text); font-size: 12px; font-weight: 650; cursor: pointer; }
 .lc-f1-install:hover { background: var(--brand); color: var(--fg-inverse, #fff); }
 .lc-f1-installing { color: var(--brand-text); font-size: 12px; }
@@ -89,6 +89,7 @@
 .lc-f1-status[hidden] { display: none; }
 .lc-f1-status[data-tone="ok"] { background: color-mix(in srgb, var(--status-success, #1f9d55) 12%, transparent); }
 .lc-f1-status[data-tone="bad"] { background: color-mix(in srgb, var(--status-danger, #d14343) 10%, transparent); }
+.lc-f1-status[data-tone="warn"] { background: color-mix(in srgb, var(--status-warning, #d99a1e) 14%, transparent); }
 .lc-f1-status[data-tone="run"] { background: var(--brand-tint); }
 .lc-f1-status-text { flex: 1 1 auto; min-width: 0; }
 .lc-f1-status-acts { display: inline-flex; gap: 6px; }

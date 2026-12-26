@@ -190,7 +190,12 @@ function wire({ signer, readAccessToken = readPersonalAccessToken, fetchImpl = g
           const result = await sign(token, model);
           if (result === null) state.errorCode = 'COMPANY_SIGNATURE_INVALID';
           return result;
-        } catch { state.errorCode = 'COMPANY_SIGNATURE_FAILED'; throw failure(state.errorCode); }
+        } catch (err) {
+          let code;
+          try { code = err && typeof err === 'object' ? Object.getOwnPropertyDescriptor(err, 'code')?.value : undefined; } catch { /* No external getter is evaluated. */ }
+          state.errorCode = code === 'SIGNER_WORKER_TIMEOUT' ? 'SIGNER_WORKER_TIMEOUT' : 'COMPANY_SIGNATURE_FAILED';
+          throw failure(state.errorCode);
+        }
       } },
     // 反代按公司模型目录给（函数，每次请求现取）；没给时是 11-06 真机验证过的两个模型。
     modelMap: modelMap || { 'GLM-5.2-WX': 'GLM-5.2-WX', 'deepseek-v4.1-flash-1017': 'deepseek-v4.1-flash-1017' }, thinkingModel,

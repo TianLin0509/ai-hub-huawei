@@ -58,7 +58,7 @@ function harness({ portrait = null, archiveReady = true, backendLabel = 'CodeAge
     if (name === 'avatar:targets') return { groups: [], people: [], ready: true };
     return { ok: true, available: true, login: { ok: true }, paused: false, avatars: [mkAv('av1', '甲')], items: [], backends: { rows: [] } };
   } };
-  const page = createAvatarPage({ document, window, ipcRenderer });
+  const page = createAvatarPage({ document, window, ipcRenderer, legacyUi: true });
   const section = () => body.children[0];
   const click = async dataset => { for (const fn of section().listeners.click) fn({ target: { closest: () => ({ dataset, disabled: false, closest: () => null }) } }); await settle(); };
   const change = async (dataset, checked) => { for (const fn of section().listeners.change) fn({ target: { dataset, checked, value: '' } }); await settle(); };

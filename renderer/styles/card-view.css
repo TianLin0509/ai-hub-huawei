@@ -653,7 +653,7 @@
   transition: background 0.2s;
 }
 *:hover::-webkit-scrollbar-thumb { background: rgba(var(--rgb-brand), 0.25); }
-*::-webkit-scrollbar-thumb:hover { background: var(--ui-purple-glow); }
+*::-webkit-scrollbar-thumb:hover { background: rgba(var(--rgb-brand), 0.45); }
 
 /* 排除 xterm 内部滚动条(它有自己的 viewport,会冲突) */
 .xterm *::-webkit-scrollbar,

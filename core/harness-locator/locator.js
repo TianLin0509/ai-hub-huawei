@@ -22,6 +22,8 @@ const runner = require('./runner');
 const { sanitizeText } = require('./sanitize');
 const { isIdeShell, IDE_SHELL_NOTE } = require('../tool-discovery/ide-shell');
 const innerDsh = require('./inner-dsh');
+const { LOCATED, locatedVersion } = require('../cli-tools/updates');
+const { isNewer, compareVersions: compareComponent } = require('../cli-tools/versions');
 
 const CACHE_TTL_MS = 2 * 60 * 1000;
 const POLL_MS = 2 * 60 * 1000;
@@ -116,7 +118,7 @@ class HarnessLocator {
     if (!file) return;
     try {
       const raw = JSON.parse(this.fs.readFileSync(file, 'utf8'));
-      if (raw && typeof raw === 'object') this.state = { manual: raw.manual || {}, nodePins: raw.nodePins || {}, results: raw.results || {}, dshInstalls: raw.dshInstalls || {} };
+      if (raw && typeof raw === 'object') this.state = { manual: raw.manual || {}, nodePins: raw.nodePins || {}, results: raw.results || {}, dshInstalls: raw.dshInstalls || {}, ...(raw.replaced ? { replaced: raw.replaced } : {}) };
     } catch { /* 第一次用 */ }
     for (const [id, r] of Object.entries(this.state.results)) {
       if (!r || !IDS.includes(id)) continue;
@@ -158,7 +160,13 @@ class HarnessLocator {
         try { this.onManual && this.onManual(id, file); } catch { /* 同步失败不挡查找 */ }
       }
     }
-    return id === 'codeagent' && file && isIdeShell(file, this.fs) ? '' : file;
+    if (id === 'codeagent' && file && isIdeShell(file, this.fs)) return '';
+    // 切回过 Hub 保留的旧版、后来那份被清理或卸载了：当没指定，回到自动查找，不报「你指定的不在了」。
+    if (file && LOCATED.includes(id) && !isFile(this.fs, file) && this.insideHubTools(id, file)) return '';
+    return file;
+  }
+  insideHubTools(id, file) {
+    try { return require('../cli-tools/registry').toolsRoots(this.env).some(root => path.resolve(file).toLowerCase().startsWith(path.join(root, id).toLowerCase() + path.sep)); } catch { return false; }
   }
   // CodeAgent 原来的手动路径（tool-discovery.json 的 choices.codeagent）迁过来，不丢；原文件不动，旧的版本选择器照常可用。
   migrateCodeAgentManual() {
@@ -475,12 +483,20 @@ class HarnessLocator {
     }
     return out;
   }
+  // 手动选的那份其实是 Hub 保留的上一版（点「切回」就是这样）：照实写，不说成「你手动指定的位置」。
+  labelOf(spec, cand) {
+    if (cand.source !== 'manual' || !LOCATED.includes(spec.id)) return cand.sourceLabel;
+    try {
+      const old = require('../cli-tools/registry').previousOf(spec.hub, this.env);
+      return old && path.resolve(cand.path).toLowerCase().startsWith(path.resolve(old.dir).toLowerCase() + path.sep) ? SOURCE_LABELS['hub-previous'] : cand.sourceLabel;
+    } catch { return cand.sourceLabel; }
+  }
   decorate(spec, cand, v) {
     const form = cand.form;
     const nodeInfo = v.node && (v.node.node ? { node: v.node.node, nodeVersion: v.node.version || null, nodeSource: v.node.label }
       : v.node.best ? { node: v.node.best.file, nodeVersion: v.node.best.version || null, nodeSource: v.node.best.label } : { node: null, nodeVersion: null, nodeSource: null });
     return {
-      path: cand.path, source: cand.source, sourceLabel: cand.sourceLabel,
+      path: cand.path, source: cand.source, sourceLabel: this.labelOf(spec, cand),
       version: v.version || (form.pkg && form.pkg.version) || null, minVersion: minVersionFor(spec) || null,
       runtime: { kind: form.kind === 'node' ? 'node' : 'native', node: null, nodeVersion: null, nodeSource: null, ...(form.kind === 'node' ? nodeInfo : {}), shell: v.launch && v.launch.shell || null },
       entry: entryOf(form) || cand.path, launchKind: form.kind, package: form.pkg ? form.pkg.name : null,
@@ -534,9 +550,91 @@ class HarnessLocator {
     const reuse = (reason === 'poll' || reason === 'startup') && manualOverride === undefined ? prev : null;
     const verified = await Promise.all(candidates.slice(0, MAX_VERIFY).map(c => this.verify(spec, c, ctx, reuse)));
     for (const c of candidates.slice(MAX_VERIFY)) verified.push(this.decorate(spec, c, { verdict: 'unavailable', reasonCode: null, reason: `排在第 ${c.order + 1} 位，前面已有 ${MAX_VERIFY} 份，这次没有试跑` }));
-    const chosen = this.choose(spec, verified, prev);
+    const chosen = this.dropStalePrefer(spec, verified, prev, ctx) || this.choose(spec, verified, prev);
     const result = this.compose(spec, { chosen, candidates: verified, checked, prev, reason, t0, ctx });
+    const alternates = this.alternates(spec, ctx, verified, prev);
+    if (alternates.length) result.alternates = alternates;
     return result;
+  }
+  // 「优先用 Hub 装的」只在它确实更新时有意义：用户后来把自己那份升到更新的，就撤掉优先，回到原来的顺序。
+  dropStalePrefer(spec, verified, prev, ctx) {
+    if (ctx.manual || !LOCATED.includes(spec.id)) return null;
+    const hub = verified.find(c => c.source === 'hub-managed' && c.verdict === 'ok');
+    const record = hub && ctx.hubManaged(spec.hub);
+    if (!record || !record.prefer) return null;
+    const own = this.choose(spec, verified.filter(c => c !== hub), prev);
+    if (!own || own.verdict !== 'ok' || own.cardOnly || !isNewer(locatedVersion(own), record.version)) return null;
+    try { require('../cli-tools/registry').setPrefer(spec.hub, false, this.env); } catch (error) { console.warn('[harness-locator] 优先记录没改成：' + error.message); return null; }
+    return own;
+  }
+  // 能一键改用、但这次没参与选择的几份：Hub 保留的上一版；手动指定生效时，自动查找会找到的那些；更新前手动指定、别处找不到的那份。
+  // 只列位置和版本、不试跑（点「改用这个」时先试跑），平时查找不多起进程。
+  alternates(spec, ctx, shown, prev) {
+    if (!LOCATED.includes(spec.id)) return [];
+    const seen = new Set(shown.map(c => keyOf(c.entry || c.path, ctx.platform, this.fs)));
+    for (const c of shown) seen.add(keyOf(c.path, ctx.platform, this.fs));
+    const known = [...((prev && prev.candidates) || []), ...((prev && prev.alternates) || [])];
+    const out = [];
+    const add = (file, target, source, version) => {
+      const key = keyOf(target || file, ctx.platform, this.fs);
+      if (seen.has(key) || !isFile(this.fs, file)) return;
+      seen.add(key);
+      out.push({ path: file, source, sourceLabel: SOURCE_LABELS[source] || source, version: version || (known.find(c => c.path === file) || {}).version || null });
+    };
+    let registry = null, hub = null, old = null;
+    try { registry = require('../cli-tools/registry'); hub = registry.managed(spec.hub, this.env); old = registry.previousOf(spec.hub, this.env); } catch { /* 读不到就不列 */ }
+    if (ctx.manual) {
+      for (const c of this.discover(spec, { ...ctx, manual: '' }).candidates) {
+        if (c.form.kind === 'missing' || c.form.kind === 'placeholder') continue;
+        const isHub = c.source === 'hub-managed';
+        add(c.path, entryOf(c.form), c.source, isHub && hub ? hub.version : c.form.pkg && c.form.pkg.version);
+      }
+    }
+    if (old) add(old.entry, old.entry, 'hub-previous', old.version);
+    const replaced = this.state.replaced && this.state.replaced[spec.id];
+    if (replaced) add(replaced.path, replaced.path, 'manual-before', replaced.version);
+    return out;
+  }
+  // 等正在跑的那次查完再查一次：刚改了手动路径或优先规则时，搭上旧的一次会拿到旧结论。
+  async relocate(id, reason) {
+    while (this.inflight.has(id)) await this.inflight.get(id).catch(() => {});
+    return this.refresh(id, reason);
+  }
+  inHubCopy(id, result) {
+    const m = result && result.verdict === 'ok' && result.chosen && require('../cli-tools/registry').managed(specOf(id).hub, this.env);
+    return !!m && path.resolve(result.chosen.path).toLowerCase().startsWith(path.resolve(m.dir).toLowerCase() + path.sep);
+  }
+  // 改用 Hub 装的当前版：清掉手动路径、记下优先，再查一次；没成（试跑没过）就原样改回。
+  async useHubCopy(id, reason) {
+    const registry = require('../cli-tools/registry'), hubId = specOf(id).hub;
+    const manual = this.state.manual[id], had = !!registry.preferredManaged(hubId, this.env);
+    delete this.state.manual[id];
+    registry.setPrefer(hubId, true, this.env);
+    const result = await this.relocate(id, reason);
+    if (this.inHubCopy(id, result)) { this.saveState(); return result; }
+    if (manual) this.state.manual[id] = manual;
+    registry.setPrefer(hubId, had, this.env);
+    this.saveState();
+    await this.relocate(id, reason);
+    return null;
+  }
+  // 用户在 Hub 里装好 / 更新好之后：正在用的那份版本更低，就切到 Hub 刚装的；更新的、写死位置的、只开卡片用的桌面客户端都不动。
+  async adoptHubManaged(id) {
+    const registry = require('../cli-tools/registry');
+    const hub = registry.managed(specOf(id).hub, this.env);
+    const now = await this.relocate(id, 'install');
+    const c = now.chosen;
+    if (!hub || !c || this.inHubCopy(id, now) || c.cardOnly || c.source === 'env-override' || c.source === 'setting') return now;
+    if (now.verdict === 'ok' && compareComponent(hub.version, locatedVersion(c)) !== 1) return now;
+    const manual = this.savedManual(id);
+    const next = await this.useHubCopy(id, 'install');
+    if (!next) return this.peek(id);
+    if (manual && now.verdict === 'ok' && !registry.copyAt(specOf(id).hub, manual, this.env)) {
+      this.state.replaced = { ...(this.state.replaced || {}), [id]: { path: manual, version: c.version || null } };
+      this.saveState();
+      return this.relocate(id, 'install');
+    }
+    return next;
   }
   compose(spec, { chosen, candidates, checked, prev, reason, t0, ctx }) {
     let verdict = chosen ? chosen.verdict : 'not-found';
@@ -582,7 +680,7 @@ class HarnessLocator {
     const prev = this.cache.get(id);
     this.cache.set(id, result);
     this.saveState({ onlyIfChanged: true });
-    const sig = r => r ? JSON.stringify([r.verdict, r.reasonCode, r.chosen && r.chosen.path, r.chosen && r.chosen.version, r.chosen && r.chosen.runtime && r.chosen.runtime.node, (r.candidates || []).length]) : '';
+    const sig = r => r ? JSON.stringify([r.verdict, r.reasonCode, r.chosen && r.chosen.path, r.chosen && r.chosen.version, r.chosen && r.chosen.runtime && r.chosen.runtime.node, (r.candidates || []).length, (r.alternates || []).map(a => a.path)]) : '';
     if (sig(prev) !== sig(result)) for (const fn of this.listeners) { try { fn(id, result); } catch { /* 监听方出错不影响定位 */ } }
     return result;
   }
@@ -704,6 +802,11 @@ class HarnessLocator {
     const trial = await this.locateNow(spec, { fresh: true, reason: 'manual', manualOverride: target });
     // 只在试跑结论是「能用」时保存（合同：setManualPath 只在 ok 时保存）；版本太低、Node 太旧时 CLI 根本没跑起来，不记。
     if (trial.verdict === 'ok') {
+      // 选的就是 Hub 装的当前版：记成「优先用 Hub 装的」而不是写死路径，以后更新了跟着走。
+      if (LOCATED.includes(id) && this.inHubCopy(id, trial)) {
+        const used = await this.useHubCopy(id, 'manual');
+        if (used) return { ...used, ...notice, switched: true };
+      }
       this.state.manual[id] = target;
       this.saveState();
       this.onManual && this.onManual(id, target);
@@ -754,6 +857,7 @@ class HarnessLocator {
         if (launch) lines.push(`  启动命令：${[launch.command, ...launch.args].map(a => /\s/.test(a) ? `"${a}"` : a).join(' ')}${launch.shell ? `（经 ${launch.shell}）` : ''}`);
       }
       if (r.lastOk && r.verdict !== 'ok') lines.push(`  上次能用：v${r.lastOk.version || '?'} · ${r.lastOk.path}`);
+      for (const a of r.alternates || []) lines.push(`  还可以改用：${a.version ? 'v' + a.version + ' · ' : ''}${a.path}（${a.sourceLabel}）`);
       if (r.candidates.length > 1 || (r.candidates.length && !r.chosen)) {
         lines.push(`  找到 ${r.candidates.length} 份：`);
         for (const c of r.candidates) lines.push(`    - ${V[c.verdict] || c.verdict}${c.version ? ' v' + c.version : ''} · ${c.path}（${c.sourceLabel}）${c.verdict !== 'ok' ? ' · ' + c.reason : ''}`);

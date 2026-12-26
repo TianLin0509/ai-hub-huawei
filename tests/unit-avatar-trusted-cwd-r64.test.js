@@ -126,7 +126,7 @@ test('巡检：被外部模型管控拦下后自动沿用主页的代码仓库�
     lastFinal: () => world.final });
   const settle = async () => { for (let i = 0; i < 400 && (service.running.size || service.ticking); i += 1) await new Promise(r => setTimeout(r, 2)); };
   try {
-    const r = await service.create({ tpl: 'watch', targets: [{ id: 'g1', name: '项目群', type: 'group' }] }); await settle();
+    const r = await service.create({ expectedOwner: service.owner(), tpl: 'watch', targets: [{ id: 'g1', name: '项目群', type: 'group' }] }); await settle();
     const id = r.createdId;
     world.now += 60000;
     world.messages.g1 = [{ key: '1', conv: 'g1', account: 'zhang', sender: '张三', mine: false, text: '@测试员 明天之前确认一下排期', at: world.now, atMe: true, contentType: 'TEXT_MSG' }];
@@ -178,7 +178,7 @@ function fleetHarness() {
 test('审查 P1：新建后先试答、巡检还没被拦过时，试答撞上外部模型管控也自动沿用主页的代码仓库重答一次', async () => {
   const h = fleetHarness();
   try {
-    const r = await h.service.create({ tpl: 'watch', targets: [{ id: 'g1', name: '项目群', type: 'group' }] }); await h.settle();
+    const r = await h.service.create({ expectedOwner: h.service.owner(), tpl: 'watch', targets: [{ id: 'g1', name: '项目群', type: 'group' }] }); await h.settle();
     assert.equal(h.service.status().workCwd, null, '试答之前还没换过目录');
     const out = await h.service.runTryout(r.createdId, { question: '明天之前能确认排期吗？', kind: 'own' });
     assert.equal(out.ok, true, JSON.stringify(out.failure || out.error));
@@ -192,7 +192,7 @@ test('审查 P1：新建后先试答、巡检还没被拦过时，试答撞上�
 test('审查 P1：换到代码仓库后就地重跑这一批，调用方（纠错重答等）等到的是重跑后的结果', async () => {
   const h = fleetHarness();
   try {
-    const r = await h.service.create({ tpl: 'watch', targets: [{ id: 'g1', name: '项目群', type: 'group' }] }); await h.settle();
+    const r = await h.service.create({ expectedOwner: h.service.owner(), tpl: 'watch', targets: [{ id: 'g1', name: '项目群', type: 'group' }] }); await h.settle();
     h.service.pump = () => {}; // 只看 runAvatar 自己：不让巡检顺手把事项跑掉
     h.world.now += 60000;
     h.world.messages.g1 = [{ key: '1', conv: 'g1', account: 'zhang', sender: '张三', mine: false, text: '@测试员 明天之前确认一下排期', at: h.world.now, atMe: true, contentType: 'TEXT_MSG' }];

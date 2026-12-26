@@ -41,10 +41,11 @@ function createComponentUninstallView({ ipcRenderer, onChanged = () => {}, setMe
       + (c.credentials.length ? `<div class="cu-src">如需清除登录信息，可手动删除 ${c.credentials.map(x => esc(x.path)).join('、')}</div>` : '') + '</div>';
   }
   // 体检行里没有的、HUB-H 装过的组件（Kimi、Qwen、OpenCode、Hermes、pi、ZCode）补在组件中心末尾，同样能卸。
-  function extraRowsHtml(shownIds) {
+  // extras(id) → { buttons, progress }：组件中心给这些行加的「更新 / 切回」按钮和进度条。
+  function extraRowsHtml(shownIds, extras = () => ({ buttons: '', progress: '' })) {
     const shown = new Set([...shownIds].map(id => ROW_ID[id] || id));
     const rows = (inv?.components || []).filter(c => c.hub && !shown.has(c.id));
-    return rows.map(c => `<li class="ec-item ec-ok" data-ec-id="cu-${esc(c.id)}"><div class="ec-row"><span class="ec-dot" aria-hidden="true"></span><div class="ec-main"><div class="ec-name">${esc(c.name)}<span class="ec-state">HUB-H 安装</span></div><div class="ec-detail" title="${esc(c.programs.join('；'))}">${c.version ? 'v' + esc(c.version) + ' · ' : ''}${esc(c.programs[0] || '只剩安装登记')}</div></div><div class="ec-actions"><button type="button" class="ec-btn" data-cu-one="${esc(c.id)}">卸载…</button></div></div></li>`).join('');
+    return rows.map(c => { const x = extras(c.id); return `<li class="ec-item ec-ok" data-ec-id="cu-${esc(c.id)}"><div class="ec-row"><span class="ec-dot" aria-hidden="true"></span><div class="ec-main"><div class="ec-name">${esc(c.name)}<span class="ec-state">HUB-H 安装</span></div><div class="ec-detail" title="${esc(c.programs.join('；'))}">${c.version ? 'v' + esc(c.version) + ' · ' : ''}${esc(c.programs[0] || '只剩安装登记')}</div>${x.progress}</div><div class="ec-actions">${x.buttons}<button type="button" class="ec-btn" data-cu-one="${esc(c.id)}">卸载…</button></div></div></li>`; }).join('');
   }
   function headerButtonHtml() { return '<button type="button" class="ec-btn cu-danger-outline" data-cu-all>卸载全部外部 Agent…</button>'; }
 

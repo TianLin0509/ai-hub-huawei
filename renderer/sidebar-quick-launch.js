@@ -21,6 +21,7 @@ function installSidebarQuickLaunch({ document, window, storage = window.localSto
   function tip(kind) {
     if (busyKind === kind) return t('正在启动 {0}…', name(kind));
     if (state(kind) === 'missing') return `${t('{0} 还没安装', name(kind))}\n${t('点一下打开安装，装好后自动开始会话')}`;
+    if (state(kind) === 'repair') return `${t('{0} 已安装，但需要处理', name(kind))}\n${f1()?.repairPlan?.(kind) === 'manual' ? t('点一下查看原因和处理办法') : t('点一下查看原因并修复，修好后自动开始会话')}`;
     const last = f1()?.lastFor?.(kind);
     return `${name(kind)}\n${last ? last : t('用默认配置')}\n${t('点一下按上次配置直接开 · 右键可固定或更换')}`;
   }
@@ -50,7 +51,7 @@ function installSidebarQuickLaunch({ document, window, storage = window.localSto
     // 正在开的那个自己在转圈，再点不用说；点了别的要说一声。
     if (busyKind) { if (kind !== busyKind) toast(t('上一个会话还在创建，等它建好再点'), 'info'); return false; }
     closeMenu();
-    if (state(kind) === 'missing') { f1().installKind(kind); return false; }
+    if (['missing', 'repair'].includes(state(kind))) { f1().installKind(kind); return false; }
     busyKind = kind; paint();
     const wasOpen = document.getElementById('new-session-menu')?.style.display !== 'none';
     silent(!wasOpen);
@@ -114,7 +115,7 @@ function installSidebarQuickLaunch({ document, window, storage = window.localSto
   // 装没装是后台查出来写到启动中心按钮上的（data-installed 和徽标）：一变就重画图标，不用等鼠标移上来。
   let queued = false;
   const watcher = new window.MutationObserver(() => { if (!queued) { queued = true; window.requestAnimationFrame(() => { queued = false; paint(); }); } });
-  for (const b of document.querySelectorAll('#new-session-menu .new-session-option[data-kind]')) watcher.observe(b, { attributes: true, attributeFilter: ['data-installed', 'hidden'], childList: true, characterData: true, subtree: true });
+  for (const b of document.querySelectorAll('#new-session-menu .new-session-option[data-kind]')) watcher.observe(b, { attributes: true, attributeFilter: ['data-installed', 'data-harness', 'hidden'], childList: true, characterData: true, subtree: true });
   paint();
   const api = { trigger, slots: () => slots.slice(), busy: () => busyKind, openMenu, paint };
   window.SidebarQuickLaunch = api;

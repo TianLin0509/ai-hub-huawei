@@ -11,6 +11,8 @@ const history = require('./launch-f1-history.js');
 const { normalizeKind } = require('./quick-launch-rank');
 const { mountTaskMode, taskModeLabel } = require('./launch-task-mode');
 
+const hxView = require('./harness-view');
+const { t } = require('../core/i18n');
 const OFF_KEY = 'hub.launch.f1';
 const KIND_META = {
   claude: { name: 'Claude Code', sub: 'Anthropic 官方 CLI Agent' },
@@ -427,7 +429,9 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   let paintTimer = null;
   function schedulePaint() { if (paintTimer) return; paintTimer = window.requestAnimationFrame ? window.requestAnimationFrame(() => { paintTimer = null; paint(); }) : setTimeout(() => { paintTimer = null; paint(); }, 16); }
   const selectedButton = () => grid.querySelector('.new-session-option.selected') || missingList.querySelector('.new-session-option.selected');
+  // repair：装了但用不了（版本或 Node 太低、跑不起来）。只有真没找到才算 missing，不然会把装好的说成「未安装」。
   function kindInstallState(button) {
+    if (['too-old', 'broken'].includes(button.dataset.harness)) return 'repair';
     if (button.dataset.installed === '0') return 'missing';
     const badge = [...button.querySelectorAll('.company-cli-status')].find(b => !b.hidden && b.textContent.trim());
     if (badge && (badgeStatus(badge) === 'missing' || badgeStatus(badge) === 'pending')) return 'missing';
@@ -466,7 +470,10 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
       const badge = [...b.querySelectorAll('.company-cli-status')].find(x => !x.hidden && x.textContent.trim());
       const selected = b.classList.contains('selected');
       const installing = b.dataset.f1Installing === '1';
-      const html = st === 'missing'
+      const html = st === 'repair'
+        ? `<span class="lc-f1-dot ${b.dataset.harness === 'broken' ? 'bad' : 'warn'}" title="${esc(hxView.reasonLocal(b.dataset.harnessReason))}"></span>`
+          + (installing ? '<span class="lc-f1-installing">安装中…</span>' : `<span class="lc-f1-install" role="button" tabindex="-1" data-f1-install="${esc(b.dataset.kind)}">${repairPlan(b.dataset.kind) === 'manual' ? '重新检测' : '修复'}</span>`)
+        : st === 'missing'
         ? (installing ? '<span class="lc-f1-installing">安装中…</span>' : `<span class="lc-f1-install" role="button" tabindex="-1" data-f1-install="${esc(b.dataset.kind)}">${badgeStatus(badge) === 'pending' ? '接入' : '安装'}</span>`)
         : b.parentElement === missingList ? '<span class="lc-f1-installed">已装好 ✓</span>'
         : st === 'warn' ? `<span class="lc-f1-dot warn" title="${esc(badge?.title || badge?.textContent || '')}"></span>`
@@ -500,7 +507,8 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   }
   function paintStatus(snap) {
     const button = selectedButton();
-    const missing = button && kindInstallState(button) === 'missing';
+    const installState = button ? kindInstallState(button) : '';
+    const missing = installState === 'missing', repair = installState === 'repair';
     const claim = state.connStatus?.claim;
     let tone = '', text = '', actions = '';
     // 跑在服务器上：本机没装也能建（用的是服务器上的 CodeAgent），不报「未安装」。
@@ -508,6 +516,17 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
       const name = (KIND_META[button.dataset.kind] || {}).name || snap.kindLabel;
       tone = 'bad'; text = `${name} 未安装。安装完成后即可启动。`;
       actions = `<button type="button" class="lc-f1-btn primary" data-f1-install="${esc(button.dataset.kind)}">安装</button>`;
+    } else if (repair && !snap.remote) {
+      const kind = button.dataset.kind, name = (KIND_META[kind] || {}).name || snap.kindLabel;
+      const why = hxView.reasonLocal(button.dataset.harnessReason), plan = repairPlan(kind);
+      if (button.dataset.f1Installing === '1') { tone = 'run'; text = `正在重新安装 ${name}，装好后自动检测…`; }
+      else {
+        tone = button.dataset.harness === 'broken' ? 'bad' : 'warn';
+        // 原因先单独翻好再拼进来：整句交给界面翻译时，原因的句式会抢先匹配整句。
+        text = why ? t('{0} 已安装，但需要处理：{1}。', name, why) : t('{0} 已安装，但需要处理。', name);
+        if (plan === 'manual') text += t('请按官方说明重新安装，装好后点「重新检测」。');
+        actions = `<button type="button" class="lc-f1-btn primary" data-f1-install="${esc(kind)}">${plan === 'manual' ? '重新检测' : plan === 'center' ? '查看并修复' : '重新安装'}</button>`;
+      }
     } else if (!snap.remote && dirProblem(snap)) {
       // 目录无效时主界面直接说原因，并把「新建此目录」放出来（审查 P2）。
       const problem = dirProblem(snap);
@@ -549,7 +568,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     // 未安装时原安装提示与状态行重复：只在安装进行中（按钮禁用、进度条在里面）时显示原提示。
     for (const note of notes.children) {
       const btn = note.querySelector('button[id$="-install"]');
-      note.classList.toggle('lc-f1-quiet', !!(missing && btn && !btn.disabled));
+      note.classList.toggle('lc-f1-quiet', !!((missing || repair) && btn && !btn.disabled));
     }
     const html = `<span class="lc-f1-dot ${tone}"></span><span class="lc-f1-status-text">${esc(text)}</span>${actions ? `<span class="lc-f1-status-acts">${actions}</span>` : ''}`;
     if (status.dataset.html !== html) { status.innerHTML = html; status.dataset.html = html; }
@@ -923,9 +942,44 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     try { saved = await wc().saveLaunchDefaults?.(); } catch (error) { saved = { ok: false, error: error.message }; }
     if (saved && saved.ok === false) setNotice(`已设为本机启动默认；同步默认模型失败：${saved.error || '原因未知'}`, 'warn');
   }
+  // 装了但用不了的怎么修（按钮文字和点击动作都照这个走，不许点了没反应）：
+  //   inline 就地安装按钮（pi 的 Node 太低时有）；reinstall 直接重装（Kimi 损坏时就地按钮是藏着的）；
+  //   manual Hub 装不了，只能用户自己重装（Antigravity），这里负责重新检测；center 打开体检里这一项，原因和修复按钮都在那里。
+  function repairPlan(kind) {
+    if (kind === 'gemini') return 'manual';
+    const inline = $(`new-session-${kind}-install`);
+    if (inline && !inline.hidden) return 'inline';
+    return kind === 'kimi' ? 'reinstall' : 'center';
+  }
+  // 重新检测一家，把结果说出来；能用了返回 true。
+  async function recheckKind(kind, name) {
+    const result = await ipcRenderer.invoke('harness:locate', { id: hxView.KIND_TO_ID[kind], fresh: true }).catch(error => ({ verdict: '', reason: error.message }));
+    const ok = result?.verdict === 'ok', why = hxView.reasonLocal(result?.reason);
+    if (ok) setNotice(t('{0} 能用了', name)); else setNotice(why ? t('{0} 还是用不了：{1}', name, why) : t('{0} 还是用不了', name), 'warn');
+    schedulePaint();
+    return ok;
+  }
+  function startRepair(kind, button) {
+    const plan = repairPlan(kind), name = (KIND_META[kind] || {}).name || kind;
+    if (plan === 'center') {
+      if (!window.__envCheck?.open) return false;
+      void window.__envCheck.open({ focus: hxView.KIND_TO_ID[kind] });
+      return true;
+    }
+    if (plan === 'inline') return false;
+    if (!button.classList.contains('selected')) button.click(); // Kimi、Antigravity 坏了也能选中（company-api-settings.js 不拦），状态行才看得见
+    if (button.dataset.f1Installing === '1') return true;
+    if (plan === 'manual') { setNotice(t('正在重新检测 {0}…', name)); void recheckKind(kind, name); return true; }
+    if (!wc().installKimiFromLaunch) return false;
+    button.dataset.f1Installing = '1'; schedulePaint();
+    // 没装成的原因由安装流程自己报；装成了再检测一次，仍用不了要说清楚。
+    void Promise.resolve(wc().installKimiFromLaunch()).then(ok => (ok ? recheckKind(kind, name) : null)).finally(() => { delete button.dataset.f1Installing; schedulePaint(); });
+    return true;
+  }
   function startInstall(kind) {
     const button = menu.querySelector(`.new-session-option[data-kind="${CSS.escape(kind)}"]`);
     if (!button) return;
+    if (kindInstallState(button) === 'repair' && startRepair(kind, button)) return;
     if (!button.classList.contains('selected')) button.click();
     const inline = $(`new-session-${kind}-install`);
     if (inline && !inline.hidden && !inline.disabled) {
@@ -1031,6 +1085,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     clearInterval(installWait);
     if (menu.style.display === 'none') launchCenter?.open?.('session'); else launchCenter?.selectIntent?.('session', { focus: false });
     startInstall(kind);
+    if (api.kindState(kind) === 'repair' && api.repairPlan?.(kind) === 'manual') return; // Hub 修不了的，不承诺修好后替他开会话
     // 用户把启动中心和安装窗都关了、或换选了别的 Agent，就是不想等了：不再替他开会话。
     // Claude Code / Codex / DSH 没装时点卡片只弹安装窗、不切选中项，所以拿「开始安装时选着谁」比，不拿要装的比。
     const picked = wc().launchSnapshot().kind;
@@ -1038,7 +1093,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     const created = state.createdCount, end = Date.now() + 15 * 60000;
     installWait = setInterval(() => {
       if (Date.now() > end || state.createdCount !== created || gaveUp()) { clearInterval(installWait); return; }
-      if (api.kindState(kind) === 'missing' || blockingLayerOpen() || busy() || lockHeld()) return;
+      if (['missing', 'repair'].includes(api.kindState(kind)) || blockingLayerOpen() || busy() || lockHeld()) return;
       clearInterval(installWait);
       void quickStart(kind);
     }, 1000);
@@ -1268,7 +1323,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
       const list = [...left.querySelectorAll('.new-session-option')].filter(b => !b.disabled && !b.hidden && b.offsetParent !== null);
       const i = list.indexOf(event.target.closest('.new-session-option'));
       const next = list[(i + (event.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length];
-      if (next) { event.preventDefault(); next.focus(); if (kindInstallState(next) !== 'missing') next.click(); }
+      if (next) { event.preventDefault(); next.focus(); if (!['missing', 'repair'].includes(kindInstallState(next))) next.click(); }
     }
   }), true);
   // 启动中心之上还盖着别的对话框（<dialog>）或模态层（成员详细配置、设置、命令面板）：快捷键不在它背后动作。
@@ -1356,6 +1411,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     // 会话栏快捷图标用：装没装、上次配置的一行说明、去安装（装好后自动开始会话）。
     kindState: kind => { const b = menu.querySelector(`.new-session-option[data-kind="${CSS.escape(kind)}"]`); return b ? kindInstallState(b) : 'missing'; },
     lastFor: kind => { const r = history.list(storage).find(x => sameKind(x.kind, kind)); return r ? [r.modelLabel || '', history.folderName(r)].filter(Boolean).join(' · ') : ''; },
+    repairPlan,
     installKind,
     applyRecent: index => { const record = history.list(storage)[index]; return record ? applyRecord(record) : Promise.resolve({ ok: false }); },
     resetDefaults,

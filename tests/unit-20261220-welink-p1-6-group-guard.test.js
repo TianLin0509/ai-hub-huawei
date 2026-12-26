@@ -115,7 +115,7 @@ function harness({ dataDir = null, reply = null } = {}) {
     }
   };
   const tick = async () => { await settle(); await service.tick(); await settle(); };
-  const add = async input => { const r = await service.create(input); await settle(); return r.avatars.find(a => a.id === r.createdId); };
+  const add = async input => { const r = await service.create({ expectedOwner: ME, ...input }); await settle(); return r.avatars.find(a => a.id === r.createdId); };
   return {
     dir,
     service,

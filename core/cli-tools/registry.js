@@ -99,7 +99,8 @@ const isFile = file => { try { return fs.statSync(file).isFile(); } catch { retu
 // 一个 Hub 装的组件：目录、主程序、要加进 PATH 的目录。目录或主程序不在了就当没装。
 // 几处都装着同一组件时取最近装的那份（盘掉线期间装到数据目录、盘回来后不被根目录里的旧版盖住）；
 // 时间一样或没记时间时按查找顺序，当前根目录优先。
-function managed(id, env = process.env) {
+function managed(id, env = process.env) { const hit = locateManaged(id, env); return hit && hit.item; }
+function locateManaged(id, env = process.env) {
   let best = null;
   // 仅供定位，不加入搬迁、安装、卸载或工作文件的候选位置。
   const roots = toolsRoots(env);
@@ -107,7 +108,7 @@ function managed(id, env = process.env) {
   if (fallback && !roots.includes(fallback)) roots.unshift(fallback);
   for (const root of roots) {
     const hit = managedIn(root, id);
-    if (hit && (!best || stamp(hit.installedAt) > stamp(best.installedAt))) best = hit;
+    if (hit && (!best || stamp(hit.installedAt) > stamp(best.item.installedAt))) best = { root, item: hit };
   }
   return best;
 }
@@ -123,7 +124,85 @@ function managedIn(root, id) {
   if (id === 'dsh' && !DSH_RUNTIME_FILES.every(file => fs.existsSync(path.join(dir, 'node_modules', file)))) return null;
   const pathDirs = (Array.isArray(t.pathDirs) && t.pathDirs.length ? t.pathDirs : bin ? [path.relative(dir, path.dirname(bin)) || '.'] : [])
     .map(rel => rel === '.' || rel === '' ? dir : inside(dir, rel)).filter(Boolean);
-  return { id, version: t.version, dir, bin, pathDirs, installedAt: t.installedAt || null };
+  return { id, version: t.version, dir, bin, pathDirs, installedAt: t.installedAt || null, ...(t.prefer === true ? { prefer: true } : {}) };
+}
+// 组件的主程序：有 bin 的是 exe，其余是 Node 入口脚本。
+function mainFile(id, dir, bin) {
+  if (bin) return path.join(dir, ...String(bin).split(/[\\/]/));
+  const entry = id === 'dsh' ? DSH_RUNTIME_FILES[0] : id === 'pi' ? require('../pi-cli-profile').PI_ENTRY
+    : id === 'qwen' ? require('../qwen-acp-profile').QWEN_ENTRY : id === 'zcode' ? require('../zcode-acp-profile').ZCODE_ENTRY : null;
+  return entry ? path.join(dir, 'node_modules', ...entry.split('/')) : null;
+}
+// Hub 保留的上一版（2026-12-25，更新后「切回」用）：目录和主程序都还在才给。entry 是能直接交给定位中心的程序文件。
+function previousOf(id, env = process.env) {
+  const hit = locateManaged(id, env);
+  const t = hit && readInstalled(hit.root).tools[id];
+  if (!t) return null;
+  // 换过工作文件根目录：旧位置还留着的那份就是上一版。切换过的记着从哪一处切来的（previousRoot），先认它，来回切才对得上。
+  const from = t.previousRoot && toolsRoots(env).find(root => samePath(root, t.previousRoot));
+  if (!t.previous || from) {
+    for (const root of from ? [from] : toolsRoots(env)) {
+      const old = root === hit.root ? null : managedIn(root, id);
+      const file = old && old.version !== t.version && mainFile(id, old.dir, readInstalled(root).tools[id].bin);
+      if (file && isFile(file)) return { id, version: old.version, dir: old.dir, bin: old.bin, entry: file, pathDirs: old.pathDirs, root };
+    }
+    if (!t.previous) return null;
+  }
+  const dir = inside(hit.root, t.previousDir || `${id}/${t.previous}`);
+  if (!dir || samePath(dir, hit.item.dir)) return null;
+  const bin = t.previousBin || t.bin || null;
+  const entry = mainFile(id, dir, bin);
+  if (!entry || !isFile(entry)) return null;
+  if (id === 'dsh' && !DSH_RUNTIME_FILES.every(file => isFile(path.join(dir, 'node_modules', file)))) return null;
+  const pathDirs = (Array.isArray(t.pathDirs) && t.pathDirs.length ? t.pathDirs : bin ? [path.dirname(bin)] : [])
+    .map(rel => rel === '.' || rel === '' ? dir : inside(dir, rel)).filter(d => d && fs.existsSync(d));
+  return { id, version: String(t.previous), dir, bin: bin ? entry : null, entry, pathDirs };
+}
+// 某个程序文件是不是 Hub 装的（当前版或保留的上一版）；是就返回那一份，会话按它配 PATH。
+function copyAt(id, file, env = process.env) {
+  if (!file) return null;
+  const key = path.resolve(file).toLowerCase();
+  return [managed(id, env), previousOf(id, env)].find(c => c && key.startsWith(path.resolve(c.dir).toLowerCase() + path.sep)) || null;
+}
+// 优先用 Hub 装的这份：用户在 Hub 里点了安装 / 更新，而本机自己装的那份版本更低时记下，之后查找时 Hub 这份排在前面。
+// 记在安装登记里：搬迁跟着走，卸载时一起没有。
+function setPrefer(id, on, env = process.env) {
+  const hit = locateManaged(id, env);
+  if (!hit || !!hit.item.prefer === !!on) return false;
+  const installed = readInstalled(hit.root), { prefer, ...record } = installed.tools[id];
+  writeInstalled(hit.root, { tools: { ...installed.tools, [id]: on ? { ...record, prefer: true } : record } });
+  return true;
+}
+// own：用户自己装的那份（{ version } 或 null）。它比 Hub 这份新时撤掉优先、返回 null，调用方照常用用户的；和定位中心 dropStalePrefer 同一口径。
+// 版本读不出、比不出，或登记没改成时，仍用 Hub 这份。
+function preferredManaged(id, env = process.env, own = null) {
+  const m = managed(id, env);
+  if (!m || !m.prefer) return null;
+  if (own && own.version && require('./versions').isNewer(own.version, m.version)) {
+    try { setPrefer(id, false, env); return null; } catch (error) { console.warn('[cli-tools] 优先记录没改成：' + error.message); }
+  }
+  return m;
+}
+// 当前版和上一版对调（没有定位中心条目的组件「切回」用）。
+function swapPrevious(id, env = process.env) {
+  const hit = locateManaged(id, env), prev = previousOf(id, env);
+  if (!hit || !prev) return null;
+  const installed = readInstalled(hit.root), t = installed.tools[id];
+  // 查找按安装时间取最新的那份：新时间一定要比现在这份晚（同一毫秒内、或系统时间往回调过也算）。
+  const now = new Date(Math.max(Date.now(), stamp(hit.item.installedAt) + 1)).toISOString();
+  // 上一版在另一个工具目录（换过工作文件根目录）：文件都不动，只让那边的登记变成最新的一份，「优先用 Hub 的」跟过去。
+  if (prev.root) {
+    const other = readInstalled(prev.root), { prefer, ...record } = other.tools[id];
+    writeInstalled(prev.root, { tools: { ...other.tools, [id]: { ...record, installedAt: now, previousRoot: hit.root, ...(t.prefer ? { prefer: true } : {}) } } });
+    return managed(id, env);
+  }
+  const { previous, previousDir, previousBin, previousRoot, sha256, ...rest } = t;
+  const bin = previousBin || t.bin;
+  const record = { ...rest, version: previous, dir: previousDir || `${id}/${previous}`, ...(bin ? { bin } : {}), installedAt: now,
+    previous: t.version, previousDir: t.dir, ...(t.bin && t.bin !== bin ? { previousBin: t.bin } : {}) };
+  try { const ready = JSON.parse(fs.readFileSync(path.join(prev.dir, '.aihub-ready.json'), 'utf8')); if (ready.sha256) record.sha256 = ready.sha256; } catch { /* 没有标记就不写校验值 */ }
+  writeInstalled(hit.root, { tools: { ...installed.tools, [id]: record } });
+  return managed(id, env);
 }
 function managedBin(id, env) { const m = managed(id, env); return m && m.bin; }
 function managedDshRoot(env) { const m = managed('dsh', env); return m ? m.dir : null; }
@@ -159,17 +238,25 @@ function userClaude(env) {
   return null;
 }
 
+function chosenHubCopy(id, env) {
+  try { const first = require('../harness-locator').quickAll(id, { env, platform: 'win32' })[0]; return first ? copyAt(id, first.path, env) : null; }
+  catch (_) { return null; }
+}
+
 // 新会话的 PATH（core/session-manager.js 建会话环境时调）：终端里直接输入 claude / codex，
 // 只有本机没有用户自己的安装时才把 Hub 装的目录放到最前面；用户的装在不在 PATH 上都不动它的顺序。
 function applySessionPath(sessionEnv, { platform = process.platform } = {}) {
   if (platform !== 'win32') return [];
   const added = [];
   const claude = managed('claude', sessionEnv);
-  if (claude && !userClaude(sessionEnv)) added.push(...prependPath(sessionEnv, claude.pathDirs));
+  // 选中的就是 Hub 装的那份（更新后优先用它，或切回了保留的上一版）：终端里直接输入 claude 也要是同一份。
+  const chosenClaude = claude && chosenHubCopy('claude', sessionEnv);
+  if (chosenClaude) added.push(...prependPath(sessionEnv, chosenClaude.pathDirs));
+  else if (claude && !userClaude(sessionEnv)) added.push(...prependPath(sessionEnv, claude.pathDirs));
   const codex = managed('codex', sessionEnv);
   if (codex) {
     const found = require('../../main/codex-windows-command').locateWindowsCodex(sessionEnv);
-    if (found && found.source === 'hub-tools') added.push(...prependPath(sessionEnv, codex.pathDirs));
+    if (found && found.source === 'hub-tools') added.push(...prependPath(sessionEnv, (copyAt('codex', found.command, sessionEnv) || codex).pathDirs));
   }
   // opencode（2026-11-26）：Hub 装的那份放进 PATH（PATH 上已有 opencode.exe 就不动），终端里能直接 opencode -s <会话> 接着聊。
   const opencode = managed('opencode', sessionEnv);
@@ -189,4 +276,4 @@ function applySessionPath(sessionEnv, { platform = process.platform } = {}) {
 }
 
 module.exports = { IDS, DSH_RUNTIME_FILES, toolsRoot, toolsRoots, defaultToolsRoot, readInstalled, writeInstalled, managed, managedBin, managedDshRoot,
-  managedSearchDirs, applySessionPath, prependPath, userClaude, fitsToolsRoot };
+  mainFile, previousOf, copyAt, setPrefer, preferredManaged, swapPrevious, managedSearchDirs, applySessionPath, prependPath, userClaude, fitsToolsRoot };

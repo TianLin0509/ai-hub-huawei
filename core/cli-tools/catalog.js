@@ -92,6 +92,8 @@ function checkInstall(raw, kind, label) {
   const requires = list(i.requires, 2, v => { if (!IDS.includes(v)) throw new Error(`${label}依赖的组件不认识`); return v; }, '依赖');
   if (requires) out.requires = requires;
   if (i.minNode !== undefined) { if (!Number.isInteger(i.minNode) || i.minNode < 18 || i.minNode > 99) throw new Error(`${label}的 Node 版本要求不合规`); out.minNode = i.minNode; }
+  // 完整的最低 Node 版本（2026-12-25）：DSH 0.3 要 24.22.3，只写大版本 24 会把 24.14 也当够用。老版本 Hub 不认这个字段，仍按 minNode 核。
+  if (i.minNodeVersion !== undefined) { if (!/^\d{2}\.\d{1,3}\.\d{1,3}$/.test(String(i.minNodeVersion))) throw new Error(`${label}的 Node 版本要求不合规`); out.minNodeVersion = i.minNodeVersion; }
   if (kind === 'exe' && !out.bin) throw new Error(`${label}缺少程序文件名`);
   return out;
 }

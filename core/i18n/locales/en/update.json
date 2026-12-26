@@ -1182,8 +1182,9 @@
   "Hub 的本地反代没认这个会话带的钥匙，常见于反代刚重启或刚更新。到「Token 页」看反代状态；恢复后新开一个会话，或在这个会话上右键「重启」再发。": "Hub's local proxy did not recognize this session's key, usually after a proxy restart or update. Check proxy status on the Token page, then open a new session or right-click and restart this session.",
   "请到「Token 页」查看本地反代状态": "Check local proxy status on the Token page",
   "正在切换到 Claude Code…": "Switching to Claude Code…",
-  "正在检查模型通道…": "Checking model channel…",
+  "正在检查公司模型是否可用…": "Checking whether the company model is available…",
   "正在安装 Claude Code…": "Installing Claude Code…",
-  "公司模型通道当前也未就绪：可点「改用免费模型继续」或先登录一次 CodeAgent": "Company model channel is not ready yet: click \"Continue with free model\" or log in to CodeAgent once",
+  "公司模型当前也未就绪：可点「改用免费模型继续」或先登录一次 CodeAgent": "Company model is not ready yet: click \"Continue with free model\" or log in to CodeAgent once",
+  "配置已保存，公司模型仍在启动": "Settings saved; the company model is still starting",
   "已切到 Claude Code（公司模型）": "Switched to Claude Code (company model)"
 }

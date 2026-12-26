@@ -73,7 +73,7 @@ function harness(handlers = {}) {
     if (name === 'avatar:targets') return { groups: [], people: [], ready: true };
     return status();
   } };
-  const page = createAvatarPage({ document, window, ipcRenderer });
+  const page = createAvatarPage({ document, window, ipcRenderer, legacyUi: true });
   const section = () => body.children[0];
   const click = async (dataset, inTryout = false) => { for (const fn of section().listeners.click) fn({ target: { closest: () => ({ dataset, disabled: false, closest: sel => (sel === '[data-tryout]' && inTryout ? {} : null) }) } }); await settle(); };
   const typeNote = v => { for (const fn of section().listeners.input) fn({ target: { dataset: { tryNote: '' }, value: v } }); };

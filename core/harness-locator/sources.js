@@ -25,6 +25,8 @@ const SOURCE_LABELS = Object.freeze({
   fnm: 'fnm 管理的 Node 目录',
   official: '官方安装器的默认位置',
   'hub-managed': 'Hub 一键安装的',
+  'hub-previous': 'Hub 保留的上一版',
+  'manual-before': '更新前你指定的那份',
   'app-paths': '注册表 App Paths',
   'uninstall-key': '注册表卸载项（安装记录）',
   'known-dir': '常见安装目录',
@@ -227,6 +229,8 @@ function placesFor(spec, ctx) {
     if (m) {
       if (m.bin) add('file', m.bin, 'hub-managed', { version: m.version });
       else if (spec.packages) add('root', m.dir, 'hub-managed', { version: m.version });
+      // 用户在 Hub 里更新过、自己装的那份更旧（registry.setPrefer）：Hub 这份排到最前。显式指定的位置不受影响（下面按 exclusive 过滤）。
+      if (m.prefer) places.sort((a, b) => (b.source === 'hub-managed') - (a.source === 'hub-managed'));
     } else places.push({ kind: 'none', path: '', source: 'hub-managed', label: SOURCE_LABELS['hub-managed'] });
   }
   if (isTestInstance(env)) for (let i = places.length - 1; i >= 0; i--) if (places[i].kind !== 'none' && !testInstanceAllows(env, places[i].source, places[i].path)) places.splice(i, 1);

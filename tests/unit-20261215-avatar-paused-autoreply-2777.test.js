@@ -28,7 +28,7 @@ async function header(state, { enabled = true, paused = false } = {}) {
     if (name === 'avatar:targets') return { groups: [], people: [], ready: true };
     return { ok: true, available: true, login: { ok: true }, paused, avatars: [mkAv(state, enabled)], items: [], backends: { rows: [] } };
   } };
-  const page = createAvatarPage({ document, window, ipcRenderer });
+  const page = createAvatarPage({ document, window, ipcRenderer, legacyUi: true });
   page.open(); await settle();
   const section = body.children[0];
   for (const fn of section.listeners.click) fn({ target: { closest: () => ({ dataset: { av: 'sel', id: 'av1' }, disabled: false, closest: () => null }) } });

@@ -217,12 +217,37 @@ export function plainFallbackReason(code) {
   return FALLBACK_REASON_TEXT[code] || '新版签名初始化未完成';
 }
 
+export async function runWithSignerWorkerHeal(call, { getSigner, healBrokenWorker, isReady, notReadyError, signal } = {}) {
+  for (let healTry = 0; ; healTry++) {
+    const curSigner = getSigner();
+    if (curSigner?.isWorker && !curSigner.isAvailable()) {
+      await healBrokenWorker(curSigner, 'pre-request');
+      if (!isReady()) throw notReadyError();
+    }
+    const usedSigner = getSigner();
+    try {
+      return await call(signal);
+    } catch (err) {
+      const isWorkerTimeout = err?.code === 'SIGNER_WORKER_TIMEOUT' || err?.code === 'L1_SIGNATURE_TIMEOUT' || err?.workerTimeout === true;
+      const isSignerErr = isWorkerTimeout || /SIGNER|SIGNATURE/i.test(String(err?.code || ''));
+      if (isWorkerTimeout && !signal?.aborted && usedSigner?.isWorker && usedSigner.isAvailable() && typeof usedSigner.probeAlive === 'function') {
+        await usedSigner.probeAlive().catch(() => false);
+      }
+      if (healTry < 2 && isSignerErr && !signal?.aborted && usedSigner?.isWorker && !usedSigner.isAvailable()) {
+        await healBrokenWorker(usedSigner, isWorkerTimeout ? 'worker_timeout' : 'mid-request');
+        if (isReady()) continue;
+      }
+      throw err;
+    }
+  }
+}
+
 export function formatFallbackNotice(fallback) {
   if (!fallback?.active) return null;
   const inst = fallback.installedVersion ? `已装新版 ${fallback.installedVersion}，` : '';
   const tail = fallback.workerReverted
-    ? '点「重新启动模型通道」可再次尝试新版。'
-    : '后台空闲时会自动重探新版，也可点「重新启动模型通道」立即重试新版。';
+    ? '可重新连接公司模型再次尝试新版。'
+    : '后台空闲时会自动重探新版，也可重新连接公司模型立即重试新版。';
   return `当前正在使用旧版 CodeAgent ${fallback.usedVersion} 签名运行（${inst}${plainFallbackReason(fallback.reason)}）。${tail}`;
 }
 
@@ -599,7 +624,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
       }
       startup.ready = false;
       startup.code = 'SIGNER_INIT_FAILED';
-      startup.message = '新版 CodeAgent 签名组件异常退出且无可用旧版归档，请点「重新启动模型通道」重试。';
+      startup.message = '新版 CodeAgent 签名组件异常退出且无可用旧版归档，请重新连接公司模型重试。';
       log('upstream not ready: SIGNER_INIT_FAILED');
       return null;
     });
@@ -934,26 +959,16 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
         // 短暂失败（连不上、5xx、首帧前断流或假死）在这里重试，客户端看不到（upstream-retry.mjs）。
         // 每次尝试用自己的 attemptSignal：首帧超时只中止这一次，用户取消照样传到底。
         // 若热切后的独立签名子进程（isWorker）在请求前或签名阶段意外退出，先自愈（自动重启一次，再不行退回上一版归档）再透明重签。
-        const runWithWorkerHeal = async attemptSignal => {
-          for (let healTry = 0; ; healTry++) {
-            const curSigner = upstream?.signer;
-            if (curSigner?.isWorker && !curSigner.isAvailable()) {
-              await healBrokenWorker(curSigner, 'pre-request');
-              if (!startup.ready) throw Object.assign(new Error(startup.message || 'COMPANY_SIGNER_UNAVAILABLE'), { code: startup.code || 'COMPANY_SIGNER_UNAVAILABLE' });
-            }
-            const usedSigner = upstream?.signer;
-            try {
-              return await router.complete(body, { signal: attemptSignal, sessionTag, kind, pin });
-            } catch (err) {
-              const isSignerErr = /SIGNER|SIGNATURE/i.test(String(err?.code || ''));
-              if (healTry < 2 && isSignerErr && !attemptSignal?.aborted && usedSigner?.isWorker && !usedSigner.isAvailable()) {
-                await healBrokenWorker(usedSigner, 'mid-request');
-                if (startup.ready) continue;
-              }
-              throw err;
-            }
+        const runWithWorkerHeal = attemptSignal => runWithSignerWorkerHeal(
+          sig => router.complete(body, { signal: sig, sessionTag, kind, pin }),
+          {
+            getSigner: () => upstream?.signer,
+            healBrokenWorker,
+            isReady: () => startup.ready,
+            notReadyError: () => Object.assign(new Error(startup.message || 'COMPANY_SIGNER_UNAVAILABLE'), { code: startup.code || 'COMPANY_SIGNER_UNAVAILABLE' }),
+            signal: attemptSignal,
           }
-        };
+        );
         const response = await completeWithRetry(runWithWorkerHeal, { signal,
           onRetry: r => { stats.retries++; log(`${kind} ${body.model} upstream ${r.reason}; retry ${r.attempt} in ${r.delayMs}ms`); } });
         if (response.ok) stats.ok++; else { stats.failed++; stats.lastError = `upstream HTTP ${response.status}`; }

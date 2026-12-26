@@ -42,6 +42,10 @@ function scopeText(a) {
   if (a.kind === 'all') return a.atOnly ? '私聊和群里 @我' : '全部会话';
   if (a.kind === 'groups') return a.atOnly ? '群里 @我' : '全部群';
   if (a.kind === 'dm') return '全部私聊';
+  if (a.kind === 'dm_pick') {
+    const gCnt = (a.targets || []).filter(t => t.type === 'group').length;
+    return gCnt ? `全部私聊 + ${gCnt} 个群` : '全部私聊';
+  }
   const names = (a.targets || []).map(t => t.name);
   return names.length ? names.slice(0, 2).join('、') + (names.length > 2 ? ` 等 ${names.length} 个` : '') : '还没选目标';
 }
@@ -96,8 +100,13 @@ const extTag = r => (r.kind === 'promise' ? '承诺待回收' : `群分身低把
 
 const backstage = require('./backstage-jump');
 const { createSelfPortrait } = require('./self-portrait');
-function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = () => {}, showMessage = () => {}, selectSession = () => {} }) {
+const { createAvatarS3View } = require('./avatar-page-s3');
+const LEGACY_UI_KEY = 'hubh_avatar_ui_legacy';
+function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = () => {}, showMessage = () => {}, selectSession = () => {}, legacyUi = undefined }) {
   let page, root, data = null, targets = null, sel = 'all', tab = 'inbox', error = '', busy = '', wiz = null, confirmBox = null, notice = null, imgPreview = null, logFilter = 'all', logPage = 0, logPick = -1, noticeTimer = null;
+  let legacyMode = legacyUi === true ? true : legacyUi === false ? false : (() => {
+    try { return window?.localStorage?.getItem?.(LEGACY_UI_KEY) === '1'; } catch { return false; }
+  })();
   const itemSel = {}, edits = {}, ack = {}, ackNote = {}, rawOpen = {};
   // 待确认翻页与批量（#2256）：inboxPg 按视图记页码；picked 是勾选的事项键（跨页保留）；batch 是正在跑或刚跑完的批量（进度、逐条失败原因）；
   // inboxFit 是按实测收过的每页条数（窗口改大小后重算）。
@@ -139,7 +148,35 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
     throw last || new Error('没有收到结果，请重试');
   }
   const RECHECK = ['recheck', 'relogin'];
-  const accept = next => { if (next && next.available !== undefined) { data = next; if (sel !== 'all' && !avatar(sel)) { sel = 'all'; tab = 'inbox'; } } };
+  let confirmedOwner = '', identityConfirmed = false;
+  const ownerOfStatus = st => String(st?.owner || st?.login?.uid || '').trim();
+  const accept = next => {
+    if (!next || next.available === undefined) return;
+    const nextOwner = ownerOfStatus(next);
+    const ownerChanged = !!(nextOwner && confirmedOwner && nextOwner !== confirmedOwner);
+    data = next;
+    identityConfirmed = Boolean(nextOwner);
+    if (ownerChanged) {
+      confirmedOwner = nextOwner;
+      stopTargets();
+      targets = null;
+      targetsFailed = '';
+      targetsNote = '';
+      sel = 'all';
+      tab = 'inbox';
+      wiz = null;
+      confirmBox = null;
+      autoBox = null;
+      for (const k of Object.keys(pickers)) delete pickers[k];
+      s3View?.resetForOwner?.(nextOwner);
+      if (isOpen() && data?.available) void loadTargets();
+    } else if (nextOwner && !confirmedOwner) {
+      confirmedOwner = nextOwner;
+      if (wiz && wiz.owner && wiz.owner !== nextOwner) wiz = null;
+      s3View?.syncOwner?.(nextOwner);
+    }
+    if (sel !== 'all' && !avatar(sel)) { sel = 'all'; tab = 'inbox'; }
+  };
   const typing = () => { const el = document.activeElement; return !!el && page?.contains(el) && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && el.type !== 'checkbox'; };
   const pf = () => data?.preflight || null;
   // WeLink 需要人去登录：自检明说过期 / 未连接，或当前失败就是 WeLink 登录过期；旧主进程没有自检时按原因文字判断。
@@ -204,6 +241,9 @@ ${data?.reason || ''}`);
         autoRechecked = true; checking = true; render();
         try { accept(await callAny(RECHECK)); } catch (e) { error = e.message; }
       }
+      if (data?.available && !(targets?.groups?.length || targets?.people?.length) && !targetsLoading) {
+        void loadTargets();
+      }
     } catch (e) { error = e.message; } finally { if (first) checking = false; }
     if (!(soft && typing())) render();
   }
@@ -224,6 +264,7 @@ ${data?.reason || ''}`);
   async function loadTargets(retry = false, { force = false } = {}) {
     clearTimeout(targetsTimer); targetsTimer = null;
     const seq = ++targetsSeq;
+    const reqOwner = confirmedOwner;
     if (!retry) targetsTries = 0;
     if (force) targetsNote = '';
     targetsLoading = true;
@@ -232,19 +273,29 @@ ${data?.reason || ''}`);
     try {
       const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`读取超时（${TARGETS_TIMEOUT_MS / 1000} 秒没有结果）`)), TARGETS_TIMEOUT_MS); });
       const next = await Promise.race([call('targets', force ? { force: true } : {}), timeout]);
+      const resOwner = String(next?.owner || '').trim();
       if (seq !== targetsSeq) return;
+      if (confirmedOwner && ((reqOwner && reqOwner !== confirmedOwner) || (resOwner && resOwner !== confirmedOwner))) return;
       targets = next; targetsFailed = '';
       if (force && next?.refreshError) targetsNote = `重新读取没成功：${next.refreshError}；先显示已有的 ${(next?.groups || []).length} 个群`;
       else if (force) targetsNote = `已重新读取（${hhmm(Date.now())}），共 ${(next?.groups || []).length} 个群${next?.stale && next?.reasonKind && next.reasonKind !== 'waiting' ? `；WeLink 没读成：${next.reason}` : ''}`;
     } catch (e) {
       if (seq !== targetsSeq) return;
+      if (confirmedOwner && reqOwner && reqOwner !== confirmedOwner) return;
       targetsFailed = e.message || '读群列表出错';
       if (force) targetsNote = `重新读取没成功：${targetsFailed}`;
-      targets = { groups: targets?.groups || [], people: targets?.people || [], ready: !!(targets?.groups?.length || targets?.people?.length), stale: !!targets?.groups?.length || !!targets?.people?.length, at: targets?.at || 0, reason: targetsFailed };
+      targets = { groups: targets?.groups || [], people: targets?.people || [], ready: !!(targets?.groups?.length || targets?.people?.length), stale: !!targets?.groups?.length || !!targets?.people?.length, at: targets?.at || 0, reason: targetsFailed, ...(confirmedOwner ? { owner: confirmedOwner } : {}) };
     } finally { clearTimeout(timer); if (seq === targetsSeq) targetsLoading = false; }
     if (!page || page.hidden) return;
+    // 首屏打开时若 loadTargets 比 checkIdentity 先到主进程而拿到 ready:false，此刻身份已确认则立即补读一次，不让新用户空等 5 秒。
+    if (data?.available && targets?.ready === false && !(targets?.groups?.length || targets?.people?.length) && targetsTries === 0) {
+      targetsTries = 1;
+      void loadTargets(true);
+      return;
+    }
     render();
-    const waiting = !!page && !page.hidden && (wiz?.step === 2 || ['scope', 'ctx', 'auto'].includes(tab)) && (!(targets?.groups || []).length || targets?.stale);
+    const s3NeedsTargets = !legacyMode && (!data?.avatars?.length || s3View.state.initOpen || ['scope', 'ctx'].includes(s3View.state.subtab));
+    const waiting = !!page && !page.hidden && (s3NeedsTargets || wiz?.step === 2 || ['scope', 'ctx', 'auto'].includes(tab)) && (!(targets?.groups || []).length || targets?.stale);
     if (waiting && targetsTries < 36) { targetsTries++; targetsTimer = setTimeout(() => void loadTargets(true), 5000); }
   }
   const noGroupsText = () => (targetsFailed ? `没读到群：${targetsFailed}` : targets?.reason ? targets.reason : targets ? '还没读到群，正在自动刷新' : '正在读取…') + (targetsTries >= 36 ? '（3 分钟还没读到：到左侧「助理」页看 WeLink 是否在更新）' : '');
@@ -276,21 +327,85 @@ ${data?.reason || ''}`);
   }
   const portrait = createSelfPortrait({ ipcRenderer, rerender: () => { if (isOpen() && selfView && !typing()) render(); }, flash: t => flash(t), confirm: box => { confirmBox = box; render(); } });
   const flash = (text, action = null) => { notice = { text, action }; clearTimeout(noticeTimer); noticeTimer = setTimeout(() => { notice = null; if (isOpen() && !typing()) render(); }, action ? 12000 : 4000); noticeTimer.unref?.(); };
+  function setLegacyUi(on) {
+    legacyMode = !!on;
+    try {
+      if (legacyMode) window?.localStorage?.setItem?.(LEGACY_UI_KEY, '1');
+      else window?.localStorage?.removeItem?.(LEGACY_UI_KEY);
+    } catch { /* ignore */ }
+    render();
+  }
+  const s3View = createAvatarS3View({
+    esc, when, paginate,
+    getData: () => data, getOwner: () => confirmedOwner, isIdentityConfirmed: () => identityConfirmed, getTargets: () => targets, setTargets: v => { if (v) targets = v; }, getSel: () => sel, setSel: v => { sel = v; }, getCur: () => cur(),
+    getBusy: () => busy, getError: () => error, setError: v => { error = v; }, getNotice: () => notice, flash,
+    call, run, runAny, save: patch => save(patch), autoSet: (p, d) => autoSet(p, d), loadTargets: (r, o) => loadTargets(r, o),
+    openModelPickerInPlace: (a, e) => openModelPickerInPlace(a, e), openWelinkLogin: o => openWelinkLogin(o), installWelinkCli: () => installWelinkCli(),
+    welinkCliMissing, welinkNeedsLogin, getCliInstall: () => cliInstall, getChecking: () => checking,
+    openSelfView: () => { selfView = true; render(); void portrait.load(); },
+    openGroupView: () => {
+    },
+    hasGroupDistill: () => {
+      let ok = false;
+      return ok;
+    },
+    openFeedback: () => openFeedback(),
+    setLegacyUi,
+    openLegacyWizard: () => startWizard(),
+    getTryOf: id => tryOf(id), loadTryout: (id, f) => loadTryout(id, f), runTryout: (id, q) => runTryout(id, q), tryAct: (op, b) => tryAct(op, b),
+    getLearnOf: id => learnOf(id), loadLearned: (id, f) => loadLearned(id, f), toggleCard: (id, cid) => toggleCard(id, cid),
+    getEdits: () => edits, setEdit: (k, v) => { edits[k] = v; }, getAck: () => ack, getAckNote: () => ackNote,
+    getFixes: () => fixes, renderFixPanel: (it, k, fx, tx) => fixPanel(it, k, fx, tx),
+    confirm: box => { confirmBox = box; render(); },
+    pickWorkCwd: r => pickWorkCwd(r), render: () => render(), failureBox: (f, k, s, sid) => failureBox(f, k, s, sid), extList, keyOf,
+  });
 
   function build() {
     if (page) return;
     page = document.createElement('section'); page.id = 'avatar-page'; page.className = 'avatar-page'; page.hidden = true; page.setAttribute('aria-label', '分身');
     page.innerHTML = '<div class="avx-root"></div>'; root = page.firstChild; document.body.append(page);
-    page.addEventListener('click', event => { const b = event.target.closest('[data-av]'); if (b && !b.disabled) void act(b, event).catch(e => { error = e.message; render(); }); });
-    page.addEventListener('input', onInput);
+    page.addEventListener('click', event => {
+      const b = event.target?.closest?.('[data-av]');
+      let inDistill = selfView;
+      if (!legacyMode && !inDistill) {
+        const s3Btn = event.target?.closest?.('[data-s3]');
+        if (s3Btn && s3Btn.dataset?.s3 && !s3Btn.disabled) { void s3View.onClick(s3Btn, event, root).catch(e => { error = e.message; render(); }); return; }
+        void s3View.onClick({ dataset: {} }, event, root);
+      }
+      if (b && b.dataset?.av && !b.disabled) void act(b, event).catch(e => { error = e.message; render(); });
+    });
+    page.addEventListener('input', event => {
+      if (!legacyMode && s3View.onInput(event.target, event, root)) return;
+      onInput(event);
+    });
     page.addEventListener('compositionend', event => {
+      if (!legacyMode) s3View.onCompositionEnd(event.target, root);
       if (event.target?.dataset?.pickQ) onPickQuery(event.target);
     });
-    // 「自己问一句」回车直接试答（输入法选词时的回车不算）。
-    page.addEventListener('keydown', event => { const t = event.target; if (event.key === 'Enter' && !event.isComposing && t?.dataset && 'tryAsk' in t.dataset) { event.preventDefault(); void tryAct('try-ask', t).catch(e => { error = e.message; render(); }); } });
+    // 「自己问一句」或主页底部交代框回车直接执行（输入法选词时的回车不算）。
+    page.addEventListener('keydown', event => {
+      if (!legacyMode) {
+        void s3View.onKeyDown(event).then(handled => {
+          if (handled) return;
+          const t = event.target;
+          if (event.key === 'Enter' && !event.isComposing && t?.dataset && 'tryAsk' in t.dataset) {
+            event.preventDefault();
+            void tryAct('try-ask', t).catch(e => { error = e.message; render(); });
+          }
+        }).catch(e => { error = e.message; render(); });
+        return;
+      }
+      const t = event.target;
+      if (event.key === 'Enter' && !event.isComposing && t?.dataset && 'tryAsk' in t.dataset) { event.preventDefault(); void tryAct('try-ask', t).catch(e => { error = e.message; render(); }); }
+    });
     // 「原始报错」展开后，后台刷新重画时保持展开。
     page.addEventListener('toggle', event => { const d = event.target; if (d?.dataset?.raw) rawOpen[d.dataset.raw] = d.open; }, true);
-    page.addEventListener('change', event => { void onChange(event).catch(e => { error = e.message; render(); }); });
+    page.addEventListener('change', event => {
+      void (async () => {
+        if (!legacyMode && await s3View.onChange(event.target)) return;
+        await onChange(event);
+      })().catch(e => { error = e.message; render(); });
+    });
     window.addEventListener('resize', onResize);
     // 其他全屏页各有各的打开路径，不一定都会来关这一页：看到别的页打开就自己让开。
     if (window.MutationObserver) new window.MutationObserver(() => {
@@ -309,14 +424,38 @@ ${data?.reason || ''}`);
   }
 
   // ---- 画面 ----
+  function renderS3DistillSubview() {
+    if (selfView) {
+      return { kind: 'self', bar: `<header class="s3-subview-bar" data-s3-subview="self"><button type="button" class="s3-btn sm" data-av="self-back">← 返回数字分身</button><b>我的说话画像（蒸馏自己）</b></header>`, body: portrait.html({ back: false }) };
+    }
+    return null;
+  }
   function render() {
     if (!root) return;
     const keep = {}; root.querySelectorAll('[data-sc]').forEach(e => { keep[e.dataset.sc] = e.scrollTop; });
+    if (!legacyMode) {
+      const sub = renderS3DistillSubview();
+      const modalHtml = (wiz ? wizard() : '') + (confirmBox ? confirmDialog() : '') + (autoBox ? autoDialog() : '') + (imgPreview ? imagePreviewDialog() : '');
+      if (sub && !modalHtml) {
+        const curBar = root.querySelector?.('.s3-subview-bar'), curBody = root.querySelector?.('[data-s3-subview-body]');
+        if (curBar && curBody && curBar.getAttribute?.('data-s3-subview') === sub.kind && root.children?.length === 2) {
+          curBody.innerHTML = sub.body;
+          root.querySelectorAll('[data-sc]').forEach(e => { if (keep[e.dataset.sc]) e.scrollTop = keep[e.dataset.sc]; });
+          placeCliInstallProgress();
+          return;
+        }
+      }
+      const prevKeep = new Map([...root.querySelectorAll('[data-keep]')].map(e => [e.dataset.keep, e]));
+      root.innerHTML = (sub ? `${sub.bar}<div class="avx-main" data-s3-subview-body>${sub.body}</div>` : s3View.renderHtml()) + modalHtml;
+      root.querySelectorAll('[data-keep]').forEach(e => { const old = prevKeep.get(e.dataset.keep), html = e.outerHTML; if (old && old.__avxHtml === html) e.replaceWith(old); else e.__avxHtml = html; });
+      root.querySelectorAll('[data-sc]').forEach(e => { if (keep[e.dataset.sc]) e.scrollTop = keep[e.dataset.sc]; });
+      placeCliInstallProgress();
+      return;
+    }
+    const prevKeep = new Map([...root.querySelectorAll('[data-keep]')].map(e => [e.dataset.keep, e]));
     // 页头按钮组内容没变时沿用原来的元素（2026-12-04 实测）：页面刚打开时状态每几百毫秒刷新一次、整页重画，
     // 鼠标按下和松开之间按钮被换成新元素，这一下点击就丢了（点了没反应）。按钮组原样保留，点击不会丢。
     const prevAct = root.querySelector('.avx-head .avx-hact');
-    // 待确认的批量栏和翻页栏（#2256）同理：内容没变就沿用原元素，「上一页 / 下一页 / 确认发送」不会因后台刷新丢点击。
-    const prevKeep = new Map([...root.querySelectorAll('[data-keep]')].map(e => [e.dataset.keep, e]));
     root.innerHTML = head() + banners() + health() + main() + (wiz ? wizard() : '') + (confirmBox ? confirmDialog() : '') + (autoBox ? autoDialog() : '') + (imgPreview ? imagePreviewDialog() : '');
     const nextAct = root.querySelector('.avx-head .avx-hact');
     if (nextAct) { const html = nextAct.outerHTML; if (prevAct && prevAct.__avxHtml === html) nextAct.replaceWith(prevAct); else nextAct.__avxHtml = html; }
@@ -365,6 +504,7 @@ ${data?.reason || ''}`);
     const pause = loading || hasAvatars;
     let gdHeadBtn = '';
     return `<div class="avx-hact">
+      <button class="avx-btn" data-av="new-ui" title="切换到新版对话主页风数字分身界面">新版界面</button>
       <button class="avx-btn${selfView ? ' p' : ''}" data-av="self-open" title="把你本人的说话和习性蒸馏成本机画像，可应用到助理、分身、桌宠、社区、PPT">蒸馏自己</button>
       ${gdHeadBtn}
       <button class="avx-btn" data-av="feedback">反馈意见</button>
@@ -744,11 +884,13 @@ ${data?.reason || ''}`);
     const tpage = paginate(a.targets, scopePage, 4);
     const groups = targets?.groups || [], people = targets?.people || [], all = [...groups, ...people];
     const tDups = findDuplicateNames([...(a.targets || []), ...people].filter(t => t && t.type === 'user').map(t => [t.id, t.name]));
-    return `<div class="avx-c2"><div class="avx-stack"><div class="avx-card"><h3>在哪里生效</h3><div class="avx-seg">${KINDS.map(([k, n]) => `<button class="${a.kind === k ? 'on' : ''}" data-av="kind" data-k="${k}">${n}</button>`).join('')}</div>
-      ${a.kind === 'pick' ? `<table class="avx-t mt"><colgroup><col><col style="width:172px"><col style="width:104px"></colgroup><tr><th>目标</th><th>归属</th><th>动作</th></tr>${a.targets.length ? tpage.rows.map(t => `<tr><td title="${esc(cellTitle(t.name, t.id, t.type === 'user' && (t.nameDuplicate || tDups.has(t.name))))}">${esc(t.name)}</td><td title="${esc(a.owners[t.id]?.text)}">${esc(a.owners[t.id]?.text)}</td><td class="vis">${actionSelect(t.action, `data-chg="target-action" data-id="${esc(t.id)}"`)}</td></tr>`).join('') : '<tr><td colspan="3">在右侧勾选群或人</td></tr>'}</table>${tpage.pages > 1 ? `<div class="avx-line mt"><span class="avx-m">第 ${tpage.at + 1} / ${tpage.pages} 页，共 ${a.targets.length} 个</span><button class="avx-btn s" data-av="scope-page" data-d="-1" ${tpage.at ? '' : 'disabled'}>上一页</button><button class="avx-btn s" data-av="scope-page" data-d="1" ${tpage.at < tpage.pages - 1 ? '' : 'disabled'}>下一页</button></div>` : ''}` : `<div class="avx-line mt"><span class="avx-m">这个范围里的动作</span><div class="w120">${actionSelect(a.action, 'data-chg="action"')}</div></div>`}</div>
+    const kindsForUi = a.kind === 'dm_pick' ? [...KINDS, ['dm_pick', '私聊+指定群']] : KINDS;
+    const isPickLike = a.kind === 'pick' || a.kind === 'dm_pick';
+    return `<div class="avx-c2"><div class="avx-stack"><div class="avx-card"><h3>在哪里生效</h3><div class="avx-seg">${kindsForUi.map(([k, n]) => `<button class="${a.kind === k ? 'on' : ''}" data-av="kind" data-k="${k}">${n}</button>`).join('')}</div>
+      ${isPickLike ? `<table class="avx-t mt"><colgroup><col><col style="width:172px"><col style="width:104px"></colgroup><tr><th>目标</th><th>归属</th><th>动作</th></tr>${a.targets.length ? tpage.rows.map(t => `<tr><td title="${esc(cellTitle(t.name, t.id, t.type === 'user' && (t.nameDuplicate || tDups.has(t.name))))}">${esc(t.name)}</td><td title="${esc(a.owners[t.id]?.text)}">${esc(a.owners[t.id]?.text)}</td><td class="vis">${actionSelect(t.action, `data-chg="target-action" data-id="${esc(t.id)}"`)}</td></tr>`).join('') : '<tr><td colspan="3">在右侧勾选群或人</td></tr>'}</table>${tpage.pages > 1 ? `<div class="avx-line mt"><span class="avx-m">第 ${tpage.at + 1} / ${tpage.pages} 页，共 ${a.targets.length} 个</span><button class="avx-btn s" data-av="scope-page" data-d="-1" ${tpage.at ? '' : 'disabled'}>上一页</button><button class="avx-btn s" data-av="scope-page" data-d="1" ${tpage.at < tpage.pages - 1 ? '' : 'disabled'}>下一页</button></div>` : ''}` : `<div class="avx-line mt"><span class="avx-m">这个范围里的动作</span><div class="w120">${actionSelect(a.action, 'data-chg="action"')}</div></div>`}</div>
       <div class="avx-card"><h3>听谁的</h3><label class="avx-line"><input type="checkbox" data-chg="at" ${a.atOnly ? 'checked' : ''}> 群里只响应 @我</label>${chips(a, 'only', '只听这些人（不选就是所有人）', people)}${chips(a, 'skip', '不看这些群或人', a.kind === 'pick' ? all.filter(x => !a.targets.some(t => t.id === x.id)) : all)}</div>
       <div class="avx-card grow tint scroll"><h3>这样设置后</h3><p>${esc(scopeSummary(a))}</p><p class="avx-m">默认不会自动发言。人事、密码、审批类消息只提醒，不交给模型。</p></div></div>
-      <div class="avx-card" data-sc="pk">${a.kind === 'pick' ? `<h3>选要盯的群或人<small>已选 ${a.targets.length} 个，点一下增删</small></h3>${targetsBar()}${picker('scope', all, a.targets, 'scope-target')}` : wideNote(a, groups, people) + `<label class="avx-lb">不看的群（新进的群默认会看）</label>${picker('scope-skip', groups, a.skip || [], 'scope-skip', '搜索群名或群号')}`}</div></div>`;
+      <div class="avx-card" data-sc="pk">${isPickLike ? `<h3>选要盯的群或人<small>已选 ${a.targets.length} 个，点一下增删</small></h3>${targetsBar()}${picker('scope', a.kind === 'dm_pick' ? groups : all, a.targets, 'scope-target')}` : wideNote(a, groups, people) + `<label class="avx-lb">不看的群（新进的群默认会看）</label>${picker('scope-skip', groups, a.skip || [], 'scope-skip', '搜索群名或群号')}`}</div></div>`;
   }
   function context(a) {
     const people = targets?.people || [];
@@ -1080,12 +1222,13 @@ ${data?.reason || ''}`);
   }
   async function fixAction(kind, b, event) {
     // 试答区的报错：「重试」只重跑这次试答（原问题、样本、同意态都沿用），绝不走正式巡检 avatar:recheck。
-    if (kind === 'retry_tick' && b.closest('[data-tryout]')) { await tryAct('try-again', b); return; }
+    if (kind === 'retry_tick' && b.closest?.('[data-tryout]')) { await tryAct('try-again', b); return; }
     // 纠错后重答失败的报错：「重试」只重写这一条，也不走正式巡检。
-    const redo = b.closest('[data-fixredo]');
+    const redo = b.closest?.('[data-fixredo]');
     if (kind === 'retry_tick' && redo) { await redoFix(redo.dataset?.fixredo || ''); return; }
     if (kind === 'provider_repair') { await repairProvider(b.dataset.account, b); return; }
     if (kind === 'open_account_card') {
+      if (!legacyMode) { openModelPickerInPlace(b, event); return; }
       if (b.dataset.avatar && data?.avatars?.some(x => x.id === b.dataset.avatar)) sel = b.dataset.avatar;
       if (!cur() && data?.avatars?.[0]) sel = data.avatars[0].id;
       if (!cur()) { flash('先建一个分身，账号卡在分身的「后端与前缀」页签里'); render(); return; }
@@ -1162,7 +1305,7 @@ ${data?.reason || ''}`);
     const title = `<div class="avx-mh"><h2>新建分身</h2><span class="avx-ch">第 ${wiz.step} 步，共 2 步</span><button class="avx-x big" data-av="wiz-close" aria-label="关闭">×</button></div>`;
     if (wiz.step === 1) return `<div class="avx-ov"><div class="avx-md">${title}<div class="avx-mb"><p class="avx-m">选一个最接近的用途，之后什么都能改。</p><div class="avx-tpls wide">${TEMPLATES.map(tplCard).join('')}</div></div></div></div>`;
     seedWizard();
-    const watch = wiz.tpl === 'watch', dual = watch || wiz.tpl === 'draft', need = wiz.tpl === 'qa' || wiz.tpl === 'blank' || (dual && wiz.kind === 'pick'), groups = targets?.groups || [], people = targets?.people || [], ready = !need || wiz.targets.length > 0, rows = data.backends.rows;
+    const watch = wiz.tpl === 'watch', dual = watch || wiz.tpl === 'draft', need = wiz.tpl === 'qa' || wiz.tpl === 'blank' || (dual && wiz.kind === 'pick'), groups = targets?.groups || [], people = targets?.people || [], ready = !need || wiz.targets.length > 0, rows = data?.backends?.rows || [];
     const bar = targets?.stale || targetsFailed ? targetsBar() : '';
     const chosen = wiz.targets.length ? `<label class="avx-lb">已选 ${wiz.targets.length} 个</label><div class="avx-chips">${wiz.targets.slice(0, 8).map(x => `<span class="avx-pk on">${esc(x.name)}<button class="avx-x" data-av="wiz-target" data-id="${esc(x.id)}" data-n="${esc(x.name)}" data-ty="${x.type}" aria-label="移除">×</button></span>`).join('')}${wiz.targets.length > 8 ? `<span class="avx-m">还有 ${wiz.targets.length - 8} 个，在下面名单里增删</span>` : ''}</div>` : '';
     // 两种模式：只看选中的（白名单，新进的群默认不看）/ 全部、排除几个（黑名单，新进的群默认会看）。两份名单各存各的，切换不互相串。
@@ -1174,7 +1317,7 @@ ${data?.reason || ''}`);
     return `<div class="avx-ov"><div class="avx-md">${title}<div class="avx-mb"><div class="avx-w2"><div>${scopeHtml}<p class="avx-m mt">${wiz.tpl === 'watch' ? '只提醒，不会替你发任何消息。' : '写好草稿后由你点发送，不会自动发言。'}</p></div>
       <div class="avx-card tint"><h3>已经替你配好</h3><div class="avx-li"><span>名字</span><small>${esc(wiz.name)}</small></div><div class="avx-li"><span>人设</span><small>${wiz.persona ? '你写的' : '从近期发言生成'}</small></div><div class="avx-li"><span>知识</span><small>${wiz.tpl === 'qa' ? '所选群的历史问答' : '最近的对话'}</small></div><div class="avx-li"><span>后端</span><small>${esc(gatewayOn()?.label || rows.find(r => r.id === wiz.account)?.label || '自动选择')}</small></div><button class="avx-btn s mt" data-av="wiz-adv">${wiz.adv ? '收起高级设置' : '高级设置'}</button>
       ${wiz.adv ? `<label class="avx-lb">名字</label><input class="avx-in" maxlength="30" data-wiz="name" value="${esc(wiz.name)}"><label class="avx-lb">前缀（🤖 保留，留空用默认）</label><input class="avx-in" maxlength="20" data-wiz="prefix" value="${esc(wiz.prefix)}"><label class="avx-lb">人设（留空自动生成）</label><textarea class="avx-ta" rows="2" data-wiz="persona">${esc(wiz.persona)}</textarea><label class="avx-lb">账号</label><select class="avx-in" data-chg="wiz-account">${rows.filter(r => r.usable && !r.gateway).map(r => `<option value="${esc(r.id)}" ${wiz.account === r.id ? 'selected' : ''}>${esc(r.label)}</option>`).join('')}</select>` : ''}</div></div></div>
-      <div class="avx-mf"><p>${ready ? '创建后马上开始工作，随时可以改或暂停。' : '至少选一个群或人。'}</p><button class="avx-btn" data-av="wiz-back">上一步</button><button class="avx-btn p" data-av="wiz-go" ${ready ? '' : 'disabled'}>创建分身</button></div></div></div>`;
+      <div class="avx-mf"><p>${!identityConfirmed ? '正在确认当前 WeLink 登录账号…' : ready ? '创建后马上开始工作，随时可以改或暂停。' : '至少选一个群或人。'}</p><button class="avx-btn" data-av="wiz-back">上一步</button><button class="avx-btn p" data-av="wiz-go" ${ready && identityConfirmed && (!wiz.owner || !confirmedOwner || wiz.owner === confirmedOwner) ? '' : 'disabled'}>创建分身</button></div></div></div>`;
   }
 
   // ---- 操作 ----
@@ -1182,6 +1325,8 @@ ${data?.reason || ''}`);
   // 「帮我盯消息」第一次看到名单时替本人先选几个群（只做一次；本人改过就不再动）。
   function seedWizard() {
     if (!wiz || !['watch', 'draft'].includes(wiz.tpl) || wiz.kind !== 'pick' || wiz.seeded || !(targets?.groups || []).length) return;
+    if (targets?.owner && confirmedOwner && String(targets.owner) !== confirmedOwner) return;
+    if (wiz.owner && confirmedOwner && wiz.owner !== confirmedOwner) return;
     wiz.seeded = true;
     if (wiz.targets.length) return;
     wiz.targets = suggestedFor(wiz.skip).map(x => ({ id: x.id, name: x.name, type: x.type }));
@@ -1207,12 +1352,13 @@ ${data?.reason || ''}`);
   }
   function startWizard(tpl) {
     const t = TEMPLATES.find(x => x[0] === tpl);
-    wiz = { step: t ? 2 : 1, tpl: tpl || '', kind: tpl === 'watch' ? 'pick' : tpl === 'draft' ? 'all' : '', name: t && tpl !== 'blank' ? t[1] : '我的分身', targets: [], skip: [], adv: false, prefix: '', persona: '', account: 'auto', seeded: false, seedCount: 0 };
+    wiz = { owner: confirmedOwner, step: t ? 2 : 1, tpl: tpl || '', kind: tpl === 'watch' ? 'pick' : tpl === 'draft' ? 'all' : '', name: t && tpl !== 'blank' ? t[1] : '我的分身', targets: [], skip: [], adv: false, prefix: '', persona: '', account: 'auto', seeded: false, seedCount: 0 };
     delete pickers.wiz; delete pickers['wiz-skip'];
     void loadTargets(); render();
   }
   async function act(b, event) {
     const op = b.dataset.av, a = b.dataset.a, i = b.dataset.i, payload = { avatarId: a, itemId: i };
+    if (op === 'new-ui') { setLegacyUi(false); return; }
     if (op === 'provider-settings') { openModelPickerInPlace(b, event); return; }
     if (op === 'repair-provider') { await repairProvider(b.dataset.account, b); return; }
     if (op === 'self-open') {
@@ -1266,11 +1412,23 @@ ${data?.reason || ''}`);
       render(); return;
     }
     if (op === 'wiz-go') {
-      const w = wiz; w.step = 'run'; error = ''; render();
+      const w = wiz;
+      if (!w) return;
+      if (!identityConfirmed) {
+        flash('正在确认当前 WeLink 登录账号，请稍候再试');
+        render(); return;
+      }
+      if (confirmedOwner && w.owner && w.owner !== confirmedOwner) {
+        wiz = null;
+        error = 'WeLink 登录账号已切换，请重新选择当前账号的会话后再创建';
+        render(); return;
+      }
+      const expectedOwner = w.owner || confirmedOwner;
+      w.step = 'run'; error = ''; render();
       try {
         // 只看选中的：不带排除名单（排除优先于选中，带上会把同时出现在两边的群悄悄漏掉）；全部模式：不带选中名单。
         const dual = w.tpl === 'watch' || w.tpl === 'draft', wide = dual && w.kind === 'all';
-        const r = await call('create', { tpl: w.tpl, name: w.name, targets: wide ? [] : w.targets, skip: dual && !wide ? [] : w.skip, ...(dual ? { kind: wide ? 'all' : 'pick' } : {}), ...(w.prefix.trim() ? { prefix: w.prefix } : {}), ...(w.persona.trim() ? { persona: w.persona } : {}), backend: { account: w.account, model: '' } });
+        const r = await call('create', { ...(expectedOwner ? { expectedOwner } : {}), tpl: w.tpl, name: w.name, targets: wide ? [] : w.targets, skip: dual && !wide ? [] : w.skip, ...(dual ? { kind: wide ? 'all' : 'pick' } : {}), ...(w.prefix.trim() ? { prefix: w.prefix } : {}), ...(w.persona.trim() ? { persona: w.persona } : {}), backend: { account: w.account, model: '' } });
         accept(r); sel = r.createdId; tab = 'inbox'; wiz = null; flash('分身已开始工作。想先看看效果，可以挑几道题试答，不会发到群里。', { op: 'tab', k: 'try', label: '先试答几道题看看效果' });
       } catch (e) { w.step = 2; error = e.message; }
       render(); return;
@@ -1471,6 +1629,7 @@ ${data?.reason || ''}`);
   function open() {
     build(); closeOtherPanels(); page.hidden = false; document.body.classList.add('avatar-page-open');
     window.setShellNavActive?.('avatar'); place();
+    identityConfirmed = false;
     checking = true; autoRechecked = false; mountCliInstallProgress(); render(); void load({ first: true }); void loadTargets();
     clearInterval(clockTimer); clockTimer = setInterval(tickClock, 1000); clockTimer.unref?.();
   }

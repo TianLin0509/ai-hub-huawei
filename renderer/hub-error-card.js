@@ -605,27 +605,36 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
     }
     if (act === 'known:open-free-site') { require('./api-gateway-claim').openSite(); return done('已打开网站', 3000); }
     if (act === 'known:switch-claude-proxy') {
-      say('正在检查模型通道…');
+      installNote(button, '');
+      say('正在检查公司模型是否可用…');
       const current = await ipcRenderer.invoke('company-api:get').catch(() => null);
       const claudeCfg = current?.providers?.claude;
       const keepExistingGateway = claudeCfg?.backend === 'proxy' && claudeCfg?.upstream === 'gateway';
+      let pState = current?.proxy || null;
       if (!keepExistingGateway) {
         const saved = await ipcRenderer.invoke('company-api:save', { kind: 'claude', backend: 'proxy' }).catch(error => ({ ok: false, error: error.message }));
         if (!saved || saved.ok === false) return done('切换失败：' + ((saved && saved.error) || '未知原因'), 6000);
-        // Wait briefly if proxy is starting; if this PC has neither CodeAgent nor an archived signer suite, revert cleanly.
-        let pState = saved.proxy;
-        const deadline = Date.now() + 12000;
-        while (pState && (pState.state === 'starting' || pState.state === 'stopped' || (pState.state === 'not-ready' && (!pState.code || pState.code === 'INITIALIZING'))) && Date.now() < deadline) {
-          await sleep(1000);
-          const polled = await ipcRenderer.invoke('company-proxy:status').catch(() => null);
-          pState = polled?.proxy || pState;
+        pState = saved.proxy;
+      }
+      // Wait briefly if proxy is starting; if this PC has neither CodeAgent nor an archived signer suite, revert cleanly.
+      const deadline = Date.now() + 12000;
+      const isPendingState = s => !s || s.state === 'starting' || s.state === 'stopped' || (s.state === 'not-ready' && (!s.code || s.code === 'INITIALIZING'));
+      while (isPendingState(pState) && Date.now() < deadline) {
+        await sleep(1000);
+        const polled = await ipcRenderer.invoke('company-proxy:status').catch(() => null);
+        if (polled?.proxy) pState = polled.proxy;
+      }
+      if (pState && (pState.state === 'failed' || (pState.state === 'not-ready' && pState.code && pState.code !== 'INITIALIZING'))) {
+        if (!keepExistingGateway && (claudeCfg?.backend === 'api' || claudeCfg?.backend === 'local')) {
+          await ipcRenderer.invoke('company-api:save', { kind: 'claude', backend: 'own' }).catch(() => {});
         }
-        if (pState && (pState.state === 'failed' || (pState.state === 'not-ready' && pState.code && pState.code !== 'INITIALIZING'))) {
-          if (claudeCfg?.backend === 'api' || claudeCfg?.backend === 'local') {
-            await ipcRenderer.invoke('company-api:save', { kind: 'claude', backend: 'own' }).catch(() => {});
-          }
-          return done('公司模型通道当前也未就绪：可点「改用免费模型继续」或先登录一次 CodeAgent', 8000);
-        }
+        return done('公司模型当前也未就绪：可点「改用免费模型继续」或先登录一次 CodeAgent', 8000);
+      }
+      if (!pState || pState.state !== 'running') {
+        installNote(button, '配置已保存，公司模型仍在启动');
+        say('重新检查');
+        button.disabled = false;
+        return;
       }
       const tools = await ipcRenderer.invoke('cli-tools:state').catch(() => null);
       if (tools && tools.available && !(tools.installed && tools.installed.claude)) {
@@ -633,6 +642,7 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
         const inst = await ipcRenderer.invoke('cli-tools:install', { id: 'claude' }).catch(error => ({ ok: false, error: error.message }));
         if (!inst || inst.ok === false) return done('Claude Code 仍未装上：' + String(inst?.error || '请检查公司网络后重试').slice(0, 100), 10000);
       }
+      installNote(button, '');
       closeOverlays();
       if (win?.WorkspaceController && typeof win.WorkspaceController.openNewSessionModal === 'function') {
         win.WorkspaceController.openNewSessionModal({ kind: 'claude' });

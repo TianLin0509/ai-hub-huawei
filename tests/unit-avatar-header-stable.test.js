@@ -34,7 +34,7 @@ function harness(status = { ok: true, available: true, login: { ok: true }, paus
     if (name === 'self-distill:status') return { ok: true, enabled: false, portrait: null, archiveReady: true, backendLabel: 'CodeAgent', running: false };
     return { ok: true };
   } };
-  const page = createAvatarPage({ document, window, ipcRenderer });
+  const page = createAvatarPage({ document, window, ipcRenderer, legacyUi: true });
   const section = () => body.children[0];
   const html = () => section().firstChild.innerHTML;
   // 只看页头按钮组（左侧列表里也有一个「我的画像」入口用同一个 data-av）。

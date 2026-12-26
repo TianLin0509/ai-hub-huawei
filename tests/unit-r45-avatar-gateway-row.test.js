@@ -110,7 +110,7 @@ function pageHarness(rowsFor) {
       return status();
     },
   };
-  const page = createAvatarPage({ document, window, ipcRenderer });
+  const page = createAvatarPage({ document, window, ipcRenderer, legacyUi: true });
   const section = () => body.children[0];
   const root = () => section().firstChild;
   const click = async dataset => {

@@ -59,7 +59,7 @@ class FleetService {
     this.d = deps; this.now = deps.now || (() => Date.now());
     this.legacy = new AvatarService({ dataDir: deps.dataDir, getAssistant: deps.getAssistant, runAi: deps.runAi, now: this.now, noTimer: true });
     this.sessions = new AgentSessions({ dataDir: deps.dataDir, createSession: deps.createSession, sendPrompt: deps.sendPrompt, lastFinal: deps.lastFinal, getSession: deps.getSession, closeSession: deps.closeSession, readTerminalScreen: deps.readTerminalScreen, screenError: deps.screenError, pollMs: deps.pollMs, now: this.now, pickAccount: model => this.pickAccount(model) });
-    this.timer = null; this.ticking = false; this.closed = false; this.nameResolveJob = null; this.nameCooldown = new Map();
+    this.timer = null; this.idleReapTimer = null; this.ticking = false; this.closed = false; this.nameResolveJob = null; this.nameCooldown = new Map();
     this.archiveNamesMemo = null; this.nameMapMemo = null;
     this.running = new Set(); this.sending = new Set(); this.sendStep = new Map(); this.live = new Map(); this.hotAt = 0; this.prep = null; this.readError = ''; this.lastError = ''; this.recovered = new Set();
     this.groupAutoSentAt = new Map(); this.sendingGroupAuto = new Set();
@@ -109,13 +109,17 @@ class FleetService {
   }
   current(owner, epoch) { return this.owner() === owner && this.accountEpoch === epoch; }
   onAuthChanged() {
+    const prevOwner = this.runtimeOwner;
     const auth = this.assistant()?.auth?.status?.(), owner = this.owner();
     const signature = JSON.stringify([owner, auth?.state, auth?.login?.ok, auth?.error || '']);
     if (signature === this.authSignature) return;
     this.authSignature = signature;
     if (!this.closed) {
-      if (this.hasPersistedAvatars()) { this.started = true; this.armTimer(); }
-      else this.idleStop();
+      const wasStopped = !this.timer;
+      const active = this.syncTimer({ owner });
+      if (active && owner && (wasStopped || owner !== prevOwner || auth?.login?.ok)) {
+        void this.tick().catch(e => { this.lastError = e.message; });
+      }
     }
     this.changed();
   }
@@ -202,7 +206,13 @@ class FleetService {
     return { welink: { ok: !!owner && login.ok, state: welinkState, cliMissing: !!login.cliMissing, detail: login.reason || (!owner ? checking ? '正在确认 WeLink 登录身份' : '未能确认 WeLink 登录，请扫码登录' : '') },
       agent, groupsCount: owned ? (snap?.conversations || []).filter(c => c.group).length : 0, checkedAt: auth?.lastCheckAt || (Number.isFinite(this.authCheckAt) ? this.authCheckAt : 0) };
   }
-  // 检查当前账号（或启动时尚未拿到登录态时的磁盘目录）是否存在已配置的分身，避免无分身时启动 30 秒空轮询。
+  static fleetHasActiveAvatars(saved) {
+    return !!(saved && !saved.paused && Array.isArray(saved.avatars) && saved.avatars.some(av => av && av.enabled !== false));
+  }
+  static legacyIsActive(old) {
+    return !!(old && old.enabled && !old.paused);
+  }
+  // 检查当前账号（或启动时尚未拿到登录态时的磁盘目录）是否存在已配置的分身（供主进程启动判定是否交由 start 按需托管）。
   hasPersistedAvatars() {
     const owner = this.owner();
     if (owner) {
@@ -230,9 +240,84 @@ class FleetService {
     } catch { /* ignore */ }
     return false;
   }
-  // 30 秒巡检（按需拉起）：没有分身时不挂定时器；新建分身（saveFleet）或切到已有分身的账号时再拉起，删完最后一个分身立即停下。
-  start() { this.closed = false; this.started = true; if (this.hasPersistedAvatars()) this.armTimer(); }
-  armTimer() { if (this.d.noTimer || this.timer || !this.started || this.closed) return; this.timer = setInterval(() => this.timerTick(), TICK_MS); this.timer.unref?.(); }
+  // 当前账号（或未确认登录前的磁盘目录）是否存在「未暂停且已启用」的分身：全暂停或全停用时不挂 30 秒常驻轮询。
+  hasActiveAvatars({ owner = this.owner(), fleet = null } = {}) {
+    if (owner) {
+      if (fleet) return FleetService.fleetHasActiveAvatars(fleet);
+      const saved = this.legacy.read(owner, 'fleet.json', null);
+      if (saved) return FleetService.fleetHasActiveAvatars(saved);
+      const old = this.legacy.read(owner, 'settings.json', null);
+      return FleetService.legacyIsActive(old);
+    }
+    try {
+      const root = this.legacy.root;
+      if (!root || !fs.existsSync(root)) return false;
+      for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const dir = path.join(root, entry.name);
+        try {
+          const saved = JSON.parse(fs.readFileSync(path.join(dir, 'fleet.json'), 'utf8'));
+          if (FleetService.fleetHasActiveAvatars(saved)) return true;
+          continue;
+        } catch { /* 无 fleet.json，看旧替身配置 */ }
+        try {
+          const old = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'));
+          if (FleetService.legacyIsActive(old)) return true;
+        } catch { /* ignore */ }
+      }
+    } catch { /* ignore */ }
+    return false;
+  }
+  clearIdleReap() {
+    if (this.idleReapTimer) { clearTimeout(this.idleReapTimer); this.idleReapTimer = null; }
+  }
+  // 暂停或全部停用时已卸掉 30 秒轮询：若刚停下时仍有存活的底层分身会话，只排一次单发空闲回收定时器，到期收掉会话，不做 30 秒读盘。
+  // 若到期时用户正查看该后台终端或在途起草未完导致本轮跳过回收，续排下限为 min(idleMs, 60s)，绝不按 20ms 高频空转（审查 P1）。
+  scheduleIdleReap(owner = this.owner(), fleet = null, minDelayMs = 20) {
+    this.clearIdleReap();
+    if (!this.d || this.d.noTimer || !this.legacy || this.closed || !owner) return;
+    const f = fleet || this.legacy.read(owner, 'fleet.json', null);
+    if (!f || !Array.isArray(f.avatars) || !f.avatars.length) return;
+    let idleMs = IDLE_MS;
+    try { const v = Number(this.d.getIdleMs?.()); if (v > 0) idleMs = v; } catch { idleMs = IDLE_MS; }
+    const now = this.now();
+    let earliest = Infinity;
+    for (const av of f.avatars) {
+      const st = this.state(owner, av.id);
+      if (st.session?.id && this.sessions.alive(st.session.id)) {
+        const due = (st.session.lastAt || now) + idleMs;
+        if (due < earliest) earliest = due;
+      }
+    }
+    if (!Number.isFinite(earliest)) return;
+    const floor = Math.max(20, Number(minDelayMs) || 20);
+    const delay = Math.max(floor, Math.min(earliest - now + 50, IDLE_MS));
+    const retryFloor = Math.max(20, Math.min(idleMs, 60000));
+    const epoch = this.accountEpoch;
+    this.idleReapTimer = setTimeout(() => {
+      this.idleReapTimer = null;
+      if (this.closed || !this.current(owner, epoch)) return;
+      void this.closeIdle(owner, this.fleet(owner)).finally(() => {
+        if (!this.closed && this.current(owner, epoch) && !this.timer) this.scheduleIdleReap(owner, null, retryFloor);
+      });
+    }, delay);
+    this.idleReapTimer.unref?.();
+  }
+  syncTimer({ owner = this.owner(), fleet = null } = {}) {
+    if (this.closed) { this.idleStop(); return false; }
+    if (this.hasActiveAvatars({ owner, fleet })) {
+      this.clearIdleReap();
+      this.started = true;
+      this.armTimer();
+      return !!this.timer;
+    }
+    this.idleStop();
+    if (owner) this.scheduleIdleReap(owner, fleet);
+    return false;
+  }
+  // 30 秒巡检（按需拉起）：无启用分身或处于全部暂停时不挂定时器；启用、恢复或切到有启用分身的账号时拉起，停用/暂停/删空立即停下。
+  start() { this.closed = false; this.started = true; this.syncTimer(); }
+  armTimer() { if (!this.d || this.d.noTimer || this.timer || !this.started || this.closed) return; this.clearIdleReap(); this.timer = setInterval(() => this.timerTick(), TICK_MS); this.timer.unref?.(); }
   // 定时巡检受低开销模式管（2026-11-25 R40b）：开着时 30 秒一拍放慢到 2 分钟（盯指定群、看最近会话同比放慢）；
   // 用户在页面上的操作（新建、改配置、重新检查登录）照旧立即跑一拍。
   timerTick() {
@@ -241,7 +326,7 @@ class FleetService {
     this.timerAt = now;
     void this.tick();
   }
-  idleStop() { clearInterval(this.timer); this.timer = null; }
+  idleStop() { this.clearIdleReap(); clearInterval(this.timer); this.timer = null; }
   close() { this.closed = true; this.started = false; this.idleStop(); }
   pickAccount(model) {
     const rows = this.backends().rows.filter(r => r.pool && r.usable && (!model || r.models.some(m => m.toLowerCase() === model.toLowerCase())));
@@ -303,11 +388,7 @@ class FleetService {
   saveFleet(owner, fleet) {
     this.legacy.write(owner, 'fleet.json', fleet);
     this.saves = (this.saves || 0) + 1;
-    if (fleet?.avatars?.length) {
-      if (!this.closed) { this.started = true; this.armTimer(); }
-    } else {
-      this.idleStop();
-    }
+    this.syncTimer({ owner, fleet });
   }
   // memo：巡检里同步处理各分身的那一段（不跨 await）同一个分身的状态只读一次盘（2026-11-25 R40b）。原来查「这件事在不在别的分身手上」
   // 时每条候选都把其他分身的 state.json 各读一遍（N 个分身 O(N²) 次读盘 + 解析）；写回时同步更新这份。
@@ -532,7 +613,7 @@ class FleetService {
       this.live.set(convId, new Map(rows.map(m => [m.key, m])));
     }
   }
-  hotIds(fleet) { return new Set(fleet.avatars.filter(v => v.enabled && v.kind === 'pick').flatMap(v => v.targets.filter(t => t.action !== 'watch').map(t => t.id))); }
+  hotIds(fleet) { return new Set(fleet.avatars.filter(v => v.enabled && (v.kind === 'pick' || v.kind === 'dm_pick')).flatMap(v => (v.targets || []).filter(t => t.action !== 'watch').map(t => t.id))); }
   // 助理最近一轮取数的结果（只认同一个登录账号）。快照已在本轮开头并入，所以刚读过的会话这里不会漏消息。
   sharedReads(owner) { const s = this.assistant()?.sharedReads; return s && s.owner === owner ? s : null; }
   // since：助理读这个会话的时刻不能早于它，否则读完之后才来的消息会被当成已读过。
@@ -569,7 +650,10 @@ class FleetService {
   // 置顶会话来新消息时排序不变，看不出来：每轮在名额里留 1 个给置顶区轮转，置顶 N 个时每个最长 N×2 分钟被看一次（R-09）。
   wideKinds(fleet) {
     const kinds = new Set();
-    for (const v of fleet.avatars) if (v.enabled && v.kind !== 'pick' && v.action !== 'watch') kinds.add(v.kind);
+    for (const v of fleet.avatars) {
+      if (!v.enabled || v.kind === 'pick' || v.action === 'watch') continue;
+      kinds.add(v.kind === 'dm_pick' ? 'dm' : v.kind);
+    }
     return kinds;
   }
   async readWide(owner, fleet, hot) {
@@ -658,17 +742,18 @@ class FleetService {
 
   // ---- 每轮 ----
   async tick() {
-    if (this.ticking) return; this.ticking = true;
+    if (this.closed || this.ticking) return; this.ticking = true;
     let owner, epoch;
     try {
       owner = this.owner(); epoch = this.accountEpoch; this.ticking = true;
-      if (!owner) { if (!this.hasPersistedAvatars()) this.idleStop(); return; }
+      if (!owner) { this.syncTimer({ owner: null }); return; }
       let fleet = this.fleet(owner); if (!fleet.avatars.length) { this.idleStop(); return; }
       // 从 closeIdle 之前开始数写盘：收空闲会话时写的事项状态也要通知页面（R40b 审查）。
       const savesBefore = this.saves || 0, errorBefore = this.readError;
       await this.closeIdle(owner, fleet);
-      if (!this.current(owner, epoch)) return;
-      fleet = this.fleet(owner); if (fleet.paused) return;
+      if (!this.current(owner, epoch) || this.closed) return;
+      fleet = this.fleet(owner);
+      if (!FleetService.fleetHasActiveAvatars(fleet)) { this.syncTimer({ owner, fleet }); return; }
       const snap = this.snapshot();
       // 快照没换（同一份解析结果）就不再逐条并入：并入是幂等的，重做只是白费。
       const self = this.selfIds(owner), names = this.selfNames(owner, snap), nameKey = names.join('\0');
@@ -680,10 +765,11 @@ class FleetService {
       }
       if (snap !== this.mergedSnap) { if (!snap?.login?.uid || snap.login.uid === owner) { for (const [id, list] of Object.entries(snap?.messages || {})) this.merge(id, D.markSelf(list, self, names)); } this.mergedSnap = snap; }
       await this.readHot(owner, fleet, this.conversationsOf(snap, fleet));
-      if (!this.current(owner, epoch)) return;
+      if (!this.current(owner, epoch) || this.closed) return;
       if (this.wideKinds(fleet).size) await this.readWide(owner, fleet, this.hotIds(fleet));
-      if (!this.current(owner, epoch)) return;
-      fleet = this.fleet(owner); if (fleet.paused) return; // 读消息期间可能暂停或改了配置
+      if (!this.current(owner, epoch) || this.closed) return;
+      fleet = this.fleet(owner);
+      if (!FleetService.fleetHasActiveAvatars(fleet)) { this.syncTimer({ owner, fleet }); return; } // 读消息期间可能暂停或停用了分身
       const roster = this.legacy.roster(owner), convs = this.conversationsOf(snap, fleet);
       let accounts, groupIds;
       this.memo = new Map();
@@ -849,20 +935,44 @@ class FleetService {
   // 蒸馏自己（2026-11-28）：本人在「我的画像」打开「应用到分身」时才有内容（{ persona, samples }），关着返回 null，规则与原来逐字一致。
   // 只在运行时注入（规则文件每次起草 / 试答前重写），不写进分身的人设字段：关掉或删除画像立刻失效。
   selfPortrait(owner) { try { return require('../self-distill').forTarget({ dataDir: this.d.dataDir, owner, target: 'avatar' }); } catch { return null; } }
-  writeRules(owner, av, st) { const self = this.selfPortrait(owner); fs.writeFileSync(path.join(this.work(owner, av.id), 'rules.md'), F.rulesMarkdown(av, { memoryLines: st.memoryLines, sources: av.sources, ...(self ? { self } : {}) }), 'utf8'); }
+  activeMeetingTitle() {
+    try {
+      const snap = this.snapshot(), now = this.now();
+      const rows = [...(Array.isArray(snap?.meetings) ? snap.meetings : []), ...(Array.isArray(snap?.calendar) ? snap.calendar : [])];
+      for (const m of rows) {
+        const start = Number(m?.startAt || m?.start || (m?.startTime ? Date.parse(m.startTime) : 0)) || 0;
+        const end = Number(m?.endAt || m?.end || (m?.endTime ? Date.parse(m.endTime) : 0)) || 0;
+        if (start > 0 && end >= start && now >= start - 60000 && now <= end) return String(m?.title || m?.subject || m?.topic || '日程会议').slice(0, 80);
+      }
+    } catch { /* 无日程快照时忽略 */ }
+    return '';
+  }
+  writeRules(owner, av, st) {
+    const self = this.selfPortrait(owner), activeMeeting = this.activeMeetingTitle();
+    fs.writeFileSync(path.join(this.work(owner, av.id), 'rules.md'), F.rulesMarkdown(av, { memoryLines: st.memoryLines, sources: av.sources, ...(self ? { self } : {}), ...(activeMeeting ? { activeMeeting } : {}) }), 'utf8');
+  }
   knowledge(owner, av) {
+    const perms = F.permissionsOf(av);
     const lines = [], add = text => { for (const l of String(text).split(/\r?\n/)) { const t = l.trim(); if (t.length >= 8) lines.push(t.slice(0, 500)); } };
-    try { add(fs.readFileSync(path.join(this.work(owner, av.id), 'memory.md'), 'utf8')); } catch { /* 没有历史问答 */ }
+    if (perms.readSkills) {
+      try { add(fs.readFileSync(path.join(this.work(owner, av.id), 'memory.md'), 'utf8')); } catch { /* 没有历史问答 */ }
+    }
     try { add(fs.readFileSync(path.join(this.work(owner, av.id), 'examples.md'), 'utf8')); } catch { /* 还没有改稿 */ }
-    for (const s of av.sources || []) {
-      if (s.type !== 'file' || !TEXT_FILE.test(s.path)) continue;
-      try { if (fs.statSync(s.path).size <= 2000000) add(fs.readFileSync(s.path, 'utf8')); } catch { /* 文件被移走了 */ }
+    for (const q of F.qaCardsOf(av.qaCards).filter(x => x.on)) {
+      add(`- 标准问答 问：${q.q} ｜ 答：${q.a}`);
+    }
+    if (perms.readDocs) {
+      for (const s of av.sources || []) {
+        if (s.type !== 'file' || !TEXT_FILE.test(s.path)) continue;
+        try { if (fs.statSync(s.path).size <= 2000000) add(fs.readFileSync(s.path, 'utf8')); } catch { /* 文件被移走了 */ }
+      }
     }
     return lines.slice(-6000);
   }
   material(owner, av, items) {
     const lines = this.knowledge(owner, av), cards = this.correctionCards(owner, av.id);
     const names = this.nameMap(owner, this.snapshot(), { avatars: [av] });
+    const win = Math.max(5, Math.min(80, Number(av.windowCount) || 20));
     return { avatar: av.name, items: items.map(item => {
       const who = Identity.formatContactName(item.account || (!item.group ? item.conv : ''), { seed: item.who, names }).text;
       const quoteText = item.quoteText ? F.safeText(item.quoteText, 240) : '';
@@ -871,7 +981,7 @@ class FleetService {
       const queryText = quoteText ? `${item.text} ${quoteText}` : item.text;
       return { id: item.id, where: item.group ? `群「${item.convName}」` : '私聊', who, isLeader: (item.flags || []).includes('leader'), atMe: !!item.atMe, allowed: item.asked ? ['draft'] : item.level >= 3 ? ['draft', 'remind', 'skip'] : ['remind', 'skip'], ...(item.asked ? { ownerAsked: true } : {}),
         ...(quoteText ? { quoted: { ...(item.quoteAuthor ? { author: item.quoteAuthor } : {}), text: quoteText } } : {}),
-        incoming, history: this.messages(item.conv).slice(-20).map(m => `${m.displayTime || ''} ${Identity.formatContactName(m.account, { seed: m.senderName || m.sender, names, mine: !!m.mine }).text}：${F.safeText(m.text || m.preview, 300)}`), related: [...C.relevant(cards, queryText), ...F.related(lines, queryText, 12)] };
+        incoming, history: this.messages(item.conv).slice(-win).map(m => `${m.displayTime || ''} ${Identity.formatContactName(m.account, { seed: m.senderName || m.sender, names, mine: !!m.mine }).text}：${F.safeText(m.text || m.preview, 300)}`), related: [...C.relevant(cards, queryText), ...F.related(lines, queryText, 12)] };
     }) };
   }
   featureRuntime() { return this.d.featureRuntime !== undefined ? this.d.featureRuntime : this.d.getFeatureRuntime?.() ?? null; }
@@ -887,7 +997,7 @@ class FleetService {
   async draftRoute(owner, av, pending, dir, { material: given = null, quiet = false, signal = null } = {}) {
     const none = (notice = '') => ({ raw: null, route: '', notice });
     const rt = this.featureRuntime(); if (!rt) return none();
-    const withSources = (av.sources || []).length > 0;
+    const withSources = F.permissionsOf(av).readDocs && (av.sources || []).length > 0;
     let plan; try { plan = rt.resolveRuntime('avatar', { dataDir: this.d.dataDir, ...(withSources ? { prefer: 'toolloop' } : {}) }); } catch { return null; }
     if (!plan || !['interface', 'toolloop'].includes(plan.mode)) return none();
     const material = given || this.material(owner, av, pending);
@@ -923,8 +1033,9 @@ class FleetService {
   // 两个只读工具：列出资料（挂的文件 / 文件夹 + memory.md、examples.md）、打开资料（只能打开这些，文件夹里只认文本文件，每次最多 8000 字）。
   // dir：这次起草的工作目录（正式起草是分身目录，试答是隔离的试答目录），只读其中的 memory.md、examples.md。
   sourceTools(owner, av, dir = this.work(owner, av.id)) {
-    const own = ['memory.md', 'examples.md'].map(n => path.join(dir, n));
-    const roots = (av.sources || []).map(s => ({ path: path.resolve(s.path), type: s.type, name: s.name }));
+    const perms = F.permissionsOf(av);
+    const own = [...(perms.readSkills ? ['memory.md'] : []), 'examples.md'].map(n => path.join(dir, n));
+    const roots = perms.readDocs ? (av.sources || []).map(s => ({ path: path.resolve(s.path), type: s.type, name: s.name })) : [];
     const list = () => ({ sources: [...own.filter(f => fs.existsSync(f)).map(f => ({ path: f, type: 'file', name: path.basename(f) })),
       ...roots.flatMap(s => {
         if (s.type !== 'dir') return [{ path: s.path, type: 'file', name: s.name }];
@@ -1065,45 +1176,235 @@ class FleetService {
       let viewing = false;
       try { viewing = !!st.session?.id && this.d.isViewing?.(st.session.id) === true; } catch { viewing = false; }
       if (st.session?.id && !viewing && !this.running.has(av.id) && this.now() - (st.session.lastAt || 0) > idleMs) { this.mutate(owner, av.id, s => { s.session = null; }); await this.sessions.close(st.session.id); }
-      else if (this.now() - (st.memoryAt || 0) > MEMORY_TTL_MS && F.TEMPLATES[av.tpl]?.memory) this.buildMemory(owner, av);
+      else if (!fleet.paused && av.enabled && this.now() - (st.memoryAt || 0) > MEMORY_TTL_MS && F.TEMPLATES[av.tpl]?.memory) this.buildMemory(owner, av);
     }
   }
   // 从群档案抽问答，写成分身工作目录里的 memory.md。
-  buildMemory(owner, av) {
-    const a = this.assistant(), since = this.now() - HISTORY_DAYS * 86400000, snap = this.snapshot();
+  buildMemory(owner, av, { fallbackRecentGroups = false, epoch = null } = {}) {
+    if (epoch !== null) this.assertCurrentOwner(owner, epoch);
+    const a = this.assistant(), since = this.now() - HISTORY_DAYS * 86400000, rawSnap = this.snapshot();
+    const snap = rawSnap && (!rawSnap.login?.uid || String(rawSnap.login.uid) === String(owner)) ? rawSnap : null;
     let names = {}; try { names = a?.archive?.loadIndex?.(owner)?.names || {}; } catch { /* 档案还没建 */ }
     const direct = D.namesOf(snap?.conversations || []), nameOf = id => names[id] || direct.get(id) || id, lines = [];
     let top = [];
-    for (const t of (av.targets || []).filter(x => x.type === 'group')) {
+    let groups = (av.targets || []).filter(x => x.type === 'group');
+    if (!groups.length && (fallbackRecentGroups || av.kind === 'all' || av.kind === 'groups')) {
+      groups = (snap?.conversations || []).filter(c => c && c.group && !(av.skip || []).some(s => s.id === c.id)).slice(0, 8).map(c => ({ id: c.id, name: c.name || c.id, type: 'group' }));
+    }
+    for (const t of groups) {
       let rows = []; try { rows = a?.archive?.read?.(owner, t.id, { since }) || []; } catch { /* 用实时消息 */ }
-      if (!rows.length) rows = this.messages(t.id).map(m => ({ id: m.key, at: m.at || 0, a: m.account, t: m.text || '', replyTo: m.replyTo || '', ...(m.mine ? { m: 1 } : {}) }));
+      if (!rows.length && snap) rows = this.messages(t.id).map(m => ({ id: m.key, at: m.at || 0, a: m.account, t: m.text || '', replyTo: m.replyTo || '', ...(m.mine ? { m: 1 } : {}) }));
       const mined = F.minePairs(rows, { owner, nameOf, authorities: av.authorities });
       top = top.concat(mined.top);
       for (const p of mined.pairs) lines.push(`- ${D.dayKey(p.at)} ${t.name} 问（${p.asker}）：${p.q} ｜ 答（${p.name}）：${p.a}`);
     }
+    if (epoch !== null) this.assertCurrentOwner(owner, epoch);
     fs.writeFileSync(path.join(this.work(owner, av.id), 'memory.md'), lines.join('\n'), 'utf8');
     const st = this.state(owner, av.id); st.memoryAt = this.now(); st.memoryLines = lines.length; this.saveState(owner, av.id, st);
-    return { lines: lines.length, top };
+    return { lines: lines.length, top, groupCount: groups.length };
+  }
+
+  assertExpectedOwner(input, owner) {
+    const expected = typeof input?.expectedOwner === 'string' ? input.expectedOwner.trim() : '';
+    if (!expected) {
+      throw new Error('缺少已确认的 WeLink 账号身份，请刷新页面后重试');
+    }
+    if (expected !== owner) {
+      throw new Error('WeLink 登录账号已切换，请重新确认当前账号的回复范围后再保存');
+    }
+  }
+
+  assertCurrentOwner(owner, epoch) {
+    if (!this.current(owner, epoch)) {
+      throw new Error('WeLink 登录账号已切换，已取消本次保存，请重新确认后再试');
+    }
+  }
+
+  syncAutoConvsOf(av, prevAv = av) {
+    const cur = F.autoSendOf(prevAv);
+    let scope;
+    if (av.kind === 'all') {
+      // 防止原为只私聊（dm）或仅部分会话（convs）的分身切到「全部会话」时静默把所有群与人都放大成自动外发（H1-4）。
+      scope = (cur.scope === 'dm' || (cur.on && cur.scope === 'convs')) ? cur.scope : 'all';
+    } else if (av.kind === 'groups') {
+      scope = (cur.on && cur.scope === 'convs') ? 'convs' : 'all';
+    } else if (av.kind === 'dm') {
+      scope = 'dm';
+    } else {
+      scope = 'convs';
+    }
+    const convs = scope === 'convs'
+      ? (av.targets || []).filter(t => (cur.on ? F.isTargetAuto(prevAv, t) : t.autoReply === true)).map(t => ({ id: t.id, name: t.name, type: t.type }))
+      : cur.convs;
+    return { ...cur, scope, convs };
+  }
+
+  setLeader({ account, name = '', leader = true } = {}) {
+    const owner = this.need();
+    this.legacy.setEntry({ kind: 'person', id: account, name, rel: leader ? 'leader' : 'peer' });
+    const roster = this.legacy.roster(owner);
+    for (const av of this.fleet(owner).avatars) {
+      this.mutate(owner, av.id, st => {
+        for (const it of Object.values(st.items)) {
+          if (!OPEN.has(it.state)) continue;
+          const baseFlags = (it.flags || []).filter(f => f !== 'leader' && f !== 'leader-present');
+          it.flags = [...new Set([...baseFlags, ...R.decide(it, roster).flags])];
+        }
+      });
+    }
+    this.changed();
+    return { ...this.status(), targets: this.targets() };
+  }
+
+  // 一键配置并默认开启自动回复：必须明确传入 targets 数组与已确认的 expectedOwner；未选定具体会话或扩为全私聊/全量会话/群聊自动外发时绝不静默放行，只有原分身本身已开启同范围自动外发才免重复确认。
+  async oneClickSetup(input = {}) {
+    const owner = this.need();
+    const epoch = this.accountEpoch;
+    this.assertExpectedOwner(input, owner);
+    if (this.prep) throw new Error('分身正在初始化中，请稍候');
+    if (!Array.isArray(input.targets)) {
+      throw new Error('请明确传入已确认的会话列表（targets），禁止未传会话名单自动勾选开启');
+    }
+    const now = this.now();
+    const existingAv = input.avatarId ? this.fleet(owner).avatars.find(v => v.id === String(input.avatarId)) : null;
+    const picked = input.targets.map(x => ({
+      id: String(x?.id || '').trim(),
+      name: x?.name || x?.id || '',
+      type: x?.type === 'user' ? 'user' : 'group',
+      action: x?.action === 'remind' ? 'remind' : 'draft',
+      autoReply: x?.autoReply !== false && x?.action !== 'remind',
+      ...(typeof x?.atOnly === 'boolean' ? { atOnly: x.atOnly } : {}),
+    })).filter(x => x.id);
+    const autoReply = input.autoReply !== false;
+    let kind = F.KINDS.includes(input.kind) ? input.kind : 'pick';
+    const existingAuto = existingAv ? F.autoSendOf(existingAv) : null;
+    const existingPerms = existingAv ? F.permissionsOf(existingAv) : null;
+    const skipWidened = Array.isArray(input.skip) && (existingAv?.skip || []).some(oldS => !input.skip.some(newS => String(newS?.id || '').trim() === oldS.id));
+    const holdDmDropped = existingAv?.kind === 'dm_pick' && (existingAv.targets || []).some(oldT => oldT.type === 'user' && (oldT.autoReply === false || oldT.action === 'remind') && !picked.some(newT => newT.id === oldT.id && (!newT.autoReply || newT.action === 'remind')));
+    const hadActiveAuto = !!(existingAv && !skipWidened && existingAv.enabled !== false && existingAv.action === 'draft' && existingAuto?.on === true && existingPerms?.autoText === true);
+    const sameDmAuto = hadActiveAuto && !holdDmDropped && existingAv.kind === kind && (
+      kind === 'dm_pick' ||
+      (existingAv.kind === 'dm' && (existingAuto.scope === 'dm' || existingAuto.scope === 'all'))
+    );
+    const sameWideAuto = hadActiveAuto && existingAv.kind === kind && existingAuto.scope === 'all';
+    if (!picked.length && (kind === 'pick' || kind === 'dm_pick' || kind === 'dm')) {
+      const dmExempt = existingAv?.kind === kind && (kind === 'dm_pick' || kind === 'dm') && (autoReply ? sameDmAuto : !skipWidened);
+      if (input.confirmAllDm !== true && !dmExempt) {
+        throw new Error('当前未选定任何会话：请先勾选要值守的群或联系人，或明确确认「将自动回复：全部私聊」后再开启');
+      }
+      if (kind === 'pick') kind = 'dm_pick';
+    } else if ((kind === 'dm_pick' || kind === 'dm') && autoReply && input.confirmAllDm !== true && !sameDmAuto) {
+      throw new Error('开启「全部私聊」自动回复前，请先明确确认「将自动回复：全部私聊」');
+    } else if ((kind === 'all' || kind === 'groups') && autoReply && input.confirmWide !== true && !sameWideAuto) {
+      throw new Error('开启全量会话自动回复前，请先在回复范围页明确确认生效范围');
+    }
+    // 原分身仅限私聊自动回复（scope='dm'）时，禁止未确认把群聊升为自动回复（高危 1）。
+    const hasAutoGroup = picked.some(t => t.type === 'group' && t.action === 'draft' && t.autoReply !== false);
+    if (existingAv && existingAuto?.on === true && existingAuto.scope === 'dm' && autoReply && hasAutoGroup && input.confirmWide !== true && input.confirmScopeExpand !== true) {
+      throw new Error('当前分身仅限私聊自动回复，扩大到群聊前请先明确确认');
+    }
+    const liveStr = String(input.liveStatus || '').trim();
+    const basePerms = existingAv ? F.permissionsOf(existingAv) : { minConf: 70, dailyCap: 50 };
+    const patchObj = {
+      ...(input.name ? { name: input.name } : existingAv ? {} : { name: '我的数字分身' }),
+      enabled: true,
+      kind,
+      action: 'draft',
+      targets: picked,
+      skip: Array.isArray(input.skip) ? input.skip : (existingAv?.skip || []),
+      liveStatus: liveStr,
+      liveStatusAt: liveStr ? (existingAv && R.clean(existingAv.liveStatus) === R.clean(liveStr) && existingAv.liveStatusAt ? existingAv.liveStatusAt : now) : 0,
+      ...(input.roleBg !== undefined ? { roleBg: input.roleBg } : {}),
+      ...(input.tone ? { tone: input.tone } : existingAv ? {} : { tone: '本人原声' }),
+      ...(input.windowCount ? { windowCount: Number(input.windowCount) } : existingAv ? {} : { windowCount: 20 }),
+      ...(input.schedule ? { schedule: input.schedule } : existingAv ? {} : { schedule: 'all' }),
+      syncCalendar: input.syncCalendar !== false,
+      permissions: { ...basePerms, ...(input.permissions || {}), autoText: true },
+      ...(input.prefix ? { prefix: input.prefix } : {}),
+      ...(input.persona ? { persona: input.persona } : {}),
+    };
+    const av = existingAv
+      ? F.applyPatch(existingAv, patchObj)
+      : F.newAvatar({ id: this.newId(), tpl: F.TEMPLATES[input.tpl] ? input.tpl : 'blank', now, prefix: this.defaultPrefix() }, patchObj);
+    if (autoReply && input.ack !== false) {
+      const keepDmScope = !!(existingAv && existingAuto?.on === true && existingAuto.scope === 'dm' && av.kind !== 'all' && av.kind !== 'groups' && !hasAutoGroup);
+      const synced = {
+        scope: keepDmScope ? 'dm' : (av.kind === 'all' || av.kind === 'groups') ? 'all' : av.kind === 'dm' ? 'dm' : 'convs',
+        convs: (av.targets || []).filter(t => t.autoReply !== false && t.action === 'draft').map(t => ({ id: t.id, name: t.name, type: t.type })),
+      };
+      av.autoSend = { on: true, scope: synced.scope, convs: synced.convs, ackAt: now, since: existingAv?.autoSend?.on && existingAv.autoSend.since ? existingAv.autoSend.since : now };
+    } else if (!autoReply) {
+      const curAuto = F.autoSendOf(av);
+      av.autoSend = { ...curAuto, on: false, ackAt: 0, since: 0 };
+    }
+    this.prep = { name: av.name, at: 0, steps: ['确认 WeLink 在线身份', '提取近期群问答与上下文', '同步本人说话习惯', '启动自动值守'] };
+    try {
+      await this.step(0);
+      this.assertCurrentOwner(owner, epoch);
+      await this.step(1);
+      this.assertCurrentOwner(owner, epoch);
+      await this.step(2);
+      this.assertCurrentOwner(owner, epoch);
+      if (!av.persona) { let texts = []; try { texts = this.legacy.myTexts(owner); } catch { /* 档案还没建 */ } av.persona = R.personaFrom(texts); }
+      this.assertCurrentOwner(owner, epoch);
+      const hasGroups = (av.targets || []).some(x => x.type === 'group') || av.kind === 'all' || av.kind === 'groups';
+      const mined = hasGroups ? this.buildMemory(owner, av, { fallbackRecentGroups: av.kind === 'all' || av.kind === 'groups', epoch }) : null;
+      if (mined && !av.authorities.length) av.authorities = mined.top.slice(0, 3).map(x => ({ id: x.id, name: x.name, type: 'user' }));
+      if (existingAv) av.rulesVersion = (existingAv.rulesVersion || 0) + 1;
+      this.mutateFleet(owner, fleet => {
+        const idx = existingAv ? fleet.avatars.findIndex(v => v.id === av.id) : -1;
+        if (idx >= 0) fleet.avatars[idx] = av;
+        else fleet.avatars.push(av);
+      });
+      this.legacy.audit(owner, { op: existingAv ? 'avatar-oneclick-update' : 'avatar-oneclick-create', kind: av.kind, autoOn: !!av.autoSend?.on });
+      await this.step(3);
+      if (this.current(owner, epoch)) {
+        void this.warm(owner, av.id);
+        void this.tick().catch(e => { this.lastError = e.message; });
+      }
+      return { ...this.status(), createdId: av.id };
+    } finally { this.prep = null; this.changed(); }
+  }
+
+  rebuildMemory(id) {
+    const owner = this.need(), { fleet, av } = this.find(owner, id);
+    const mined = this.buildMemory(owner, av, { fallbackRecentGroups: true });
+    if (mined.top.length && !av.authorities.length) {
+      av.authorities = mined.top.slice(0, 3).map(x => ({ id: x.id, name: x.name, type: 'user' }));
+      this.saveFleet(owner, fleet);
+    }
+    this.changed();
+    return { ...this.status(), ok: true, minedLines: mined.lines, groupCount: mined.groupCount };
   }
 
   // ---- 页面操作 ----
   find(owner, id) { const fleet = this.fleet(owner), av = fleet.avatars.find(v => v.id === id); if (!av) throw new Error('找不到这个分身'); return { fleet, av }; }
   step(i) { if (this.prep) { this.prep.at = i; this.changed(); } return sleepTurn(); }
   async create(input = {}) {
-    const owner = this.need(), tpl = F.TEMPLATES[input.tpl] ? input.tpl : 'blank', t = F.TEMPLATES[tpl];
+    const owner = this.need(), epoch = this.accountEpoch;
+    this.assertExpectedOwner(input, owner);
+    const tpl = F.TEMPLATES[input.tpl] ? input.tpl : 'blank', t = F.TEMPLATES[tpl];
     if (this.prep) throw new Error('上一个分身还在创建，请稍等');
     const av = F.newAvatar({ id: this.newId(), tpl, now: this.now(), prefix: this.defaultPrefix() }, input);
     if (av.kind === 'pick' && !av.targets.length) throw new Error('至少选一个群或人');
     this.prep = { name: av.name, at: 0, steps: ['确认 WeLink 账号', t.memory ? '读取群历史，提取问答' : '读取最近的消息', '生成你的说话习惯', '启动分身会话'] };
     try {
-      await this.step(0); await this.step(1);
-      let mined = null; if (t.memory) mined = this.buildMemory(owner, av);
-      if (mined && !av.authorities.length) av.authorities = mined.top.slice(0, 3).map(x => ({ id: x.id, name: x.name, type: 'user' }));
+      await this.step(0);
+      this.assertCurrentOwner(owner, epoch);
+      await this.step(1);
+      this.assertCurrentOwner(owner, epoch);
       await this.step(2);
+      this.assertCurrentOwner(owner, epoch);
       if (!av.persona) { let texts = []; try { texts = this.legacy.myTexts(owner); } catch { /* 档案还没建 */ } av.persona = R.personaFrom(texts); }
+      this.assertCurrentOwner(owner, epoch);
+      let mined = null;
+      if (t.memory) mined = this.buildMemory(owner, av, { epoch });
+      if (mined && !av.authorities.length) av.authorities = mined.top.slice(0, 3).map(x => ({ id: x.id, name: x.name, type: 'user' }));
       this.mutateFleet(owner, fleet => { fleet.avatars.push(av); }); this.legacy.audit(owner, { op: 'avatar-create', tpl });
       await this.step(3);
-      void this.warm(owner, av.id); void this.tick().catch(e => { this.lastError = e.message; });
+      if (this.current(owner, epoch)) {
+        void this.warm(owner, av.id); void this.tick().catch(e => { this.lastError = e.message; });
+      }
       return { ...this.status(), createdId: av.id };
     } finally { this.prep = null; this.changed(); }
   }
@@ -1116,6 +1417,7 @@ class FleetService {
       if (!this.current(owner, epoch)) { await this.sessions.close(session.id); return; }
       if (!this.exists(owner, id)) { await this.sessions.close(session.id); return; }
       this.mutate(owner, id, now => { if (now.session?.id !== session.id) now.session = session; now.lastError = ''; });
+      if (!this.timer) this.scheduleIdleReap(owner);
     } catch (e) { if (this.current(owner, epoch) && this.exists(owner, id)) this.mutate(owner, id, st => { st.lastError = short(e.message, 160); st.failure = normalizeFailure(e); }); }
     if (this.current(owner, epoch)) this.changed();
   }
@@ -1123,12 +1425,23 @@ class FleetService {
     const owner = this.need(); let before, next;
     this.mutateFleet(owner, fleet => {
       const at = fleet.avatars.findIndex(v => v.id === id); if (at < 0) throw new Error('找不到这个分身');
-      before = fleet.avatars[at]; next = F.applyPatch(before, patch); fleet.avatars[at] = next;
+      before = fleet.avatars[at]; next = F.applyPatch(before, patch);
+      if ('liveStatus' in patch && !('liveStatusAt' in patch)) {
+        next.liveStatusAt = R.clean(next.liveStatus) ? this.now() : 0;
+      }
+      if (patch.syncAutoConvs === true && before.autoSend) {
+        const synced = this.syncAutoConvsOf(next, before);
+        next.autoSend = { ...F.autoSendOf(before), scope: synced.scope, convs: synced.convs };
+      }
+      if ('customRules' in patch || 'qaCards' in patch || 'liveStatus' in patch || 'roleBg' in patch || 'tone' in patch || 'permissions' in patch) {
+        next.rulesVersion = (before.rulesVersion || 0) + 1;
+      }
+      fleet.avatars[at] = next;
     });
     if ('backend' in patch && JSON.stringify(before.backend) !== JSON.stringify(next.backend)) {
       await this.sessions.close(this.mutate(owner, id, st => { const sid = st.session?.id || ''; st.session = null; return sid; }));
     }
-    if (F.TEMPLATES[next.tpl]?.memory && ('targets' in patch || 'authorities' in patch)) this.buildMemory(owner, next);
+    if ((F.TEMPLATES[next.tpl]?.memory || (next.targets || []).some(t => t.type === 'group')) && ('targets' in patch || 'authorities' in patch)) this.buildMemory(owner, next);
     void this.tick().catch(e => { this.lastError = e.message; });
     return this.status();
   }
@@ -1139,7 +1452,14 @@ class FleetService {
     fs.rmSync(this.home(owner, id), { recursive: true, force: true }); this.legacy.audit(owner, { op: 'avatar-remove', tpl: av.tpl });
     return this.status();
   }
-  pauseAll(paused = true) { const owner = this.need(), fleet = this.fleet(owner); fleet.paused = !!paused; this.saveFleet(owner, fleet); this.legacy.audit(owner, { op: paused ? 'avatar-pause-all' : 'avatar-resume-all' }); return this.status(); }
+  pauseAll(paused = true) {
+    const owner = this.need(), fleet = this.fleet(owner);
+    fleet.paused = !!paused;
+    this.saveFleet(owner, fleet);
+    this.legacy.audit(owner, { op: paused ? 'avatar-pause-all' : 'avatar-resume-all' });
+    if (!paused && this.timer) void this.tick().catch(e => { this.lastError = e.message; });
+    return this.status();
+  }
   tryoutSamples(id) { return this.tryouts.samples(id); }
   runTryout(id, opts = {}) { return this.tryouts.run(id, opts); }
   rateTryout(id, opts = {}) { return this.tryouts.rate(id, opts); }
@@ -1381,7 +1701,13 @@ class FleetService {
       const av = fleet.avatars.find(v => v.id === id); if (!av) throw new Error('找不到这个分身');
       const cur = F.autoSendOf(av), next = { ...cur };
       if (scope !== undefined) { if (!F.AUTO_SCOPES.includes(scope)) throw new Error('自动回复范围请选：只私聊、只这些会话或全部范围'); next.scope = scope; }
-      if (convs !== undefined) next.convs = F.autoSendOf({ autoSend: { convs } }).convs;
+      if (convs !== undefined) {
+        next.convs = F.autoSendOf({ autoSend: { convs } }).convs;
+        if (Array.isArray(av.targets) && av.targets.length) {
+          const convIds = new Set(next.convs.map(c => c.id));
+          av.targets = av.targets.map(t => convIds.has(t.id) ? { ...t, autoReply: true } : (t.autoReply === true ? { ...t, autoReply: false } : t));
+        }
+      }
       if (on === true) { next.on = true; next.ackAt = this.now(); next.since = this.now(); }
       if (on === false) { next.on = false; next.ackAt = 0; }
       av.autoSend = { on: next.on, scope: next.scope, convs: next.convs, ackAt: next.ackAt, since: next.on ? next.since : 0 };
@@ -1503,6 +1829,7 @@ class FleetService {
         flags: R.decide(item, this.legacy.roster(owner)).flags,
         lastGroupAutoSentAt: item.group ? this.lastGroupAutoSent(owner, item.conv) : 0,
         now: this.now(),
+        inMeeting: !!this.activeMeetingTitle(),
       });
       if (why) { this.mutate(owner, id, s => { if (s.items[itemId]) s.items[itemId].autoHeld = why; }); continue; }
       try { await this.send(id, itemId, item.draft, { auto: true }); }
@@ -1639,6 +1966,7 @@ class FleetService {
         sentToday: st.stats.day === this.today() ? st.stats.auto || 0 : 0,
         lastGroupAutoSentAt: it.group ? this.lastGroupAutoSent(owner, it.conv) : 0,
         now: this.now(),
+        inMeeting: !!this.activeMeetingTitle(),
       });
       return !why ? '' : why === '没开自动回复' ? '自动回复已关闭，这条没有发出' : '自动回复没发出：' + why;
     };
@@ -1653,7 +1981,8 @@ class FleetService {
     const lockedGroupAuto = !!(auto && item.group);
     if (lockedGroupAuto) this.sendingGroupAuto.add(item.conv);
     try {
-      const full = body ? (auto || F.TEMPLATES[av.tpl]?.prefixed ? `${F.MARK}【${av.prefix}】${body}` : body) : '';
+      const stripDupPfx = s => String(s || '').replace(new RegExp(`^(?:${F.MARK}\\s*)?【${String(av.prefix || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}】\\s*`, 'u'), '');
+      const full = body ? (auto || F.TEMPLATES[av.tpl]?.prefixed ? `${F.MARK}【${av.prefix}】${stripDupPfx(body)}` : body) : '';
       // 带图片/文件附件（永远是本人手动点发送）：走串行包发送，支持每步增量落盘、进度回报与部分失败后「仅重试未发附件」。
       if (hasMedia) {
         this.unpersistedProgress ||= new Map();
@@ -1675,7 +2004,7 @@ class FleetService {
           });
           liveItem.draft = effectiveBody;
         }
-        const effectiveFull = effectiveBody ? (auto || F.TEMPLATES[av.tpl]?.prefixed ? `${F.MARK}【${av.prefix}】${effectiveBody}` : effectiveBody) : '';
+        const effectiveFull = effectiveBody ? (auto || F.TEMPLATES[av.tpl]?.prefixed ? `${F.MARK}【${av.prefix}】${stripDupPfx(effectiveBody)}` : effectiveBody) : '';
         const effectiveTextSent = Boolean(prevProg.textSent || (prevProg.textLocked === true && !effectiveBody));
         const mergeActiveIds = (cur, extraIds = []) => {
           const recalled = new Set(Array.isArray(cur?.recalledMessageIds) ? cur.recalledMessageIds.filter(Boolean) : []);
@@ -1926,6 +2255,7 @@ class FleetService {
           st.autoLog = [{ at: sentAt, itemId, where: cur.group ? cur.convName : '私聊', conv: cur.conv || '', account: cur.account || '', who: cur.who || '', incoming: short(cur.text, 200), text: short(full, 400), group: !!cur.group, canRecall: !!cur.messageId }, ...(st.autoLog || [])].slice(0, KEEP_AUTO_LOG);
         } else this.note(st, cur, 'sent', '你已发送', edited ? '你改过，已存为范例' : '原样发送');
         st.log[0].canRecall = !!cur.messageId;
+        st.log[0].sentText = short(full, 400);
         return { cur, edited };
       });
       if (done.edited && !auto) fs.appendFileSync(path.join(this.work(owner, avatarId), 'examples.md'), `- 收到：${short(R.clean(done.cur.text), 200)} ｜ 草稿：${short(R.clean(done.cur.draft), 200)} ｜ 本人定稿：${short(R.clean(body), 300)}\n`, 'utf8');
@@ -2024,6 +2354,7 @@ class FleetService {
       throw new Error('账号或分身状态已变化，请重试');
     }
     this.mutate(owner, avatarId, now => { if (now.session?.id !== session.id) now.session = session; now.lastError = ''; });
+    if (!this.timer) this.scheduleIdleReap(owner);
     this.changed();
     return { ok: true, sessionId: session.id };
   }
@@ -2035,7 +2366,7 @@ class FleetService {
     // 新的一天或刚启动时要等几分钟。读到过的名单按账号存一份（targets-cache.json），当天快照还没有时先给上次的
     // （没有缓存就找前几天的快照），标 stale 让界面写明「正在后台刷新」；当天快照一出来就换成新的。
     const owner0 = this.owner();
-    if (!owner0) return { ok: true, groups: [], people: [], ready: false, reason: '还没确认 WeLink 登录：先到左侧「助理」页扫码登录，登录后这里会自动出现群' };
+    if (!owner0) return { ok: true, owner: '', groups: [], people: [], ready: false, reason: '还没确认 WeLink 登录：先到左侧「助理」页扫码登录，登录后这里会自动出现群' };
     const owner = owner0; let snap0 = this.snapshot();
     // 当天快照也要是这个账号的：同一天切了号、旧号快照还在时，不能把旧号的名单当成新号的写进缓存。
     const hasRows = snap => !!snap && (!snap.login?.uid || snap.login.uid === owner) && Array.isArray(snap.conversations) && snap.conversations.length > 0;
@@ -2059,10 +2390,10 @@ class FleetService {
       const reason = reasonKind === 'login' ? `${login.reason}（到左侧「助理」页重新登录）`
         : reasonKind === 'error' ? `读 WeLink 消息出错：${this.readError}` : '助理还没取到 WeLink 会话列表，分身会直接读取，点重试可重新获取';
       const cached = this.cachedTargets(owner, hasRows);
-      if (cached) return { ok: true, ready: true, stale: true, at: cached.at, groups: this.withSyncedGroups(owner, cached.groups), people: cached.people, suggested: F.suggestTargets(cached.groups, { limit: SUGGEST_POOL }), reason, reasonKind };
+      if (cached) return { ok: true, owner, ready: true, stale: true, at: cached.at, groups: this.withSyncedGroups(owner, cached.groups), people: cached.people, suggested: F.suggestTargets(cached.groups, { limit: SUGGEST_POOL }), reason, reasonKind };
       const synced = this.withSyncedGroups(owner, []);
-      if (synced.length) return { ok: true, ready: true, stale: true, at: 0, groups: synced, people: [], suggested: [], reason, reasonKind };
-      return { ok: true, groups: [], people: [], ready: false, reason, reasonKind };
+      if (synced.length) return { ok: true, owner, ready: true, stale: true, at: 0, groups: synced, people: [], suggested: [], reason, reasonKind };
+      return { ok: true, owner, groups: [], people: [], ready: false, reason, reasonKind };
     }
     const { groups, people } = this.targetRows(owner, snap0);
     const at = snap0.at || this.now();
@@ -2070,7 +2401,7 @@ class FleetService {
       const old = this.legacy.read(owner, 'targets-cache.json', null);
       if (!old || old.at !== at) this.legacy.write(owner, 'targets-cache.json', { at, groups, people });
     } catch { /* 缓存写不了只影响下次的首屏 */ }
-    return { ok: true, ready: true, at, groups: this.withSyncedGroups(owner, groups), people, suggested: F.suggestTargets(groups, { limit: SUGGEST_POOL }) };
+    return { ok: true, owner, ready: true, at, groups: this.withSyncedGroups(owner, groups), people, suggested: F.suggestTargets(groups, { limit: SUGGEST_POOL }) };
   }
   // 选群名单补上本机已同步过、但最近没消息的群（2026-12-11 用户群反馈「新建分身搜群名搜不到，是要我发过消息才行吗」）：
   // 当天快照只有 WeLink「最近会话」里的前 50 个，不活跃的群不在里面，搜不到。长期档案（助理每天归档）记着同步过的每个群，
@@ -2128,8 +2459,8 @@ class FleetService {
     try {
       const saved = this.legacy.read(owner, 'targets-cache.json', null);
       if (saved && Array.isArray(saved.groups) && (saved.groups.length || saved.people?.length)) {
-        const names = this.nameMap(owner, null);
-        const mapped = (saved.people || []).map(p => (p && p.id ? { ...p, name: Identity.formatContactName(p.id, { seed: p.name, names }).text } : p));
+        const names = this.nameMap(owner, null), roster = this.legacy.roster(owner);
+        const mapped = (saved.people || []).map(p => (p && p.id ? { ...p, name: Identity.formatContactName(p.id, { seed: p.name, names }).text, leader: !!roster.people?.[p.id]?.protected } : p));
         const dups = Identity.findDuplicateNames([...names.entries(), ...mapped.filter(p => p && p.id).map(p => [p.id, p.name])]);
         return { at: saved.at || 0, groups: saved.groups, people: mapped.map(p => (p && dups.has(p.name) ? { ...p, nameDuplicate: true } : p)) };
       }
@@ -2158,10 +2489,14 @@ class FleetService {
     const backends = this.backends(), preflight = this.preflight(owner, backends);
     const loginFailure = !preflight.welink.ok && preflight.welink.state !== 'checking'
       ? normalizeFailure({ message: 'WeLink 登录尚未确认，请扫码登录', line: preflight.welink.detail, status: 401 }, { source: 'welink', now: this.now() }) : null;
-    if (!owner) return { ok: true, available: false, reason: preflight.welink.state === 'checking' ? '正在确认 WeLink 登录' : preflight.welink.detail || '还没确认 WeLink 登录，请先在助理页登录', beta: true,
+    if (!owner) return { ok: true, available: false, owner: '', reason: preflight.welink.state === 'checking' ? '正在确认 WeLink 登录' : preflight.welink.detail || '还没确认 WeLink 登录，请先在助理页登录', beta: true,
       preflight, health: this.health({ avatars: [], paused: false }, { ok: false }), stages: this.stages.map(s => ({ ...s })), inProgress: [], activeFailure: loginFailure || this.activeFailure, statusVersion: this.statusVersion };
     const fleet = this.fleet(owner), snap = this.snapshot(), login = this.login(), items = [], roster = this.legacy.roster(owner);
-    if (fleet.avatars.length && !this.closed) { this.started = true; this.armTimer(); }   // 换了登录账号、新账号下有分身：打开页面时巡检恢复
+    if (!this.closed) {
+      const wasStopped = !this.timer;
+      const active = this.syncTimer({ owner, fleet });
+      if (wasStopped && active) void this.tick().catch(e => { this.lastError = e.message; });
+    }   // 换了登录账号、新账号下有启用分身：打开页面时巡检恢复且不误重挂已暂停/停用账号定时器
     const names = this.nameMap(owner, snap, fleet);
     const statesByAvatar = new Map(fleet.avatars.map(av => [av.id, this.state(owner, av.id)]));
     const dupPairs = [...names.entries()];
@@ -2226,6 +2561,9 @@ class FleetService {
       const autoSend0 = F.autoSendOf(av);
       const autoSend = { ...autoSend0, convs: (autoSend0.convs || []).map(viewEntity) };
       return { ...av, targets: (av.targets || []).map(viewEntity), only: (av.only || []).map(viewEntity), skip: (av.skip || []).map(viewEntity), authorities: (av.authorities || []).map(viewEntity),
+        permissions: F.permissionsOf(av), customRules: F.customRulesOf(av.customRules), qaCards: F.qaCardsOf(av.qaCards),
+        tone: av.tone || '本人原声', liveStatus: av.liveStatus || '', liveStatusAt: Number(av.liveStatusAt) || 0, syncCalendar: !!av.syncCalendar, roleBg: av.roleBg || '',
+        windowCount: Number(av.windowCount) || 20, schedule: av.schedule || 'all',
         state: { code, text: { paused: '已暂停', off: '已暂停', waiting: '等 WeLink 登录', error: '遇到问题', on: this.running.has(av.id) || working ? '处理中' : '运行中' }[code], error: st.lastError || '', providerRepair: st.providerRepair || null, failure: st.failure || null }, pending: open.length, working,
         stats: { read: stats.read || 0, model: stats.model || 0, ready: stats.ready || 0, remind: stats.remind || 0, sent: stats.sent || 0, auto: stats.auto || 0 }, autoSend, autoLog: (st.autoLog || []).slice(0, 60).map(viewLog), memoryLines: st.memoryLines || 0, examples: exampleCount(path.join(this.home(owner, av.id), 'work', 'examples.md')),
         session: { id: st.session?.id || '', alive: this.sessions.alive(st.session?.id), questions: st.session?.questions || 0, pickMiss: this.sessions.pickMiss(st.session?.id) }, log: st.log.slice(0, 80).map(viewLog),
@@ -2245,7 +2583,7 @@ class FleetService {
     if (missingNames.length && login.ok) void this.ensureNames(owner, missingNames, { groupIds: [...missingGroups], seeds: names });
     const activeFailure = loginFailure || this.activeFailure || avatars.map(av => av.state.failure).find(Boolean) || null;
     const externalItems = this.externalItems(owner, fleet);
-    return { ok: true, available: true, beta: true, paused: fleet.paused, workCwd: fleet.workCwd ? { ...fleet.workCwd, missing: !isDir(fleet.workCwd.path) } : null, login, snapAt: snap?.at || 0, readError: this.readError, lastError: this.lastError, prep: this.prep, avatars, externalItems, items: items.filter(i => !i.externalTwin).sort((x, y) => (y.at || 0) - (x.at || 0)), backends,
+    return { ok: true, available: true, owner, beta: true, paused: fleet.paused, workCwd: fleet.workCwd ? { ...fleet.workCwd, missing: !isDir(fleet.workCwd.path) } : null, login, snapAt: snap?.at || 0, readError: this.readError, lastError: this.lastError, prep: this.prep, avatars, externalItems, items: items.filter(i => !i.externalTwin).sort((x, y) => (y.at || 0) - (x.at || 0)), backends,
       preflight, health: this.health(fleet, login, activeFailure), stages: this.stages.map(s => ({ ...s, durationMs: s.state === 'running' ? Math.max(0, this.now() - s.at) : s.durationMs })), inProgress: [...inProgress, ...queued], activeFailure, statusVersion: this.statusVersion };
   }
 }

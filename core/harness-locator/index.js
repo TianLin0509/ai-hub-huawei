@@ -52,6 +52,7 @@ module.exports = {
   launchSpec: (id, opts) => get().launchSpec(id, opts),
   setManualPath: (id, file) => get().setManualPath(id, file),
   clearManualPath: id => get().clearManualPath(id),
+  adoptHubManaged: id => get().adoptHubManaged(id),
   setNodePin: (id, node) => get().setNodePin(id, node),
   diagnosisText: (ids, opts) => get().diagnosisText(ids, opts),
   onChange: listener => get().onChange(listener),

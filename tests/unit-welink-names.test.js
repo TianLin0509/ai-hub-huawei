@@ -360,7 +360,7 @@ test('FleetService & AvatarService: 遗留账号事项首屏不阻塞、后台�
       now: () => now,
       noTimer: true,
     });
-    const created = await fleet.create({ tpl: 'watch', name: '帮我盯消息', targets: [{ id: 'a00100001', name: 'a00100001', type: 'user', action: 'remind' }] });
+    const created = await fleet.create({ expectedOwner: 'm00999999', tpl: 'watch', name: '帮我盯消息', targets: [{ id: 'a00100001', name: 'a00100001', type: 'user', action: 'remind' }] });
     const av = created.avatars[0];
     // 写入一条只有原始账号的旧待确认事项（复现截图现象）
     fleet.mutate('m00999999', av.id, st => {

@@ -112,10 +112,11 @@
     const button = document.querySelector(`.new-session-option[data-kind="${kind}"]`);
     const result = located[hxView.KIND_TO_ID[kind]];
     if (!button || !result?.verdict) return false;
-    const b = hxView.badge(result), state = () => [button.dataset.installed, button.dataset.harness, button.dataset.ownCli || ''].join('|'), before = state();
+    const b = hxView.badge(result), state = () => [button.dataset.installed, button.dataset.harness, button.dataset.harnessReason || '', button.dataset.ownCli || ''].join('|'), before = state();
     // 能用、暂时不可用（沿用上次能用的那份）都照常新建会话；其余点卡片时先说明怎么处理。
     button.dataset.installed = result.verdict === 'ok' || result.verdict === 'unavailable' ? '1' : '0';
     button.dataset.harness = result.verdict;
+    button.dataset.harnessReason = ['too-old', 'broken'].includes(result.verdict) ? result.reason || '' : ''; // 启动窗口照原因说明，不说「未安装」
     // 直接用同事自己装的那份（内源 DSH）：启动窗口标题下面写明是哪一份、什么版本（renderer/launch-f1.js）。
     button.dataset.ownCli = result.verdict === 'ok' && result.chosen?.cardOnly ? result.reason : '';
     button.title = button.dataset.ownCli;
@@ -736,10 +737,10 @@
     const fallbackReason = fallback ? (FALLBACK_REASON_TEXT[fallback.reason] || '新版签名初始化未完成') : '';
     const fallbackInst = fallback?.installedVersion ? `已装新版 ${esc(fallback.installedVersion)}，` : '';
     const fallbackNext = fallback?.workerReverted
-      ? '点下方「重新启动模型通道」可再次尝试新版。'
-      : '后台空闲时会自动重探新版，也可点下方「重新启动模型通道」立即重试新版。';
+      ? '点下方按钮重新连接公司模型可再次尝试新版。'
+      : '后台空闲时会自动重探新版，也可点下方按钮重新连接公司模型立即重试新版。';
     return `<div class="company-proxy-state" data-proxy-state="${esc(proxy.state)}"><div><span class="company-proxy-dot" aria-hidden="true"></span>`
-      + `<strong>公司模型通道：${esc(PROXY_STATE[proxy.state] || '状态待确认')}</strong></div>`
+      + `<strong>公司模型服务：${esc(PROXY_STATE[proxy.state] || '状态待确认')}</strong></div>`
       + `<p>${esc(proxy.message || (proxy.state === 'stopped' ? '保存后自动启动，随 Hub 一起退出。' : ''))}</p>`
       + (fallback && proxy.state === 'running'
         ? `<p class="company-proxy-warn" data-proxy-fallback-note>当前正在使用旧版 CodeAgent ${esc(fallback.usedVersion)} 签名运行（${fallbackInst}${esc(fallbackReason)}）。${fallbackNext}</p>`
@@ -1182,7 +1183,8 @@
     document.getElementById('new-session-menu')?.addEventListener('click', event => {
       const button = event.target.closest('.new-session-option[data-kind]');
       // 找到了但跑不起来 / 版本太低：打开体检里这一项的结论卡（原因、修复按钮、查过的位置），不弹「未安装」说明。
-      if (button && BADGE_KINDS.includes(button.dataset.kind) && ['broken', 'too-old'].includes(button.dataset.harness) && window.__envCheck?.open) {
+      // Kimi、Antigravity 在体检里没有自己的一行：照常选中，原因和按钮在启动窗口的状态行。
+      if (button && BADGE_KINDS.includes(button.dataset.kind) && !['kimi', 'gemini'].includes(button.dataset.kind) && ['broken', 'too-old'].includes(button.dataset.harness) && window.__envCheck?.open) {
         event.preventDefault(); event.stopImmediatePropagation();
         void window.__envCheck.open({ focus: hxView.KIND_TO_ID[button.dataset.kind] });
         return;

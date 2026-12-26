@@ -1,11 +1,17 @@
 'use strict';
 const { StringDecoder } = require('node:string_decoder');
-const clean = value => String(value || '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/扩展初始化中：\S*?\.m?js\s*/g, '').replace(/\r\n/g, '\n').trim();
+const { stripFeatureFlagSdkLogs, stripStreamingSdkLogs } = require('../../core/strip-sdk-logs');
+const normalizeRaw = value => String(value || '')
+  .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+  .replace(/扩展初始化中：\S*?\.m?js\s*/g, '')
+  .replace(/\r\n/g, '\n');
+const clean = value => stripFeatureFlagSdkLogs(normalizeRaw(value)).trim();
+const cleanLive = value => stripStreamingSdkLogs(normalizeRaw(value)).trim();
 // stdout is a protocol, not screen text. Only assistant answer blocks become user-visible.
 class AnswerStream {
   constructor({ onText = () => {}, onEvent = () => {}, onThinking = () => {}, maxAnswer = 60000, format = 'stream-json' } = {}) {
     Object.assign(this, { onText, onEvent, onThinking, maxAnswer, format });
-    this.decoder = new StringDecoder('utf8'); this.buffer = ''; this.raw = ''; this.rawLength = 0; this.completed = ''; this.pending = ''; this.answer = ''; this.sawJson = false; this.truncated = false; this.ids = new Set();
+    this.decoder = new StringDecoder('utf8'); this.buffer = ''; this.raw = ''; this.rawLength = 0; this.completed = ''; this.pending = ''; this.rawAnswer = ''; this.answer = ''; this.sawJson = false; this.truncated = false; this.ids = new Set();
   }
   write(chunk) {
     const value = typeof chunk === 'string' ? chunk : this.decoder.write(chunk);
@@ -17,9 +23,11 @@ class AnswerStream {
     // Ignore oversized protocol lines instead of retaining unbounded tool arguments.
     if (this.buffer.length > 1024 * 1024) { this.buffer = ''; this.onEvent('忽略过长的协议行'); }
   }
-  set(value) {
+  set(value, { final = false } = {}) {
     const text = String(value || ''); if (text.length > this.maxAnswer) this.truncated = true;
-    const next = text.slice(0, this.maxAnswer);
+    const bounded = text.slice(0, this.maxAnswer);
+    this.rawAnswer = bounded;
+    const next = final ? clean(bounded) : cleanLive(bounded);
     if (next !== this.answer) { this.answer = next; if (next.trim()) this.onText(next); }
   }
   line(raw) {
@@ -85,8 +93,9 @@ class AnswerStream {
     const tail = this.decoder.end(); if (tail) { this.raw = (this.raw + tail).slice(0, this.maxAnswer); this.buffer += tail; }
     if (this.format !== 'text' && this.buffer.trim()) this.line(this.buffer);
     this.buffer = '';
-    if (!this.sawJson) { if (this.rawLength > this.maxAnswer) this.truncated = true; this.set(clean(this.raw)); }
-    return { answer: clean(this.answer), truncated: this.truncated, sawJson: this.sawJson, fallbackText: this.format !== 'text' && !this.sawJson && !!this.answer, ...(this.failure ? { error: this.failure } : {}) };
+    if (!this.sawJson) { if (this.rawLength > this.maxAnswer) this.truncated = true; this.set(this.raw, { final: true }); }
+    else if (this.rawAnswer) { this.set(this.rawAnswer, { final: true }); }
+    return { answer: clean(this.rawAnswer || this.answer), truncated: this.truncated, sawJson: this.sawJson, fallbackText: this.format !== 'text' && !this.sawJson && !!this.answer, ...(this.failure ? { error: this.failure } : {}) };
   }
 }
 function errorInfo(error = {}) {

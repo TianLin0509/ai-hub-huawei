@@ -40,7 +40,7 @@ function harness() {
     lastFinal: () => world.final });
   const settle = async () => { for (let i = 0; i < 200 && (service.running.size || service.ticking); i += 1) await new Promise(r => setTimeout(r, 2)); };
   const tick = async () => { await settle(); await service.tick(); await settle(); };
-  const add = async () => { await service.create({ tpl: 'qa', targets: [{ id: G.id, name: G.name, type: 'group' }] }); await settle(); };
+  const add = async () => { await service.create({ expectedOwner: ME, tpl: 'qa', targets: [{ id: G.id, name: G.name, type: 'group' }] }); await settle(); };
   return { service, world, tick, add, cleanup: () => { service.close(); fs.rmSync(dir, { recursive: true, force: true }); } };
 }
 

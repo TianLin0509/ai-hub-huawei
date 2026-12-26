@@ -80,8 +80,16 @@ function buildPrompt({ manual, question, history = [] }) {
     + `【用户问题】\n${q}\n`;
 }
 
+const { stripFeatureFlagSdkLogs } = require('../strip-sdk-logs');
+
 function cleanAnswer(raw) {
-  return String(raw || '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/扩展初始化中：\S*?\.m?js\s*/g, '').replace(/\r\n/g, '\n').trim().slice(0, MAX_ANSWER);
+  return stripFeatureFlagSdkLogs(
+    String(raw || '')
+      .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+      .replace(/扩展初始化中：\S*?\.m?js\s*/g, '')
+  )
+    .trim()
+    .slice(0, MAX_ANSWER);
 }
 
 // 子进程环境：不带 Hub 会话变量，免得这个临时进程的 hook 冒充某个 Hub 会话（同 ask-aside、codeagent-serve）。

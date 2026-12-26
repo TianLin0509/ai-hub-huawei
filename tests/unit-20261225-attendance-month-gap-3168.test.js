@@ -36,7 +36,7 @@ test('不打扰：正在读、关掉门禁估算、有单据的日子都不提�
   assert.equal(gap({ hicampus: { on: true, days: early, lastResult: { ok: false, error: 'x' } } }).fail, '');
 });
 
-function makeSyncIpc(t, { settings = {}, edgeCapture = null, edgeBrowser = null, browser = null, failedAgoMin = 10 } = {}) {
+function makeSyncIpc(t, { settings = {}, edgeCapture = null, edgeBrowser = null, browser = null, failedAgoMin = 10, initialHicampus = undefined, initialRecords = undefined } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'att-3168-sync-'));
   const now = new Date('2026-12-25T10:30:00.000Z');
   const prevAt = new Date(now.getTime() - failedAgoMin * 60 * 1000).toISOString();
@@ -45,8 +45,10 @@ function makeSyncIpc(t, { settings = {}, edgeCapture = null, edgeBrowser = null,
     edgeCapture, edgeBrowser, browser,
   });
   svc.write('settings', { hicampus: true, ...settings });
-  svc.write('records', ['17', '18', '21', '22', '23', '24'].map(rec));
-  svc.write('hicampus', { v: 1, days: {}, months: {}, lastResult: { at: prevAt, reason: 'open', ok: false, error: '园区门户没有发出通行记录查询' } });
+  svc.write('records', initialRecords || ['17', '18', '21', '22', '23', '24'].map(rec));
+  if (initialHicampus !== null) {
+    svc.write('hicampus', initialHicampus || { v: 1, days: {}, months: {}, lastResult: { at: prevAt, reason: 'open', ok: false, error: '园区门户没有发出通行记录查询' } });
+  }
   const handlers = new Map();
   registerCompanyAttendanceIpc({ handle: (ch, fn) => handlers.set(ch, fn) }, () => svc, { dataDir });
   t.after(() => { svc.close(); fs.rmSync(dataDir, { recursive: true, force: true }); });
@@ -125,4 +127,124 @@ test('P1 回归：OD 考勤页与 Hub 窗口兜底手动 sync 时，门禁上次
   });
   await blocked.sync();
   assert.equal(blockedHcCalls, 0, '考勤需登录时不白起门禁 Edge');
+});
+
+test('P1-4（旧码必败）：手动刷新按本次是否已尝试去重，覆盖首次未读、昨日成功、昨日失败、当次已读、HR 需登录、数据已齐与开关关闭', async t => {
+  const odCapture = {
+    capture: async () => ({
+      json: [{ url: 'https://hr.corp.example/servicetime/v1/queryMyServiceTime', json: { data: { list: [
+        { workDate: '2026-12-24', firstCardTime: '2026-12-24 09:00:00', lastCardTime: '2026-12-24 20:00:00' },
+      ] } } }],
+    }),
+  };
+
+  // 1) 首次从未读过门禁（initialHicampus: null）-> 必须补读 1 次
+  let firstCalls = 0;
+  const firstRun = makeSyncIpc(t, {
+    settings: { page: 'servicetime' },
+    initialHicampus: null,
+    edgeBrowser: odCapture,
+    edgeCapture: async req => {
+      if (req.hicampus) { firstCalls += 1; return { ok: true, days: early, ranges: req.hicampus.ranges.map(r => ({ ...r, ok: true, total: 12, n: 12 })) }; }
+      return { ok: false, error: '不应走员工页' };
+    },
+  });
+  const firstStatus = await firstRun.sync();
+  assert.equal(firstCalls, 1, '首次未读门禁时手动刷新应补读 1 次');
+  assert.equal(firstStatus.hicampus.lastResult.ok, true);
+
+  // 2) 昨日成功但今日无首卡/历史仍缺 -> 必须补读 1 次
+  let yestOkCalls = 0;
+  const yestOk = makeSyncIpc(t, {
+    settings: { page: 'servicetime' },
+    initialHicampus: { v: 1, days: {}, months: {}, lastResult: { at: '2026-12-24T10:30:00.000Z', reason: 'open', ok: true, days: 0 } },
+    edgeBrowser: odCapture,
+    edgeCapture: async req => {
+      if (req.hicampus) { yestOkCalls += 1; return { ok: true, days: early, ranges: req.hicampus.ranges.map(r => ({ ...r, ok: true, total: 12, n: 12 })) }; }
+      return { ok: false, error: '不应走员工页' };
+    },
+  });
+  await yestOk.sync();
+  assert.equal(yestOkCalls, 1, '昨日成功但仍缺数据时手动刷新应补读 1 次');
+
+  // 3) 昨日失败 -> 补读 1 次
+  let yestFailCalls = 0;
+  const yestFail = makeSyncIpc(t, {
+    settings: { page: 'servicetime' },
+    failedAgoMin: 24 * 60,
+    edgeBrowser: odCapture,
+    edgeCapture: async req => {
+      if (req.hicampus) { yestFailCalls += 1; return { ok: true, days: early, ranges: req.hicampus.ranges.map(r => ({ ...r, ok: true, total: 12, n: 12 })) }; }
+      return { ok: false, error: '不应走员工页' };
+    },
+  });
+  await yestFail.sync();
+  assert.equal(yestFailCalls, 1, '昨日失败时手动刷新应补读 1 次');
+
+  // 4) 当次已顺路尝试（即使成功或失败，lastAt >= startedAt）-> 不额外再读
+  let piggyCnt = 0, extraCnt = 0;
+  const piggyDone = makeSyncIpc(t, {
+    initialHicampus: null,
+    edgeCapture: async req => {
+      if (req.hicampus) { extraCnt += 1; return { ok: true, days: {}, ranges: [] }; }
+      const hr = { ok: true, records: [{ attendanceDate: '2026-12-24', earlyClockInTime: '09:00', lateClockInTime: '20:00' }] };
+      const want = req.alsoHicampus ? await req.alsoHicampus(hr) : null;
+      if (want) { piggyCnt += 1; hr.hicampus = { ok: true, days: early, ranges: want.ranges.map(r => ({ ...r, ok: true, total: 12, n: 12 })) }; }
+      return hr;
+    },
+  });
+  await piggyDone.sync();
+  assert.equal(piggyCnt, 1);
+  assert.equal(extraCnt, 0, '当次已顺路尝试门禁时绝不二次访问');
+
+  // 5) HR 需登录阻断 -> 0 次门禁访问
+  let loginBlockedCalls = 0;
+  const loginBlocked = makeSyncIpc(t, {
+    initialHicampus: null,
+    edgeCapture: async req => {
+      if (req.hicampus) { loginBlockedCalls += 1; return { ok: true, days: {}, ranges: [] }; }
+      return { ok: false, needsLogin: true, error: '需要登录' };
+    },
+  });
+  await loginBlocked.sync();
+  assert.equal(loginBlockedCalls, 0, 'HR 需登录时不访问门禁');
+
+  // 6) 数据已齐（历史各月均已拉完 + HR 已有当天记录）-> 0 次额外门禁访问
+  let fullDataCalls = 0;
+  const allWorkdays = ['01', '02', '03', '04', '07', '08', '09', '10', '11', '14', '15', '16', '17', '18', '21', '22', '23', '24', '25'].map(rec);
+  const fullMonths = {};
+  for (let m = 1; m <= 11; m++) fullMonths[`2026-${String(m).padStart(2, '0')}`] = `2026-${String(m).padStart(2, '0')}-31`;
+  fullMonths['2026-12'] = '2026-12-24';
+  const fullData = makeSyncIpc(t, {
+    settings: { page: 'servicetime' },
+    initialRecords: allWorkdays,
+    initialHicampus: { v: 1, days: early, months: fullMonths, lastResult: { at: '2026-12-24T10:00:00.000Z', reason: 'open', ok: true, days: 12 } },
+    edgeBrowser: {
+      capture: async () => ({
+        json: [{ url: 'https://hr.corp.example/servicetime/v1/queryMyServiceTime', json: { data: { list: [
+          { workDate: '2026-12-25', firstCardTime: '2026-12-25 09:00:00', lastCardTime: '2026-12-25 18:00:00' },
+        ] } } }],
+      }),
+    },
+    edgeCapture: async req => {
+      if (req.hicampus) { fullDataCalls += 1; return { ok: true, days: {}, ranges: [] }; }
+      return { ok: false, error: '不应走员工页' };
+    },
+  });
+  await fullData.sync();
+  assert.equal(fullDataCalls, 0, '数据已齐且 HR 已有当天记录时不额外访问门禁');
+
+  // 7) 门禁开关关闭 -> 0 次访问
+  let offCalls = 0;
+  const hcOff = makeSyncIpc(t, {
+    settings: { page: 'servicetime', hicampus: false },
+    initialHicampus: null,
+    edgeBrowser: odCapture,
+    edgeCapture: async req => {
+      if (req.hicampus) { offCalls += 1; return { ok: true, days: {}, ranges: [] }; }
+      return { ok: false, error: '不应走员工页' };
+    },
+  });
+  await hcOff.sync();
+  assert.equal(offCalls, 0, '开关关闭时不访问门禁');
 });

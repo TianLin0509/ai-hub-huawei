@@ -67,9 +67,13 @@ function resolveQwenRuntime(env = process.env) {
   const explicit = envGet(env, 'AI_HUB_QWEN_PATH').trim();
   if (explicit) {
     const file = isFile(explicit) ? explicit : path.join(explicit, 'cli.js');
-    return isFile(file) ? { root: null, entryPath: file, source: 'user', version: readJson(path.join(path.dirname(file), 'package.json'))?.version || '' } : null;
+    return isFile(file) ? { root: null, entryPath: file, source: 'user', explicit: true, envVar: 'AI_HUB_QWEN_PATH', version: readJson(path.join(path.dirname(file), 'package.json'))?.version || '' } : null;
   }
-  for (const root of userRoots(env)) { const hit = runtimeAt(root, 'user'); if (hit) return hit; }
+  let own = null;
+  for (const root of userRoots(env)) { own = runtimeAt(root, 'user'); if (own) break; }
+  // 用户在 Hub 里更新过、自己装的那份更旧时，先用 Hub 这份；自己那份更新时用回自己的（core/cli-tools/registry.js preferredManaged）。
+  try { const m = require('./cli-tools/registry').preferredManaged('qwen', env, own), hit = m && runtimeAt(m.dir, 'hub'); if (hit) return hit; } catch (_) {}
+  if (own) return own;
   try {
     const m = require('./cli-tools/registry').managed('qwen', env);
     const hit = m && runtimeAt(m.dir, 'hub');

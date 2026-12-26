@@ -5555,6 +5555,7 @@ registerWorkbenchOperationsIpc(ipcMain, {
 registerPathIpc(ipcMain);
 ipcMain.handle('community:setup', () => require('./core/community-setup').inspectSetupAsync({ packaged: app.isPackaged }));
 // 环境体检（5.5.24，main/ipc/env-check-handlers.js）：设置菜单「环境体检」一屏列出各外部工具与本机条件；各服务按需取，没有的项自动不出。
+let cliLatestVersions = () => ({});   // 一键安装器建好后换成它的（下方「CLI 一键安装」）
 const firstRunEnvCheck = require('./main/ipc/env-check-handlers').registerEnvCheckIpc(ipcMain, {
   dataDir: getHubDataDir,
   send: (channel, state) => sendToRenderer(channel, state),
@@ -5572,6 +5573,7 @@ const firstRunEnvCheck = require('./main/ipc/env-check-handlers').registerEnvChe
   ...(require('./core/distribution').updateConfig ? { appUpdate: () => appUpdateControllerRef } : {}),
   getConfig: () => require('./core/hub-config').getConfig(),
   locator: () => require('./core/harness-locator').get(),
+  cliLatest: () => cliLatestVersions(),
   portDiagnosis: () => fallbackMessage(hookBinding),
   openExternal: url => shell.openExternal(url),
   openPath: dir => shell.openPath(dir),
@@ -6699,9 +6701,13 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
         const cliSources = require('./core/cli-tools/catalog').catalogSources({ config: distribution.updateConfig });
         cliToolsInstallerRef = createCliInstaller({ sources: cliSources,
           getDshEntry: () => getHubConfig().acp?.providers?.['deepseek-acp'] || {},
+          // 装好 / 更新好立即生效；切回旧版在用的，升级时留着他在用的那版。
+          activate: id => require('./core/cli-tools/activate').activateHubCopy(id),
+          inUsePath: id => require('./core/harness-locator').get().manualPath(id),
           onState: state => { sendToRenderer('cli-tools:state', state); try { require('./core/harness-locator').noteInstallState(state); } catch (_) {}
             // 卸载时删掉的 Agent 配置目录：Hub 重新装好这个 Agent 后撤销「别再建回来」的记号（core/component-uninstall-marks.js）。
             try { require('./core/component-uninstall-marks').noteInstallState(state); } catch (_) {} } });
+        cliLatestVersions = () => cliToolsInstallerRef.latestVersions();
         // 定位中心的「一键补齐」经这个安装器装（只装 Hub 自管目录）。
         try { require('./core/harness-locator').setInstaller(async req => { const st = await cliToolsInstallerRef.install(String(req.id || ''), {}); const t = st.tools[req.id] || {}; return { ok: t.phase === 'done', error: t.error || null }; }); } catch (_) {}
         // 启动 40 秒后在后台全局找一遍 Git Bash（隐藏的 PowerShell 读注册表和硬盘列表），新会话能用上别处装的 Git。

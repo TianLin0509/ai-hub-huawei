@@ -55,7 +55,7 @@ function harness({ reply } = {}) {
   // 等后台那一轮（创建分身时顺手触发的 tick）和起草都结束，测试里的 tick 才不会因「上一轮还在跑」被跳过。
   const settle = async () => { for (let i = 0; i < 200 && (service.running.size || service.ticking); i += 1) await new Promise(r => setTimeout(r, 2)); };
   const tick = async () => { await settle(); await service.tick(); await settle(); };
-  const add = async input => { const r = await service.create(input); await settle(); return r.avatars.find(a => a.id === r.createdId); };
+  const add = async input => { const r = await service.create({ expectedOwner: service.owner(), ...input }); await settle(); return r.avatars.find(a => a.id === r.createdId); };
   return { service, world, tick, add, settle, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 const group = (extra = {}) => ({ tpl: 'qa', targets: [{ id: G.id, name: G.name, type: 'group' }], ...extra });
@@ -682,7 +682,7 @@ test('包4#10 关闭态与按需拉起：无分身时 0 定时器（含未登录
   assert.equal(intervals.length, 0);
 
   // 3) 首次新建分身：自动拉起 30s 巡检定时器
-  const created = await service.create(group());
+  const created = await service.create(group({ expectedOwner: ME }));
   const avId = created.createdId;
   assert.ok(service.timer, '新建分身后自动拉起定时器');
   assert.equal(intervals.length, 1);

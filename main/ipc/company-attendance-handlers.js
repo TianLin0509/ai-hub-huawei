@@ -17,12 +17,12 @@ function registerCompanyAttendanceIpc(ipcMain, getService, { dataDir = '', sendT
       const s = svc();
       const startedAt = typeof s.now === 'function' ? s.now().getTime() : Date.now();
       const entry = await s.sync({ reason: 'manual' });
-      // OD 考勤页或 Hub 窗口兜底路径读考勤不顺路查门禁：若门禁开着、上次失败且早于本次点击（未顺路重读），手动补读一次绕过 1 小时冷却（#3168）。
+      // OD 考勤页或 Hub 窗口兜底路径读考勤不顺路查门禁：若门禁开着、本次未顺路尝试且 HR 未被登录/网络阻断，交给 hicampusSync 按真实缺口规划补读（#3168）。
       const blocked = entry && !entry.ok && (entry.needsLogin || entry.dnsFail || entry.netFail);
       const hc = !blocked ? s.status()?.hicampus : null;
-      const last = hc?.lastResult;
-      const lastAt = Date.parse(last?.at || '') || 0;
-      if (hc?.on && last && !last.ok && lastAt < startedAt) await s.hicampusSync?.({ reason: 'manual' })?.catch(() => {});
+      const lastAt = Date.parse(hc?.lastResult?.at || '') || 0;
+      const triedInThisSync = lastAt >= startedAt;
+      if (hc?.on && !triedInThisSync) await s.hicampusSync?.({ reason: 'manual' })?.catch(() => {});
       return s.status();
     },
     // 打开考勤页：今天还没成功、且允许每天自动取时，开始取一次（不等结果）。

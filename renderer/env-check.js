@@ -26,6 +26,7 @@
   const fixing = new Set();
   const COMPONENTS = new Set(['codeagent', 'claude', 'codex', 'dsh', 'git-bash', 'node', 'welink', 'ppt-doctor']);
   const INSTALLABLE = new Set(['claude', 'codex', 'dsh']);
+  const UPDATE_ROWS = new Set(['claude', 'codex', 'dsh']);
   // r58：组件中心每个会下载的组件都显示公司内源状态（renderer/download-source-view.js）。
   const sourceView = require('./download-source-view');
   const SOURCE_LABEL = { 'ppt-doctor': 'PPT Doctor 本体', 'ppt-ocr': '识别组件' };
@@ -37,6 +38,9 @@
   const hxClient = require('./harness-client');
   const harness = hxClient.createHarnessClient(ipcRenderer);
   const checkedOpen = new Set();
+  // 更新与切换（2026-12-25）：updating 正在更新的组件；switching 正在切到哪一份（组件 id → 路径，展开面板的按钮显示「切换中…」）。
+  // settled 更新或切换已有结论（底部一句话说清了）：行里不再留「100% 安装完成」的进度条。
+  const updating = new Set(), switching = new Map(), settled = new Set();
   // 一键补齐等定位中心修复没成功时的原因（已打码），按定位中心 id 记，显示在那一行按钮旁边；下次点或复检能用后清掉。
   const repairErrors = new Map();
   const locateOf = item => item && item.extra && item.extra.locate && item.extra.locate.verdict ? item.extra.locate : null;
@@ -96,6 +100,41 @@
       + (c.off ? `<span>不适用 <b>${c.off}</b></span>` : '') + (running ? '<span>正在重新检测…</span>' : '');
   }
 
+  // 这个组件有没有新版。组件目录在用户点「检查」后可能换新，所以优先按最新状态现算；拿不到时用体检带回来的。
+  function updateOf(id) {
+    const item = result?.items?.find(i => i.id === id), loc = locateOf(item);
+    if (item && item.status !== 'ok') return null;
+    const component = cliState?.latest?.[id];
+    if (!component) return item?.updateAvailable || null;
+    const managed = cliState.installed?.[id] || null;
+    return require('../core/cli-tools/updates').updateFor(id, { locate: loc, managed, runtime: managed?.runtime || null, component });
+  }
+  function updateButton(id) {
+    const s = componentState(id);
+    if (updating.has(id) || ACTIVE.has(s?.phase)) return `<button type="button" class="ec-btn" data-ec-cancel="${esc(id)}">取消</button>`;
+    const up = updateOf(id);
+    if (!up) return '';
+    const another = cliState?.busy && cliState.busy !== id;
+    const { shortVersion } = require('../core/cli-tools/versions');
+    const size = up.ready ? '已在本机，不用下载' : up.bytes ? `约 ${Math.max(1, Math.round(up.bytes / 1048576))} MB` : '';
+    const tip = another ? '请等待当前 CLI 安装结束' : `${up.currentVersion} → ${up.latestVersion}${size ? ' · ' + size : ''}`;
+    // 只差终端界面包时，短版本号两边一样，写全称才看得出更新了什么。
+    const text = shortVersion(up.latestVersion) === shortVersion(up.currentVersion) ? up.latestVersion : shortVersion(up.latestVersion);
+    return `<button type="button" class="ec-btn" data-ec-update="${esc(id)}" title="${esc(tip)}"${another ? ' disabled' : ''}>${s?.phase === 'error' ? '重试更新' : `更新到 v${esc(text)}`}</button>`;
+  }
+  // 组件中心末尾「HUB-H 安装」的那几行（Kimi、Qwen、pi 等）：没有结论卡，更新和切回直接放在行上。
+  function extraRowParts(id) {
+    const { UPDATABLE } = require('../core/cli-tools/updates');
+    if (!UPDATABLE.includes(id)) return { buttons: '', progress: '' };
+    const loc = locateOf(result?.items?.find(i => i.id === id));
+    const old = loc ? (loc.alternates || []).find(a => a.source === 'hub-previous') : null;
+    const version = loc ? old?.version : cliState?.installed?.[id]?.previous;
+    const busy = switching.has(id) || updating.has(id) || ACTIVE.has(componentState(id)?.phase);
+    const back = !version || busy || version === updateOf(id)?.latestVersion ? (switching.has(id) ? '<button type="button" class="ec-btn" disabled>切换中…</button>' : '')
+      : `<button type="button" class="ec-btn" data-ec-restore="${esc(id)}"${old ? ` data-ec-path="${esc(old.path)}"` : ''}>切回 v${esc(version)}</button>`;
+    return { buttons: (switching.has(id) ? '' : updateButton(id)) + back, progress: progressHtml(id) };
+  }
+
   function fixButtons(item) {
     if (tab === 'components' && item.id === 'ppt-doctor' && item.status !== 'ok' && item.status !== 'off') return installButtons(item.id);
     if (tab === 'components' && INSTALLABLE.has(item.id) && cliState?.available && item.status !== 'ok') {
@@ -105,6 +144,7 @@
       return installButtons(item.id, own && own.label)
         + (global >= 0 && !installing.has(item.id) && !fixing.has(item.id) && !ACTIVE.has(componentState(item.id)?.phase) ? `<button type="button" class="ec-btn" data-ec-fix="${esc(item.id)}:${global}">${esc(item.fixes[global].label)}</button>` : '');
     }
+    if (tab === 'components' && item.status === 'ok' && UPDATE_ROWS.has(item.id)) return updateButton(item.id);
     if (item.status === 'ok' || item.status === 'off') return '';
     if (fixing.has(item.id)) return '<button type="button" class="ec-btn" disabled>处理中…</button>';
     return (item.fixes || []).slice(0, 2).map((f, i) => `<button type="button" class="ec-btn${i === 0 && item.status === 'bad' ? ' primary' : ''}" data-ec-fix="${esc(item.id)}:${i}">${esc(f.label)}</button>`).join('');
@@ -129,7 +169,7 @@
     const s = componentState(id);
     if (!s || !ACTIVE.has(s.phase)) startedAt.delete(id);
     else if (!startedAt.has(id)) startedAt.set(id, s.startedAt || Date.now());
-    if (!s || s.phase === 'idle') return '';
+    if (!s || s.phase === 'idle' || (s.phase === 'done' && settled.has(id))) return '';
     const labels = { checking: '正在检查安装来源…', downloading: '正在下载…', extracting: '正在解压…', verifying: '正在校验…', installing: '正在安装…', done: '安装完成', cancelled: '已取消安装', error: '安装未完成' };
     // Git 一键安装先全盘找：找到了就是「已经有」，不说「安装完成」。
     const detail = s.error || s.message || (s.phase === 'done' && s.found ? `这台电脑已经有 Git Bash（${s.found}），不用重复安装` : '') || labels[s.phase] || '正在处理…';
@@ -147,7 +187,7 @@
     }
     if (!any) { clearInterval(ticker); ticker = null; }
   }
-  function ensureTicker() { if (!ticker && dialog?.open && tab === 'components' && dialog.querySelector('[data-ec-prog]') && [...COMPONENTS].some(rowActive)) ticker = setInterval(tick, 1000); }
+  function ensureTicker() { if (!ticker && dialog?.open && tab === 'components' && [...dialog.querySelectorAll('[data-ec-prog]')].some(el => rowActive(el.dataset.ecProg))) ticker = setInterval(tick, 1000); }
   function featureHtml() {
     const features = result?.features || require('../core/feature-readiness').featureReadiness(result?.items || []);
     return features.map(f => `<li class="ec-item ec-${esc(f.status)}"><div class="ec-row"><span class="ec-dot" aria-hidden="true"></span><div class="ec-main"><div class="ec-name">${esc(f.name)}<span class="ec-state">${esc(f.label)}</span></div><div class="ec-detail ec-wrap">${esc(featureDetail(f))}</div></div></div><div class="ec-dependencies">${f.dependencies.map(d => `<button type="button" class="ec-dependency ec-${esc(d.status)}" data-ec-component="${esc(d.id)}">${esc(d.name)} · ${STATE[d.status] || '未检测'}</button>`).join('')}</div></li>`).join('');
@@ -183,10 +223,10 @@
     const repairError = repairErrors.get(loc.id);
     return `<li class="ec-item ec-${esc(status)} hx-row${open ? ' expanded' : ''}" data-ec-id="${esc(item.id)}" data-hx-verdict="${esc(off ? 'off' : loc.verdict)}">
       <div class="ec-row"><span class="ec-dot" aria-hidden="true"></span>
-        <div class="ec-main"><div class="ec-name hx-name">${esc(item.name)}${off ? `<span class="ec-state">${STATE.off}</span>` : hxView.headHtml(loc)}</div>
+        <div class="ec-main"><div class="ec-name hx-name"><span class="hx-title">${esc(item.name)}</span>${off ? `<span class="ec-state">${STATE.off}</span>` : hxView.headHtml(loc)}</div>
           <div class="ec-detail" title="${esc(reason)}">${esc(reason)}</div>${repairError ? `<div class="ec-progress hx-repair-error" role="alert" data-hx-repair-error="${esc(loc.id)}">没补齐：${esc(repairError)}</div>` : ''}${tab === 'components' ? progressHtml(item.id) : ''}${tab === 'components' && SOURCE_POINT[item.id] ? [].concat(SOURCE_POINT[item.id]).map(p => sourceView.slotHtml(p, 'div', SOURCE_LABEL[p] || '')).join('') : ''}</div>
         <div class="ec-actions">${buttons}${tab === 'components' ? uninstallView.rowButton(item.id) : ''}<button type="button" class="ec-more" data-ec-toggle="${esc(item.id)}" aria-expanded="${open}">${open ? '收起' : '详情'}</button></div></div>
-      ${tab === 'components' ? uninstallView.howHtml(item.id) : ''}${open ? `<div class="ec-expand">${hxView.panelHtml(loc, { checkedOpen: checkedOpen.has(loc.id), rowActs })}</div>` : ''}</li>`;
+      ${tab === 'components' ? uninstallView.howHtml(item.id) : ''}${open ? `<div class="ec-expand">${hxView.panelHtml(loc, { checkedOpen: checkedOpen.has(loc.id), rowActs, switching: switching.get(loc.id) || '' })}</div>` : ''}</li>`;
   }
 
   function render() {
@@ -213,7 +253,7 @@
               <div class="ec-detail${item.id === 'app-update' ? ' ec-update-sources' : ''}" title="${esc(item.detail)}">${esc(item.detail)}</div>${tab === 'components' ? progressHtml(item.id) : ''}${tab === 'components' && SOURCE_POINT[item.id] ? [].concat(SOURCE_POINT[item.id]).map(p => sourceView.slotHtml(p, 'div', SOURCE_LABEL[p] || '')).join('') : ''}</div>
             <div class="ec-actions">${fixButtons(item)}${tab === 'components' ? uninstallView.rowButton(item.id) : ''}${canExpand ? `<button type="button" class="ec-more" data-ec-toggle="${esc(item.id)}" aria-expanded="${open}">${open ? '收起' : '详情'}</button>` : ''}</div></div>
           ${tab === 'components' ? uninstallView.howHtml(item.id) : ''}${open ? `<div class="ec-expand">${expandHtml(item)}</div>` : ''}</li>`;
-      }).join('') + (tab === 'components' ? uninstallView.extraRowsHtml(items.map(i => i.id)) : '');
+      }).join('') + (tab === 'components' ? uninstallView.extraRowsHtml(items.map(i => i.id), extraRowParts) : '');
     }
     if (tab === 'components') { void sourceView.fill(list, { ipcRenderer }); ensureTicker(); }
     const allSlot = dialog.querySelector('[data-ec="uninstall-all"]');
@@ -379,7 +419,7 @@
 
   async function install(id) {
     if ((!INSTALLABLE.has(id) && id !== 'ppt-doctor') || installing.has(id)) return;
-    installing.add(id); render();
+    installing.add(id); settled.delete(id); render();
     try {
       const r = await ipcRenderer.invoke(id === 'ppt-doctor' ? 'components:doctor-install' : 'cli-tools:install', { id });
       if (id === 'ppt-doctor') doctorState = r.state || doctorState; else cliState = r.state || cliState;
@@ -387,6 +427,79 @@
       if (r.ok) await run();
     } catch (error) { setMessage(error.message, true); }
     finally { installing.delete(id); render(); }
+  }
+
+  // 一键更新（2026-12-25）：下载 → 校验 → 解压 → 试跑 → 切到新版，行内看进度，上一版留着。装完重新体检，版本号跟着变。
+  async function update(id) {
+    const plan = updateOf(id);
+    if (updating.has(id) || !plan) return;
+    const expectedVersion = plan.latestVersion || cliState?.latest?.[id]?.version || '';
+    updating.add(id); settled.delete(id); setMessage(''); render();
+    try {
+      const r = await ipcRenderer.invoke('cli-tools:install', { id, update: true });
+      cliState = r.state || cliState;
+      if (!r.ok) { setMessage(r.cancelled ? '已取消更新，仍用原来的版本' : `没更新成，仍用原来的版本：${r.error || '未知原因'}`, !r.cancelled); return; }
+      settled.add(id);
+      const effective = r.state?.tools?.[id]?.effective || cliState?.tools?.[id]?.effective || null;
+      if (running) await running;
+      await Promise.all([run({ fresh: true }), uninstallView.load()]);
+      // 照重新体检与真实启动定位的结论说话：装好了但仍用固定路径、体检异常/缺失、版本待确认或没换过去的，不报「已更新」。
+      const { LOCATED, updateResultMessage } = require('../core/cli-tools/updates');
+      const item = result?.items?.find(i => i.id === id);
+      const outcome = updateResultMessage({
+        id,
+        update: updateOf(id),
+        locate: locateOf(item),
+        managed: cliState?.installed?.[id] || null,
+        effective,
+        checkOk: result?.ok !== false,
+        itemPresent: LOCATED.includes(id) ? Boolean(item) : undefined,
+        itemStatus: item?.status || '',
+        expectedVersion,
+      });
+      setMessage(outcome.text, outcome.bad);
+    } catch (error) { setMessage(`没更新成，仍用原来的版本：${error.message}`, true); }
+    finally { updating.delete(id); render(); }
+  }
+  // 改用另一份（切回上一版、换回新版、改用自己装的）：先试跑，通过才换；没通过原来的不变。
+  async function switchTo(id, file) {
+    if (switching.has(id)) return;
+    switching.set(id, file || id); setMessage('正在试运行，通过后就换过去…'); render();
+    try {
+      if (file) {
+        const r = await harness.setPath(id, file);
+        if (r.missing) { setMessage('这个版本还不能切换，请升级 Hub 后再试', true); return; }
+        if (!hxView.pickSucceeded(r.value)) { setMessage(hxView.pickMessage(r.value).text, true); return; }
+        applyLocate(id, r.value);
+        setMessage(`已切换到 ${r.value.chosen.version ? 'v' + r.value.chosen.version : '你选的那份'}，新建会话生效`);
+        settled.add(id);
+        if (running) await running;
+        await Promise.all([run({ fresh: true }), uninstallView.load()]);
+      } else {
+        const r = await ipcRenderer.invoke('cli-tools:restore-previous', { id });
+        cliState = r.state || cliState;
+        if (!r.ok) { setMessage(r.error, true); return; }
+        const effective = r.state?.tools?.[id]?.effective || cliState?.tools?.[id]?.effective || null;
+        settled.add(id);
+        if (running) await running;
+        await Promise.all([run({ fresh: true }), uninstallView.load()]);
+        const { LOCATED, restoreResultMessage } = require('../core/cli-tools/updates');
+        const item = result?.items?.find(i => i.id === id);
+        const managed = cliState?.installed?.[id] || null;
+        const outcome = restoreResultMessage({
+          id,
+          version: managed?.version || '',
+          locate: locateOf(item),
+          managed,
+          effective,
+          checkOk: result?.ok !== false,
+          itemPresent: LOCATED.includes(id) ? Boolean(item) : undefined,
+          itemStatus: item?.status || '',
+        });
+        setMessage(outcome.text, outcome.bad);
+      }
+    } catch (error) { setMessage('没切换成，原来的不变：' + error.message, true); }
+    finally { switching.delete(id); render(); }
   }
 
   function findFix(token) {
@@ -430,6 +543,10 @@
     }
     const installButton = t.closest('[data-ec-install]');
     if (installButton) { void install(installButton.dataset.ecInstall); return; }
+    const updateBtn = t.closest('[data-ec-update]');
+    if (updateBtn) { void update(updateBtn.dataset.ecUpdate); return; }
+    const restoreBtn = t.closest('[data-ec-restore]');
+    if (restoreBtn) { void switchTo(restoreBtn.dataset.ecRestore, restoreBtn.dataset.ecPath || ''); return; }
     const cancel = t.closest('[data-ec-cancel]');
     if (cancel) { void ipcRenderer.invoke(cancel.dataset.ecCancel === 'ppt-doctor' ? 'components:doctor-cancel' : 'cli-tools:cancel').catch(e => setMessage(e.message, true)); return; }
     if (t === dialog || t.closest('[data-ec="close"]')) { dialog.close(); return; }
@@ -447,7 +564,7 @@
     const hxBtn = t.closest('[data-hx-act]');
     if (hxBtn) {
       const id = hxBtn.dataset.hxId, act = hxBtn.dataset.hxAct;
-      if (act === 'copy') void copyDiagnosis([id]); else void harnessAct(id, act);
+      if (act === 'copy') void copyDiagnosis([id]); else if (act === 'use') void switchTo(id, hxBtn.dataset.hxPath); else void harnessAct(id, act);
       return;
     }
     const toggle = t.closest('[data-ec-toggle]');

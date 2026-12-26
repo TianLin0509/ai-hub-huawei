@@ -23,8 +23,17 @@ export function spawnRecoveredSignerWorker({
   hubParentPid = 0,
   startupTimeoutMs = 75_000,
   callTimeoutMs = 15_000,
+  pingTimeoutMs = null,
+  maxConsecutiveTimeouts = 2,
   onUnexpectedExit = null,
+  spawnImpl = spawn,
 } = {}) {
+  const effectivePingTimeoutMs = Number.isFinite(pingTimeoutMs) && pingTimeoutMs > 0
+    ? pingTimeoutMs
+    : Math.min(2000, Math.max(200, Math.floor(callTimeoutMs / 3)));
+  const timeoutThreshold = Number.isInteger(maxConsecutiveTimeouts) && maxConsecutiveTimeouts > 0
+    ? maxConsecutiveTimeouts
+    : 2;
   return new Promise((resolvePromise, rejectPromise) => {
     const workerEnv = {
       ...env,
@@ -37,7 +46,7 @@ export function spawnRecoveredSignerWorker({
         hubParentPid: Number.isInteger(hubParentPid) && hubParentPid > 0 ? hubParentPid : 0,
       }),
     };
-    const child = spawn(process.execPath, [...process.execArgv, WORKER_SCRIPT], {
+    const child = spawnImpl(process.execPath, [...process.execArgv, WORKER_SCRIPT], {
       env: workerEnv,
       windowsHide: true,
       detached: false,
@@ -49,8 +58,13 @@ export function spawnRecoveredSignerWorker({
     let intentionalShutdown = false;
     let exportedSigner = null;
     let alive = true;
+    let unresponsive = false;
+    let consecutiveTimeouts = 0;
     let seq = 0;
+    let pingSeq = 0;
+    let inflightPing = null;
     const pending = new Map();
+    const pendingPings = new Map();
 
     const failPending = code => {
       for (const [, entry] of pending) {
@@ -58,6 +72,12 @@ export function spawnRecoveredSignerWorker({
         entry.reject(Object.assign(new Error(code), { code }));
       }
       pending.clear();
+      for (const [, entry] of pendingPings) {
+        clearTimeout(entry.timer);
+        entry.resolve(false);
+      }
+      pendingPings.clear();
+      inflightPing = null;
     };
 
     const isChildRunning = () => child.exitCode === null && child.signalCode === null;
@@ -69,6 +89,38 @@ export function spawnRecoveredSignerWorker({
       try { if (child.connected) child.send({ type: 'shutdown' }); } catch { /* ignore */ }
       try { if (child.connected) child.disconnect(); } catch { /* ignore */ }
       try { if (isChildRunning()) child.kill(); } catch { /* ignore */ }
+    };
+
+    const probeAlive = () => {
+      if (!alive || unresponsive || !child.connected || !isChildRunning()) return Promise.resolve(false);
+      if (inflightPing) return inflightPing;
+      inflightPing = new Promise(resolve => {
+        const id = ++pingSeq;
+        const timer = setTimeout(() => {
+          pendingPings.delete(id);
+          inflightPing = null;
+          unresponsive = true;
+          resolve(false);
+        }, effectivePingTimeoutMs);
+        timer.unref?.();
+        pendingPings.set(id, {
+          timer,
+          resolve: ok => {
+            if (inflightPing) inflightPing = null;
+            resolve(ok);
+          },
+        });
+        try {
+          child.send({ type: 'ping', id });
+        } catch {
+          clearTimeout(timer);
+          pendingPings.delete(id);
+          inflightPing = null;
+          unresponsive = true;
+          resolve(false);
+        }
+      });
+      return inflightPing;
     };
 
     const initTimer = setTimeout(() => {
@@ -121,11 +173,12 @@ export function spawnRecoveredSignerWorker({
           isWorker: true,
           workerPid: child.pid || null,
           init: () => Promise.resolve(true),
-          isAvailable: () => alive && child.connected && isChildRunning(),
+          isAvailable: () => alive && !unresponsive && child.connected && isChildRunning(),
+          probeAlive,
           codeagentVersion: () => version,
           kernelVersion: () => kernel,
           signHash3(authToken, modelId = '') {
-            if (!alive || !child.connected || !isChildRunning()) {
+            if (!alive || unresponsive || !child.connected || !isChildRunning()) {
               return Promise.reject(Object.assign(new Error('SIGNER_UNAVAILABLE'), { code: 'SIGNER_UNAVAILABLE' }));
             }
             if (typeof authToken !== 'string' || !authToken || authToken.length > 65536 || /[\r\n\0]/.test(authToken)
@@ -136,7 +189,11 @@ export function spawnRecoveredSignerWorker({
               const id = ++seq;
               const timer = setTimeout(() => {
                 pending.delete(id);
-                rej(Object.assign(new Error('SIGNER_NATIVE_SIGN_FAILED'), { code: 'SIGNER_NATIVE_SIGN_FAILED' }));
+                consecutiveTimeouts += 1;
+                if (consecutiveTimeouts >= timeoutThreshold) {
+                  unresponsive = true;
+                }
+                rej(Object.assign(new Error('SIGNER_WORKER_TIMEOUT'), { code: 'SIGNER_WORKER_TIMEOUT', workerTimeout: true }));
               }, callTimeoutMs);
               timer.unref?.();
               pending.set(id, { resolve: res, reject: rej, timer });
@@ -155,7 +212,16 @@ export function spawnRecoveredSignerWorker({
         resolvePromise({ ok: true, signer, profile, adapterSha256, firstInit });
         return;
       }
+      if (msg.type === 'pong') {
+        const entry = pendingPings.get(msg.id);
+        if (!entry) return;
+        clearTimeout(entry.timer);
+        pendingPings.delete(msg.id);
+        entry.resolve(true);
+        return;
+      }
       if (msg.type === 'sign-result') {
+        consecutiveTimeouts = 0;
         const entry = pending.get(msg.id);
         if (!entry) return;
         clearTimeout(entry.timer);
@@ -196,6 +262,10 @@ async function runWorkerMain() {
   process.on('message', async msg => {
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'shutdown') quit(0);
+    if (msg.type === 'ping') {
+      try { if (process.connected) process.send({ type: 'pong', id: msg.id }); } catch {}
+      return;
+    }
     if (msg.type === 'sign') {
       if (!realSigner || !realSigner.isAvailable()) {
         try { if (process.connected) process.send({ type: 'sign-result', id: msg.id, ok: false, code: 'SIGNER_UNAVAILABLE' }); } catch {}

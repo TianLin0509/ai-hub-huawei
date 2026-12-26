@@ -44,14 +44,19 @@ const majorVersion = version => { const m = /^(\d+)\./.exec(String(version || ''
 function resolveKimiRuntime(env = process.env) {
   for (const name of ['AI_HUB_KIMI_PATH', 'KIMI_CODE_BIN', 'KIMI_BIN']) {
     const explicit = envGet(env, name).trim();
-    if (explicit) return isFile(explicit) ? { bin: explicit, source: 'user', version: '' } : null;
+    if (explicit) return isFile(explicit) ? { bin: explicit, source: 'user', explicit: true, envVar: name, version: '' } : null;
   }
-  let managed = null;
-  try { const m = require('./cli-tools/registry').managed('kimi', env); if (m?.bin) managed = { bin: m.bin, version: m.version || '', source: 'hub' }; } catch (_) {}
   const home = envGet(env, 'USERPROFILE') || envGet(env, 'HOME') || os.homedir();
   const candidates = [path.join(home, '.kimi-code', 'bin', exeName()),
     ...envGet(env, 'PATH').split(path.delimiter).map(d => d.trim().replace(/^"|"$/g, '')).filter(Boolean).map(dir => path.join(dir, exeName()))];
   const user = candidates.find(isFile);
+  let managed = null;
+  try {
+    const registry = require('./cli-tools/registry'), m = registry.managed('kimi', env);
+    if (m?.bin) managed = { bin: m.bin, version: m.version || '', source: 'hub' };
+    // 用户在 Hub 里更新过、自己装的那份更旧时先用 Hub 这份；自己那份后来升得更新了就用回自己的。
+    if (managed && m.prefer && registry.preferredManaged('kimi', env, user && { version: kimiVersion(user, 3000) })) return managed;
+  } catch (_) {}
   if (user) {
     if (managed && majorVersion(kimiVersion(user)) === 0) return { ...managed, shadowed: user };
     return { bin: user, source: 'user', version: '' };
@@ -75,16 +80,22 @@ function requireV2(runtime) {
 }
 // 用户自己装的 kimi 没有版本记录：跑一次 --version（隐藏窗口），按程序文件的大小与修改时间缓存。
 const versionCache = new Map();
-function kimiVersion(bin) {
+// 读失败（损坏、超时）也记 10 分钟：这里是同步执行，坏程序每次查找都重跑会卡住界面。
+const FAILED_TTL_MS = 10 * 60 * 1000;
+const failedReads = new Map();
+function kimiVersion(bin, timeout = 15000) {
   let key = bin;
   try { const st = fs.statSync(bin); key = `${bin}|${st.size}|${st.mtimeMs}`; } catch (_) { return ''; }
   if (versionCache.has(key)) return versionCache.get(key);
+  // 等得更久的那次也没读到，短的就不用再试；反过来短的没读到，长的仍可以试一次。
+  const failed = failedReads.get(key);
+  if (failed && failed.timeout >= timeout && Date.now() - failed.at < FAILED_TTL_MS) return '';
   let version = '';
   try {
-    const text = require('node:child_process').execFileSync(bin, ['--version'], { windowsHide: true, timeout: 15000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const text = require('node:child_process').execFileSync(bin, ['--version'], { windowsHide: true, timeout, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     version = (/\d+\.\d+\.\d+(?:[-+][\w.]+)?/.exec(text) || [''])[0];
   } catch (_) { version = ''; }
-  if (version) versionCache.set(key, version); // 读失败（忙时超时）不记，下次再试
+  if (version) versionCache.set(key, version); else failedReads.set(key, { timeout, at: Date.now() });
   return version;
 }
 

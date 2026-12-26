@@ -34,6 +34,8 @@ function registerEnvCheckIpc(ipcMain, deps) {
     codeagentCommand: () => require('../../core/codeagent-config').resolveCodeAgentConfig(process.env).command,
     // 定位中心（2026-11-20）：各 CLI 那一行用它的结论。主进程没建好时（老测试夹具）不传，回到原来的检测。
     ...(deps.locator ? { locator: deps.locator() } : {}),
+    // 组件目录里的最新版本（只看内存和随包快照，不联网）：能用但不是最新的，条目上带 updateAvailable。
+    ...(deps.cliLatest ? { cliLatest: deps.cliLatest } : {}),
   });
 
   // 体检结果合并写回首启准备结果（core/first-run-prep.js mergeEnvCheck）：写失败不影响体检本身。

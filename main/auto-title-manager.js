@@ -243,9 +243,18 @@ function createAutoTitleManager(deps) {
     });
   }
 
+  const { stripFeatureFlagSdkLogs } = require('../core/strip-sdk-logs');
+
   function cleanCodeAgentTitle(raw) {
-    // 输出前面可能粘着「扩展初始化中：<插件路径>.mjs」（公司实测），取最后一行有效文字。
-    const lines = String(raw || '').replace(/扩展初始化中：\S*?\.m?js/g, '\n').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    // 输出前面可能粘着「扩展初始化中：<插件路径>.mjs」或独立调试行 [FeatureFlagSDK] ...（公司实测），先剥离再取有效标题。
+    const lines = stripFeatureFlagSdkLogs(
+      String(raw || '')
+        .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+        .replace(/扩展初始化中：\S*?\.m?js/g, '\n')
+    )
+      .split(/\r?\n/)
+      .map(l => l.trim())
+      .filter(Boolean);
     // 按约定的「标题：…」那一行取；CLI 可能带着使用者自己的全局规则在回答后追加别的段落（实测），
     // 所以不能简单取最后一行。找不到约定格式时，退而取第一行 2–16 字的短句。
     const strip = value => String(value || '').replace(/["'“”‘’《》「」\[\]*#`<>]/g, '').replace(/^[^\p{L}\p{N}]+/u, '').trim();

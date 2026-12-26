@@ -40,7 +40,7 @@ function fleetHarness() {
   return { service, world, settle, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 async function seeded(h, n = 3) {
-  const r = await h.service.create({ tpl: 'qa', targets: [{ id: G.id, name: G.name, type: 'group' }] }); await h.settle();
+  const r = await h.service.create({ expectedOwner: ME, tpl: 'qa', targets: [{ id: G.id, name: G.name, type: 'group' }] }); await h.settle();
   const av = r.avatars.find(a => a.id === r.createdId);
   h.service.mutate(ME, av.id, st => {
     for (let i = 1; i <= n; i += 1) st.items['x' + i] = { id: 'x' + i, conv: G.id, convName: G.name, group: true, who: '同事' + i, account: 'u' + i, state: i === n ? 'remind' : 'ready', draft: i === n ? '' : `示例回答 ${i}`, text: `示例提问 ${i}`, at: T0 + i, since: T0 + i, flags: [] };
@@ -142,7 +142,7 @@ function pageHarness(n, handlers = {}, setup = () => {}) {
   setup(st);
   const status = () => ({ ok: true, available: true, login: { ok: true }, paused: false, avatars: st.avatars, items: st.items, externalItems: st.externalItems, backends: { rows: [] } });
   const ipcRenderer = { on(name, fn) { on[name] = fn; }, removeListener() {}, invoke: async (name, payload) => { calls.push([name, payload]); if (handlers[name]) return handlers[name](payload, st, status); if (name === 'avatar:targets') return { groups: [], people: [], ready: true }; return status(); } };
-  const page = createAvatarPage({ document, window, ipcRenderer });
+  const page = createAvatarPage({ document, window, ipcRenderer, legacyUi: true });
   const section = () => body.children[0];
   const click = async dataset => { for (const fn of section().listeners.click) fn({ target: { closest: () => ({ dataset, disabled: false }) } }); await settle(); };
   const tick = async (dataset, checked) => { for (const fn of section().listeners.change) fn({ target: { dataset, checked } }); await settle(); };

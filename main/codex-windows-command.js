@@ -32,7 +32,8 @@ function locateWindowsCodex(env = process.env) {
   catch (error) { console.warn('[codex] 定位中心不可用，改用旧的查找：' + error.message); }
   if (list) {
     for (const c of list) {
-      const source = SOURCE_NAMES[c.source] || c.source;
+      // 手动切到 Hub 保留的上一版时仍算 Hub 装的：要给它配上自带的工具目录。
+      const source = c.source === 'manual' && hubCopy(c.path, env) ? 'hub-tools' : SOURCE_NAMES[c.source] || c.source;
       if (/\.exe$/i.test(c.path)) return { kind: 'native', command: c.path, source };
       if (/\.(?:cmd|bat)$/i.test(c.path)) return { kind: 'npm', shim: c.path, source };
       // 只有 codex.ps1、或只在 npm 目录的 node_modules 里找到包（没有命令壳）：直接用定位中心解析好的启动命令（包里自带的 codex.exe），
@@ -44,6 +45,7 @@ function locateWindowsCodex(env = process.env) {
   }
   return locateWindowsCodexLegacy(env);
 }
+function hubCopy(file, env) { try { return require('../core/cli-tools/registry').copyAt('codex', file, env); } catch { return null; } }
 function launchOf(cand, env) {
   if (!cand.form || !['node', 'native'].includes(cand.form.kind)) return null;
   try {
@@ -96,7 +98,7 @@ function resolveWindowsCodex(env = process.env, options = {}) {
   // Hub 装的 Codex：和 npm 版一样把自带的 rg 等工具目录（codex-path）放进 PATH。
   if (found.source === 'hub-tools') {
     const tools = require('../core/cli-tools/registry');
-    const managed = tools.managed('codex', env);
+    const managed = hubCopy(found.command, env) || tools.managed('codex', env);
     if (managed) tools.prependPath(launchEnv, managed.pathDirs);
   }
   return { command: found.command, args: [], env: launchEnv };

@@ -53,8 +53,10 @@ function classify({ spec, form, node, trial, companions }) {
     if (node.none) return { verdict: 'broken', reasonCode: 'no-node', reason: `${name} 要 Node.js ${shortNode(node.required) || ''} 以上才能运行，这台电脑上没找到 Node.js` };
     if (node.tooOld) {
       const ver = form.pkg && form.pkg.version ? ` ${form.pkg.version}` : '';
+      // 只差补丁号时写全，不然成了「是 24.22，要 24.22 以上」。
+      const show = shortNode(node.best.version) === shortNode(node.required) ? String : shortNode;
       return { verdict: 'too-old', reasonCode: 'node-too-old',
-        reason: `本机 Node 是 ${shortNode(node.best.version)}，${name}${ver} 要 ${shortNode(node.required)} 以上` };
+        reason: `本机 Node 是 ${show(node.best.version)}，${name}${ver} 要 ${show(node.required)} 以上` };
     }
   }
   if (!trial) return { verdict: 'unavailable', reasonCode: 'timeout', reason: '还没试跑' };
@@ -102,7 +104,7 @@ function fixes(spec, result, { isCompany = false } = {}) {
       else add(install);
       add(recheck); return out;
     default: // broken
-      if ((code === 'missing-tui' || code === 'missing-core' || code === 'not-built') && spec.repair) add(spec.repair);
+      if ((code === 'missing-tui' || code === 'missing-core' || code === 'not-built')) add(spec.repair || install);
       if (code === 'no-node') { if (spec.id === 'pi') add(spec.install); if (spec.repair) add(spec.repair); add({ label: '下载 Node.js', act: 'open-url', url: 'https://nodejs.org/zh-cn/download' }); }
       if (code === 'placeholder-exe' || code === 'spawn-failed' || code === 'bad-output') add(install);
       add(pick); add(recheck); return out;

@@ -2524,6 +2524,7 @@
     const unmount = require('./download-progress-view').mount(host, 'cli:kimi', { title: '安装 Kimi Code', ipcRenderer });
     try {
       const result = await ipcRenderer.invoke('cli-tools:install', { id: 'kimi' });
+      if (result?.ok) return true;
       if (!result?.ok) setError(result?.cancelled ? '已取消安装 Kimi Code，可再点「安装」继续' : '安装 Kimi Code 没有成功：' + require('./hub-error-card').installFailureText(result?.error));
     } catch (error) { setError('安装 Kimi Code 没有成功：' + error.message); }
     finally { kimiInstalling = false; setTimeout(unmount, 7000); await loadModelCatalog('kimi'); paint(); }

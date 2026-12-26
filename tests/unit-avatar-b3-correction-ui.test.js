@@ -33,7 +33,7 @@ function harness(handlers = {}, setup = () => {}) {
     if (name === 'avatar:targets') return { groups: [], people: [], ready: true };
     return status();
   } };
-  const page = createAvatarPage({ document, window, ipcRenderer });
+  const page = createAvatarPage({ document, window, ipcRenderer, legacyUi: true });
   const section = () => body.children[0];
   // inside：被点元素所在的容器（data-tryout / data-fixredo），按真实 DOM 的 closest 语义返回带 dataset 的祖先。
   const click = async (dataset, inside = {}) => { for (const fn of section().listeners.click) fn({ target: { closest: () => ({ dataset, disabled: false, closest: sel => (sel === '[data-fixredo]' && inside.fixredo ? { dataset: { fixredo: inside.fixredo } } : sel === '[data-tryout]' && inside.tryout ? {} : null) }) } }); await settle(); };

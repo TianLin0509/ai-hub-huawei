@@ -53,7 +53,7 @@ async function pathNodeUsable(env, minNode, run = runVersion, name = 'DSH') {
 // 和建会话时找 Node 的门槛一致（审查 P1-1：ZCode 漏了，本机 22.0–22.18 时不顺带装 Node、试跑又找不到够新的 Node，补装必败）。
 const FULL_MIN_NODE = Object.freeze({ pi: () => require('../pi-cli-profile').PI_MIN_NODE, zcode: () => require('../zcode-acp-profile').ZCODE_MIN_NODE });
 function requiredNode(component) {
-  const min = component.install?.minNode || 22;
+  const min = component.install?.minNodeVersion || component.install?.minNode || 22;
   const full = Object.hasOwn(FULL_MIN_NODE, component.id) ? FULL_MIN_NODE[component.id] : null;
   if (!full) return min;
   return require('../local-node').versionAtLeast(String(min), full()) ? min : full();
@@ -179,7 +179,7 @@ function attemptsText(attempts) {
 function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, onState = () => {},
   run = runVersion, nodeUsable = null,
   idleTimeoutMs, connectTimeoutMs, logger = console, npmRun, getDshEntry = () => ({}), busyRetry = {},
-  processLines = runningCommandLines, bundled = bundledCatalog } = {}) {
+  processLines = runningCommandLines, bundled = bundledCatalog, activate = null, inUsePath = () => '' } = {}) {
   const root = () => registry.toolsRoot(env);
   let catalog = null, catalogAt = 0, catalogFrom = [], pagesCatalogRetryAt = 0;
   let busy = null, abort = null;
@@ -204,7 +204,17 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
 
   function snapshot() {
     const installed = {};
-    for (const id of registry.IDS) { const m = registry.managed(id, env); if (m) installed[id] = { version: m.version, dir: m.dir }; }
+    for (const id of registry.IDS) {
+      const m = registry.managed(id, env);
+      if (!m) continue;
+      const prev = registry.previousOf(id, env);
+      let runtime = null;
+      if (!require('./updates').LOCATED.includes(id)) {
+        runtime = require('./activate').resolveEffectiveRuntime(id, env);
+      }
+      installed[id] = { version: m.version, dir: m.dir, ...(prev ? { previous: prev.version } : {}),
+        ...(runtime ? { runtime: { path: runtime.path || '', source: runtime.source, explicit: !!runtime.explicit, version: runtime.version || '' } } : {}) };
+    }
     // Git Bash（2026-11-07）：Claude Code 优先用它执行命令，没有时改用 PowerShell。git 为 null 表示这台电脑上没找到，
     // 界面在 Claude Code 的安装区块里给「一键安装 Git for Windows」。
     let git = null, advice = null;
@@ -217,7 +227,25 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
     try { openxOn = require('../app-update/openx-source').active(env); } catch (_) {}
     return { available: sources.length > 0 || openxOn, busy, tools: JSON.parse(JSON.stringify(tools)), installed, advice, git,
       catalog: catalog ? catalog.components.map(c => ({ id: c.id, name: c.name, version: c.version, license: c.license,
-        bytes: c.files.reduce((n, f) => n + f.bytes, 0) })) : null };
+        bytes: c.files.reduce((n, f) => n + f.bytes, 0) })) : null, latest: latestVersions() };
+  }
+  // 可更新判定用的组件目录（2026-12-25）：这次运行里读到过的，否则是随程序发布的签名快照。只看内存和本机文件，不联网——
+  // 打开页面不自动连内源（2026-12-15），用户点「检查」或「更新」时 loadCatalog 才去读内源上的目录。
+  let bundledSeen;
+  function peekCatalog() {
+    if (catalog) return catalog;
+    if (!require('../app-update/openx-source').active(env)) return null;
+    if (bundledSeen === undefined) bundledSeen = bundled(raw => catalogLib.validateCatalog(raw, key === undefined ? {} : { key })) || null;
+    return bundledSeen;
+  }
+  function latestVersions() {
+    const cat = peekCatalog();
+    return cat ? Object.fromEntries(cat.components.map(c => [c.id, { version: c.version, bytes: c.files.reduce((n, f) => n + f.bytes, 0) }])) : {};
+  }
+  function setCatalog(next, from) {
+    catalog = next; catalogAt = Date.now(); catalogFrom = from;
+    try { onState(snapshot()); } catch (_) {}   // 目录换新了：开着的组件中心跟着显示「更新到 vX」
+    return catalog;
   }
   // r59：同时推到下载进度总线（point = cli:<id>），没接 cli-tools:state 的入口也能挂统一进度条。
   // message：这一步在做什么的人话（如「正在全盘查找本机已有的 Git」「正在用 npm 安装…」）；换阶段没给新说法时清掉，免得旧话挂到下一步。
@@ -272,7 +300,7 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
         }
       }
       if (!chosen) throw new Error('程序自带的组件目录缺失或校验没通过，请更新 Hub 后再试');
-      catalog = chosen; catalogAt = Date.now(); catalogFrom = sources; return catalog;
+      return setCatalog(chosen, sources);
     }
     if (!sources.length) throw new Error('这个版本没有配置组件下载源，暂不能一键安装');
     const fetchFn = resolveFetch(fetchImpl);
@@ -288,10 +316,7 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
     const when = r => Date.parse(r.manifest.publishedAt) || 0;
     const best = ok.reduce((a, r) => (when(r) > when(a) ? r : a), ok[0]);
     const same = ok.filter(r => when(r) === when(best));
-    catalog = best.manifest;
-    catalogAt = Date.now();
-    catalogFrom = [...sources.filter(s => same.some(r => r.id === s.id)), ...sources.filter(s => !same.some(r => r.id === s.id))];
-    return catalog;
+    return setCatalog(best.manifest, [...sources.filter(s => same.some(r => r.id === s.id)), ...sources.filter(s => !same.some(r => r.id === s.id))]);
   }
 
   // 版本目录：<组件>/<版本>。已有同名目录时：installed.json 记着的或带「装好了」标记的不动（同一版修复安装），
@@ -310,6 +335,17 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
       const alt = `${SIDE_PREFIX}${crypto.randomBytes(3).toString('hex')}`;
       if (!fs.existsSync(path.join(base, component.id, alt))) return { name: alt, full: path.join(base, component.id, alt) };
     }
+  }
+
+  // 升级时留哪一版作「上一版」：默认是正装着的；用户已经切回更早那版在用的，留他在用的那版，不能把它清掉。
+  function previousFields(base, id, before, nextBin) {
+    let using = '';
+    try { using = String(inUsePath(id) || ''); } catch (_) {}
+    const oldDir = before.previous ? path.resolve(base, before.previousDir || `${id}/${before.previous}`) : '';
+    const keepOld = oldDir && using && path.resolve(using).toLowerCase().startsWith(oldDir.toLowerCase() + path.sep);
+    const bin = keepOld ? before.previousBin || before.bin : before.bin;
+    return { previous: keepOld ? before.previous : before.version, previousDir: keepOld ? path.relative(base, oldDir).split(path.sep).join('/') : before.dir,
+      ...(bin && bin !== nextBin ? { previousBin: bin } : {}) };
   }
 
   // 一个组件：下载 → 校验 → 解压到版本目录 → 试跑 → 写标记和 installed.json。返回装好的版本信息。
@@ -363,10 +399,7 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
       if (component.install.versionArgs && component.install.bin) probe = [path.join(unpack, ...component.install.bin.split('/')), component.install.versionArgs];
       else if (component.install.versionArgs && ['dsh', 'pi', 'qwen', 'zcode'].includes(component.id)) {
         // Qwen Code（2026-12-08）、ZCode（2026-12-12）和 pi 一样是 Node 入口脚本，要 Node 22+：用将来建会话时同一份 Node 试跑 --version。
-        const node = component.id === 'pi' ? require('../pi-cli-profile').nodeFor(env)
-          : component.id === 'qwen' ? require('../qwen-acp-profile').nodeFor(env)
-          : component.id === 'zcode' ? require('../zcode-acp-profile').nodeFor(env)
-          : registry.managedBin('node', env) || require('../local-node').findNode({ env });
+        const node = nodeForComponent(component.id, nodeNeedOf(component, unpack));
         if (!node && ['pi', 'qwen', 'zcode'].includes(component.id)) throw new Error(`${component.name}需要 Node.js ${requiredNode(component)} 或更新版本，本机没有找到，没有登记为装好`);
         const entry = component.id === 'pi' ? require('../pi-cli-profile').PI_ENTRY : component.id === 'qwen' ? require('../qwen-acp-profile').QWEN_ENTRY : component.id === 'zcode' ? require('../zcode-acp-profile').ZCODE_ENTRY : registry.DSH_RUNTIME_FILES[0];
         if (node) probe = [node, [path.join(unpack, 'node_modules', ...entry.split('/')), ...component.install.versionArgs]];
@@ -387,12 +420,12 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
       const installed = registry.readInstalled(base);
       const dir = `${component.id}/${target.name}`;
       const changed = before && before.version !== component.version;
-      const previous = changed ? { previous: before.version, previousDir: before.dir }
+      const previous = changed ? previousFields(base, component.id, before, component.install.bin)
         : before?.previous ? { previous: before.previous, previousDir: before.previousDir || `${component.id}/${before.previous}` } : {};
       const record = { version: component.version, dir,
         ...(component.install.bin ? { bin: component.install.bin } : {}),
         ...(component.install.pathDirs ? { pathDirs: component.install.pathDirs } : {}),
-        installedAt: new Date().toISOString(), sha256: file.sha256, ...previous };
+        installedAt: new Date().toISOString(), sha256: file.sha256, ...(before?.prefer ? { prefer: true } : {}), ...previous };
       await retryBusy(async () => registry.writeInstalled(base, { tools: { ...installed.tools, [component.id]: record } }), { ...busyRetry, signal });
       done = true;
       // 只留这一版和上一版；更早的版本、以前失败留下的半成品（含旧版的 .tmp-*、*.old）都清掉。
@@ -462,7 +495,65 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
     if (busy === id) { inflight = run; void run.then(() => {}, () => {}).then(() => { if (inflight === run) inflight = null; }); }
     return run;
   }
-  async function installOnce(id, { repair = false, target } = {}) {
+  // 切到刚装好的那份（core/cli-tools/activate.js）。切换没成不算安装失败：文件已装好，界面重新体检会如实显示在用哪份。
+  async function activateNow(id, version, switching = true) {
+    if (activate) {
+      set(id, { phase: 'probing', message: switching ? '正在切换到新版…' : '', version });
+      try { await activate(id); } catch (error) { try { logger.warn?.('[cli-tools] 切换到新装的 ' + id + ' 没成：' + error.message); } catch (_) {} }
+    }
+    if (!require('./updates').LOCATED.includes(id)) {
+      try {
+        const effective = await require('./activate').verifyEffectiveUpdate(id, { env, run, expectedVersion: version });
+        if (effective) set(id, { effective });
+      } catch (_) {}
+    }
+  }
+  // 切回 Hub 保留的上一版（定位中心没有条目的组件用；有条目的由定位中心试跑后切）：先试跑，通过才改登记，不用重新下载。
+  async function restorePrevious(id) {
+    if (moving) throw Error('正在搬迁工具，请等搬完再切换');
+    if (busy) throw new Error(`正在安装 ${NAMES[busy]}，请等它装完再切换`);
+    const prev = registry.previousOf(id, env);
+    if (!prev) throw new Error('上一版的文件已经不在了，没法切回');
+    busy = id;
+    try {
+      set(id, { phase: 'probing', error: null, message: '正在试运行上一版…', startedAt: Date.now() });
+      const file = prev.bin || nodeForComponent(id);
+      if (!file) throw new Error('没有找到能运行它的 Node.js');
+      await run(file, prev.bin ? ['--version'] : [prev.entry, '--version'], { env });
+      if (!registry.swapPrevious(id, env)) throw new Error('安装记录没改成');
+      let effective = null;
+      if (!require('./updates').LOCATED.includes(id)) {
+        const activeVer = registry.managed(id, env)?.version || prev.version || '';
+        try {
+          effective = await require('./activate').verifyEffectiveUpdate(id, { env, run, expectedVersion: activeVer });
+        } catch (_) {
+          effective = { status: 'unconfirmed', path: '', source: '', version: '' };
+        }
+      }
+      set(id, { phase: 'idle', error: null, effective });
+    } catch (error) { set(id, { phase: 'idle', error: null }); throw new Error('没切回去，仍用现在这版：' + String(error.message || '').slice(0, 160)); }
+    finally { busy = null; }
+    return snapshot();
+  }
+  // 解压出来的包自己写的 Node 要求（engines）更严时以包为准：老的组件目录没写完整版本。
+  function nodeNeedOf(component, dir) {
+    const min = requiredNode(component);
+    if (component.id !== 'dsh') return min;
+    try { return require('../harness-locator/node-pick').requiredNode(String(min), JSON.parse(fs.readFileSync(path.join(dir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'), 'utf8')).engines); }
+    catch { return min; }
+  }
+  // 够不够新都按完整版本核；Hub 自管的 Node 太旧时用本机另一份够新的，和建会话时挑的一致。都不够新就还用自管那份，让试跑给出真实原因。
+  function hubOrLocalNode(minNode) {
+    const local = require('../local-node'), hub = registry.managed('node', env);
+    if (hub && local.versionAtLeast(local.nodeVersion(hub.bin) || hub.version, minNode)) return hub.bin;
+    return local.findNode({ env, minVersion: String(minNode) }) || (hub && hub.bin) || '';
+  }
+  // Node 入口脚本的组件用哪份 Node：和建会话时同一份。
+  function nodeForComponent(id, minNode = 22) {
+    return id === 'pi' ? require('../pi-cli-profile').nodeFor(env) : id === 'qwen' ? require('../qwen-acp-profile').nodeFor(env)
+      : id === 'zcode' ? require('../zcode-acp-profile').nodeFor(env) : hubOrLocalNode(minNode);
+  }
+  async function installOnce(id, { repair = false, target, update = false } = {}) {
     if (moving) throw Error('正在搬迁工具，请等搬完再安装');
     if (!registry.IDS.includes(id) || id === 'node') throw new Error('不认识的组件');
     if (busy) {
@@ -472,7 +563,9 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
     busy = id;
     abort = new AbortController();
     const signal = abort.signal;
-    set(id, { phase: 'checking', error: null, blocked: null, received: 0, total: 0, speed: 0, etaSec: null, sourceId: null, sourceName: null, files: 0, attempts: [], step: null, startedAt: Date.now() });
+    set(id, { phase: 'checking', error: null, blocked: null, effective: null, received: 0, total: 0, speed: 0, etaSec: null, sourceId: null, sourceName: null, files: 0, attempts: [], step: null, startedAt: Date.now() });
+    // 第一次装没有「旧版」可换，不提切换。
+    const switching = update || !!registry.managed(id, env);
     try { work: {
       // repair（「装到我的全局 npm」）：按界面包要求把配套版本以 npm 全局模式装进用户自己的目录（生成 dsh.cmd，终端里能直接用）。
       // 不带 repair 的默认动作永远装进 Hub 自管目录，与识别到哪个目录、设置里指定了哪个目录无关，绝不写用户目录
@@ -496,6 +589,18 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
       const cat = await loadCatalog(signal);
       const main = cat.components.find(c => c.id === id);
       if (!main) throw new Error(`组件目录里还没有${NAMES[id]}，请联系管理员上传`);
+      // 更新（2026-12-25）：这一版已经在本机（装过、后来切回了旧版，或被自己装的旧版挡着）就直接切过去，不重新下载。
+      if (update) {
+        const have = registry.managed(id, env), prev = registry.previousOf(id, env);
+        const enough = v => { const c = require('./versions').compareVersions(v, main.version); return c !== null && c >= 0; };
+        if (!(have && enough(have.version)) && prev && prev.version === main.version && !require('./updates').LOCATED.includes(id)) registry.swapPrevious(id, env);
+        const ready = registry.managed(id, env);
+        if (ready && enough(ready.version)) {
+          await activateNow(id, ready.version);
+          set(id, { phase: 'done', error: null, version: ready.version, finishedAt: Date.now() });
+          break work;
+        }
+      }
       const plan = [main];
       const minNode = requiredNode(main);
       const hubNode = registry.managed('node', env);
@@ -506,6 +611,7 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
         if (!check.ok) {
           const node = cat.components.find(c => c.id === 'node');
           if (!node) throw new Error(`${check.reason}，组件目录里也没有 Node.js，请先安装 Node.js ${minNode} 或更新版本`);
+          if (!local.versionAtLeast(node.version, minNode)) throw new Error(`${check.reason}，组件目录里的 Node.js 是 ${node.version}，也不够新，请先安装 Node.js ${minNode} 或更新版本`);
           plan.unshift(node);
         }
       }
@@ -525,11 +631,13 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
           ...(patch.received !== undefined ? { received: doneBytes + patch.received } : {}) }));
         doneBytes += c.files[0].bytes;
       }
+      await activateNow(id, main.version, switching);
       set(id, { phase: 'done', received: total, total, error: null, version: main.version, finishedAt: Date.now() });
     } } catch (error) {
       const cancelled = error.cancelled || signal.aborted;
       // pi（r39）：组件目录里还没有 pi 或下载失败时，按用户自己的 npm 配置装进 Hub 自管目录（不改全局 npm）。
-      if (id === 'pi' && !cancelled && !/签名|校验不一致|校验没通过|文件大小不对/.test(error.message)) {
+      // 更新时不走：后备装的是固定版本，可能比用户现在的还旧。
+      if (id === 'pi' && !update && !cancelled && !/签名|校验不一致|校验没通过|文件大小不对/.test(error.message)) {
         // 根目录只取一次：装的途中 D 盘掉线，登记仍写在装到的那一处（审查发现：多次取根会跨盘登记失败）。
         const piBase = root();
         const targetRoot = path.join(piBase, 'pi', 'user-npm');
@@ -540,8 +648,12 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
             probe: (file, args) => retryBusy(() => run(file, args, { env }), { ...busyRetry, signal }),
             onProgress: patch => set(id, { ...patch, fallbackReason: error.message, step: null }) });
           const installed = registry.readInstalled(piBase);
-          installed.tools.pi = { version: result.version, dir: path.relative(piBase, targetRoot).split(path.sep).join('/'), installedAt: Date.now() };
+          const old = installed.tools.pi, dir = path.relative(piBase, targetRoot).split(path.sep).join('/');
+          const keep = !old ? {} : old.dir !== dir && old.version !== result.version ? previousFields(piBase, 'pi', old)
+            : old.previous ? { previous: old.previous, previousDir: old.previousDir || `pi/${old.previous}` } : {};
+          installed.tools.pi = { version: result.version, dir, installedAt: Date.now(), ...(old?.prefer ? { prefer: true } : {}), ...keep };
           registry.writeInstalled(piBase, installed);
+          await activateNow(id, result.version, switching);
           set(id, { phase: 'done', error: null, blocked: null, version: result.version, source: result.source, finishedAt: Date.now() });
         } catch (npmError) {
           const stopped = signal.aborted || npmError.name === 'AbortError';
@@ -583,7 +695,7 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
     try { require('../app-update/progress-bus').emit('cli:' + id, { phase: 'idle' }); } catch (_) {}
     return true;
   }
-  return { snapshot, install, refreshGit, forget, cancel: () => { abort?.abort(); return snapshot(); }, loadCatalog,
+  return { snapshot, install, restorePrevious, latestVersions, refreshGit, forget, cancel: () => { abort?.abort(); return snapshot(); }, loadCatalog,
     withToolMove, notifyToolMove, get moving() { return moving; }, get busy() { return busy; } };
 }
 

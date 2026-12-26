@@ -147,7 +147,7 @@ async function uiStop(cancelReply) {
     if (name === 'avatar:targets') return { groups: [], people: [], ready: true };
     return { ok: true, available: true, login: { ok: true }, paused: false, avatars: [av], items: [], backends: { rows: [] } };
   } };
-  const page = createAvatarPage({ document, window, ipcRenderer });
+  const page = createAvatarPage({ document, window, ipcRenderer, legacyUi: true });
   const section = () => body.children[0], html = () => section().firstChild.innerHTML;
   const click = async dataset => { for (const fn of section().listeners.click) fn({ target: { closest: () => ({ dataset, disabled: false, closest: () => null }) } }); await settle(); };
   page.open(); await settle();

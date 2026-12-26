@@ -285,7 +285,7 @@ test('分身线：带附件草稿硬禁自动回复与批量发送；支持手�
     };
     const svc = new FleetService({ dataDir, getAssistant: () => fakeAssistant, now: () => 5000 });
     svc.runtimeOwner = 'me001';
-    const created = await svc.create({ tpl: 'draft', name: '测试分身' });
+    const created = await svc.create({ expectedOwner: 'me001', tpl: 'draft', name: '测试分身' });
     const avId = created.createdId;
     svc.setAutoSend(avId, { on: true, ack: true, scope: 'dm' });
     svc.mutate('me001', avId, st => {
@@ -754,7 +754,7 @@ test('R1 重档审查全量回归（Codex 2 P0 + 12 P1 & Claude 2 P1）：实时
       };
       const fleet = new FleetService({ dataDir: avDataDir, getAssistant: () => fakeSvc, now: () => 5000 });
       fleet.runtimeOwner = 'u00100001';
-      const createdAv = await fleet.create({ tpl: 'draft', name: '附件续发分身' });
+      const createdAv = await fleet.create({ expectedOwner: 'u00100001', tpl: 'draft', name: '附件续发分身' });
       const avId = createdAv.createdId;
       const av = fleet.fleet('u00100001').avatars.find(x => x.id === avId);
       fleet.mutate('u00100001', avId, st => {
@@ -991,7 +991,7 @@ test('R2 窄复核 7 项 P1 + 2 项 P2 专项回归：空退出码/嵌套错误/
       };
       const fleet = new FleetService({ dataDir: avDir, getAssistant: () => fakeSvc, now: () => 6000 });
       fleet.runtimeOwner = 'u00100001';
-      const avId = (await fleet.create({ tpl: 'draft', name: 'P1-5验证' })).createdId;
+      const avId = (await fleet.create({ expectedOwner: 'u00100001', tpl: 'draft', name: 'P1-5验证' })).createdId;
       fleet.mutate('u00100001', avId, st => {
         st.items['i-p15'] = {
           id: 'i-p15', conv: 'z002', convName: '王工', group: false, who: '王工', account: 'z002',
@@ -1181,7 +1181,7 @@ test('R3 极窄复核 6 项 P1 精确复现回归：非空error/深层嵌套、�
       };
       const fleet = new FleetService({ dataDir: avDir, getAssistant: () => fakeSvc, now: () => 8000, noTimer: true });
       fleet.runtimeOwner = 'u00100001';
-      const avId = (await fleet.create({ tpl: 'draft', name: 'P1-4删附件验证' })).createdId;
+      const avId = (await fleet.create({ expectedOwner: 'u00100001', tpl: 'draft', name: 'P1-4删附件验证' })).createdId;
       fleet.mutate('u00100001', avId, st => {
         st.items['i-p14'] = {
           id: 'i-p14', conv: 'z003', convName: '赵工', group: false, who: '赵工', account: 'z003',
@@ -1268,7 +1268,7 @@ test('R3 极窄复核 6 项 P1 精确复现回归：非空error/深层嵌套、�
       };
       const fleet = new FleetService({ dataDir: avDir, getAssistant: () => fakeSvc, now: () => 9000 });
       fleet.runtimeOwner = 'u00100001';
-      const avId = (await fleet.create({ tpl: 'draft', name: 'P1-5首附件失败验证' })).createdId;
+      const avId = (await fleet.create({ expectedOwner: 'u00100001', tpl: 'draft', name: 'P1-5首附件失败验证' })).createdId;
       fleet.mutate('u00100001', avId, st => {
         st.items['i-ff'] = {
           id: 'i-ff', conv: 'z004', convName: '孙工', group: false, who: '孙工', account: 'z004',

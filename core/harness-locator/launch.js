@@ -77,7 +77,7 @@ function dshCompanions(form, version, source) {
     const internal = /htrunk/i.test(pkg.version || '') || internalNpmRegistry();
     return { ok: false, reasonCode: 'missing-tui', internalRegistry: internal,
       reason: internal
-        ? `找到了 DSH 核心 v${pkg.version || '?'}（公司内部 npm 源装的），但缺终端界面包（TUI）：公司内部 npm 源没有 DSH 界面包，用 npm 补不上；点「一键补齐」从 Hub 自己的下载源装`
+        ? `找到了 DSH 核心 v${pkg.version || '?'}（公司内部 npm 源装的），但缺终端界面包（TUI）：公司内部 npm 源没有 DSH 界面包，用 npm 补不上；点「一键补齐」从公司内源装`
         : `找到了 DSH 核心${pkg.version ? ' v' + pkg.version : ''}，但缺终端界面包（TUI，@deepseek-harness-tui/dsh-tui），Hub 的 DSH 会话开不起来；点「一键补齐」由 Hub 装配套的一份` };
   }
   const core = { root: root || pkg.dir, version: pkg.version };

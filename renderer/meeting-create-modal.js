@@ -619,7 +619,9 @@ function _f2Kinds() {
   const kinds = _groupKinds();
   // 还在检测的 Kimi、千问先不列进「已装好」（没装的点了建群会直接报错），查完自动重画。
   const pending = kind => HARNESS_PROBE_KINDS.includes(kind) && _kindAvailable(kind) === null;
-  return { ready: kinds.filter(kind => _kindAvailable(kind) !== false && !pending(kind)), missing: kinds.filter(kind => _kindAvailable(kind) === false) };
+  // 装了但用不了的（版本或 Node 太低、跑不起来）单独一组「需要处理」，不混进「未安装」。
+  const off = kinds.filter(kind => _kindAvailable(kind) === false), broken = kind => window.LaunchF1?.kindState?.(kind === 'deepseek-acp' ? 'deepseek' : kind) === 'repair';
+  return { ready: kinds.filter(kind => _kindAvailable(kind) !== false && !pending(kind)), repair: off.filter(broken), missing: off.filter(kind => !broken(kind)) };
 }
 function _addMemberOfKind(kind) {
   if (!_modalEl || _createRunning) return;
@@ -697,10 +699,11 @@ function _paintLeft() {
   const missingEl = _modalEl.querySelector('#mcm-f2-missing');
   if (!readyEl || !missingEl) return;
   _probeHarnessKinds();
-  const { ready, missing } = _f2Kinds();
+  const { ready, repair, missing } = _f2Kinds();
+  const repairEl = _modalEl.querySelector('#mcm-f2-repair');
   const full = _groupSlots.length >= GROUP_MAX;
   const numbers = kind => _groupSlots.map((slot, i) => (slot.kind === kind ? String(i + 1) : '')).filter(Boolean);
-  const sig = JSON.stringify([ready, missing, _groupSlots.map(s => s.kind), full, _createRunning]);
+  const sig = JSON.stringify([ready, repair, missing, _groupSlots.map(s => s.kind), full, _createRunning]);
   if (readyEl.dataset.sig !== sig) {
     readyEl.dataset.sig = sig;
     readyEl.innerHTML = ready.map(kind => {
@@ -711,12 +714,16 @@ function _paintLeft() {
         + `<span class="mcm-f2-kind-end">${nos.slice(0, 3).map(n => `<i>${n}</i>`).join('')}${nos.length > 3 ? `<i class="more">+${nos.length - 3}</i>` : ''}<span class="mcm-f2-plus" aria-hidden="true">＋</span></span>`
         + '</button>';
     }).join('');
-    missingEl.innerHTML = missing.map(kind => `<button type="button" class="mcm-f2-kind" data-mcm-install-kind="${_escapeHtml(kind)}" title="到「新建会话」一键安装 ${_escapeHtml(_memberLabel(kind))}">`
+    const offRows = (list, title, action) => list.map(kind => `<button type="button" class="mcm-f2-kind" data-mcm-install-kind="${_escapeHtml(kind)}" title="${_escapeHtml(title(kind))}">`
       + `<img class="mcm-f2-logo" src="${_escapeHtml(_aiLogo(kind))}" alt="">`
       + `<span class="mcm-f2-kind-text"><strong>${_escapeHtml(_memberLabel(kind))}</strong><small>${_escapeHtml(KIND_SUB[kind] || '')}</small></span>`
-      + '<span class="mcm-f2-install">安装</span></button>').join('');
+      + `<span class="mcm-f2-install">${action}</span></button>`).join('');
+    repairEl.innerHTML = offRows(repair, kind => `${_memberLabel(kind)} 已安装，但需要处理`, '去处理');
+    missingEl.innerHTML = offRows(missing, kind => `到「新建会话」一键安装 ${_memberLabel(kind)}`, '安装');
   }
   _modalEl.querySelector('#mcm-f2-ready-count').textContent = String(ready.length);
+  _modalEl.querySelector('#mcm-f2-repair-count').textContent = String(repair.length);
+  _modalEl.querySelector('#mcm-f2-repair-head').hidden = repairEl.hidden = !repair.length;
   _modalEl.querySelector('#mcm-f2-missing-count').textContent = String(missing.length);
   _modalEl.querySelector('#mcm-f2-missing-head').hidden = !missing.length;
   missingEl.hidden = !missing.length;
@@ -971,6 +978,8 @@ function _ensureModal() {
           <div class="mcm-f2-kinds">
             <div class="mcm-f2-grp"><span>点一下加进群 · 已装好</span><b id="mcm-f2-ready-count"></b></div>
             <div class="mcm-f2-list" id="mcm-f2-ready" role="group" aria-label="已装好的 AI"></div>
+            <div class="mcm-f2-grp" id="mcm-f2-repair-head" hidden><span>需要处理</span><b id="mcm-f2-repair-count"></b></div>
+            <div class="mcm-f2-list" id="mcm-f2-repair" role="group" aria-label="已安装但需要处理的 AI" hidden></div>
             <div class="mcm-f2-grp" id="mcm-f2-missing-head" hidden><span>${companyApi.isCompany() ? '一键安装（公司内源）' : '未安装'}</span><b id="mcm-f2-missing-count"></b></div>
             <div class="mcm-f2-list" id="mcm-f2-missing" role="group" aria-label="还没装的 AI" hidden></div>
             <div class="mcm-f2-unsupported" id="mcm-f2-unsupported" hidden></div>

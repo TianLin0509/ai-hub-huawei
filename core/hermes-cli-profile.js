@@ -33,16 +33,28 @@ const hasAcp = python => [path.dirname(python), path.dirname(path.dirname(python
 // 只读文件、不起进程。
 function resolveHermesRuntime(env = process.env) {
   const explicit = envGet(env, 'AI_HUB_HERMES_PYTHON').trim();
-  if (explicit) return isFile(explicit) && hasAcp(explicit) ? { python: explicit, source: 'user', version: '' } : null;
+  if (explicit) return isFile(explicit) && hasAcp(explicit) ? { python: explicit, source: 'user', explicit: true, envVar: 'AI_HUB_HERMES_PYTHON', version: '' } : null;
+  const own = ownHermes(env);
+  let hub = null;
+  try {
+    const registry = require('./cli-tools/registry'), m = registry.managed('hermes', env);
+    if (m?.bin) hub = { python: m.bin, version: m.version || '', source: 'hub', dir: m.dir };
+    // 用户在 Hub 里更新过、自己装的那份更旧时，先用 Hub 这份；自己那份更新时用回自己的。
+    if (hub && m.prefer && registry.preferredManaged('hermes', env, own && { version: hermesVersion(own.python) })) return hub;
+  } catch (_) {}
+  return own || hub;
+}
+// 虚拟环境里装的版本：看 site-packages 下的 hermes_agent-<版本>.dist-info 目录名。
+function hermesVersion(python) {
+  try { for (const name of fs.readdirSync(path.join(path.dirname(path.dirname(python)), 'Lib', 'site-packages'))) { const m = /^hermes[_-]agent-(.+)\.dist-info$/i.exec(name); if (m) return m[1]; } } catch (_) {}
+  return '';
+}
+function ownHermes(env) {
   const local = envGet(env, 'LOCALAPPDATA') || path.join(envGet(env, 'USERPROFILE') || os.homedir(), 'AppData', 'Local');
   for (const venv of ['venv', '.venv']) {
     const python = path.join(local, 'hermes', 'hermes-agent', venv, 'Scripts', 'python.exe');
     if (isFile(python) && hasAcp(python)) return { python, source: 'user', version: '' };
   }
-  try {
-    const m = require('./cli-tools/registry').managed('hermes', env);
-    if (m?.bin) return { python: m.bin, version: m.version || '', source: 'hub', dir: m.dir };
-  } catch (_) {}
   return null;
 }
 

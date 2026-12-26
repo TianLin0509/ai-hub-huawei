@@ -44,10 +44,32 @@ function binUnder(modules) {
 }
 
 // 找 opencode：显式指定（AI_HUB_OPENCODE_PATH）→ 用户自己装的（PATH 上的 opencode.exe、npm 全局、官方安装脚本目录）→ Hub 一键安装的那份。
-// 只读文件、不起进程，体检和新建会话随时可以调。
+// 只读文件、不起进程，体检和新建会话随时可以调。只有「优先用 Hub 装的」生效、又要和用户那份比新旧时，才对单个 exe 读一次版本（按文件缓存）。
 function resolveOpencodeRuntime(env = process.env) {
   const explicit = envGet(env, 'AI_HUB_OPENCODE_PATH').trim();
-  if (explicit) return isFile(explicit) ? { bin: explicit, source: 'user', version: '' } : null;
+  if (explicit) return isFile(explicit) ? { bin: explicit, source: 'user', explicit: true, envVar: 'AI_HUB_OPENCODE_PATH', version: '' } : null;
+  const own = ownOpencode(env);
+  let hub = null;
+  try {
+    const registry = require('./cli-tools/registry'), m = registry.managed('opencode', env);
+    if (m?.bin) hub = { bin: m.bin, version: m.version || '', source: 'hub' };
+    if (hub && m.prefer && registry.preferredManaged('opencode', env, own && { version: own.version || exeVersion(own.bin) })) return hub;
+  } catch (_) {}
+  return own || hub;
+}
+const exeVersions = new Map();
+function exeVersion(bin) {
+  let key;
+  try { const st = fs.statSync(bin); key = `${bin}|${st.size}|${st.mtimeMs}`; } catch (_) { return ''; }
+  const seen = exeVersions.get(key);
+  if (!seen || (!seen.version && Date.now() - seen.at >= 10 * 60 * 1000)) {
+    let version = '';
+    try { version = (/\d+\.\d+\.\d+(?:-[\w.]+)?/.exec(require('node:child_process').execFileSync(bin, ['--version'], { windowsHide: true, timeout: 3000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })) || [''])[0]; } catch (_) {}
+    exeVersions.set(key, { version, at: Date.now() }); // 读不出也记 10 分钟：每次建会话都重试会卡界面
+  }
+  return exeVersions.get(key).version;
+}
+function ownOpencode(env) {
   const roots = [];
   for (const dir of envGet(env, 'PATH').split(path.delimiter).map(d => d.trim().replace(/^"|"$/g, '')).filter(Boolean)) {
     const direct = path.join(dir, exeName());
@@ -64,12 +86,7 @@ function resolveOpencodeRuntime(env = process.env) {
   }
   const home = envGet(env, 'USERPROFILE') || envGet(env, 'HOME') || os.homedir();
   const official = path.join(home, '.opencode', 'bin', exeName());
-  if (isFile(official)) return { bin: official, source: 'user', version: '' };
-  try {
-    const m = require('./cli-tools/registry').managed('opencode', env);
-    if (m?.bin) return { bin: m.bin, version: m.version || '', source: 'hub' };
-  } catch (_) {}
-  return null;
+  return isFile(official) ? { bin: official, source: 'user', version: '' } : null;
 }
 
 function diagnoseOpencode(env = process.env) {

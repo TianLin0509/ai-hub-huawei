@@ -55,7 +55,7 @@ function harness({ reply } = {}) {
   // 等后台那一轮（创建分身时顺手触发的 tick）和起草都结束，测试里的 tick 才不会因「上一轮还在跑」被跳过。
   const settle = async () => { for (let i = 0; i < 200 && (service.running.size || service.ticking); i += 1) await new Promise(r => setTimeout(r, 2)); };
   const tick = async () => { await settle(); await service.tick(); await settle(); };
-  const add = async input => { const r = await service.create(input); await settle(); return r.avatars.find(a => a.id === r.createdId); };
+  const add = async input => { const r = await service.create({ expectedOwner: service.owner(), ...input }); await settle(); return r.avatars.find(a => a.id === r.createdId); };
   return { service, world, tick, add, settle, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 const group = (extra = {}) => ({ tpl: 'qa', targets: [{ id: G.id, name: G.name, type: 'group' }], ...extra });

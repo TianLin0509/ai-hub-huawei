@@ -8,6 +8,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { LOCATED, updateFor } = require('./cli-tools/updates');
 
 const ITEM_TIMEOUT_MS = 8000;
 const STATUS = Object.freeze({ ok: 'ok', warn: 'warn', bad: 'bad', off: 'off' });
@@ -477,6 +478,19 @@ function probeList(ctx) {
     });
   }
   // Node.js 这一行的判断逻辑照旧（要看哪些 CLI 需要 Node），另带上定位中心的结论，界面据 extra.locate 出结论卡。
+  // 能更新的（2026-12-25）：旧版能用不算故障，状态仍是「正常」，只附上当前版本、最新版本和大小，由组件中心给「更新到 vX」。
+  if (ctx.cliLatest) for (const probe of probes) {
+    if (!LOCATED.includes(probe.id)) continue;
+    const inner = probe.run;
+    probe.run = async () => {
+      const row = await inner();
+      let up = null;
+      try {
+        up = row.status === STATUS.ok && updateFor(probe.id, { locate: row.locate, managed: require('./cli-tools/registry').managed(probe.id, env), component: ctx.cliLatest()[probe.id] });
+      } catch (error) { console.warn('[env-check] 没判出有没有新版：' + error.message); }
+      return up ? { ...row, updateAvailable: up } : row;
+    };
+  }
   const nodeProbe = probes.find(p => p.id === 'node');
   if (nodeProbe && ctx.locator) {
     const legacy = nodeProbe.run;

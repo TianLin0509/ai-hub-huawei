@@ -338,6 +338,7 @@ async function buildPi(p, dir, staging, o) {
   if (typeof p.patch === 'function') log(`${p.name} 运行环境补丁：改了 ${p.patch(root).length} 个文件`);
   for (const rel of p.install.check) if (!fs.existsSync(path.join(root, ...rel.split('/')))) throw new Error(`${p.name} 裁剪后运行环境不完整：` + rel);
   p.probeVersion = await run(process.execPath, [path.join(root, ...p.install.check[0].split('/')), '--version']);
+  p.install = withNodeNeed(p.install, path.join(root, 'node_modules'), Object.keys(p.deps || { [p.pkg]: 1 }));
   const entries = listTree(path.join(root, 'node_modules'), 'node_modules');
   for (const name of ['package.json', 'package-lock.json']) if (fs.existsSync(path.join(root, name))) entries.push({ name, file: path.join(root, name) });
   log(`打包 ${p.name} 运行环境：${entries.length} 个文件…`);
@@ -406,6 +407,20 @@ async function buildNpmTarball(p, dir, staging) {
   return { file: dest, bytes: got.bytes, sha256: got.sha256 };
 }
 
+// 这些包的 engines.node 合起来最低要哪一版 Node（写进目录，安装器据此决定要不要顺带装 Node）。和定位中心挑 Node 同一套算法。
+function nodeNeed(nm, pkgs, floor = '22.0.0') {
+  const { requiredNode } = require('../core/harness-locator/node-pick');
+  return pkgs.reduce((min, name) => {
+    let engines = null;
+    try { engines = JSON.parse(fs.readFileSync(path.join(nm, ...name.split('/'), 'package.json'), 'utf8')).engines; } catch { /* 没写就按下限 */ }
+    return requiredNode(min, engines);
+  }, floor);
+}
+function withNodeNeed(install, nm, pkgs) {
+  const need = nodeNeed(nm, pkgs);
+  return { ...install, minNode: Number(need.split('.')[0]), minNodeVersion: need };
+}
+
 // 缺的必需 peer → 版本范围（同名取第一个声明的范围），用于补装。
 function missingPeerSpecs(nm) {
   const out = {};
@@ -444,16 +459,31 @@ function missingPeers(nm, { detail = false } = {}) {
 }
 
 // 真起一次 app-boot：按 dsh 入口包的依赖把 @deepseek-ai/*app-boot* 动态 import 一遍（只加载模块、不跑会话），漏装依赖在这里就报出来。
-async function dshBootProbe(root) {
+async function dshBootProbe(root, node = process.execPath) {
   const scope = path.join(root, 'node_modules', '@deepseek-ai');
   const boots = fs.existsSync(scope) ? fs.readdirSync(scope).filter(n => /app-boot/.test(n)) : [];
   for (const b of boots) {
     const code = `import(${JSON.stringify('@deepseek-ai/' + b)}).then(()=>console.log('boot-ok'),e=>{console.error(e&&e.code||'',e&&e.message);process.exit(3)})`;
-    const out = await run(process.execPath, ['--input-type=module', '-e', code], { cwd: root }).catch(error => { throw new Error(`DSH 运行环境试加载 @deepseek-ai/${b} 失败：${error.message}`); });
+    const out = await run(node, ['--input-type=module', '-e', code], { cwd: root }).catch(error => { throw new Error(`DSH 运行环境试加载 @deepseek-ai/${b} 失败：${error.message}`); });
     if (!/boot-ok/.test(String(out))) throw new Error(`DSH 运行环境试加载 @deepseek-ai/${b} 没有回报成功`);
     log(`试加载 @deepseek-ai/${b}：通过`);
   }
   if (!boots.length) log('DSH 运行环境里没有 app-boot 包，跳过试加载');
+}
+
+// 用 DSH 自己的判断核对界面包：声明不支持这个 DSH 版本时，DSH 会拒绝加载，终端打不开（2026-12-25 0.3.0-rc.4 配界面包 0.21.3，卡片能用、终端起不来）。
+async function dshTuiCompat(root, node = process.execPath) {
+  const code = `import fs from 'node:fs';
+const { evaluatePluginCompatibility: judge } = await import('@deepseek-ai/dsh-app-boot');
+if (typeof judge !== 'function') throw new Error('DSH 里找不到兼容判断，要人工核对');
+const issue = judge(JSON.parse(fs.readFileSync('node_modules/@deepseek-harness-tui/dsh-tui/package.json', 'utf8')));
+console.log('compat:' + JSON.stringify(issue ? { tui: issue.version, dsh: issue.runtimeVersion, unmet: Object.keys(issue.requirements) } : null));`;
+  const out = String(await run(node, ['--input-type=module', '-e', code], { cwd: root }).catch(error => { throw new Error('核对界面包兼容失败：' + error.message); }));
+  const line = out.split(/\r?\n/).find(l => l.startsWith('compat:'));
+  if (!line) throw new Error('核对界面包兼容没有结果');
+  const issue = JSON.parse(line.slice(7));
+  if (issue) throw new Error(`界面包 ${issue.tui} 没声明支持 DSH ${issue.dsh}（${issue.unmet.length} 项不符，如 ${issue.unmet[0]}），终端会打不开`);
+  return '界面包声明支持这个 DSH 版本';
 }
 
 async function buildDsh(p, dir, staging, o) {
@@ -486,6 +516,8 @@ async function buildDsh(p, dir, staging, o) {
   const peerGaps = missingPeers(path.join(root, 'node_modules'));
   if (peerGaps.length) throw new Error('DSH 运行环境缺 peer 依赖（启动会 ERR_MODULE_NOT_FOUND）：' + peerGaps.slice(0, 8).join('；'));
   await dshBootProbe(root);
+  log(await dshTuiCompat(root));
+  p.install = withNodeNeed(p.install, path.join(root, 'node_modules'), ['@deepseek-ai/dsh', '@deepseek-harness-tui/dsh-tui']);
   const entries = listTree(path.join(root, 'node_modules'), 'node_modules');
   for (const name of ['package.json', 'package-lock.json']) if (fs.existsSync(path.join(root, name))) entries.push({ name, file: path.join(root, name) });
   log(`打包 DSH 运行环境：${entries.length} 个文件…`);
@@ -498,13 +530,18 @@ async function buildDsh(p, dir, staging, o) {
   return { file: dest, bytes: fs.statSync(dest).size, sha256: h.sha256 };
 }
 
-async function buildNode(p, dir, staging) {
-  const sums = await getText(`${NODE_MIRROR}/${p.nodeTag}/SHASUMS256.txt`);
+// 官方原版 node.exe（核对 SHASUMS256）：打 Node 组件、给其他组件冒烟都用它。
+async function downloadNodeExe(nodeTag, exe) {
+  const sums = await getText(`${NODE_MIRROR}/${nodeTag}/SHASUMS256.txt`);
   const line = sums.split(/\r?\n/).find(l => /\swin-x64\/node\.exe$/.test(l));
   if (!line) throw new Error('SHASUMS256.txt 里没有 win-x64/node.exe');
   const want = line.split(/\s+/)[0];
+  await download(`${NODE_MIRROR}/${nodeTag}/win-x64/node.exe`, exe, { sha256: want });
+  return want;
+}
+async function buildNode(p, dir, staging) {
   const exe = path.join(staging, 'node', 'node.exe');
-  await download(`${NODE_MIRROR}/${p.nodeTag}/win-x64/node.exe`, exe, { sha256: want });
+  const want = await downloadNodeExe(p.nodeTag, exe);
   p.probeVersion = await run(exe, ['--version']);
   const notice = `Node.js ${p.nodeTag} for Windows x64, unmodified official binary (sha256 ${want}).\nLicense: MIT, see https://github.com/nodejs/node/blob/${p.nodeTag}/LICENSE\n`;
   const dest = path.join(dir, p.file);
@@ -558,6 +595,42 @@ async function buildGit(p, dir, staging) {
   return { file: dest, bytes: fs.statSync(dest).size, sha256: h.sha256 };
 }
 
+const PLANNERS = { claude: planClaude, codex: planCodex, dsh: planDsh, node: planNode, git: planGit, pi: planPi, opencode: planOpencode, hermes: planHermes, kimi: planKimi, qwen: planQwen, zcode: planZcode };
+// 不放自家源的组件放到 official-only/，免得和要上传的文件混在一起被误传。
+function packageDir(p, o) { return p.mirror ? path.join(o.out, 'components', p.id, p.version) : path.join(o.out, 'official-only', p.id, p.version); }
+// 打一个组件：返回目录条目和汇总。
+async function buildComponent(p, staging, o) {
+  const dir = packageDir(p, o);
+  fs.mkdirSync(dir, { recursive: true });
+  log(`== ${p.name} ${p.version}`);
+  const built = p.id === 'dsh' ? await buildDsh(p, dir, staging, o) : (p.id === 'pi' || p.id === 'qwen' || p.id === 'zcode') ? await buildPi(p, dir, staging, o) : p.id === 'hermes' ? await buildHermes(p, dir, staging, o) : p.id === 'kimi' ? await buildKimi(p, dir, staging) : p.id === 'node' ? await buildNode(p, dir, staging)
+    : p.id === 'git' ? await buildGit(p, dir, staging) : await buildNpmTarball(p, dir, staging);
+  const rel = `${p.id}/${p.version}/${p.file}`;
+  // 不放自家源的组件（默认 Claude Code）：文件仍留在输出目录方便核对，但不进目录的 url，也不用上传。
+  return { file: built.file,
+    entry: { id: p.id, name: p.name, version: p.version, kind: 'tgz', license: p.license, preferOfficial: p.preferOfficial,
+      files: [{ name: p.file, bytes: built.bytes, sha256: built.sha256, ...(p.mirror ? { url: rel } : {}), ...(p.official.length ? { official: p.official } : {}) }],
+      install: p.install },
+    summary: { id: p.id, version: p.version, file: rel, bytes: built.bytes, upload: p.mirror, probe: p.probeVersion || '', files: p.fileCount || null, license: p.licenseDetail || p.license } };
+}
+// 签名并写出 components.json。先写临时文件再改名：别的程序不会读到写了一半的目录。
+function writeCatalog({ outRoot, components, previous, only, keyFile }) {
+  let catalog = { schema: 1, publishedAt: new Date().toISOString(), components };
+  if (keyFile) {
+    const privateKey = crypto.createPrivateKey(fs.readFileSync(keyFile));
+    catalog = catalogLib.sign(catalog, privateKey);
+    const pub = crypto.createPublicKey(privateKey).export({ type: 'spki', format: 'der' }).toString('hex');
+    if (pub !== catalogLib.PUBLIC_KEY_HEX) log('警告：这把私钥和程序里的公钥对不上，Hub 会拒绝这份目录');
+    catalogLib.validateCatalog(catalog, { key: crypto.createPublicKey(privateKey) });
+  } else catalogLib.validateCatalog(catalog, { key: null });
+  assertKept(previous, catalog.components, only);
+  fs.mkdirSync(outRoot, { recursive: true });
+  const file = path.join(outRoot, 'components.json'), temp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify(catalog, null, 2) + '\n', 'utf8');
+  fs.renameSync(temp, file);
+  return file;
+}
+
 async function main() {
   const o = parseArgs(process.argv.slice(2));
   if (o.help) { console.log(fs.readFileSync(__filename, 'utf8').split('\n').slice(2, 22).join('\n')); return; }
@@ -581,9 +654,8 @@ async function main() {
     const partial = catalogLib.IDS.some(id => !o.only.includes(id));
     if (partial && !previous.length && !o.fresh) throw new Error('只打部分组件（' + o.only.join(',') + '）却没有底目录，会丢掉其他组件；请加 --base <线上 components.json>，或确认要新目录时加 --fresh');
   }
-  const planners = { claude: planClaude, codex: planCodex, dsh: planDsh, node: planNode, git: planGit, pi: planPi, opencode: planOpencode, hermes: planHermes, kimi: planKimi, qwen: planQwen, zcode: planZcode };
   const plans = [];
-  for (const id of o.only) plans.push(await planners[id](o));
+  for (const id of o.only) plans.push(await PLANNERS[id](o));
   log('计划：');
   for (const p of plans) {
     const where = [p.mirror ? '自家源' : null, ...(p.official.length ? ['官方地址 ' + p.official.map(u => new URL(u).hostname).join(' / ')] : [])].filter(Boolean).join(' + ');
@@ -595,33 +667,10 @@ async function main() {
   fs.mkdirSync(staging, { recursive: true });
   const rebuilt = [];
   const summary = [];
-  for (const p of plans) {
-    // 不放自家源的组件放到 official-only/，免得和要上传的文件混在一起被误传。
-    const dir = p.mirror ? path.join(outRoot, p.id, p.version) : path.join(o.out, 'official-only', p.id, p.version);
-    fs.mkdirSync(dir, { recursive: true });
-    log(`== ${p.name} ${p.version}`);
-    const built = p.id === 'dsh' ? await buildDsh(p, dir, staging, o) : (p.id === 'pi' || p.id === 'qwen' || p.id === 'zcode') ? await buildPi(p, dir, staging, o) : p.id === 'hermes' ? await buildHermes(p, dir, staging, o) : p.id === 'kimi' ? await buildKimi(p, dir, staging) : p.id === 'node' ? await buildNode(p, dir, staging)
-      : p.id === 'git' ? await buildGit(p, dir, staging) : await buildNpmTarball(p, dir, staging);
-    const rel = `${p.id}/${p.version}/${p.file}`;
-    // 不放自家源的组件（默认 Claude Code）：文件仍留在输出目录方便核对，但不进目录的 url，也不用上传。
-    rebuilt.push({ id: p.id, name: p.name, version: p.version, kind: 'tgz', license: p.license, preferOfficial: p.preferOfficial,
-      files: [{ name: p.file, bytes: built.bytes, sha256: built.sha256, ...(p.mirror ? { url: rel } : {}), ...(p.official.length ? { official: p.official } : {}) }],
-      install: p.install });
-    summary.push({ id: p.id, version: p.version, file: rel, bytes: built.bytes, upload: p.mirror, probe: p.probeVersion || '', files: p.fileCount || null, license: p.licenseDetail || p.license });
-  }
+  for (const p of plans) { const b = await buildComponent(p, staging, o); rebuilt.push(b.entry); summary.push(b.summary); }
   const components = mergeComponents(previous, rebuilt, o.only);
   assertKept(previous, components, o.only);
-  let catalog = { schema: 1, publishedAt: new Date().toISOString(), components };
-  if (o.key) {
-    const privateKey = crypto.createPrivateKey(fs.readFileSync(o.key));
-    catalog = catalogLib.sign(catalog, privateKey);
-    const pub = crypto.createPublicKey(privateKey).export({ type: 'spki', format: 'der' }).toString('hex');
-    if (pub !== catalogLib.PUBLIC_KEY_HEX) log('警告：这把私钥和程序里的公钥对不上，Hub 会拒绝这份目录');
-    catalogLib.validateCatalog(catalog, { key: crypto.createPublicKey(privateKey) });
-  } else catalogLib.validateCatalog(catalog, { key: null });
-  assertKept(previous, catalog.components, o.only);
-  fs.mkdirSync(outRoot, { recursive: true });
-  fs.writeFileSync(path.join(outRoot, 'components.json'), JSON.stringify(catalog, null, 2) + '\n', 'utf8');
+  writeCatalog({ outRoot, components, previous, only: o.only, keyFile: o.key });
   fs.rmSync(staging, { recursive: true, force: true });
   log('完成：' + path.join(outRoot, 'components.json'));
   for (const s of summary) log(`  ${s.id.padEnd(6)} ${s.version.padEnd(24)} ${mb(s.bytes).padStart(9)}  ${s.upload ? '要上传' : '不上传（只走官方地址）'}  ${s.file}${s.files ? `（${s.files} 个文件）` : ''}${s.probe ? `  试运行：${s.probe.split('\n')[0]}` : ''}`);
@@ -629,4 +678,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch(error => { console.error('[cli-components] 失败：' + error.message); process.exit(1); });
-module.exports = { parseArgs, loadBase, resolveBase, mergeComponents, assertKept, missingPeers, missingPeerSpecs, dshBootProbe };
+module.exports = { DEFAULTS, NODE_MIRROR, PLANNERS, packageDir, buildComponent, writeCatalog, downloadNodeExe, nodeNeed, getJson, getText, run, log, parseArgs, loadBase, resolveBase, mergeComponents, assertKept, missingPeers, missingPeerSpecs, dshBootProbe, dshTuiCompat };

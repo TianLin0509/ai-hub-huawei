@@ -6,6 +6,7 @@ const fs = require('node:fs'), path = require('node:path'), os = require('node:o
 const assert = require('node:assert/strict');
 const { launchIsolatedHub, gracefulQuit, _waitMs } = require('./helpers/hub-launcher');
 const { connectFirstPage } = require('./helpers/cdp-client');
+const { railClick, railHas } = require('./helpers/rail-nav');
 const D = require('../core/company-assistant/data');
 const repo = path.resolve(__dirname, '..');
 const out = path.resolve(process.argv[2] || 'artifacts/avatar-page-cdp');
@@ -53,17 +54,29 @@ function seedFleet(dataDir, now, snap) {
         AI_HUB_CODEAGENT_COMMAND: path.join(repo, 'tests/fixtures/codeagent-pool-fake/codeagent.cmd'),
         AI_HUB_CODEAGENT_CONFIG_DIR: path.join(root, 'personal'), AI_HUB_CODEAGENT_POOL_SCAN_ROOT: path.join(root, 'scan'),
         CLAUDE_CONFIG_DIR: path.join(root, 'unused-claude'), CODEX_HOME: path.join(root, 'unused-codex'), HUB_SESSION_SEARCH_DISABLE_NATIVE: '1',
-        CLAUDE_HUB_COMPANY_ASSISTANT: '1', CLAUDE_HUB_ASSISTANT_TIMER: '0', CLAUDE_HUB_FORUM_TIMER: '0',
+        CLAUDE_HUB_COMPANY_ASSISTANT: '1', CLAUDE_HUB_ASSISTANT_TIMER: '0', CLAUDE_HUB_FORUM_TIMER: '0', CLAUDE_HUB_W3_TIMER: '0',
         CLAUDE_HUB_WELINK_CLI: path.join(repo, 'tests/fixtures/welink-cli-standin.js'), WELINK_STANDIN_LOG: cliLog, WELINK_STANDIN_ANY_GROUP: '1',
         CLAUDE_HUB_EGRESS_FIXTURE: JSON.stringify({ domestic: { ok: false, error: 'offline test' }, foreign: { ok: false, error: 'offline test' } }),
       } });
       c = await connectFirstPage(hub);
       await c.send('Network.enable'); await c.send('Network.setBlockedURLs', { urls: ['http://*', 'https://*'] });
       await c.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-      const until = async (expr, ms = 20000) => { for (const end = Date.now() + ms; Date.now() < end;) { if (await c.eval(expr)) return; await _waitMs(100); } throw Error('Timeout: ' + expr); };
+      await c.eval(`localStorage.setItem('hubh_avatar_ui_legacy', '1')`);
+      const until = async (expr, ms = 20000) => { for (const end = Date.now() + ms; Date.now() < end;) { if (typeof expr === 'function' ? await expr() : await c.eval(expr)) return; await _waitMs(100); } throw Error('Timeout: ' + expr); };
       const click = async selector => {
-        await until(`!!document.querySelector(${JSON.stringify(selector)})`);
-        const point = await c.eval(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+        await until(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return !!e&&e.getBoundingClientRect().width>0})()`);
+        const point = await c.eval(`(()=>{
+          const e = document.querySelector(${JSON.stringify(selector)});
+          e.scrollIntoView({ block: 'nearest' });
+          let r = e.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2, t = document.elementFromPoint(x, y);
+          if (t && t !== e && !e.contains(t)) {
+            const w3 = t.closest?.('.w3-card'); if (w3) w3.querySelector('[data-w3c="close"]')?.click();
+            const nt = t.closest?.('.hub-notice'); if (nt) nt.querySelector('.hub-notice-close')?.click();
+            const dg = t.closest?.('dialog[open]'); if (dg && !e.closest('dialog[open]')) dg.close();
+            r = e.getBoundingClientRect(); x = r.x + r.width / 2; y = r.y + r.height / 2;
+          }
+          return { x, y };
+        })()`);
         await c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
         for (const type of ['mousePressed', 'mouseReleased']) await c.send('Input.dispatchMouseEvent', { type, button: 'left', clickCount: 1, ...point });
       };
@@ -77,15 +90,17 @@ function seedFleet(dataDir, now, snap) {
         return m;
       };
       const sends = () => (fs.existsSync(cliLog) ? fs.readFileSync(cliLog, 'utf8').trim().split(/\r?\n/).filter(Boolean).map(JSON.parse) : []).filter(a => a[1] === 'send-to-user' || a[1] === 'send-to-group');
-      await until(`(()=>{const b=document.getElementById('btn-avatar');return !!b&&!b.hidden&&getComputedStyle(b).display!=='none'})()`);
-      assert.ok((await text('#btn-avatar')).includes('分身') && (await text('#btn-avatar')).includes('Beta'), '左侧栏入口标了 Beta');
-      await click('#btn-avatar');
+      await until(`!document.querySelector('.boot-splash-layer')`, 45000);
+      await until(() => railHas(c, 'btn-avatar'));
+      await c.eval(`document.querySelectorAll('dialog[open]').forEach(d=>d.close())`);
+      assert.ok((await text('#btn-avatar')).includes('分身') && !(await text('#btn-avatar')).includes('Beta'), '左侧栏入口已去除 Beta 标志');
+      await railClick(c, click, 'btn-avatar');
       await until(`!document.getElementById('avatar-page')?.hidden`);
       if (round === 0) {
         await until(`document.querySelectorAll('#avatar-page .avx-tpl').length===4`);
-        assert.ok((await text('.avx-head h1')).includes('Beta'));
+        assert.ok(!(await text('.avx-head h1')).includes('Beta'), '分身页头已去除 Beta 标志');
         await shot('1-first-use'); await oneScreen('首次使用');
-        result.checks.push('全新用户：左侧栏和页头都标 Beta，直接看到 4 个模板，不需要填任何东西');
+        result.checks.push('全新用户：左侧栏和页头均无 Beta，直接看到 4 个模板，不需要填任何东西');
         await click('#avatar-page .avx-tpl[data-t="qa"]');
         await until(`[...document.querySelectorAll('#avatar-page .avx-pk')].some(e=>e.textContent==='工具用户群')`);
         assert.equal(await c.eval(`document.querySelector('#avatar-page [data-av="wiz-go"]').disabled`), true, '没选群不能创建');
@@ -97,7 +112,7 @@ function seedFleet(dataDir, now, snap) {
         await shot('3-created'); await oneScreen('创建后');
         result.checks.push('选模板、选群、创建三步走通，配置写入本机；默认动作是起草');
         assert.equal(sends().length, 0); result.checks.push('创建和起草过程没有发出任何消息');
-        await click('#btn-home'); await until(`document.getElementById('avatar-page').hidden`);
+        await railClick(c, click, 'btn-home'); await until(`document.getElementById('avatar-page').hidden`);
         result.checks.push('切到主页时分身页收起');
       } else {
         await until(`document.querySelectorAll('#avatar-page .avx-it').length===3`);
@@ -145,12 +160,14 @@ function seedFleet(dataDir, now, snap) {
         routeState.lastError = '供应商 bad 的接口不接受对话请求（405）';
         routeState.providerRepair = { account: 'personal', canUseManual: false };
         fs.writeFileSync(routeStateFile, JSON.stringify(routeState));
-        await click('#btn-home'); await click('#btn-avatar'); await click('#avatar-page .avx-row[data-id="vqa"]');
+        await railClick(c, click, 'btn-home'); await until(`document.getElementById('avatar-page').hidden`);
+        await railClick(c, click, 'btn-avatar'); await until(`!document.getElementById('avatar-page').hidden`);
+        await click('#avatar-page .avx-row[data-id="vqa"]');
         await until(`!!document.querySelector('#avatar-page [data-av="provider-settings"]')`);
         assert.equal(await c.eval(`document.querySelectorAll('#avatar-page [data-av="repair-provider"]').length`), 0);
         await click('#avatar-page [data-av="provider-settings"]');
-        await until(`document.getElementById('avatar-page').hidden && !!document.querySelector('#company-assistant-page [data-model-choice]')`);
-        result.checks.push('分身无手动成功记录时只显示设置入口，点击后收起分身并打开助理模型页');
+        await until(`!document.getElementById('avatar-page').hidden && !!document.querySelector('.fa-popup')`);
+        result.checks.push('分身无手动成功记录时只显示设置入口，点击后留在分身页就地打开模型选择弹层');
       }
       await stop();
     }

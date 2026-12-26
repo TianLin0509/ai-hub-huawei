@@ -30,11 +30,14 @@ const GROUP_SYSTEM = [
 
 const NO_READONLY_TOOLS_ERROR = '命令行工具未探测到只读零工具参数（--tools），为保障本机安全已拒绝在群聊中执行';
 
+const { stripFeatureFlagSdkLogs } = require('../strip-sdk-logs');
+
 function cleanAnswer(raw) {
-  return String(raw || '')
-    .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
-    .replace(/扩展初始化中：\S*?\.m?js\s*/g, '')
-    .replace(/\r\n/g, '\n')
+  return stripFeatureFlagSdkLogs(
+    String(raw || '')
+      .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+      .replace(/扩展初始化中：\S*?\.m?js\s*/g, '')
+  )
     .trim()
     .slice(0, MAX_ANSWER_CHARS);
 }

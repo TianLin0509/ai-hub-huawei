@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { missingPeers, missingPeerSpecs } = require('../scripts/build-cli-components.js');
+const { missingPeers, missingPeerSpecs, dshTuiCompat } = require('../scripts/build-cli-components.js');
 
 function tree(t) {
   const nm = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-peers-')), 'node_modules');
@@ -30,4 +30,21 @@ test('peer 在上层 node_modules 或嵌套位置都算找得到', t => {
   pkg('a', { name: 'a' });
   pkg('a/node_modules/c', { name: 'c' });
   assert.deepEqual(missingPeers(nm), []);
+});
+
+// app-boot 用真包里 evaluatePluginCompatibility 的同一口径（engines.dsh 优先，否则逐个 dsh-* peer 比 DSH 版本）；版本与范围取自 2026-12-25 的真实组合。
+test('界面包没声明支持这个 DSH 版本要拦下，支持的放行，判断接口没了也拦', async t => {
+  const { nm, pkg } = tree(t);
+  const boot = body => { pkg('@deepseek-ai/dsh-app-boot', { name: '@deepseek-ai/dsh-app-boot', version: '0.3.0-rc.4', type: 'module', main: 'index.js' }); fs.writeFileSync(path.join(nm, '@deepseek-ai/dsh-app-boot/index.js'), body); };
+  const tui = (version, range) => pkg('@deepseek-harness-tui/dsh-tui', { name: '@deepseek-harness-tui/dsh-tui', version, peerDependencies: { '@deepseek-ai/dsh-agent': range, '@deepseek-ai/schemastery': '^3.18.1' } });
+  boot(`export function evaluatePluginCompatibility(m) {
+    const bad = Object.entries(m.peerDependencies).filter(([n, r]) => n.startsWith('@deepseek-ai/dsh-') && !r.split(' || ').includes('0.3.0-rc.4'));
+    return bad.length ? { version: m.version, runtimeVersion: '0.3.0-rc.4', requirements: Object.fromEntries(bad) } : undefined;
+  }`);
+  tui('0.21.3', '0.3.0-rc.1 || 0.3.0-rc.2');
+  await assert.rejects(dshTuiCompat(path.dirname(nm)), /界面包 0\.21\.3 没声明支持 DSH 0\.3\.0-rc\.4（1 项不符，如 @deepseek-ai\/dsh-agent）/);
+  tui('0.21.4', '0.3.0-rc.3 || 0.3.0-rc.4 || 0.3.0-rc.5');
+  assert.equal(await dshTuiCompat(path.dirname(nm)), '界面包声明支持这个 DSH 版本');
+  boot('export const other = 1;');
+  await assert.rejects(dshTuiCompat(path.dirname(nm)), /找不到兼容判断/);
 });

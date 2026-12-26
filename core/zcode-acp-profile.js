@@ -68,7 +68,10 @@ function runtimeAt(root, source) {
 // 找 zcode：显式指定的目录（下有 node_modules）→ Hub 一键安装的那份。只读文件、不起进程。
 function resolveZcodeRuntime(env = process.env) {
   const explicit = envGet(env, 'AI_HUB_ZCODE_PATH').trim();
-  if (explicit) return runtimeAt(explicit, 'user');
+  if (explicit) {
+    const hit = runtimeAt(explicit, 'user');
+    return hit ? { ...hit, explicit: true, envVar: 'AI_HUB_ZCODE_PATH' } : null;
+  }
   try {
     const m = require('./cli-tools/registry').managed('zcode', env);
     const hit = m && runtimeAt(m.dir, 'hub');

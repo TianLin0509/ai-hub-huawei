@@ -74,7 +74,7 @@ function gatewayRow(dataDir, deps = {}) {
 // 外发消息、附件选取/修改/打开、撤回、自动回复开关与批量操作仅允许主窗口主页面调用（与助理待审卡同口径）。
 const MAIN_FRAME_ONLY = new Set([
   'send', 'pick-attachment', 'remove-attachment', 'toggle-attachment-kind', 'open-attachment',
-  'recall', 'finish-many', 'auto-send', 'create', 'update', 'remove', 'pause-all',
+  'recall', 'finish-many', 'auto-send', 'create', 'one-click-setup', 'rebuild-memory', 'set-leader', 'update', 'remove', 'pause-all',
   'persona', 'tryout-run', 'tryout-rate', 'tryout-cancel',
   'drop', 'done', 'remind-only', 'redraft', 'correct-item', 'correction-toggle', 'reassign-target',
   'work-cwd', 'pick-source',
@@ -87,6 +87,9 @@ function registerAvatarIpc(ipcMain, getService, { dialog = null, getWindow = () 
     // force：用户在选群处点「重新读取」，已有当天快照也现查一次 WeLink 最近会话（5 秒内只查一次）。
     targets: (s, r) => s.targets({ refresh: true, force: r?.force === true }),
     create: (s, r) => s.create(r || {}),
+    'one-click-setup': (s, r) => s.oneClickSetup(r || {}),
+    'rebuild-memory': (s, r) => s.rebuildMemory(id(r)),
+    'set-leader': (s, r) => s.setLeader(r || {}),
     update: (s, r) => s.update(id(r), r?.patch || {}),
     // 免确认自动回复：打开必须带 ack（页面上勾了风险确认），关闭随时生效。
     'auto-send': (s, r) => s.setAutoSend(id(r), { on: typeof r?.on === 'boolean' ? r.on : undefined, ack: r?.ack === true, scope: r?.scope, convs: r?.convs }),

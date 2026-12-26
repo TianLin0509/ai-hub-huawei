@@ -26,14 +26,14 @@ function discardResponse(value,notify) {
   try { Promise.resolve(value?.body?.cancel()).catch(()=>notify('L1_RESPONSE_CLEANUP_FAILED')); }
   catch { notify('L1_RESPONSE_CLEANUP_FAILED'); }
 }
-function stage(operation,signal,code,onLate) {
+function stage(operation,signal,code,onLate,mapError) {
   if (signal?.aborted) return Promise.reject(error('L1_ABORTED',499));
   return new Promise((resolve,reject)=>{
     let settled=false;
-    const finish=(ok,value)=>{if(settled){if(ok)onLate?.(value);return;}settled=true;signal?.removeEventListener('abort',abort);ok?resolve(value):reject(error(code));};
+    const finish=(ok,value)=>{if(settled){if(ok)onLate?.(value);return;}settled=true;signal?.removeEventListener('abort',abort);ok?resolve(value):reject(error((mapError&&mapError(value))||code));};
     const abort=()=>{if(settled)return;settled=true;signal?.removeEventListener('abort',abort);reject(error('L1_ABORTED',499));};
     signal?.addEventListener('abort',abort,{once:true});
-    Promise.resolve().then(()=>{if(signal?.aborted){abort();return;}return operation();}).then(value=>finish(true,value),()=>finish(false));
+    Promise.resolve().then(()=>{if(signal?.aborted){abort();return;}return operation();}).then(value=>finish(true,value),caught=>finish(false,caught));
   });
 }
 
@@ -148,7 +148,11 @@ function buildPersonalL1Provider({readAccessToken,getIdentity,signer,modelMap,th
       check(headerText(token)&&!/[\x00-\x20\x7f]/.test(token),'L1_ACCESS_TOKEN_INVALID');
       const identity=await stage(()=>getIdentity(token,{signal}),signal,'L1_IDENTITY_FAILED');
       check(object(identity)&&headerText(identity.account)&&(identity.deptPath===''||headerText(identity.deptPath)),'L1_IDENTITY_UNVERIFIED');
-      const signature=await stage(()=>signHash3(token,wireModel),signal,'L1_SIGNATURE_FAILED');
+      const signature=await stage(()=>signHash3(token,wireModel),signal,'L1_SIGNATURE_FAILED',undefined,caught=>{
+        let code;
+        try { code = caught && typeof caught === 'object' ? Object.getOwnPropertyDescriptor(caught, 'code')?.value : undefined; } catch { /* No external getter is evaluated. */ }
+        return code === 'SIGNER_WORKER_TIMEOUT' ? 'L1_SIGNATURE_TIMEOUT' : 'L1_SIGNATURE_FAILED';
+      });
       check(object(signature)&&headerText(signature.hash3)&&signature.hash3.length===64
         &&typeof signature.timestamp==='string'&&/^\d+$/.test(signature.timestamp)
         &&typeof signature.spanId==='string'&&/^[0-9a-f]{16}$/i.test(signature.spanId)
