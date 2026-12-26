@@ -34,7 +34,9 @@ function setup(t, { veto = false, drainSafe = true, overlays = false } = {}) {
   const pet = { destroyed: false, isDestroyed() { return this.destroyed; }, close() { this.destroyed = true; stop('pet-close'); } };
   const petMenu = { ...pet, close() { this.destroyed = true; stop('pet-menu-close'); } };
   const notification = { ...pet, close() { this.destroyed = true; stop('notification-close'); } };
-  if (overlays) windows.push(pet, petMenu, notification);
+  const w3BuiltinWin = { ...pet, close() { this.destroyed = true; stop('w3-builtin-close'); } };
+  const forumBgWin = { ...pet, close() { this.destroyed = true; stop('forum-bg-close'); } };
+  if (overlays) windows.push(pet, petMenu, notification, w3BuiltinWin, forumBgWin);
   main.webContents = new EventEmitter();
   main.destroyed = false;
   main.veto = veto;
@@ -80,6 +82,15 @@ function setup(t, { veto = false, drainSafe = true, overlays = false } = {}) {
     companyForumEdge: { close: async () => { await Promise.resolve(); stop('forum-edge'); } },
     // 考勤自建的无头 Edge（没开帖子时才有；2026-12-02 免密登录审查 P1-3 起退出时收掉）。
     companyAttendanceEdge: { close: async () => { await Promise.resolve(); stop('attendance-edge'); } },
+    companyForumBrowser: { getWindows: () => overlays ? [forumBgWin] : [], close: () => stop('forum-browser') },
+    companyAttendanceBrowser: { getWindows: () => [], close: () => stop('attendance-browser') },
+    companyW3Browser: { getWindows: () => [], close: () => stop('w3-browser') },
+    require: name => {
+      if (name === './main/w3-builtin-browser') return { getBuiltinWindows: () => overlays ? [w3BuiltinWin] : [] };
+      if (name === './main/company-edge-capture') return { killAll() {} };
+      if (name === './main/openx-download-recorder') return { killAll() {} };
+      return {};
+    },
     accountCenter: { stopPump: () => stop('account-pump'), adapter: { dispose: () => stop('account-adapter') } },
     hubAccountsService: { stopAuto: () => stop('hub-accounts') },
     hubPetController: { getWindows: () => overlays ? [pet, petMenu] : [], dispose: () => {
@@ -198,6 +209,8 @@ test('实际 app.quit 入口拒绝关闭时，代理、账号、心跳及桌宠�
   }
   assert.equal(f.stopped['pet-close'], undefined, '桌宠没有被通用关窗确认提前关闭');
   assert.equal(f.stopped['pet-menu-close'], undefined);
+  assert.equal(f.stopped['w3-builtin-close'], undefined, 'W3 内置后台窗口被豁免，不阻塞或提前关闭');
+  assert.equal(f.stopped['forum-bg-close'], undefined, '帖子后台窗口被豁免，不阻塞或提前关闭');
   assert.equal(f.pet.destroyed, true);
   assert.equal(f.petMenu.destroyed, true);
 });

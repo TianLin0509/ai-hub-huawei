@@ -7,18 +7,22 @@
 const net = require('net');
 
 const XGATE_PORT = 18080;
+const XGATE_PORTS = [18080, 63735];
 
-// 本机 xGate 端口能不能连上：running / absent。只做 TCP 连接，不发任何数据。
-function probeXgate({ port = XGATE_PORT, timeoutMs = 1500, hosts = ['127.0.0.1', '::1'], connect = net.connect } = {}) {
-  const one = host => new Promise(resolve => {
+// 本机 xGate / SPES5 端口能不能连上：running / absent。默认同时探测 18080 与 63735，只做 TCP 连接，不发任何数据。
+function probeXgate({ port, ports, timeoutMs = 1500, hosts = ['127.0.0.1', '::1'], connect = net.connect } = {}) {
+  const targets = port != null ? [port] : (Array.isArray(ports) && ports.length ? ports : XGATE_PORTS);
+  const one = (host, p) => new Promise(resolve => {
     let done = false;
     const finish = ok => { if (done) return; done = true; try { sock.destroy(); } catch { /* 已关 */ } resolve(ok); };
-    const sock = connect({ host, port });
+    const sock = connect({ host, port: p });
     sock.setTimeout?.(timeoutMs, () => finish(false));
     sock.once('connect', () => finish(true));
     sock.once('error', () => finish(false));
   });
-  return Promise.all(hosts.map(one)).then(list => (list.some(Boolean) ? 'running' : 'absent'), () => 'unknown');
+  const probes = [];
+  for (const p of targets) for (const h of hosts) probes.push(one(h, p));
+  return Promise.all(probes).then(list => (list.some(Boolean) ? 'running' : 'absent'), () => 'unknown');
 }
 
 // 停在登录页时给用户的一句提醒（只写原因和下一步，按钮在页面上）。
@@ -43,4 +47,4 @@ async function diagnoseLogin(opts = {}) {
 const TRANSIENT_EDGE = /排队超过|可用内存只剩|已取消/;
 function transientEdgeError(text) { return TRANSIENT_EDGE.test(String(text || '')); }
 
-module.exports = { XGATE_PORT, probeXgate, loginHint, diagnoseLogin, transientEdgeError };
+module.exports = { XGATE_PORT, XGATE_PORTS, probeXgate, loginHint, diagnoseLogin, transientEdgeError };

@@ -68,6 +68,7 @@ const DETAIL_SCRIPT = `(() => {
 
 function createForumBrowser({ BrowserWindow, BaseWindow = null, session = null, partition = 'persist:company-forum', logger = console, loginCheck = null } = {}) {
   let owner = null, loginWin = null, loginSite = '', busy = Promise.resolve();
+  const liveWindows = new Set();
   // 登录体检（core/company-forum/cookie-health.js）：只记 cookie 个数与剩余有效期；不等它、出错也不影响取数和登录。
   const checkLogin = (stage, url, opts) => { try { if (loginCheck && session) void loginCheck.record(session.fromPartition(partition), stage, url, opts); } catch { /* 体检不影响主流程 */ } };
   function ensureOwner() {
@@ -85,6 +86,9 @@ function createForumBrowser({ BrowserWindow, BaseWindow = null, session = null, 
       ...(parent ? { parent } : {}), show, width: 1400, height: 900, title, autoHideMenuBar: true,
       webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, spellcheck: false },
     });
+    liveWindows.add(win);
+    win.webContents.on?.('will-prevent-unload', ev => { try { ev.preventDefault(); } catch {} });
+    win.once?.('closed', () => { liveWindows.delete(win); });
     win.webContents.setAudioMuted?.(true);
     // 站点弹新窗口（比如帖子在新标签打开）：在同一个窗口里跳过去，不另开。
     win.webContents.setWindowOpenHandler?.(({ url }) => { if (/^https?:/i.test(url)) void win.loadURL(url).catch(() => {}); return { action: 'deny' }; });
@@ -269,10 +273,20 @@ function createForumBrowser({ BrowserWindow, BaseWindow = null, session = null, 
       void load(win, url).catch(error => { logger.warn?.('[company-forum] login load', error.message); finish(false, '登录页面没打开：' + error.message); });
     });
   }
-  function close() { try { if (loginWin && !loginWin.isDestroyed()) loginWin.destroy(); } catch { /* 已关 */ } try { if (owner && !owner.isDestroyed?.()) owner.destroy?.(); } catch { /* 已关 */ } }
+  function close() {
+    for (const w of [...liveWindows]) { try { if (!w.isDestroyed?.()) w.destroy(); } catch { /* 已关 */ } }
+    liveWindows.clear();
+    try { if (loginWin && !loginWin.isDestroyed()) loginWin.destroy(); } catch { /* 已关 */ }
+    try { if (owner && !owner.isDestroyed?.()) owner.destroy?.(); } catch { /* 已关 */ }
+    owner = null;
+  }
+  function getWindows() {
+    for (const w of [...liveWindows]) { if (w.isDestroyed?.()) liveWindows.delete(w); }
+    return [...liveWindows];
+  }
   // 退出登录：清掉这个分区里的登录状态。
   async function clearLogin() { if (!session) return; await session.fromPartition(partition).clearStorageData(); }
-  return { capture, detail, evaluate, login, close, clearLogin };
+  return { capture, detail, evaluate, login, close, clearLogin, getWindows };
 }
 
 module.exports = { createForumBrowser, collectScript, clickScript, DETAIL_SCRIPT };

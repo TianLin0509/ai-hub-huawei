@@ -16,7 +16,11 @@ const OFFSCREEN = { x: -24000, y: -24000 };
 function prepareBackgroundChromium(app) {
   // An off-screen or covered window is otherwise treated as hidden: no frames,
   // no requestAnimationFrame, timers clamped to 1 Hz.
-  app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+  // Comma-merge with any existing disable-features (such as LocalNetworkAccessChecks for W3 xGate).
+  const existing = String(app.commandLine.getSwitchValue?.('disable-features') || '').trim();
+  const feats = new Set(existing ? existing.split(',').map(s => s.trim()).filter(Boolean) : []);
+  feats.add('CalculateNativeWinOcclusion');
+  app.commandLine.appendSwitch('disable-features', [...feats].join(','));
   app.commandLine.appendSwitch('disable-renderer-backgrounding');
   app.commandLine.appendSwitch('disable-background-timer-throttling');
   app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
@@ -59,11 +63,14 @@ function keepWindowInBackground(win) {
   const contents = win.webContents;
   try { contents.setBackgroundThrottling(false); } catch {}
   // Page-level focus without OS focus: document.hasFocus(), focus/blur events
-  // and :focus styles behave as in the foreground window.
-  try {
-    contents.debugger.attach('1.3');
-    void contents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
-  } catch {}
+  // and :focus styles behave as in the foreground window. Skip internal W3/forum
+  // debugger-driven windows so their own CDP debugger sessions do not collide.
+  if (!/^(?:AI HUB-H W3 |W3 单点登录|AI Hub 论坛)/.test(String(win.getTitle?.() || ''))) {
+    try {
+      contents.debugger.attach('1.3');
+      void contents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
+    } catch {}
+  }
   return win;
 }
 

@@ -49,8 +49,9 @@ const netCode = (t) => String(t || '').replace(/^net::/, '').trim();
 // 本机 Edge 能不能用来免密：装了 Edge、且有可复制的用户资料（Local State / Cookies / Preferences 至少一个）。
 // 不能用时，「登录」按钮退回原来的 Hub 登录窗口（审查 P1-1：没用过 Edge 的人不能因此登不上）。
 function edgeReady(env = process.env, find = findEdge) {
+  // 2026-12-06 / 2026-12-25：w3 登录中心开着时直接走内置登录分区，不依赖本机外部 Edge 或其用户资料（设计审 Antigravity P1-5）。
+  if (find === findEdge && require('./w3-login-route').centerEnabled()) return { ok: true };
   if (!find(env)) return { ok: false, reason: '本机没有找到 Edge' };
-  // 2026-12-06：w3 登录中心开着时用它自己的资料，不需要本机 Edge 用户资料（设计审 Antigravity P1-5）。
   if (require('./w3-login-route').centerEnabled()) return { ok: true };
   const src = path.join(env.LOCALAPPDATA || '', 'Microsoft', 'Edge', 'User Data');
   if (!['Local State', 'Default/Network/Cookies', 'Default/Preferences'].some((f) => fs.existsSync(path.join(src, f)))) return { ok: false, reason: '本机没有 Edge 用户资料' };

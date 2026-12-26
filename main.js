@@ -43,6 +43,16 @@ try { require('./core/hub-control.js').removeStaleDevToolsActivePort(app.getPath
 if (_cdpMode.append) {
   app.commandLine.appendSwitch('remote-debugging-port', '0');
 }
+// 公司版内置 W3 分区启动开关：必须在 app.whenReady() 之前注册，放行登录站访问本机 SPES5 免密回环端口并声明可信域认证白名单。
+try {
+  if (require('./core/distribution').target === 'company') {
+    const cd = require('./core/company-domain');
+    const dataDir = require('./core/data-dir.js').getHubDataDir();
+    require('./main/w3-builtin-browser').configureW3AppSwitches(app, {
+      domains: [cd.DEFAULT_DOMAIN, cd.PARTNER_W3_DOMAIN, cd.knownW3Domain(dataDir).domain],
+    });
+  }
+} catch { /* 非公司版或早期环境读取失败时跳过 */ }
 const { SessionManager, clearSessionManagerConfigCache } = require('./core/session-manager.js');
 const { WorkspaceService, normalizeKey: normalizeWorkspaceKey } = require('./core/workspace-service.js');
 const stateStore = require('./core/state-store.js');
@@ -4546,8 +4556,44 @@ try {
       openxPending: () => { const d = appUpdateControllerRef?.openxRecorder?.diagnostics?.(); return d ? { count: d.pendingCount, reconciling: !!d.reconciling } : null; },
       // 默认浏览器回传登录（2026-12-09）：只允许打开本次的本机回调地址——http、localhost.<当前门户的公司域>、1024–65535 端口、
       // 路径 /w3-login/<32 位十六进制>、无账号/参数/片段；别的一律不开（安全审查 P1-2）。
-      openExternal: url => (require('./core/w3-login/local-callback').isCallbackUrl(url, require('./core/w3-login/local-callback').portalDomain(w3PortalUrl()))
-        ? shell.openExternal(url) : Promise.reject(new Error('not a w3 callback url'))),
+      // 隔离测试钩子（仅 w3TestHooks 且显式指定 headless-edge / headless-chrome 时生效，生产实例 100% 走 shell.openExternal）：
+      // 用全新空白临时资料目录无头拉起真实系统浏览器完成回调，零弹窗抢焦点、零读取用户日常浏览器 Cookie。
+      openExternal: url => {
+        const L2 = require('./core/w3-login/local-callback');
+        if (!L2.isCallbackUrl(url, L2.portalDomain(w3PortalUrl()))) return Promise.reject(new Error('not a w3 callback url'));
+        const testBrowser = w3TestHooks ? String(process.env.AI_HUB_W3_TEST_BROWSER_MODE || '').trim() : '';
+        if (testBrowser === 'headless-edge' || testBrowser === 'headless-chrome') {
+          const candidates = testBrowser === 'headless-chrome'
+            ? ['C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe']
+            : ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'];
+          const exe = candidates.find(p => fs.existsSync(p));
+          if (!exe) return Promise.reject(new Error('test headless browser not found'));
+          const prof = fs.mkdtempSync(path.join(os.tmpdir(), 'hubh-w3-cb-'));
+          const proxyArgs = process.argv.filter(a => typeof a === 'string' && (/^--proxy-server=/.test(a) || /^--proxy-bypass-list=/.test(a)));
+          const child = spawn(exe, [`--user-data-dir=${prof}`, '--headless=new', '--no-first-run', '--no-default-browser-check', ...proxyArgs, url], { stdio: 'ignore', windowsHide: true });
+          let cleaned = false;
+          const cleanup = () => {
+            if (cleaned) return;
+            cleaned = true;
+            clearTimeout(timer);
+            try {
+              if (child.pid && child.exitCode === null) {
+                require('child_process').execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 });
+              }
+            } catch {}
+            setTimeout(() => { try { fs.rmSync(prof, { recursive: true, force: true }); } catch {} }, 600).unref?.();
+          };
+          const timer = setTimeout(cleanup, 35000);
+          timer.unref?.();
+          child.once('exit', cleanup);
+          w3LoginCenter?.once?.('login-ok', cleanup);
+          w3LoginCenter?.once?.('login-failed', cleanup);
+          w3LoginCenter?.once?.('logout', cleanup);
+          app.once('will-quit', cleanup);
+          return Promise.resolve();
+        }
+        return shell.openExternal(url);
+      },
     });
     // #1092：合作方员工的 w3 站点解析不到时自动回退主域名（只查 DNS，后台不等结果）；门户、登录都跟着走。
     afterStartupProceed(() => require('./core/company-domain').ensureW3Domain(w3DataDir).catch(() => {}));
@@ -4673,12 +4719,28 @@ try {
     companyW3Service = new CompanyW3({
       dataDir: getHubDataDir(),
       noTimer: process.env.CLAUDE_HUB_W3_TIMER === '0',
-      // 2026-12-06 w3 登录中心：首选登录中心那份 w3 登录（临时页面里读，令牌不落盘）；没登上或中心起不来再走原来的复制登录态路线。
+      // 2026-12-06 w3 登录中心：首选纯 HTTP 零浏览器直取（<1 秒、0 窗口）；未命中时在登录中心临时分区里读（令牌不落盘）；再兜底复制登录态路线。
       edgeRun: async opts => {
         const o = W3_TEST_GRACE_MS ? { ...opts, loginGraceMs: W3_TEST_GRACE_MS } : opts;
-        const { runInEdge } = require('./main/company-edge-capture');
         const signOut = w3LoginCenter?.signOutSignal();
         const signal = signOut && o.signal ? AbortSignal.any([signOut, o.signal]) : (signOut || o.signal);
+        if (o.copyLoginState !== false && w3LoginCenter?.enabled() && !w3LoginCenter.isPaused()) {
+          let portalHost = '';
+          try { portalHost = new URL(String(o.url || '')).hostname; } catch { portalHost = ''; }
+          const cookieHeader = portalHost ? (w3LoginCenter.peekSsoCookiesForHost?.(portalHost) || '') : '';
+          if (cookieHeader) {
+            const fast = await require('./core/company-w3/http-collect').collectPortalViaHttp({
+              portalUrl: o.url, cookieHeader, signal,
+            });
+            if (fast.setCookies?.length) w3LoginCenter.ingestPortalSetCookies?.(fast.setCookies, portalHost);
+            if (fast.ok && fast.value?.todo && fast.value?.apply) {
+              require('./main/w3-login-route').bump(getHubDataDir(), 'portal', 'center');
+              return fast;
+            }
+            if (fast.aborted) return fast;
+          }
+        }
+        const { runInEdge } = require('./main/company-edge-capture');
         let legacyCopy;
         const r = await require('./main/w3-login-route').routeW3({ center: w3LoginCenter, feature: 'portal', readOnly: true,
           // #194 的空白资料重试直接走旧 Edge，避免再次使用同一个共享资料。
@@ -8007,7 +8069,7 @@ async function closeWindowsForShutdown(timeoutMs = 5000) {
   // final cleanup. Closing a pet early would leave it started without a window
   // if a content window subsequently refuses to quit.
   // 全天伴侣的隐藏录音窗口也不在这里关：等确定要退出后由 companion.shutdown() 收尾（等最后一块写完），退出被取消时照常录。
-  const overlays = new Set([...(hubPetController?.getWindows?.() || []), desktopNotificationController?.getWindow?.(), globalVoice?.getWindow?.(), ...((typeof companyAssistantService !== 'undefined' && companyAssistantService?.companion?.windows?.()) || [])]);
+  const overlays = new Set([...(hubPetController?.getWindows?.() || []), desktopNotificationController?.getWindow?.(), globalVoice?.getWindow?.(), ...((typeof companyAssistantService !== 'undefined' && companyAssistantService?.companion?.windows?.()) || []), ...(require('./main/w3-builtin-browser').getBuiltinWindows?.() || []), ...(companyForumBrowser?.getWindows?.() || []), ...(companyAttendanceBrowser?.getWindows?.() || []), ...(companyW3Browser?.getWindows?.() || [])]);
   const windows = BrowserWindow.getAllWindows().filter(win => !overlays.has(win))
     .sort((a, b) => Number(a === mainWindow) - Number(b === mainWindow));
   for (const win of windows) {

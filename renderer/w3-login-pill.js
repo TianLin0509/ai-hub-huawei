@@ -177,16 +177,18 @@
       : (W.errorDetail(s, reason, whenOf, t) || t('这次没有登录上'));
     // 登录没成功（不是 Edge 兼容设置、内存不足这类要先修环境的）：给「用 Chrome 登录」（2026-12-14 mock v2 图②）。
     // 2026-12-17 起失败卡一律给「手动登录」（产品负责人：有 w3 登录失败提示的地方都给）；能走默认浏览器且是主路径时用主按钮样式。
-    const browserFit = !s.pipeHandoff && !EDGE_BLOCK.has(s.reason) && !!s.browserLoginAvailable;
+    const capped = !!s.browserAutoOpenCapped;
+    const browserFit = !capped && !s.pipeHandoff && !EDGE_BLOCK.has(s.reason) && !!s.browserLoginAvailable;
     const offerBrowser = !ok && (!!s.enabled || (!!s.pipeUnsupported && !!s.browserLoginAvailable)); // 管道不可用也给（照开默认浏览器，凭据暂存）
-    const browserBtn = offerBrowser ? `<button type="button" class="w3-btn ${browserFit && s.browserPrimary ? 'pri w3-ext' : 'ghost w3-ext'}" data-w3c="browser">${esc(t('手动登录'))}</button>` : '';
+    const manualLabel = capped ? t('软件内登录') : t('手动登录');
+    const browserBtn = offerBrowser ? `<button type="button" class="w3-btn ${capped ? 'pri' : browserFit && s.browserPrimary ? 'pri w3-ext' : 'ghost w3-ext'}" data-w3c="browser">${esc(manualLabel)}</button>` : '';
     const hint = offerBrowser && browserFit && s.browserPrimary && !s.browserUsed ? `<small>${esc(s.defaultBrowser ? t('{0} 登过 w3 的一点就过', browserNameText()) : t('默认浏览器登过 w3 的一点就过'))}</small>` : '';
     const failBtn = s.pipeHandoff ? (s.edgeClosing ? '' : browserBtn)
-      : offerPipe ? (s.parked ? `<button type="button" class="w3-btn pri" data-w3c="recheck">${esc(t('重新确认'))}</button><button type="button" class="w3-btn ghost w3-ext" data-w3c="browser">${esc(t('手动登录'))}</button>`
-        : `<button type="button" class="w3-btn pri w3-ext" data-w3c="browser">${esc(t('手动登录'))}</button>`)
+      : offerPipe ? (s.parked ? `<button type="button" class="w3-btn pri" data-w3c="recheck">${esc(t('重新确认'))}</button><button type="button" class="w3-btn ghost w3-ext" data-w3c="browser">${esc(manualLabel)}</button>`
+        : `<button type="button" class="w3-btn pri w3-ext" data-w3c="browser">${esc(manualLabel)}</button>`)
       : compat && !compatAdmin
       ? `<button type="button" class="w3-btn pri" data-w3c="fix">${esc(t('一键取消'))}</button>${browserBtn}`
-      : offerBrowser && browserFit && s.browserPrimary ? `<button type="button" class="w3-btn ghost" data-w3c="retry">${esc(t('重试'))}</button>${browserBtn}`
+      : offerBrowser && (capped || (browserFit && s.browserPrimary)) ? `<button type="button" class="w3-btn ghost" data-w3c="retry">${esc(t('重试'))}</button>${browserBtn}`
         : `<button type="button" class="w3-btn pri" data-w3c="retry">${esc(t('重试'))}</button>${browserBtn}`;
     // 这次是手动输密码登上的、免密没确认开启：附一行推广 +「如何开启」（2026-12-08 定，推同事开 xGate 免密；审查 m6 P0-2）。
     const promo = ok && s.lastMethod === 'manual' && s.xgate !== 'on';
@@ -269,6 +271,9 @@
   const blockShort = r => ({ 'edge-compat': t('Edge 带了兼容性设置'), 'no-edge': t('没找到 Edge'), 'low-memory': t('电脑内存不足'), 'pipe-unsupported': t('这台电脑的 Edge 不支持') })[r] || t('Edge 暂时用不了');
   // 成对按钮放在标题下一行（并排放右侧会把标题挤成两行），主按钮在最左。
   function loginPair(edgeLabel) {
+    if (status?.browserAutoOpenCapped) {
+      return btn('login-edge', t('软件内登录'), 'pri', t('打开中'));
+    }
     const ext = btn('manual', t('手动登录'), status.browserPrimary ? 'pri w3-ext' : 'sec w3-ext', t('打开中'));
     const edge = btn('login-edge', edgeLabel || t('浏览器登录'), status.browserPrimary ? 'sec' : 'pri', t('打开中'));
     return status.browserPrimary ? ext + edge : edge + ext;
@@ -278,7 +283,7 @@
   }
   // 第一次（还没用默认浏览器登成功过）把说明行换成怎么用；不另加一块，免得面板变高。
   function browserHint() {
-    if (!status?.browserLoginAvailable || !status.browserPrimary || status.browserUsed) return '';
+    if (status?.browserAutoOpenCapped || !status?.browserLoginAvailable || !status.browserPrimary || status.browserUsed) return '';
     if (!status.defaultBrowser) return t('默认浏览器里登过 w3 的点一下就好；没登过就在默认浏览器里输密码，登好自动回到 HUB-H');
     return t('{0} 里登过 w3 的点一下就好；没登过就在 {0} 里输密码，登好自动回到 HUB-H', browserNameText());
   }
@@ -287,8 +292,9 @@
   // 点了用默认浏览器打开 w3 登录页（主进程 w3-login:manual：正在登录就先停掉那次再重开）。
   // 已经有「手动登录」的（未登录的成对按钮）不重复放；按钮在第二行的（w3-row-pair）接在末尾。
   function wrow(icon, cls, name, st, stCls, detail, detailCls, act, extraCls = '') {
-    if (/data-w3="manual"/.test(act || '')) return row(icon, cls, name, st, stCls, detail, detailCls, act, extraCls);
-    const manual = `<button type="button" class="w3-btn sec w3-manual" data-w3="manual">${esc(t('手动登录'))}</button>`;
+    if (/data-w3="manual"/.test(act || '') || (status?.browserAutoOpenCapped && /data-w3="login-edge"/.test(act || ''))) return row(icon, cls, name, st, stCls, detail, detailCls, act, extraCls);
+    const manualLabel = status?.browserAutoOpenCapped ? t('软件内登录') : t('手动登录');
+    const manual = `<button type="button" class="w3-btn sec w3-manual" data-w3="manual">${esc(manualLabel)}</button>`;
     if (/w3-row-pair/.test(extraCls)) return row(icon, cls, name, st, stCls, detail, detailCls, (act || '') + manual, extraCls);
     return row(icon, cls, name, st, stCls, detail, detailCls, act ? `<span class="w3-act-main">${act}</span>${manual}` : manual, (extraCls ? extraCls + ' ' : '') + 'w3-stack');
   }

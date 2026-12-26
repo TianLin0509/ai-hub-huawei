@@ -177,7 +177,7 @@ const MESSAGES = Object.freeze({
   no_sso: '网关的 W3 登录入口没找到，可能在维护。可以点「打开网站」手动登录后在「API 密钥」里复制 key 粘进来。',
   create_failed: '登录成功了，但网关没让建免费令牌。可以点「打开网站」在「API 密钥」里手动建一个 free 分组的 key 粘进来。',
   key_failed: '令牌建好了，但没取到完整 key。可以点「打开网站」在「API 密钥」里复制 key 粘进来。',
-  needs_login: '这台电脑的 Edge 还没登录 W3。先用 Edge 打开任意 W3 页面登录一次，再回来点「重试」。',
+  needs_login: '还没登录 W3。点「登录 w3 并继续领取」或先在浏览器登录一次 W3，再回来点「重试」。',
   no_edge: '本机没有找到 Edge 浏览器，没法自动领取。可以点「打开网站」手动领取后粘贴 key。',
   unreachable: '连不上网关（只有公司内网能访问）。请确认已连公司网络后点「重试」。',
   busy: '后台浏览器正被别的功能（如门户待办、w3 登录）占用，这次没轮到。过半分钟点「重试」即可。',
@@ -247,7 +247,8 @@ async function runPasses({ script, runInEdge, onStage, signal, env, logger, budg
         tag: 'hub-edge-ascend-free', logger, env, copyLoginState, onStage: stage });
     } catch (error) { r = { ok: false, error: String((error && error.message) || error) }; }
     last = interpret(r);
-    if (last.ok || ['rate_limited', 'no_edge', 'unreachable', 'create_failed', 'key_failed', 'busy', 'low_memory'].includes(last.code)) break;
+    const canTryCenterWithoutEdge = !runInEdge && copyLoginState === true && last.code === 'no_edge' && require('./w3-login-route').centerEnabled();
+    if (!canTryCenterWithoutEdge && (last.ok || ['rate_limited', 'no_edge', 'unreachable', 'create_failed', 'key_failed', 'busy', 'low_memory'].includes(last.code))) break;
     if (signal && signal.aborted) break;
   }
   return { ...(last || { ok: false, code: 'failed', message: MESSAGES.failed }), tookMs: Date.now() - started };

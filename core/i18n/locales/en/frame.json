@@ -1691,5 +1691,6 @@
   "这一步已经结束，消息正在发出": "That step has finished; your message is being sent",
   "现在就发": "Send now",
   "不再等切换模型，用 CodeAgent 当前的模型发出这条消息": "Stop waiting for the model switch and send with CodeAgent's current model",
-  "打开这个会话的后台终端，看 CodeAgent 停在哪里": "Open this session's terminal to see where CodeAgent is"
+  "打开这个会话的后台终端，看 CodeAgent 停在哪里": "Open this session's terminal to see where CodeAgent is",
+  "软件内登录": "Sign in inside app"
 }

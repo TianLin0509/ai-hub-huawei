@@ -37,7 +37,7 @@ const ACCEPT = {
 };
 
 const REASONS = {
-  'cb-dns': '这台电脑解析不到 localhost.<域>（不在公司网络或 DNS），改用 Edge 小窗',
+  'cb-dns': '这台电脑解析不到 localhost.<域>（不在公司网络或 DNS），改用软件内登录窗口',
   'cb-port': '本机回调端口没起来',
   'cb-not-user': '只能由用户点击「登录」触发',
   'cb-busy': '已有一个浏览器登录在进行中',
@@ -112,7 +112,7 @@ function page(title, text) {
   return `<!doctype html><meta charset="utf-8"><title>${esc(title)}</title>
 <body style="font:15px/1.7 'Microsoft YaHei',sans-serif;background:#f4f6f9;color:#1f2733;display:flex;align-items:center;justify-content:center;height:100vh;margin:0">
 <div style="background:#fff;padding:28px 36px;border-radius:8px;max-width:460px"><h2 style="margin:0 0 8px;font-size:18px">${esc(title)}</h2><p style="margin:0">${esc(text)}</p></div>
-<script>setTimeout(function(){try{window.close()}catch(e){}},1500)</script></body>`;
+<script>setTimeout(function(){try{window.close()}catch(e){}},600)</script></body>`;
 }
 
 let active = null; // 同一时间只允许一个回调登录
@@ -205,18 +205,18 @@ async function startLocalCallbackLogin(opts = {}) {
       try { v = await verifyCookies(req.headers.cookie); } finally { verifying = false; }
       if (session.done) { send(res, 410, page('这次登录已结束', '请回到 HUB-H 重新点「登录」。')); return; }
       if (v.ok) {
-        send(res, 200, page('w3 登录完成', '已把登录状态交给 HUB-H，这个页面可以关掉了。'));
+        send(res, 200, page('w3 登录完成', '已把登录状态交给 HUB-H，页面将自动关闭；如浏览器未自动关闭，直接关掉此标签页即可。'));
         settle(finish('ok', '', { cookies: toCdpCookies(v.picked, domain), hits: entryHits }));
         return;
       }
       if (v.netError) {
-        send(res, 502, page('连不上 w3 门户', 'HUB-H 会改用 Edge 小窗再试一次；这个页面可以关掉了。'));
+        send(res, 502, page('连不上 w3 门户', 'HUB-H 会改用软件内登录窗口再试一次；这个页面可以关掉了。'));
         settle(finish('error', 'network', { hits: entryHits }));
         return;
       }
       if (path === `${base}/back` || entryHits >= MAX_ENTRY_HITS) {
         // 登录站已经跳回来了还是核验不过：多半是 Secure Cookie 不经 http 回传，交给下一层。
-        send(res, 200, page('没能把登录交给 HUB-H', '浏览器里已登录，但登录状态没能带回 HUB-H。HUB-H 会改用 Edge 小窗；这个页面可以关掉了。'));
+        send(res, 200, page('没能把登录交给 HUB-H', '浏览器里已登录，但登录状态没能带回 HUB-H。HUB-H 会改用软件内登录窗口；这个页面可以关掉了。'));
         settle(finish('error', entryHits >= MAX_ENTRY_HITS && path !== `${base}/back` ? 'cb-loop' : 'cb-no-cookie', { hits: entryHits }));
         return;
       }

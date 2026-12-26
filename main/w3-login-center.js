@@ -41,9 +41,12 @@ const IMPORT_SLOT_WAIT_MS = 3 * 60000; // 浏览器登好后写资料时等后�
 const PIPE_RETRY_MS = 60000;
 const FEATURE_RECHECK_DELAY_MS = 5000;
 const LOG_FILE = 'w3-login.log';
-const XGATE_PATTERNS = ['*://localhost:18080/*', '*://127.0.0.1:18080/*', '*://[::1]:18080/*'];
-// xGate 免密成功的证据：页面向本机 18080 发的请求拿到 2xx 应答（只看地址与状态码，不读内容）。
-const XGATE_URL = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]):18080\//i;
+const XGATE_PATTERNS = [
+  '*://localhost:18080/*', '*://127.0.0.1:18080/*', '*://[::1]:18080/*',
+  '*://localhost:63735/*', '*://127.0.0.1:63735/*', '*://[::1]:63735/*',
+];
+// xGate / SPES5 免密成功的证据：页面向本机 18080 或 63735 发的请求（Fetch / XHR / Script / WebSocket）拿到成功应答（只看地址与状态码，不读内容）。
+const XGATE_URL = /^(?:https?|wss?):\/\/(localhost(?:\.[a-z0-9.-]+)?|127\.0\.0\.1|\[::1\]):(18080|63735)(?:\/|$)/i;
 // 免密请求在途最多算「尝试中」这么久（见 monitorPortal）。
 const XGATE_PENDING_MS = 20000;
 // 浏览器自己拦下免密请求的原因码（CDP corsError / blockedReason）：本机网络访问、私有网络访问、混合内容。
@@ -111,6 +114,9 @@ function createW3LoginCenter({
   // #2728：打开门户前补做一次 w3 站点回退检查（beforeVisit）；门户主机解析不到时问一次能否回退（onUnresolved(host) → 是否已改地址）。
   beforeVisit = null, onUnresolved = null,
   newbieBudgetMs = NEWBIE_BUDGET_MS, browserSoftMs = BROWSER_SOFT_MS, browserAdvanceMs = BROWSER_ADVANCE_MS, extendMs = EXTEND_MS,
+  safeStorage = undefined, httpVerify = undefined, codeAgentAuth = undefined, builtinElectron = undefined, legacyEdgeReader = null,
+  packagedNonElectron = undefined,
+  keepaliveMs = 25 * 60000, maxConcurrentPages = 3,
 } = {}) {
   const files = P.paths(dataDir);
   const bus = new EventEmitter();
@@ -123,6 +129,24 @@ function createW3LoginCenter({
   const edgeLifecycle = () => lifecycle || require('../core/child-lifecycle').getChildLifecycle();
   // 隔离测试实例可用 AI_HUB_W3_TEST_PIPE=broken 模拟「管道连续启动失败」（#1870 真机验收用：读页、搜索应退回原来的登录方式）。
   let pipeBroken = !!testHooks && env.AI_HUB_W3_TEST_PIPE === 'broken', pipeFailures = 0, retryPipeAt = 0;
+  // 默认走内置受控浏览器分区（persist:w3-login + 临时内存分区 + 纯 HTTP Cookie 罐），彻底摆脱外部 msedge.exe 管道与单名额争抢；
+  // 仅当单测显式注入 launchBrowser 替身（或隔离模拟管道损坏）时走注入启动器以保持既有状态机单测 100% 兼容。
+  const useBuiltin = !launchBrowser && !pipeBroken;
+  // 2026-12-26 绿区真机安装版实证（方案 A2）：公司终端 SPES5 校验发起进程名，正式打包后的 AI Hub Community.exe 内置窗口会被拒（resCode=-1），
+  // 因此打包安装版在默认浏览器同父域回调可用时，不再用内置隐藏窗口空等 18 秒做 SPES5 免密（避免误判 xgate=off），而是由默认浏览器回调 3–4 秒完成免密。
+  function isPackagedNonElectronExe() {
+    if (typeof packagedNonElectron === 'boolean') return packagedNonElectron;
+    try {
+      const el = builtinElectron || require('electron');
+      const base = path.basename(String(process.execPath || '')).toLowerCase();
+      return !!(el?.app?.isPackaged && base && base !== 'electron.exe');
+    } catch {
+      return false;
+    }
+  }
+  const cookieJar = require('../core/w3-login/cookie-jar').createW3CookieJar({
+    dataDir, portalUrl, now, safeStorage, request: httpVerify, env, testHooks, codeAgentAuth,
+  });
   // 只在连续断管后排三次静默试探。启动器已把浏览器交出去时，匿名管道不会随之转移。
   const retryMinutes = [1, 5, 15];
   let retryIndex = 0, pipeRetryAt = 0, pipeTimer = null, pipeHandoff = false;
@@ -159,7 +183,10 @@ function createW3LoginCenter({
       throw Object.assign(new Error('管道调试通道不可用'), { code: pipeBroken ? 'W3_PIPE_UNSUPPORTED' : 'W3_PIPE_RETRY' });
     op.pipeTrial = false;
     try {
-      const browser = await (launchBrowser || (o => require('./w3-edge-pipe').launchPipeEdge({ ...o, lifecycle })))(opts);
+      const launcher = launchBrowser || (o => require('./w3-builtin-browser').launchBuiltinW3Browser({
+        ...o, portalUrl, testHooks, blockXgate, electron: builtinElectron,
+      }));
+      const browser = await launcher(opts);
       if (expired() || opts.signal?.aborted) { await browser.close(); throw abortError(); }
       if (trial) {
         if (pipeHandoff) op.rebuilt = true; // 这次点击已试过一次，即使随后页面超时也不再重开。
@@ -230,12 +257,359 @@ function createW3LoginCenter({
   let lastPanelCheckAt = 0;
   let lastErrorAt = -Infinity;
   let recoveryTimer = null, lastRecoveryAt = -Infinity, lastFeatureCheckAt = -Infinity;
-  let writeRoomFlag = null, roomAck = null, roomQuiet = null;
-  // 主进程内存态 SSO Cookie 快照（2026-12-10 包3#3 返工）：只在已有 Edge 打开且确认登录后顺手采一次，
+  let writeRoomFlag = null, roomAck = null, roomQuiet = null, roomInstalled = null;
+  let roomSyncInFlight = null;
+  // 主进程内存态 SSO Cookie 快照 + 加密落盘 Cookie 罐（useBuiltin 下经系统 safeStorage 加密保存，登出立刻彻底抹除）。
   let cachedSsoCookies = [];
+  let keepaliveTimer = null;
+  let signOutEpoch = 0;
+  let persistOpQueue = Promise.resolve();
+  const CORE_SSO_NAMES = new Set(['hwsso_login', 'hwssot', 'hwssot3', 'login_uid', 'login_sid', 'login_logFlag', 'suid']);
+  const ROOM_SYNC_MARK = 'room-profile-synced.json';
+  const LEGACY_MIGRATE_MARK = 'legacy-profile-migrated.json';
+  const ROOM_SYNC_MIN_INTERVAL_MS = 30 * 60000;
+  let lastRoomSyncSig = '';
+  let legacyMigrateInFlight = null;
+  let migrateEpoch = 0;
+  let legacyMigrateAbort = new AbortController();
+  // 方案 A2 体验死红线（2026-12-26 定）：默认浏览器回调只允许用户点击触发、严禁后台或失败重试反复弹窗；
+  // 连续未成功打开默认浏览器封顶最多 2 次，超限自动停在软件内安全登录窗口 / 明确按钮等用户手动决定，成功后清零。
+  const MAX_AUTO_BROWSER_OPENS = 2;
+  let browserOpenAttempts = 0;
+  let browserCallbackActive = false;
 
-  function rememberSsoCookies(all, { confirmed = false } = {}) {
-    if (stopping || status.paused || !enabled()) return;
+  function abortLegacyMigrate(reason = 'superseded') {
+    migrateEpoch += 1;
+    try { legacyMigrateAbort.abort(reason); } catch {}
+    legacyMigrateAbort = new AbortController();
+  }
+
+  function buildTemporaryVerifyHeader(all) {
+    let pUrl = '';
+    try { pUrl = portalUrl() || ''; } catch { pUrl = ''; }
+    if (!pUrl || !Array.isArray(all) || !all.length) return { header: '', hasCore: false };
+    let host = '', isHttps = true;
+    try {
+      const parsed = new URL(pUrl);
+      host = parsed.hostname.toLowerCase();
+      isHttps = parsed.protocol === 'https:';
+    } catch { return { header: '', hasCore: false }; }
+    const scope = C.scopeForPortal(pUrl);
+    if (!scope || !scope.parent) return { header: '', hasCore: false };
+    const { params } = C.prepareCookies(all, { portalUrl: pUrl });
+    const tSec = now() / 1000;
+    const matched = [];
+    for (const c of params) {
+      if (!c || !c.name || typeof c.value !== 'string') continue;
+      if (c.secure && !isHttps) continue;
+      const dom = String(c.domain || '').toLowerCase();
+      let cHost = dom ? dom.replace(/^\./, '') : '';
+      if (!cHost && c.url) { try { cHost = new URL(c.url).hostname.toLowerCase(); } catch { cHost = ''; } }
+      if (!cHost) continue;
+      if (cHost !== scope.parent && !cHost.endsWith('.' + scope.parent)) continue;
+      const hostOnly = !dom.startsWith('.');
+      if (hostOnly ? host !== cHost : (host !== cHost && !host.endsWith('.' + cHost))) continue;
+      if (Number.isFinite(c.expires) && c.expires > 0 && c.expires <= tSec) continue;
+      matched.push({ name: c.name, value: c.value, hostOnly, domain: cHost });
+    }
+    matched.sort((a, b) => Number(a.hostOnly) - Number(b.hostOnly) || a.domain.length - b.domain.length);
+    const byName = new Map();
+    for (const c of matched) byName.set(c.name, c.value);
+    const hasCore = [...byName.keys()].some(k => CORE_SSO_NAMES.has(k));
+    const header = [...byName.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
+    return { header, hasCore };
+  }
+
+  async function waitBgEdgeReleased(browser, launchErr) {
+    if (browser) {
+      let closed = false;
+      try { closed = await browser.close(); } catch { closed = false; }
+      if (!closed && browser.whenClosed) {
+        await Promise.race([browser.whenClosed.catch(() => {}), delay(12000)]);
+      }
+    } else if (launchErr?.edgeClosed && typeof launchErr.edgeClosed.then === 'function') {
+      await Promise.race([launchErr.edgeClosed.catch(() => {}), delay(12000)]);
+    }
+  }
+
+  function legacyMigrateMarkFile() {
+    return path.join(files.root, LEGACY_MIGRATE_MARK);
+  }
+
+  function hasLegacyEdgeSession() {
+    if (!useBuiltin || stopping || status.paused || !enabled()) return false;
+    const confirmed = Number(status.lastConfirmedAt) || 0;
+    if (!confirmed || now() < confirmed || now() - confirmed > cookieJar.MAX_TRUST_MS) return false;
+    try {
+      return !fs.existsSync(path.join(files.root, SIGNED_MARK))
+        && !fs.existsSync(legacyMigrateMarkFile())
+        && fs.existsSync(path.join(files.profile, SIGNED_MARK));
+    } catch {
+      return false;
+    }
+  }
+
+  // 从 5.6.400 及以前版本升级上来的平滑迁移（只跑一次）：老版本已登录用户的单点会话存在 Hub 自己的 w3-login/edge-profile 中；
+  // 首次启动时一次性只读提取其中的同公司域单点 Cookie，先用独立请求头核验通过后再原子写入 DPAPI 加密罐与内置分区，并标记会议室共享目录可用；
+  // 任何验证前阶段绝不污染全局 cookieJar，新登录/登出立即中止旧迁移，迁移失败当没登录并完整保留老目录。
+  function migrateLegacyEdgeProfileOnce(epoch = signOutEpoch) {
+    if (legacyMigrateInFlight) {
+      return legacyMigrateInFlight._migrateEpoch === migrateEpoch ? legacyMigrateInFlight : Promise.resolve(false);
+    }
+    if (!hasLegacyEdgeSession()) return Promise.resolve(false);
+    const myMigrateEpoch = migrateEpoch;
+    const migSignal = AbortSignal.any([stopSignal.signal, signOut.signal, legacyMigrateAbort.signal]);
+    const isStale = () => epoch !== signOutEpoch || myMigrateEpoch !== migrateEpoch || stopping || status.paused;
+    const p = (async () => {
+      let lock = null;
+      let browser = null;
+      let launchErr = null;
+      let migrated = false;
+      let permanentSkip = false;
+      try {
+        if (beforeVisit) {
+          try { await untilAbort(migSignal, () => beforeVisit()); }
+          catch (e) { if (e?.code === 'ABORT_ERR' || migSignal.aborted) return false; }
+        }
+        if (isStale()) return false;
+        let all = null;
+        if (typeof legacyEdgeReader === 'function') {
+          all = await untilAbort(migSignal, () => legacyEdgeReader({ profileDir: files.profile, signal: migSignal }));
+        } else {
+          let edgeExe = '';
+          try { edgeExe = require('./edge-headless').findEdge(env); } catch { edgeExe = ''; }
+          if (!edgeExe) { permanentSkip = true; return false; }
+          try { if (require('../core/browser-elevation').hasCompat(edgeExe)) { permanentSkip = true; return false; } } catch { /* 探测异常不阻断尝试 */ }
+          sweepStaleLocks(files.lock);
+          lock = await acquireProfileLock(files.lock, {
+            owner: 'hub', waitMs: 4000, profileDir: files.profile, browserHolds, signal: migSignal, ...lockOpts,
+          });
+          if (isStale() || browserHolds(files.profile)) return false;
+          try {
+            browser = await require('./w3-edge-pipe').launchPipeEdge({
+              userDataDir: files.profile,
+              edgePath: edgeExe,
+              visible: false,
+              purpose: 'w3 升级登录态平滑迁移',
+              env,
+              logger,
+              extraArgs: ['--restore-last-session', '--disable-features=LocalNetworkAccessChecks'],
+              startWaitMs: 20000,
+              maxLifeMs: 45000,
+              slotWaitMs: 4000,
+              lockHeld: () => lock.held(),
+              signal: migSignal,
+            });
+          } catch (e) {
+            launchErr = e;
+            throw e;
+          }
+          const cdpRes = await untilAbort(migSignal, () => browser.conn.send('Storage.getCookies', {}, 5000));
+          const bToClose = browser;
+          browser = null;
+          await waitBgEdgeReleased(bToClose, null);
+          if (!cdpRes || cdpRes.timeout || cdpRes.closed || cdpRes.error || !Array.isArray(cdpRes.result?.cookies)) {
+            return false;
+          }
+          all = cdpRes.result.cookies;
+        }
+        if (isStale()) return false;
+        if (!Array.isArray(all) || !all.length) { permanentSkip = true; return false; }
+        const { header: verifyHdr, hasCore } = buildTemporaryVerifyHeader(all);
+        if (!hasCore || !verifyHdr) { permanentSkip = true; return false; }
+        const v = await cookieJar.verifyPortalAccount({ cookieHeader: verifyHdr, signal: migSignal });
+        if (isStale()) return false;
+        if (!v.ok) {
+          if (v.unauth) permanentSkip = true;
+          return false;
+        }
+        const confirmedAt = now();
+        rememberSsoCookies(all, { confirmed: false, epoch });
+        const fresh = cookieJar.toCdpCookies();
+        cookieJar.storeCookies(fresh, { confirmed: true });
+        noteSsoExpiry(cachedSsoCookies);
+        P.writeJsonAtomic(path.join(files.root, SIGNED_MARK), { at: confirmedAt });
+        P.writeJsonAtomic(roomSyncMarkFile(), { at: confirmedAt });
+        P.writeJsonAtomic(legacyMigrateMarkFile(), { at: confirmedAt, ok: true });
+        setStatus({ ...status, state: 'ok', reason: '', lastConfirmedAt: confirmedAt });
+        try { writeRoomFlag?.(); } catch { /* 组件目录未就绪 */ }
+        await safeSeedPersist(fresh, epoch);
+        if (!isStale()) syncKeepalive();
+        migrated = true;
+        log('legacy 400 edge-profile migrated to builtin jar');
+        return true;
+      } catch (e) {
+        log(`legacy edge-profile migrate skipped code=${e?.code || '-'}`);
+        return false;
+      } finally {
+        const bLeft = browser;
+        browser = null;
+        await waitBgEdgeReleased(bLeft, launchErr);
+        if (lock) { try { lock.release(); } catch { /* 已放 */ } }
+        if (!migrated && !isStale()) {
+          if (permanentSkip) {
+            try { P.writeJsonAtomic(legacyMigrateMarkFile(), { at: now(), ok: false }); } catch {}
+          }
+          if (!cookieJar.hasCoreSso() && !fs.existsSync(path.join(files.root, SIGNED_MARK))) {
+            try { fs.rmSync(roomSyncMarkFile(), { force: true }); } catch {}
+            try { writeRoomFlag?.(); } catch {}
+            if (status.state === 'ok' || status.ssoExpiresAt) {
+              setStatus({ ...status, state: 'need-login', reason: 'expired', ssoExpiresAt: 0 });
+            }
+          }
+        }
+        if (legacyMigrateInFlight === p) legacyMigrateInFlight = null;
+      }
+    })();
+    p._migrateEpoch = myMigrateEpoch;
+    legacyMigrateInFlight = p;
+    return p;
+  }
+
+  function enqueuePersistOp(fn) {
+    const run = persistOpQueue.then(fn, fn);
+    persistOpQueue = run.catch(() => {});
+    return run;
+  }
+
+  function safeSeedPersist(cookies, epoch = signOutEpoch) {
+    return enqueuePersistOp(async () => {
+      if (epoch !== signOutEpoch || stopping || status.paused) return 0;
+      return require('./w3-builtin-browser').seedPersistCookies(cookies, {
+        electron: builtinElectron, portalUrl, testHooks, blockXgate,
+      }).catch(() => 0);
+    });
+  }
+
+  function roomSyncMarkFile() {
+    return path.join(files.root, ROOM_SYNC_MARK);
+  }
+
+  function roomSharedReady() {
+    if (!useBuiltin) return true;
+    if (stopping || status.paused || !enabled()) return false;
+    if (!fs.existsSync(files.profile)) return false;
+    const synced = P.readJson(roomSyncMarkFile(), null);
+    const at = Number(synced?.at) || 0;
+    return at > 0 && now() - at < cookieJar.MAX_TRUST_MS;
+  }
+
+  // 当已安装会议室组件且本机装有外部 Edge 时，登录成功后在后台非阻塞地将单点 Cookie 同步写进共享 edge-profile，
+  // 供签名版会议室组件（engine.py）直接免密码复用；本机无 Edge 或同步失败时置 roomSharedReady=false，让组件干净走自身多浏览器登录兜底（复审 Claude P1-1）。
+  function syncRoomEdgeProfile(epoch = signOutEpoch) {
+    if (!useBuiltin || stopping || status.paused || !enabled()) return Promise.resolve(false);
+    if (!roomInstalled?.()) return Promise.resolve(false);
+    if (roomSyncInFlight) return roomSyncInFlight;
+    const cookies = cookieJar.toCdpCookies();
+    if (!cookies.length) return Promise.resolve(false);
+    const sig = cookies.filter(c => CORE_SSO_NAMES.has(c.name)).map(c => `${c.name}=${c.value}`).sort().join('&');
+    const prevSynced = P.readJson(roomSyncMarkFile(), null);
+    if (fs.existsSync(files.profile) && Number(prevSynced?.at) > 0 && now() - Number(prevSynced.at) < ROOM_SYNC_MIN_INTERVAL_MS && sig && sig === lastRoomSyncSig) {
+      return Promise.resolve(true);
+    }
+    roomSyncInFlight = (async () => {
+      let lock = null;
+      let browser = null;
+      let launchErr = null;
+      const syncSignal = AbortSignal.any([stopSignal.signal, signOut.signal]);
+      try {
+        if (roomQuiet?.() || epoch !== signOutEpoch || stopping || status.paused) return false;
+        let edgeExe = '';
+        try { edgeExe = require('./edge-headless').findEdge(env); } catch { edgeExe = ''; }
+        if (!edgeExe) return false;
+        try { if (require('../core/browser-elevation').hasCompat(edgeExe)) return false; } catch { /* 探测异常不阻断尝试 */ }
+        sweepStaleLocks(files.lock);
+        lock = await acquireProfileLock(files.lock, {
+          owner: 'hub', waitMs: 4000, profileDir: files.profile, browserHolds, signal: syncSignal, ...lockOpts,
+        });
+        if (epoch !== signOutEpoch || stopping || status.paused || browserHolds(files.profile)) return false;
+        P.prepareProfile(dataDir);
+        try {
+          browser = await require('./w3-edge-pipe').launchPipeEdge({
+            userDataDir: files.profile,
+            edgePath: edgeExe,
+            visible: false,
+            purpose: 'w3 会议室登录同步',
+            env,
+            logger,
+            extraArgs: ['--restore-last-session', '--disable-features=LocalNetworkAccessChecks'],
+            startWaitMs: 25000,
+            maxLifeMs: 60000,
+            slotWaitMs: 5000,
+            lockHeld: () => lock.held(),
+            signal: syncSignal,
+          });
+        } catch (e) {
+          launchErr = e;
+          throw e;
+        }
+        let pUrl = '';
+        try { pUrl = portalUrl() || ''; } catch { pUrl = ''; }
+        const { params } = C.prepareCookies(cookies, { portalUrl: pUrl });
+        if (!params.length) return false;
+        const failed = await untilAbort(syncSignal, () => C.setCookies((m, p, ms) => browser.conn.send(m, p, ms), params, undefined));
+        const closed = await browser.close();
+        if (!closed && browser.whenClosed) {
+          await Promise.race([browser.whenClosed.catch(() => {}), delay(12000)]);
+        }
+        browser = null;
+        if (failed > 0 || !closed || epoch !== signOutEpoch || stopping || status.paused) return false;
+        lastRoomSyncSig = sig;
+        P.writeJsonAtomic(roomSyncMarkFile(), { at: now() });
+        try { writeRoomFlag?.(); } catch { /* 下次续租会补写 */ }
+        log('room edge-profile synced');
+        return true;
+      } catch (e) {
+        log(`room edge-profile sync skipped code=${e?.code || '-'}`);
+        return false;
+      } finally {
+        const bLeft = browser;
+        browser = null;
+        await waitBgEdgeReleased(bLeft, launchErr);
+        if (lock) { try { lock.release(); } catch { /* 已放 */ } }
+        roomSyncInFlight = null;
+      }
+    })();
+    return roomSyncInFlight;
+  }
+
+  function cancelKeepalive() {
+    keepaliveTimer?.cancel?.();
+    keepaliveTimer = null;
+  }
+
+  function syncKeepalive() {
+    cancelKeepalive();
+    if (!useBuiltin || !useAccount || !(keepaliveMs > 0) || settings.silentCheck === false) return;
+    if (stopping || status.paused || !enabled() || status.state !== 'ok' || status.xgate === 'on' || !cookieJar.hasCoreSso()) return;
+    keepaliveTimer = awake.after(async () => {
+      keepaliveTimer = null;
+      const myEpoch = signOutEpoch;
+      if (stopping || status.paused || !enabled() || settings.silentCheck === false || loginJob || logoutJob || status.state !== 'ok') return;
+      try {
+        const v = await cookieJar.verifyPortalAccount({ signal: AbortSignal.any([stopSignal.signal, signOut.signal]) });
+        if (myEpoch !== signOutEpoch || stopping || status.paused || !enabled() || loginJob || logoutJob) return;
+        if (v.ok) {
+          const fresh = cookieJar.toCdpCookies();
+          if (fresh.length) {
+            rememberSsoCookies(fresh, { confirmed: true, epoch: myEpoch });
+            void safeSeedPersist(fresh, myEpoch);
+          }
+          log('keepalive ok');
+        } else if (v.unauth) {
+          log('keepalive detected expired session');
+          cookieJar.clear();
+          cachedSsoCookies = [];
+          apply({ type: 'result', outcome: 'need-login', reason: 'expired' });
+          return;
+        }
+      } catch { /* 网络波动保留现有状态，下一拍再验 */ }
+      syncKeepalive();
+    }, keepaliveMs, timers);
+  }
+
+  function rememberSsoCookies(all, { confirmed = false, epoch = signOutEpoch } = {}) {
+    if (epoch !== signOutEpoch || stopping || status.paused || !enabled()) return;
     let pUrl = '';
     try { pUrl = portalUrl() || ''; } catch { pUrl = ''; }
     const scope = C.scopeForPortal(pUrl);
@@ -258,22 +632,25 @@ function createW3LoginCenter({
         expires: Number.isFinite(c.expires) && c.expires > 0 ? c.expires : 0,
       });
     }
-    if (next.length) cachedSsoCookies = next;
-    if (confirmed) noteSsoExpiry(next);
+    if (next.length) {
+      cachedSsoCookies = next;
+      cookieJar.storeCookies(all, { confirmed });
+    }
+    if (confirmed) {
+      noteSsoExpiry(next);
+      if (next.length) void syncRoomEdgeProfile(epoch);
+    }
   }
   // 包3#4 第二版：记下单点认证 Cookie 的最早过期时刻（毫秒，只是时间、不含任何凭据），落进状态文件；
-  // 按需确认时据此判断「登录还没过期」就不开 Edge。只在门户账号接口确认登上之后记（复审 P0-1）。
-  // 只认单点认证 Cookie（与浏览器回传白名单同一张表：hwsso_login 等 7 个），不认 lang 这类页面自己写的持久 Cookie；
-  // 缺 hwsso_login、或任一认证 Cookie 是会话 Cookie（真机实测全是会话型）时记 0 = 读不到过期时间，按原规则真查。
+  // 按需确认时据此判断「登录还没过期」就不开浏览器。只在门户账号接口确认登上之后记（复审 P0-1）。
   function noteSsoExpiry(list) {
-    let auth = null;
-    try { auth = require('../core/w3-login/local-callback').ACCEPT; } catch { auth = null; }
-    const authList = auth ? list.filter(c => Object.prototype.hasOwnProperty.call(auth, c.name)) : [];
+    const authList = list.filter(c => CORE_SSO_NAMES.has(c.name));
     let min = 0;
     if (authList.some(c => c.name === 'hwsso_login') && authList.every(c => c.expires > 0)) {
       for (const c of authList) if (!min || c.expires < min) min = c.expires;
     }
-    const at = min ? Math.round(min * 1000) : 0;
+    let at = min ? Math.round(min * 1000) : 0;
+    if (!at && useBuiltin) at = cookieJar.estimatedExpiresAt();
     if (at !== (status.ssoExpiresAt || 0)) {
       status = { ...status, ssoExpiresAt: at };
       try { P.writeJsonAtomic(files.state, W.persistable(status)); } catch { /* 下次再存 */ }
@@ -281,16 +658,29 @@ function createW3LoginCenter({
   }
 
   async function captureSsoCookies(ctx) {
+    const myEpoch = signOutEpoch;
     if (!ctx || !ctx.conn || ctx.conn.closed || ctx.browser?.closed || stopping || status.paused) return;
     try {
       const res = await ctx.conn.send('Storage.getCookies', {}, 3000);
       const all = res?.result?.cookies || [];
-      if (!expired() && live === ctx && all.length) rememberSsoCookies(all, { confirmed: true });
+      if (myEpoch === signOutEpoch && !expired() && live === ctx && all.length) rememberSsoCookies(all, { confirmed: true, epoch: myEpoch });
     } catch { /* 顺手采样失败不影响登录确认 */ }
   }
 
+  function ingestPortalSetCookies(setCookies = [], defaultHost = '') {
+    if (stopping || status.paused || !enabled() || !Array.isArray(setCookies) || !setCookies.length) return;
+    let host = String(defaultHost || '').trim().toLowerCase();
+    if (!host) {
+      try { host = new URL(portalUrl() || '').hostname.toLowerCase(); } catch { host = ''; }
+    }
+    if (host) cookieJar.mergeSetCookies(`https://${host}/`, setCookies);
+  }
+
   function peekSsoCookiesForHost(targetHost) {
-    if (stopping || status.paused || !enabled() || !cachedSsoCookies.length) return '';
+    if (stopping || status.paused || !enabled()) return '';
+    const fromJar = cookieJar.headerForHost(targetHost);
+    if (fromJar) return fromJar;
+    if (!cachedSsoCookies.length) return '';
     const h = String(targetHost || '').trim().toLowerCase().replace(/^\./, '');
     if (!h) return '';
     let pUrl = '';
@@ -307,6 +697,58 @@ function createW3LoginCenter({
     matched.sort((a, b) => Number(a.hostOnly) - Number(b.hostOnly) || a.domain.length - b.domain.length);
     for (const c of matched) byName.set(c.name, c.value);
     return [...byName.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
+  }
+
+  // Layer 0（纯 HTTP 零窗口核验 + CodeAgent 有效期单点 Cookie 只读复用）：成功时 <300 ms 直接确认，无需拉起任何 BrowserWindow。
+  async function tryFastHttpConfirm(signal) {
+    const myEpoch = signOutEpoch;
+    if (!useBuiltin || !useAccount || stopping || status.paused) return null;
+    if (beforeVisit) {
+      try { await untilAbort(signal, () => beforeVisit()); }
+      catch (e) { if (e?.code === 'ABORT_ERR') throw e; }
+    }
+    if (myEpoch !== signOutEpoch || stopping || status.paused) return null;
+    if (!cookieJar.hasCoreSso()) {
+      await untilAbort(signal, () => migrateLegacyEdgeProfileOnce(myEpoch));
+      if (myEpoch !== signOutEpoch || stopping || status.paused) return null;
+    }
+    if (!cookieJar.hasCoreSso()) {
+      const partCookies = await require('./w3-builtin-browser').readPersistCookies({
+        electron: builtinElectron, portalUrl, testHooks, blockXgate,
+      }).catch(() => []);
+      if (myEpoch === signOutEpoch && !status.paused && partCookies.length) {
+        cookieJar.storeCookies(partCookies, { confirmed: false, persistDisk: false });
+      }
+    }
+    if (cookieJar.hasCoreSso()) {
+      const v = await cookieJar.verifyPortalAccount({ signal });
+      if (myEpoch !== signOutEpoch || stopping || status.paused) return null;
+      if (v.ok) {
+        const fresh = cookieJar.toCdpCookies();
+        rememberSsoCookies(fresh, { confirmed: true, epoch: myEpoch });
+        await safeSeedPersist(fresh, myEpoch);
+        log('fast http confirm ok (cookie-jar)');
+        return { outcome: 'ok', via: 'http-jar' };
+      }
+      if (v.unauth) {
+        cookieJar.clear();
+        cachedSsoCookies = [];
+      } else if (v.netError) {
+        log(`fast http confirm net-error ${v.code || 'network'}`);
+        return { outcome: 'net-error', code: v.code || 'network' };
+      }
+    }
+    if (!blockXgate && !status.paused && myEpoch === signOutEpoch) {
+      const adopted = await cookieJar.tryAdoptCodeAgentSso({ signal });
+      if (myEpoch !== signOutEpoch || stopping || status.paused) return null;
+      if (adopted?.length) {
+        rememberSsoCookies(adopted, { confirmed: true, epoch: myEpoch });
+        await safeSeedPersist(adopted, myEpoch);
+        log('fast http confirm ok (codeagent-sso)');
+        return { outcome: 'ok', via: 'codeagent-sso' };
+      }
+    }
+    return null;
   }
 
   function enabled() {
@@ -339,10 +781,17 @@ function createW3LoginCenter({
   // 改为登录中心确认登上时在登录资料目录里写一个不含凭据的小标记（只有时间），退出删资料目录时随之删掉；状态文件丢了也凭它给「退出」。
   const SIGNED_MARK = 'hub-signed-in.json';
   function markSignedIn(at) {
-    try { if (fs.existsSync(files.profile)) fs.writeFileSync(path.join(files.profile, SIGNED_MARK), JSON.stringify({ at })); } catch { /* 少一个标记只影响状态文件丢失时的退出按钮 */ }
+    try {
+      // 内置分区模式下将标记写入 w3-login 根目录，绝不新建空白的 edge-profile 目录以免误导签名版会议室组件（复审 Claude P1-1）。
+      if (useBuiltin) P.writeJsonAtomic(path.join(files.root, SIGNED_MARK), { at });
+      else if (fs.existsSync(files.profile)) fs.writeFileSync(path.join(files.profile, SIGNED_MARK), JSON.stringify({ at }));
+    } catch { /* 少一个标记只影响状态文件丢失时的退出按钮 */ }
   }
   function hasSession() {
-    try { return fs.existsSync(path.join(files.profile, SIGNED_MARK)); } catch { return false; }
+    try {
+      return (useBuiltin && (cookieJar.hasCoreSso() || fs.existsSync(path.join(files.root, SIGNED_MARK))))
+        || fs.existsSync(path.join(files.profile, SIGNED_MARK));
+    } catch { return false; }
   }
   let compatWhere = ''; // Edge 兼容性设置在哪：hkcu / hklm（只在 reason=edge-compat 时有意义）
   function publicStatus() {
@@ -350,9 +799,10 @@ function createW3LoginCenter({
     try { pending = openxPending(); } catch { pending = null; }
     const p = pending && typeof pending === 'object' ? pending : { count: pending };
     const browserLoginAvailable = !!browserLoginSupportedDomain();
+    const browserAutoOpenCapped = useBuiltin && browserOpenAttempts >= MAX_AUTO_BROWSER_OPENS;
     return { ...status, pipeHandoff, pipeRetryAt: pipeTimer ? pipeRetryAt : 0, edgeClosing: !!pendingClose, hasSession: hasSession(), lastMethod, compatWhere: status.reason === 'edge-compat' || status.edgeBlock === 'edge-compat' ? compatWhere : '', parked: parkedFresh(), enabled: enabled(), pipeUnsupported: pipeBroken, silentCheck: settings.silentCheck !== false, browserLogin: browserLoginOn(), browserLoginAvailable,
-      // 「用 Chrome 登录」按钮（2026-12-14 mock v2）：能用时给按钮；连续失败 2 次后不再当主按钮；用成功过就不再显示说明小字。
-      browserPrimary: browserLoginAvailable && (Number(settings.browserFails) || 0) < BROWSER_FAIL_LIMIT, browserUsed: (Number(settings.browserOkAt) || 0) > 0, defaultBrowser,
+      // 「用 Chrome 登录」按钮（2026-12-14 mock v2）：能用时给按钮；连续失败 2 次或达默认浏览器上限后不再当主按钮；用成功过就不再显示说明小字。
+      browserPrimary: !browserAutoOpenCapped && browserLoginAvailable && (Number(settings.browserFails) || 0) < BROWSER_FAIL_LIMIT, browserUsed: (Number(settings.browserOkAt) || 0) > 0, browserAutoOpenCapped, defaultBrowser,
       testHooks: !!(testHooks && (blockXgate || loginHeadless || env.AI_HUB_W3_TEST_PIPE === 'broken')),
       openxPending: Number.isFinite(p.count) ? p.count : null, openxReconciling: !!p.reconciling, tone: W.pillTone(status, now()) };
   }
@@ -378,7 +828,7 @@ function createW3LoginCenter({
     if (action?.type === 'result' && action.outcome === 'ok') parked = null; // 已登上：暂存的旧凭据作废
     const at = now();
     if (action.type === 'result') lastErrorAt = action.outcome === 'error' && !['pipe-retry', 'low-memory', 'edge-busy'].includes(action.reason) ? at : -Infinity;
-    if (action.type === 'result' && action.outcome === 'ok') { clearLowMemoryRetry(); lastEdgeBlock = null; markSignedIn(at); }
+    if (action.type === 'result' && action.outcome === 'ok') { clearLowMemoryRetry(); lastEdgeBlock = null; demandFails = 0; demandBackoffUntil = 0; browserOpenAttempts = 0; markSignedIn(at); }
     setStatus({ ...W.reduce(status, { at, ...action }), bgChecking: action.type === 'result' ? false : status.bgChecking });
   };
 
@@ -504,24 +954,32 @@ function createW3LoginCenter({
     if (!await closeEdge() && !await profileFree(signal)) throw closeError(signal);
     if (signal?.aborted || expired()) throw abortError();
     const beforeRoom = status.reason;
-    if (priority && fs.existsSync(files.lock)) waitHint('room');
-    sweepStaleLocks(files.lock);
-    const lock = await acquireProfileLock(files.lock, { owner: 'hub', waitMs, profileDir: files.profile, browserHolds, signal, ...lockOpts });
+    let lock;
+    if (useBuiltin) {
+      let released = false;
+      lock = { held: () => !released, release() { released = true; } };
+    } else {
+      if (priority && fs.existsSync(files.lock)) waitHint('room');
+      sweepStaleLocks(files.lock);
+      lock = await acquireProfileLock(files.lock, { owner: 'hub', waitMs, profileDir: files.profile, browserHolds, signal, ...lockOpts });
+    }
     if (op) op.lock = lock;
     let browser = null;
     try {
       if (expired() || signal?.aborted) throw abortError();
-      if (priority && status.reason === 'waiting-room') setStatus({ ...status, reason: beforeRoom });
-      if (browserHolds(files.profile)) throw Object.assign(new Error('登录资料正被占用'), { code: 'W3_PROFILE_BUSY' });
-      P.sweepBroken(dataDir);
-      // 只有明确损坏证据才重建（负责人决定 ②）；重建前确认没有浏览器占着这份资料，改名失败就报占用、不硬删。
-      const broken = fs.existsSync(files.profile) ? P.corruptionEvidence(dataDir) : '';
-      if (broken) {
-        try { P.resetProfile(dataDir, now()); } catch { throw Object.assign(new Error('登录资料正被占用'), { code: 'W3_PROFILE_BUSY' }); }
-        log(`profile reset: ${broken} unreadable`);
-        throw Object.assign(new Error('登录资料损坏，已重置'), { code: 'W3_PROFILE_RESET' });
+      if (!useBuiltin) {
+        if (priority && status.reason === 'waiting-room') setStatus({ ...status, reason: beforeRoom });
+        if (browserHolds(files.profile)) throw Object.assign(new Error('登录资料正被占用'), { code: 'W3_PROFILE_BUSY' });
+        P.sweepBroken(dataDir);
+        // 只有明确损坏证据才重建（负责人决定 ②）；重建前确认没有浏览器占着这份资料，改名失败就报占用、不硬删。
+        const broken = fs.existsSync(files.profile) ? P.corruptionEvidence(dataDir) : '';
+        if (broken) {
+          try { P.resetProfile(dataDir, now()); } catch { throw Object.assign(new Error('登录资料正被占用'), { code: 'W3_PROFILE_BUSY' }); }
+          log(`profile reset: ${broken} unreadable`);
+          throw Object.assign(new Error('登录资料损坏，已重置'), { code: 'W3_PROFILE_RESET' });
+        }
+        P.prepareProfile(dataDir);
       }
-      P.prepareProfile(dataDir);
       log(`edge open ${visible ? 'visible' : 'headless'}`);
       try {
         browser = await startBrowser({ lockHeld: () => lock.held() && !op?.expired,
@@ -606,12 +1064,22 @@ function createW3LoginCenter({
       obs.responded.delete(key);
       let host = '';
       try { host = new URL(p.documentURL).hostname; } catch { /* no login document */ }
-      if (['Fetch', 'XHR'].includes(p.type) && p.request?.method !== 'OPTIONS' && XGATE_URL.test(p.request?.url || '') && obs.loginHosts.includes(host)) {
+      if (['Fetch', 'XHR', 'Script'].includes(p.type) && p.request?.method !== 'OPTIONS' && XGATE_URL.test(p.request?.url || '') && obs.loginHosts.includes(host)) {
         obs.requests.set(key, false);
         obs.pendingSince.set(key, now());
         if (redirectedFromXgate) obs.responded.add(key);
         obs.attempts += 1;
       }
+    } else if (m.method === 'Network.webSocketCreated') {
+      if (XGATE_URL.test(p.url || '')) {
+        obs.requests.set(key, false);
+        obs.pendingSince.set(key, now());
+        obs.attempts += 1;
+      }
+    } else if (m.method === 'Network.webSocketHandshakeResponseReceived' && obs.requests.has(key)) {
+      if (Number(p.response?.status) === 101) obs.xgateOk = true;
+      obs.requests.delete(key);
+      obs.pendingSince.delete(key);
     } else if (m.method === 'Network.responseReceived' && obs.requests.has(key)) {
       const r = p.response;
       obs.requests.set(key, !!r && XGATE_URL.test(r.url) && r.status >= 200 && r.status < 300 && !r.fromDiskCache && !r.fromServiceWorker);
@@ -724,8 +1192,8 @@ function createW3LoginCenter({
     const since = now();
     const inspect = () => {
       if (pendingClose && pendingClose !== lock) return false;
-      if (browserHolds(files.profile)) return false;
-      try { if (lock.held()) scrubStorage(); } finally { lock.release(); if (pendingClose === lock) pendingClose = null; }
+      if (!useBuiltin && browserHolds(files.profile)) return false;
+      try { if (!useBuiltin && lock.held()) scrubStorage(); } finally { lock.release(); if (pendingClose === lock) pendingClose = null; }
       bus.emit('profile-free');
       return true;
     };
@@ -810,15 +1278,32 @@ function createW3LoginCenter({
     }
     throw new Error('Edge 没有页面');
   }
-  async function sample(send, sid, portalOrigin) {
+  async function sample(send, sid, portalOrigin, portalHost = '', ctx = null, signal = null) {
     const r = await send('Runtime.evaluate', { expression: SAMPLE_JS, returnByValue: true }, 4000, sid);
     if (r?.closed) return { closed: true };
     let v = {};
     try { v = JSON.parse(r?.result?.result?.value || '{}'); } catch { return {}; }
-    const out = { pwd: !!v.pwd, xgateTrying: !!v.xgateTrying, textLen: Number(v.textLen) || 0, host: hostOf(v.href), netError: /^chrome-error:/.test(String(v.href || '')) };
-    if (useAccount && originOf(v.href) === portalOrigin && !out.pwd) {
+    const host = hostOf(v.href);
+    const origin = originOf(v.href);
+    const out = { pwd: !!v.pwd, xgateTrying: !!v.xgateTrying, textLen: Number(v.textLen) || 0, host, netError: /^chrome-error:/.test(String(v.href || '')) };
+    if (useAccount && origin === portalOrigin && !out.pwd) {
       const a = await send('Runtime.evaluate', { expression: ACCOUNT_JS, returnByValue: true, awaitPromise: true }, 8000, sid);
       out.account = a?.result?.result?.value === true;
+    } else if (useAccount && portalHost && host === portalHost && /^http:/i.test(origin) && /^https:/i.test(portalOrigin) && !out.pwd) {
+      // 真机内网门户（https://w3.<公司域>/）在统一认证完成后会回跳到同域 http://w3.<公司域>/next/indexa.html；
+      // 旧版因 origin ('http://...') !== portalOrigin ('https://...') 永不触发账号接口校验而白等 45 秒超时（重启软件后才生效）。
+      // 此处一旦检测到分区已获单点核心 Cookie，优先以纯 HTTPS 直验门户账号接口秒级落账，或将页面升级回 https:// 门户源继续判定。
+      const all = (await ctx?.conn?.send?.('Storage.getCookies', {}, 3000))?.result?.cookies || [];
+      if (all.some(c => CORE_SSO_NAMES.has(c.name))) {
+        if (useBuiltin) {
+          cookieJar.storeCookies(all, { confirmed: false, persistDisk: false });
+          const vAcc = await cookieJar.verifyPortalAccount({ signal }).catch(() => ({ ok: false }));
+          out.account = !!vAcc?.ok;
+        }
+        if (!out.account) {
+          await send('Page.navigate', { url: `${portalOrigin}/` }, 8000, sid).catch(() => {});
+        }
+      }
     }
     return out;
   }
@@ -884,7 +1369,7 @@ function createW3LoginCenter({
       let verdict = null;
       for (const s of sids) {
         if (anyTab && !await untilAbort(signal, () => ctx.sessions.get(s)?.ready)) observation.manualInput = true; // observation unavailable
-        const smp = await sample(send, s, portalOrigin);
+        const smp = await sample(send, s, portalOrigin, portalHost, ctx, signal);
         if (smp.closed || (anyTab && !smp.host && !smp.netError)) continue; // 空白页不参与判定
         if (smp.host) observation.lastHost = smp.host;
         if (smp.pwd) observation.sawPwd = true;
@@ -987,7 +1472,7 @@ function createW3LoginCenter({
       return Promise.resolve(login({ source: 'pill', via: 'browser', useParked: true }));
     }
     if ((!enabled() && !recovery && !(reason === 'user' && pipeOnlyOff())) || logoutJob || loginJob || status.paused || status.state === 'logging-in') return Promise.resolve(publicStatus());
-    if (reason === 'user') forgetEdgeMiss();
+    if (reason === 'user') { forgetEdgeMiss(); lastEdgeBlock = null; demandFails = 0; demandBackoffUntil = 0; }
     // 浏览器里已登好、凭据还暂存着（当时 Edge 不可用）：「重新确认」= 把它写进 HUB-H 的 Edge 资料（Edge 仍不可用就照旧就地给原因）。
     if (reason === 'user' && parkedFresh()) { log('check -> import parked'); login({ source: 'pill', via: 'browser', useParked: true }); return Promise.resolve(publicStatus()); }
     if (parkedFresh() && !recovery) return Promise.resolve(publicStatus());
@@ -1020,17 +1505,43 @@ function createW3LoginCenter({
           if (!ac.signal.aborted) setStatus({ ...status, state: 'unknown', reason: '', bgChecking: false });
           return publicStatus();
         }
+        if (useBuiltin && useAccount) {
+          const fast = await tryFastHttpConfirm(ac.signal);
+          if (ac.signal.aborted) { settleAborted(); return publicStatus(); }
+          if (fast?.outcome === 'ok') {
+            lastCheckRan = true;
+            apply({ type: 'result', outcome: 'ok', reason: '' });
+            syncKeepalive();
+            return publicStatus();
+          }
+          if (fast?.outcome === 'net-error' && isPackagedNonElectronExe() && browserLoginSupportedDomain()) {
+            lastCheckRan = true;
+            log(`check fast net-error (${reason})`);
+            if (quiet) settleAborted();
+            else apply({ type: 'result', outcome: 'error', reason: 'network', retryAction: 'check' });
+            return publicStatus();
+          }
+          // 方案 A2：打包安装版（非 electron.exe）内置窗口不在 SPES5 免密白名单内，纯 HTTP 无有效会话时直接落 need-login，
+          // 不在后台自动弹默认浏览器、也不拉起注定被拒的内置窗口白等 18 秒或把 xgate 误判成 off。
+          if (!fast && isPackagedNonElectronExe() && browserLoginSupportedDomain()) {
+            lastCheckRan = true;
+            log('check fast need-login (packaged builtin defers xgate to default browser callback)');
+            apply({ type: 'result', outcome: 'need-login', reason: 'not-logged-in' });
+            return publicStatus();
+          }
+        }
         const r = await confirmPortal({ visible: false, signal: ac.signal, waitMs: FEATURE_LOCK_WAIT_MS },
           { budgetMs: 45000, anyTab: false, signal: ac.signal });
         if (r.aborted || ac.signal.aborted) { settleAborted(); return publicStatus(); }
         lastCheckRan = true;
         const { xgate, kept: xgateKept } = await judgeXgate(r);
         if (ac.signal.aborted) { settleAborted(); return publicStatus(); }
-        if (r.outcome === 'error' && r.reason === 'edge-failed') await closeEdge();
-        // 关闭旧 Edge 期间可能已经点了登录，此时确认结果已失效。
+        if (useBuiltin || (r.outcome === 'error' && r.reason === 'edge-failed')) await closeEdge();
+        // 关闭旧窗口期间可能已经点了登录，此时确认结果已失效。
         if (ac.signal.aborted) { settleAborted(); return publicStatus(); }
         countMethod(r);
         apply({ type: 'result', outcome: r.outcome, reason: r.outcome === 'ok' ? '' : r.reason, xgate, xgateKept });
+        if (r.outcome === 'ok') syncKeepalive();
       } catch (e) {
         if (ac.signal.aborted || e.code === 'ABORT_ERR') { settleAborted(); return publicStatus(); }
         log(`check failed ${e.code || ''}`);
@@ -1084,7 +1595,7 @@ function createW3LoginCenter({
     if (env.AI_HUB_W3_BROWSER_LOGIN === '1') return true;
     if (env.AI_HUB_W3_BROWSER_LOGIN === '0') return false;
     if (typeof settings.browserLogin === 'boolean') return settings.browserLogin;
-    return source === 'onboarding';
+    return useBuiltin || source === 'onboarding';
   }
   function browserLoginDomain(source = 'pill') {
     return browserLoginOn(source) ? browserLoginSupportedDomain() : '';
@@ -1139,6 +1650,20 @@ function createW3LoginCenter({
       signal.removeEventListener('abort', onAbort);
       if (signal.aborted) { if (advanced()) return { done: false, reason: 'advance' }; throw abortError(); }
     }
+    if (useBuiltin && useAccount && !parkOnly && !useParked && !explicit && cookieJar.hasCoreSso() && !signal.aborted) {
+      const fast = await tryFastHttpConfirm(signal);
+      if (expired() || stopping || status.paused) return { done: true };
+      if (signal.aborted) {
+        if (signal.reason === 'handoff') throw abortError();
+        if (advanced()) return { done: false, reason: 'advance' };
+        throw abortError();
+      }
+      if (fast?.outcome === 'ok') {
+        apply({ type: 'result', outcome: 'ok', reason: '' });
+        syncKeepalive();
+        return { done: true };
+      }
+    }
     setStatus({ ...status, reason: 'browser-waiting' });
     // #2728：浏览器步启动前等同一次访问前补查（运行中才采到合作方邮箱时可能刚回退主域名），再按最新门户地址取回调域名；
     // 回调地址的校验（main.js openExternal）仍按当前门户域，不放宽。
@@ -1150,7 +1675,18 @@ function createW3LoginCenter({
     const run = browserLogin || (o => require('../core/w3-login/local-callback').startLocalCallbackLogin(o));
     const kept = !parkOnly && useParked ? peekParked() : null; // 导入成功才清（排队超时等可恢复故障保留，复审 r2 P1-2）
     if (kept) log('browser cookies from parked');
-    const b = kept ? { ok: true, outcome: 'ok', cookies: kept } : await run({ userInitiated: true, domain, openExternal, signal, timeoutMs, log: line => log(line) });
+    if (!kept) browserOpenAttempts += 1;
+    let b;
+    if (kept) {
+      b = { ok: true, outcome: 'ok', cookies: kept };
+    } else {
+      browserCallbackActive = true;
+      try {
+        b = await run({ userInitiated: true, domain, openExternal, signal, timeoutMs, log: line => log(line) });
+      } finally {
+        browserCallbackActive = false;
+      }
+    }
     if (expired()) throw abortError();
     if (stopping || status.paused) return { done: true };
     if (parkOnly) {
@@ -1169,6 +1705,21 @@ function createW3LoginCenter({
       return { done: true };
     }
     setStatus({ ...status, reason: 'browser-importing' });
+    if (useBuiltin) {
+      const myEpoch = signOutEpoch;
+      // 彻底解耦外部 Edge：local-callback 已通过纯 Node HTTPS 核验 200+uid，直接写入内存/加密罐与内置持久分区即刻生效，零子进程、零关窗卡死。
+      rememberSsoCookies(b.cookies, { confirmed: true, epoch: myEpoch });
+      await safeSeedPersist(b.cookies, myEpoch);
+      if (myEpoch !== signOutEpoch || expired() || stopping || status.paused) return { done: true };
+      if (signal.aborted && signal.reason !== 'budget') { if (advanced()) return { done: false, reason: 'advance' }; throw abortError(); }
+      lastMethod = 'browser';
+      if (kept) parked = null;
+      noteBrowserResult(true, { explicit });
+      try { require('../core/w3-login/method-stats').bump(dataDir, 'browser', { now: now() }); } catch { /* 统计失败不影响登录 */ }
+      apply({ type: 'result', outcome: 'ok', reason: '' });
+      syncKeepalive();
+      return { done: true };
+    }
     let r;
     try { r = await importBrowserCookies(b.cookies, signal); }
     catch (e) {
@@ -1200,8 +1751,17 @@ function createW3LoginCenter({
     apply({ type: 'result', outcome: 'ok', reason: '' });
     return { done: true };
   }
-  // 兜底链第 ① 步（仅一道题来源、没要求跳过、免密已确认开着且端口在）：无头 Edge 免密确认，点击路径预算 25 秒。
+  // 兜底链第 ① 步（仅一道题来源、没要求跳过、免密已确认开着且端口在）：免密确认，点击路径预算 25 秒。
   async function loginViaXgate(signal) {
+    if (useBuiltin && useAccount) {
+      const fast = await tryFastHttpConfirm(signal);
+      if (fast?.outcome === 'ok') {
+        if (signal.aborted && signal.reason === 'handoff') throw abortError();
+        apply({ type: 'result', outcome: 'ok', reason: '' });
+        syncKeepalive();
+        return { done: true };
+      }
+    }
     const ctx = await openEdge({ visible: false, signal, priority: true });
     const r = await visitPortal(ctx, { budgetMs: 25000, signal, anyTab: false });
     if (r.outcome === 'ok') await captureSsoCookies(ctx);
@@ -1219,27 +1779,18 @@ function createW3LoginCenter({
     if (signal.aborted && signal.reason === 'handoff') throw abortError();
     countMethod(r);
     apply({ type: 'result', outcome: 'ok', reason: '', xgate, xgateKept });
+    syncKeepalive();
     return { done: true };
   }
-  // Edge 不可用时就地出结论（v2 §3）：低内存停在「清内存后重试」；兼容层停在一键修复；没有 Edge / 管道不可用落到兜底出口。
-  // 进第 ② 步前的零成本前置检查（v2 §3）：① 被跳过、又没有近期 Edge 报错时，先看本机有没有 Edge、有没有兼容层设置，
-  // 免得用户在浏览器里登好了才发现没法写进登录资料（白登一趟）。注入了启动器（测试）时不查。
+  // 内置分区模式下不再依赖外部 msedge.exe 或其兼容性注册表（即使未装 Edge 或 Edge 设了管理员运行也能正常登录）；
+  // 仅检查实时低内存或单测显式注入的 edgePrecheck。
   function precheckEdge() {
     let why = '';
-    // 实时内存（不受注入启动器影响）：内存不够时不让用户先去浏览器登一趟、回来写资料才报低内存（复审 P1-1）。
     let mem = null;
     try { mem = memoryErrorForOpen(false); } catch { mem = null; }
     if (mem) { noteEdgeBlock('low-memory', mem); log('edge precheck low-memory'); return 'low-memory'; }
     try {
       if (edgePrecheck) why = edgePrecheck();
-      else if (!launchBrowser) {
-        const edge = require('./edge-headless').findEdge(env);
-        if (!edge) why = 'no-edge';
-        else {
-          const c = require('../core/browser-elevation').compatOf(edge, { fresh: true });
-          if (c && c.where) { compatWhere = c.where; why = 'edge-compat'; }
-        }
-      }
     } catch { why = ''; }
     if (EDGE_BLOCK.has(why)) { noteEdgeBlock(why, null); log(`edge precheck ${why}`); return why; }
     return '';
@@ -1280,6 +1831,7 @@ function createW3LoginCenter({
     const source = ['onboarding', 'feature'].includes(opts?.source) ? opts.source : 'pill';
     const ac = new AbortController();
     if (signOut.signal.aborted) signOut = new AbortController();
+    abortLegacyMigrate('login');
     // via：'browser' = 用户点了「用 Chrome 登录」（不看开关，这台电脑能用就走浏览器，走不通照旧交回 Edge 窗口）；
     //      'edge' = 点了「浏览器登录」（HUB-H 打开的 Edge 窗口），直接开窗口，不先走默认浏览器（2026-12-14 mock v2）。
     const via = ['browser', 'edge'].includes(opts?.via) ? opts.via : '';
@@ -1288,11 +1840,16 @@ function createW3LoginCenter({
     let useParked = !!opts?.useParked && parkedFresh() && via !== 'edge'; // 只有「重新确认」和一键取消成功后的登录用暂存
     // 其他任何一次新登录（手动登录、业务登录、Edge 窗口……）开始即作废旧暂存：用户可能在换账号（复审 r2/r3 P0-1）。
     if (!useParked) parked = null;
-    const viaBrowser = via === 'edge' ? '' : via === 'browser' || useParked ? browserLoginSupportedDomain() : browserLoginDomain(source);
+    // 次数死红线：内置架构下默认浏览器打开次数封顶最多 2 次（含手动登录 via=browser），超限转由软件内安全登录窗口处理。
+    const browserCapped = useBuiltin && !useParked && browserOpenAttempts >= MAX_AUTO_BROWSER_OPENS;
+    if (browserCapped) log(`browser auto-open cap reached (${browserOpenAttempts}/${MAX_AUTO_BROWSER_OPENS})`);
+    const viaBrowser = (via === 'edge' || browserCapped) ? '' : via === 'browser' || useParked ? browserLoginSupportedDomain() : browserLoginDomain(source);
     const chainOn = settings.chain !== false && env.AI_HUB_W3_CHAIN !== '0';
     let steps = [];
     // 第 ① 步跳过条件（v2 §1）：调用方刚判过没登录（skipSilent）、免密确认过没开 / 没有 xGate；状态未知照样先试（全新用户就是未知）。
-    if (source === 'onboarding' && !via && !useParked && !opts?.skipSilent && !['off', 'no-xgate'].includes(status.xgate)) steps.push('xgate');
+    // 方案 A2：打包安装版内置窗口不在 SPES5 白名单内，默认浏览器回调可用时直接跳过内置 xgate 步，减少 18 秒无效等待。
+    const skipBuiltinXgate = useBuiltin && !!viaBrowser && isPackagedNonElectronExe();
+    if (!skipBuiltinXgate && source === 'onboarding' && !via && !useParked && !opts?.skipSilent && !['off', 'no-xgate'].includes(status.xgate)) steps.push('xgate');
     if (viaBrowser) steps.push('browser');
     steps.push('edge');
     if (opts?.startStep && steps.includes(opts.startStep)) steps = steps.slice(steps.indexOf(opts.startStep));
@@ -1492,6 +2049,7 @@ function createW3LoginCenter({
         const budgetHit = r.outcome !== 'ok' && ac.signal.reason === 'budget';
         stepLog.push({ step: 'edge', outcome: budgetHit ? 'aborted' : r.outcome, reason: budgetHit ? 'newbie-timeout' : r.reason || '', ms: now() - stepAt });
         apply({ type: 'result', outcome: r.outcome, reason: r.outcome === 'ok' ? '' : ac.signal.reason === 'budget' ? 'newbie-timeout' : (r.reason || 'cancelled'), xgate, xgateKept });
+        if (r.outcome === 'ok') syncKeepalive();
       } catch (e) {
         if (op.expired) return publicStatus();
         if (e.code === 'CHILD_LOW_MEMORY') {
@@ -1565,6 +2123,12 @@ function createW3LoginCenter({
     }
     if (manualPending) return publicStatus(); // 正在停旧的那次：连点只算一次
     if (loginJob) {
+      // 修法 B：默认浏览器回调正在等待中时，连点「手动登录」直接合并返回等待态，不接管、不关端口、不重开新标签。
+      if (['browser-waiting', 'browser-still-waiting'].includes(status.reason)
+          && (require('../core/w3-login/local-callback').isActive() || (useBuiltin && browserCallbackActive))) {
+        log('manual login merged into active browser-waiting');
+        return publicStatus();
+      }
       const old = loginJob;
       const pend = manualPending = { cancelled: false };
       setStatus({ ...status, reason: 'manual-switching', busySince: now() }); // 点了立刻有变化：旧的那次收尾（关 Edge）可能要几秒
@@ -1579,7 +2143,8 @@ function createW3LoginCenter({
       }
       if (loginJob && loginJob !== old) return publicStatus(); // 等的时候别处已拉起新的登录：不抢，界面显示它的进度
     }
-    const via = browserLoginSupportedDomain() ? 'browser' : 'edge';
+    const capped = useBuiltin && browserOpenAttempts >= MAX_AUTO_BROWSER_OPENS;
+    const via = (!capped && browserLoginSupportedDomain()) ? 'browser' : 'edge';
     log(`manual login via=${via}`);
     const r = login({ source: 'pill', via, manual: true });
     // 新的一次没能起来（期间被关掉、正在退出）：旧的那次停在「正在登录」，这里补「已取消」终态并通知等待者，不让界面一直转圈。
@@ -1671,13 +2236,20 @@ function createW3LoginCenter({
 
   function logout() {
     cancelPipeTimer();
+    cancelKeepalive();
     if (logoutJob) return logoutJob;
     if (stopping) return Promise.resolve({ ...publicStatus(), removed: false });
+    signOutEpoch += 1;
+    abortLegacyMigrate('logout');
     cancel();
     if (checkAbort) checkAbort.abort('logout');
     clearLowMemoryRetry();
+    cookieJar.clear();
     cachedSsoCookies = [];
+    lastRoomSyncSig = '';
     parked = null;
+    try { fs.rmSync(path.join(files.root, SIGNED_MARK), { force: true }); } catch {}
+    try { fs.rmSync(roomSyncMarkFile(), { force: true }); } catch {}
     apply({ type: 'logout' });
     signOut.abort();
     try { writeRoomFlag?.(); } catch { /* 组件目录未就绪 */ }
@@ -1687,13 +2259,29 @@ function createW3LoginCenter({
       if (stopping) return { ...publicStatus(), removed: false };
       let removed = false;
       try {
-        if (!await closeEdge()) log('logout blocked: browser cleanup pending');
+        // 先等待后台迁移/同步任务退出并放锁，再关闭在途只读临时页与后台窗口，最后串行清空分区与老目录（复审 P0-3 / P1-2）。
+        await untilAbort(signal, () => Promise.all([
+          legacyMigrateInFlight ? legacyMigrateInFlight.catch(() => {}) : null,
+          roomSyncInFlight ? roomSyncInFlight.catch(() => {}) : null,
+        ])).catch(() => {});
+        await Promise.all([...liveBuiltinPages].filter(p => !p._hubWrites).map(p => p.close().catch(() => {})));
+        const edgeClosed = await closeEdge();
+        cookieJar.clear();
+        cachedSsoCookies = [];
+        try { fs.rmSync(path.join(files.root, SIGNED_MARK), { force: true }); } catch {}
+        try { fs.rmSync(roomSyncMarkFile(), { force: true }); } catch {}
+        let partCleared = true;
+        if (useBuiltin) {
+          partCleared = await enqueuePersistOp(() => require('./w3-builtin-browser').clearPersistPartition({ electron: builtinElectron, portalUrl }));
+        }
+        if (!edgeClosed) log('logout blocked: browser cleanup pending');
         else if (roomAck && await untilAbort(signal, () => roomAck(signal)) === false) log('logout blocked: room component still active');
+        else if (!fs.existsSync(files.profile)) removed = partCleared && P.sweepBroken(dataDir);
         else {
           const lock = await acquireProfileLock(files.lock, { owner: 'hub', waitMs: 30000, profileDir: files.profile, browserHolds, ...lockOpts, signal });
           try {
             if (browserHolds(files.profile)) log('logout blocked: browser still holds profile');
-            else if (!expired()) removed = wipeProfile();
+            else if (!expired()) removed = partCleared && wipeProfile();
           } finally { lock.release(); }
         }
       } catch (e) { log(`logout remove failed ${e.code || ''}`); }
@@ -1733,8 +2321,8 @@ function createW3LoginCenter({
   function setEnabled(on) {
     settings = { ...settings, enabled: !!on };
     saveSettings();
-    if (!on) { clearLowMemoryRetry(); cancelPipeTimer(); }
-    else schedulePipeRetry();
+    if (!on) { clearLowMemoryRetry(); cancelPipeTimer(); cancelKeepalive(); }
+    else { schedulePipeRetry(); syncKeepalive(); }
     try { writeRoomFlag?.(); } catch { /* 组件目录未就绪 */ }
     if (!on) { cachedSsoCookies = []; exclusive(() => closeEdge()); }
     setStatus(status);
@@ -1827,10 +2415,184 @@ function createW3LoginCenter({
     return Promise.resolve(publicStatus());
   }
 
-  // ---------- 功能页：临时上下文（设计 v2 §2） ----------
+  // ---------- 功能页：临时上下文（设计 v2 §2；内置分区下并发独立内存分区，零阻塞登录与确认） ----------
+  const pageCap = Math.max(1, Number(maxConcurrentPages) || 3);
+  let activeBuiltinPages = 0;
+  const builtinPageWaiters = [];
+  const liveBuiltinPages = new Set();
+
+  function acquireBuiltinPageSlot(signal) {
+    if (signal?.aborted) return Promise.reject(abortError());
+    if (activeBuiltinPages < pageCap) {
+      activeBuiltinPages += 1;
+      return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+      const waiter = {
+        grant() {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        },
+      };
+      const onAbort = () => {
+        const idx = builtinPageWaiters.indexOf(waiter);
+        if (idx >= 0) builtinPageWaiters.splice(idx, 1);
+        reject(abortError());
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      builtinPageWaiters.push(waiter);
+    });
+  }
+
+  function releaseBuiltinPageSlot() {
+    while (builtinPageWaiters.length) {
+      const next = builtinPageWaiters.shift();
+      if (next) { next.grant(); return; }
+    }
+    activeBuiltinPages = Math.max(0, activeBuiltinPages - 1);
+  }
+
+  async function runBuiltinPage({ feature = '', signal = null, cookieFilter = null, writes = false }, fn) {
+    const myEpoch = signOutEpoch;
+    const ac = new AbortController();
+    const signals = [signal, stopSignal.signal, ac.signal, ...(!writes ? [signOut.signal] : [])].filter(Boolean);
+    const opSignal = AbortSignal.any(signals);
+    const aborted = () => ({ ok: false, aborted: true, paused: status.paused, writePhaseEntered: false, error: '已取消' });
+    const lowMemoryResult = error => ({ ok: false, unavailable: true, writePhaseEntered: false, error: W.reasonText('low-memory', error) });
+    if (opSignal.aborted) return aborted();
+    if (status.paused) return { ok: false, needsLogin: true, paused: true, writePhaseEntered: false, error: W.reasonText('signed-out') };
+    if (!enabled()) return { ok: false, unavailable: true, launchFailed: false, writePhaseEntered: false, error: 'w3 登录中心已关闭' };
+    const memErr = memoryErrorForOpen(false);
+    if (memErr) return lowMemoryResult(memErr);
+    if (status.state === 'need-login') {
+      void reportNeedLogin(feature);
+      return { ok: false, needsLogin: true, writePhaseEntered: false, error: W.reasonText(status.reason) };
+    }
+
+    try { await acquireBuiltinPageSlot(opSignal); }
+    catch { return status.paused ? { ok: false, needsLogin: true, paused: true, writePhaseEntered: false, error: W.reasonText('signed-out') } : aborted(); }
+
+    let ephem = null;
+    let pageStarted = false;
+    const limitTimer = awake.after(() => ac.abort('operation-timeout'), writes ? WRITE_MS : READ_MS, timers);
+    try {
+      if (!enabled() || logoutJob || opSignal.aborted) return aborted();
+      if (status.paused) return { ok: false, needsLogin: true, paused: true, writePhaseEntered: false, error: W.reasonText('signed-out') };
+      if (beforeVisit) {
+        try { await untilAbort(opSignal, () => beforeVisit()); }
+        catch (e) { if (e?.code === 'ABORT_ERR') return aborted(); }
+      }
+      const builtin = require('./w3-builtin-browser');
+      if (!cookieJar.hasCoreSso()) {
+        try { await untilAbort(opSignal, () => migrateLegacyEdgeProfileOnce(myEpoch)); }
+        catch (e) { if (e?.code === 'ABORT_ERR' || opSignal.aborted) return aborted(); }
+        if (!enabled() || logoutJob || opSignal.aborted) return aborted();
+        if (status.paused) return { ok: false, needsLogin: true, paused: true, writePhaseEntered: false, error: W.reasonText('signed-out') };
+        if (status.state === 'need-login') {
+          void reportNeedLogin(feature);
+          return { ok: false, needsLogin: true, writePhaseEntered: false, error: W.reasonText(status.reason) };
+        }
+      }
+      const partCookies = await builtin.readPersistCookies({
+        electron: builtinElectron, portalUrl, testHooks, blockXgate,
+      }).catch(() => []);
+      if (myEpoch === signOutEpoch && !status.paused && partCookies.length) rememberSsoCookies(partCookies, { epoch: myEpoch });
+      const mergedCookies = [...partCookies, ...cookieJar.toCdpCookies()];
+
+      ephem = await builtin.openBuiltinEphemeralPage({
+        portalUrl,
+        cookies: mergedCookies,
+        cookieFilter,
+        testHooks,
+        blockXgate,
+        signal: opSignal,
+        electron: builtinElectron,
+      });
+      ephem._hubWrites = !!writes;
+      liveBuiltinPages.add(ephem);
+      if (ephem.cookiesFailed || !ephem.cookiesSet) {
+        log(`builtin page cookies ${String(feature).slice(0, 20)} set=${ephem.cookiesSet} failed=${ephem.cookiesFailed} skipped=${ephem.cookiesSkipped}`);
+      }
+
+      const pageAbort = new AbortController();
+      const abortPage = () => pageAbort.abort(opSignal.reason);
+      if (opSignal.aborted) abortPage();
+      else opSignal.addEventListener('abort', abortPage, { once: true });
+
+      const page = {
+        sessionId: ephem.sessionId,
+        contextId: ephem.contextId,
+        signal: pageAbort.signal,
+        beforeYield() {},
+        send: (method, params = {}, ms = 15000) => untilAbort(opSignal, () => Promise.race([
+          ephem.send(method, params),
+          delay(ms).then(() => ({ timeout: true })),
+        ])).catch(() => ({ closed: true })),
+        browserSend: (method, params = {}, ms = 15000) => (/^Browser\.(setDownloadBehavior|cancelDownload)$/.test(method)
+          ? untilAbort(opSignal, () => ephem.browserSend(method, params, ms)).catch(() => ({ closed: true }))
+          : Promise.resolve({ error: { message: 'not allowed' } })),
+        on: f => ephem.on(f),
+        off: f => ephem.off(f),
+        get closed() { return opSignal.aborted || ephem.closed; },
+      };
+
+      let r;
+      try {
+        const running = writes ? AbortSignal.any([ac.signal, stopSignal.signal]) : opSignal;
+        r = await untilAbort(running, () => { pageStarted = true; return fn(page); });
+      } finally {
+        opSignal.removeEventListener('abort', abortPage);
+      }
+
+      if (myEpoch !== signOutEpoch || stopping || status.paused) return r;
+      if (r?.ok && !r?.uncertain) {
+        stalls = 0;
+        const afterCookies = await ephem.readCookies?.().catch(() => []) || [];
+        if (myEpoch === signOutEpoch && !stopping && !status.paused && afterCookies.length) {
+          rememberSsoCookies(afterCookies, { confirmed: status.state === 'ok', epoch: myEpoch });
+          await safeSeedPersist(afterCookies, myEpoch);
+        }
+        if (myEpoch === signOutEpoch && !stopping && !status.paused && status.state !== 'ok' && !['logging-in', 'checking'].includes(status.state)) {
+          timers.setTimeout(() => { ensureFresh({ reason: 'feature-ok' }).catch(() => {}); }, 0);
+        }
+      } else if (r?.needsLogin && !['logging-in', 'checking'].includes(status.state)) {
+        if (status.state === 'need-login') void reportNeedLogin(feature);
+        else if (now() - lastFeatureCheckAt >= PANEL_CHECK_COOLDOWN_MS) {
+          lastFeatureCheckAt = now();
+          log(`feature needs login (${String(feature).slice(0, 20)}), recheck portal`);
+          timers.setTimeout(() => { check({ reason: 'feature' }).catch(() => {}); }, 0);
+        }
+      }
+      log(`builtin page run ${String(feature).slice(0, 20)} ok=${!!r?.ok} needsLogin=${!!r?.needsLogin}`);
+      return r;
+    } catch (e) {
+      log(`builtin page failed ${String(feature).slice(0, 20)} started=${pageStarted} code=${e?.code || '-'}`);
+      if (ac.signal.reason === 'operation-timeout') {
+        return pageStarted && writes
+          ? { ok: false, uncertain: true, error: '提交结果尚未确认，请先核对记录' }
+          : { ok: false, writePhaseEntered: false, error: '读取超时，请重试' };
+      }
+      if (pageStarted && writes) return { ok: false, uncertain: true, error: '提交结果尚未确认' };
+      if (opSignal.aborted || e?.code === 'ABORT_ERR') {
+        return status.paused
+          ? { ok: false, needsLogin: true, paused: true, writePhaseEntered: false, error: W.reasonText('signed-out') }
+          : aborted();
+      }
+      return { ok: false, unavailable: !pageStarted, launchFailed: !pageStarted, writePhaseEntered: false, error: '临时页面未能完成操作' };
+    } finally {
+      limitTimer.cancel();
+      if (ephem) {
+        liveBuiltinPages.delete(ephem);
+        await ephem.close().catch(() => {});
+      }
+      releaseBuiltinPageSlot();
+    }
+  }
+
   // fn(page) 里拿到的 page：{ send(method, params, ms), on(fn), off(fn), closed, sessionId, contextId }，只作用于这个临时页面。
   // 返回 fn 的结果；中心按结果里的 ok / needsLogin 顺带更新登录状态（写结果未知 uncertain 时不算确认）。
   async function withPage(opts = {}, fn) {
+    if (useBuiltin) return runBuiltinPage(opts, fn);
     for (;;) {
       const result = await runPage(opts, fn);
       if (!result?.yielded) return result;
@@ -1992,7 +2754,16 @@ function createW3LoginCenter({
   }
 
   // 会议室组件的共享资料开关文件（设计 v2 §4，由会议室接线时注入实现）。
-  function setRoomBridge(bridge) { writeRoomFlag = bridge?.write || null; roomAck = bridge?.ack || null; roomQuiet = bridge?.quiet || null; try { writeRoomFlag?.(); } catch { /* 组件目录未就绪 */ } }
+  function setRoomBridge(bridge) {
+    writeRoomFlag = bridge?.write || null;
+    roomAck = bridge?.ack || null;
+    roomQuiet = bridge?.quiet || null;
+    roomInstalled = bridge?.installed || null;
+    try { writeRoomFlag?.(); } catch { /* 组件目录未就绪 */ }
+    if (useBuiltin && !status.paused && cookieJar.hasCoreSso() && !roomSharedReady()) {
+      void syncRoomEdgeProfile(signOutEpoch);
+    }
+  }
 
   // 认默认浏览器只为按钮起名字：后台读注册表，变了才推一次状态；失败就用通用说法。
   // 启动时读一次；面板取状态时按需再读（5 秒节流）；点「用 Chrome 登录」时先等一次新结果再开浏览器，等待提示写的就是实际打开的那个（复审 Codex P1-1、r2 P1-1）。
@@ -2009,16 +2780,33 @@ function createW3LoginCenter({
     return browserDetecting;
   }
   function start() {
+    if (useBuiltin && !status.paused && cookieJar.load()) {
+      const myEpoch = signOutEpoch;
+      const loaded = cookieJar.toCdpCookies();
+      if (loaded.length) {
+        rememberSsoCookies(loaded, { confirmed: false, epoch: myEpoch });
+        const est = cookieJar.estimatedExpiresAt();
+        if (est && est > (status.ssoExpiresAt || 0)) {
+          status = { ...status, ssoExpiresAt: est };
+        }
+        void safeSeedPersist(loaded, myEpoch);
+      }
+    } else if (hasLegacyEdgeSession()) {
+      if (status.state === 'unknown') setStatus({ ...status, state: 'ok', reason: '' }, { restored: true });
+      void migrateLegacyEdgeProfileOnce(signOutEpoch);
+    }
     promoteFromCookie();
+    syncKeepalive();
     refreshDefaultBrowser(true);
     if (status.paused && status.logoutIncomplete) void logout();
     return publicStatus();
   }
-  // Hub 退出链里调用：先正常关 Edge（会话 Cookie 落盘），再交给原来的强杀兜底。
   function stop() {
     if (stopJob) return stopJob;
     stopping = true;
+    abortLegacyMigrate('stop');
     cancelPipeTimer();
+    cancelKeepalive();
     cachedSsoCookies = [];
     parked = null;
     stopSignal.abort('stop');
@@ -2028,7 +2816,28 @@ function createW3LoginCenter({
     unregisterIdleClose?.();
     cancel();
     if (checkAbort) checkAbort.abort('stop');
-    stopJob = exclusive(() => closeEdge());
+    const destroyBuiltinNow = () => {
+      try {
+        const b = require('./w3-builtin-browser');
+        for (const w of (b.getBuiltinWindows?.() || [])) {
+          try { if (!w.isDestroyed?.()) w.destroy(); } catch {}
+        }
+        b.destroyHiddenOwner?.();
+      } catch {}
+    };
+    const closeEphem = Promise.all([...liveBuiltinPages].map(p => p.close().catch(() => {})));
+    const closeBuiltin = Promise.all([closeEphem, exclusive(() => closeEdge())]).then(([, r]) => {
+      destroyBuiltinNow();
+      return r;
+    });
+    const closeBg = Promise.all([
+      legacyMigrateInFlight ? legacyMigrateInFlight.catch(() => {}) : null,
+      roomSyncInFlight ? roomSyncInFlight.catch(() => {}) : null,
+    ]);
+    stopJob = Promise.all([closeBuiltin, closeBg]).then(([r]) => {
+      destroyBuiltinNow();
+      return r;
+    });
     return stopJob;
   }
 
@@ -2052,7 +2861,7 @@ function createW3LoginCenter({
   return {
     status: publicStatus, check, login, manualLogin, loginAndContinue, cancel, advance, extendWait, logout, setSilent, setEnabled, setAppWindow, reportNeedLogin, withPage, setBrowserLogin, xgatePort: () => Promise.resolve(probe()).catch(() => 'unknown'), setRoomBridge, start, stop, ensureFresh, registerIpc,
     enabled, isPaused: () => status.paused, signOutSignal: () => signOut.signal, paths: files, testBlockXgate: () => blockXgate, on: (ev, fn) => bus.on(ev, fn), off: (ev, fn) => bus.off(ev, fn),
-    peekSsoCookiesForHost,
+    peekSsoCookiesForHost, ingestPortalSetCookies, roomSharedReady,
     closeIdle: () => loginJob ? Promise.resolve(false) : exclusive(() => closeEdge()), releaseIdle,
     _loginPromise: () => loginJob?.promise || null,
     _scrubStorage: scrubStorage,
