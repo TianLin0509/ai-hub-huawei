@@ -604,6 +604,8 @@ function registerConfigIpc(ipcMain, deps) {
       try { require('../../core/api-sources').migrate(require('../../core/data-dir').getHubDataDir(), { config: readConfigJsonForUpdate(), safeStorage: require('electron').safeStorage }); }
       catch { /* 合成失败不挡启动中心 */ }
       const raw = readConfigJsonForUpdate();
+      let externalCli = null;
+      try { externalCli = require('../../core/external-cli-proxy').publicStatus(require('../../core/data-dir').getHubDataDir()); } catch { externalCli = null; }
       const files = [raw.acp?.nodePath, raw.acp?.providers?.['deepseek-acp']?.entryPath];
       const dshRuntimeInstalled = files.every(file => {
         try { return !!file && require('path').isAbsolute(file) && fs.statSync(file).isFile(); } catch { return false; }
@@ -611,7 +613,7 @@ function registerConfigIpc(ipcMain, deps) {
       let dshCliReady = false;
       try { require('../../core/dsh-cli-profile').resolveDshCliRuntime(raw.acp?.providers?.['deepseek-acp'], process.env, { card: true }); dshCliReady = true; } catch { dshCliReady = false; }
       return { ok: true, providers: companyApi.settings(raw), dshRuntimeInstalled, dshCliReady,
-        proxy: proxyStatus(), gateway: companyApi.gatewayView() };
+        proxy: proxyStatus(), gateway: companyApi.gatewayView(), externalCli };
     });
     ipcMain.handle('company-proxy:status', () => ({ ok: true, proxy: proxyStatus() }));
     ipcMain.handle('company-proxy:restart', async () => {
@@ -657,6 +659,77 @@ function registerConfigIpc(ipcMain, deps) {
       try { return { ok: true, proxy: await companyProxyService.setZone(request.zone) }; }
       catch (error) { return { ok: false, error: error.message, proxy: companyProxyService.status() }; }
     });
+    ipcMain.handle('company-proxy:external-cli', async (_event, request = {}) => {
+      const dataDir = require('../../core/data-dir').getHubDataDir();
+      const extCli = require('../../core/external-cli-proxy');
+      try {
+        if (request.enabled === false) {
+          const disabled = extCli.disableExternalCli(dataDir);
+          if (companyProxyService && !deps.lanPoolService?.client()?.enabled) void companyProxyService.syncWithConfig();
+          return { ok: true, dshSkippedYaml: disabled?.dshSkippedYaml === true, externalCli: extCli.publicStatus(dataDir), proxy: proxyStatus() };
+        }
+        if (deps.lanPoolService?.client()?.enabled) {
+          return { ok: false, error: '当前已连接团队共享主机，本机反代未运行', externalCli: extCli.publicStatus(dataDir), proxy: proxyStatus() };
+        }
+        if (!companyProxyService) {
+          return { ok: false, error: '本机公司模型反代服务不可用', externalCli: extCli.publicStatus(dataDir), proxy: null };
+        }
+        const status = await companyProxyService.ensureReady({ timeoutMs: 45000 }).catch(error => ({ state: 'failed', message: error.message }));
+        const liveEndpoint = companyProxyService.endpoint;
+        if (status?.state !== 'running' || !liveEndpoint?.port || !liveEndpoint?.key) {
+          return {
+            ok: false,
+            error: status?.message || '本机公司模型反代尚未就绪，未修改外部命令行配置',
+            externalCli: extCli.publicStatus(dataDir),
+            proxy: proxyStatus(),
+          };
+        }
+        extCli.enableExternalCli(dataDir, {
+          model: request.model,
+          account: request.account,
+          endpoint: liveEndpoint,
+        });
+        void companyProxyService.syncWithConfig();
+        return { ok: true, externalCli: extCli.publicStatus(dataDir), proxy: proxyStatus() };
+      } catch (error) {
+        return { ok: false, error: error.message, externalCli: extCli.publicStatus(dataDir), proxy: proxyStatus() };
+      }
+    });
+    ipcMain.handle('company-proxy:rotate-key', async () => {
+      if (deps.lanPoolService?.client()?.enabled) return { ok: false, error: '当前已连接团队共享主机，本机反代未运行' };
+      const dataDir = require('../../core/data-dir').getHubDataDir();
+      const pm = require('../../core/company-model-proxy');
+      const extCli = require('../../core/external-cli-proxy');
+      try {
+        pm.rotateEndpointKey(dataDir);
+        clearSessionManagerConfigCache();
+        let proxy = null;
+        if (companyProxyService && (companyProxyService.child || extCli.isEnabled(dataDir) || companyApi.anyProxy(readConfigJsonForUpdate()))) {
+          proxy = await companyProxyService.restart();
+          if (extCli.isEnabled(dataDir) && companyProxyService.endpoint?.port && companyProxyService.endpoint?.key) {
+            extCli.syncExternalCli(dataDir, { endpoint: companyProxyService.endpoint });
+          }
+        } else {
+          proxy = proxyStatus();
+        }
+        return { ok: true, externalCli: extCli.publicStatus(dataDir), proxy };
+      } catch (error) {
+        return { ok: false, error: error.message, externalCli: extCli.publicStatus(dataDir), proxy: proxyStatus() };
+      }
+    });
+    ipcMain.handle('company-proxy:external-snippet', async () => {
+      if (deps.lanPoolService?.client()?.enabled) return { ok: false, error: '当前已连接团队共享主机，本机反代未运行' };
+      const dataDir = require('../../core/data-dir').getHubDataDir();
+      const extCli = require('../../core/external-cli-proxy');
+      try {
+        if (!companyProxyService) return { ok: false, error: '本机公司模型反代服务不可用' };
+        const status = await companyProxyService.ensureReady({ timeoutMs: 45000 }).catch(error => ({ state: 'failed', message: error.message }));
+        if (status?.state !== 'running') return { ok: false, error: status?.message || '本机公司模型反代尚未就绪' };
+        return { ok: true, snippet: extCli.connectionSnippet(dataDir) };
+      } catch (error) {
+        return { ok: false, error: error.message };
+      }
+    });
     ipcMain.handle('company-api:save', (_event, request = {}) => {
       try {
         require('../../core/company-ai-policy').assertKind(request.kind);
@@ -666,6 +739,13 @@ function registerConfigIpc(ipcMain, deps) {
         backendsChanged({ kind: request.kind });
         // 选了或取消了「公司模型」：反代随之启动或停下（不等它就绪，状态在弹窗里刷新）。
         if (companyProxyService) void companyProxyService.syncWithConfig();
+        if (request.backend === 'proxy' && request.model) {
+          try {
+            const dir = require('../../core/data-dir').getHubDataDir();
+            const extCli = require('../../core/external-cli-proxy');
+            if (extCli.isEnabled(dir)) extCli.syncExternalCli(dir, { model: request.model, endpoint: companyProxyService?.endpoint || null });
+          } catch { /* 外部配置稍后随反代启动补同步 */ }
+        }
         return { ok: true, providers: companyApi.settings(next), proxy: proxyStatus() };
       } catch (error) { return { ok: false, error: error.message }; }
     });

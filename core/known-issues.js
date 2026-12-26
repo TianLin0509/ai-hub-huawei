@@ -67,7 +67,8 @@ const KNOWN_ISSUES = [
     test: /未找到\s*CodeAgent\s*CLI|CodeAgent\s*未安装/i,
     title: '这台电脑上没找到 CodeAgent',
     fix: '点「一键安装」：Hub 用官方安装包静默安装（Windows 会弹一次管理员确认）；本机没有安装包时会打开官方下载页，点下载后自动接着装。装在自定义位置的，到「Token」页「连接与安装」点 CodeAgent 旁的「安装」，在弹窗里点「手动选择…」。',
-    action: { label: '一键安装', act: 'known:codeagent-oneclick' } },
+    action: { label: '一键安装', act: 'known:codeagent-oneclick' },
+    more: [{ label: '改用 Claude Code（公司模型）', act: 'known:switch-claude-proxy' }] },
   { id: 'codeagent-outdated', areas: ['codeagent'],
     // core/codeagent-version-check.js 门槛 1.2615.02.01；renderer/codeagent-version-notice.js「CodeAgent 版本较旧，卡片视图可能显示不出回答」。
     test: /CodeAgent\s*版本(?:较旧|过旧|太旧)|codeagent[^\n]{0,40}(?:outdated|too old)/i,
@@ -158,7 +159,7 @@ const KNOWN_ISSUES = [
     title: 'CodeAgent 程序崩溃了',
     fix: m => `Hub 在后台启动 CodeAgent 时，它自己崩溃退出了（退出码 ${m[1]}，即 ${crashHex(m[1])}）。这是程序本身出错，不是账号问题，常见原因是程序文件损坏、版本与本机不兼容、安全软件拦截或内存不足。先点「一键升级」重装最新版 CodeAgent，再点「重新启动模型通道」；仍然崩溃就在命令行运行一次 codeagent，打不开请卸载重装，还不行点「问问 Agent」看日志。`,
     action: { label: '一键升级', act: 'known:codeagent-upgrade' },
-    more: [{ label: '重新启动模型通道', act: 'known:proxy-restart' }] },
+    more: [{ label: '改用 Claude Code（公司模型）', act: 'known:switch-claude-proxy' }, { label: '重新启动模型通道', act: 'known:proxy-restart' }] },
   { id: 'codeagent-account-unusable', areas: ['company-proxy', 'session-create', 'codeagent', 'model-service', 'hub-alert', 'notice'],
     test: /^(?![\s\S]*(?:后台进程还没确认结束|仍然没有送达))[\s\S]*首次签名初始化没完成[\s\S]{0,400}?CodeAgent 就退出了（退出码 ([1-9]\d*)），未生成签名日志/,
     title: 'CodeAgent 账号现在用不了',

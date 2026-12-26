@@ -715,6 +715,14 @@
       finally { save.disabled = false; }
     };
   }
+  const FALLBACK_REASON_TEXT = {
+    SIGNER_NATIVE_LOAD_FAILED: '新版的签名组件没加载成功',
+    SIGNER_NATIVE_CREATE_FAILED: '新版的签名组件初始化没成功',
+    SIGNER_NATIVE_FILES_MISSING: '没找到新版的签名组件文件',
+    CODEAGENT_CLI_MISSING: '没找到新版的命令行程序',
+    CODEAGENT_CLI_UNAVAILABLE: '新版的命令行程序暂时无法运行',
+    SIGNER_INIT_FAILED: '新版的签名组件运行中断，已自动退回上一版',
+  };
   function proxyStatusHtml(kind) {
     const proxy = snapshot?.proxy;
     const dshHint = kind === 'deepseek-acp' && !snapshot?.dshCliReady ? '<p class="company-api-note company-proxy-warn">DSH 终端运行环境还没装好，装好后才能新建 DSH 会话。可在启动中心点 DSH 卡片「一键安装」，或在命令行执行 <code>npm i -g @deepseek-ai/dsh @deepseek-harness-tui/dsh-tui</code>，装完重新打开设置即可。</p>' : '';
@@ -724,10 +732,20 @@
     const pool = all.filter(a => a.kind !== 'personal');
     const cooling = all.filter(a => a.coolingUntil && a.coolingUntil > Date.now()).length;
     const accounts = all.length ? `个人账号${pool.length ? ` + 号池 ${pool.length} 个号` : ''}${cooling ? `（${cooling} 个冷却中）` : ''}` : '个人账号与号池（启动后显示）';
+    const fallback = proxy.firstInit?.fallback?.active ? proxy.firstInit.fallback : null;
+    const fallbackReason = fallback ? (FALLBACK_REASON_TEXT[fallback.reason] || '新版签名初始化未完成') : '';
+    const fallbackInst = fallback?.installedVersion ? `已装新版 ${esc(fallback.installedVersion)}，` : '';
+    const fallbackNext = fallback?.workerReverted
+      ? '点下方「重新启动模型通道」可再次尝试新版。'
+      : '后台空闲时会自动重探新版，也可点下方「重新启动模型通道」立即重试新版。';
     return `<div class="company-proxy-state" data-proxy-state="${esc(proxy.state)}"><div><span class="company-proxy-dot" aria-hidden="true"></span>`
       + `<strong>公司模型通道：${esc(PROXY_STATE[proxy.state] || '状态待确认')}</strong></div>`
       + `<p>${esc(proxy.message || (proxy.state === 'stopped' ? '保存后自动启动，随 Hub 一起退出。' : ''))}</p>`
-      + (proxy.firstInit?.ran && proxy.state === 'running' ? `<p>首次签名初始化已完成（用时约 ${Math.max(1, Math.round((proxy.firstInit.ms || 0) / 1000))} 秒），之后启动直接复用，CodeAgent 升级后会自动重做一次。</p>` : '')
+      + (fallback && proxy.state === 'running'
+        ? `<p class="company-proxy-warn" data-proxy-fallback-note>当前正在使用旧版 CodeAgent ${esc(fallback.usedVersion)} 签名运行（${fallbackInst}${esc(fallbackReason)}）。${fallbackNext}</p>`
+          + `<details class="company-proxy-fallback-detail" data-fallback-detail><summary>查看详情</summary><p>诊断码：<code>${esc(fallback.reason || 'FALLBACK')}</code>${fallback.installedVersion ? ` · 已装版本：<code>${esc(fallback.installedVersion)}</code>` : ''} · 当前签名版本：<code>${esc(fallback.usedVersion)}</code></p></details>`
+        : '')
+      + (!fallback && proxy.firstInit?.ran && proxy.state === 'running' ? `<p>首次签名初始化已完成（用时约 ${Math.max(1, Math.round((proxy.firstInit.ms || 0) / 1000))} 秒），之后启动直接复用，CodeAgent 升级后会自动重做一次。</p>` : '')
       + `<p>可用账号：${esc(accounts)}。每个会话固定用一个号，号被限流时自动换号，号池都不可用时改用个人账号。</p></div>` + dshHint;
   }
   // 所在区域：显示现在用的是哪个区、从哪里得来；识别不出来时提示选择。下拉框选了就写进上游配置并重启反代。
@@ -763,12 +781,114 @@
       finally { select.disabled = false; }
     };
   }
+  function externalCliHtml() {
+    const ext = snapshot?.externalCli;
+    const on = ext?.enabled === true;
+    if (snapshot?.proxy?.shared && !on) return '';
+    const port = ext?.port || snapshot?.proxy?.port || 18765;
+    const dshSkipped = on && ext?.dshSynced === false;
+    const summary = on
+      ? `外部命令行接入：已开启（本机 Claude Code、Codex、DSH 可经 127.0.0.1:${port} 直接调用）`
+      : '外部命令行接入：未开启（展开可在命令行里用公司模型）';
+    const noteText = on
+      ? (dshSkipped
+        ? '已同步给命令行里的 Claude Code 与 Codex（DSH 为手写 YAML 未改动，可用数据目录 external-cli 下的 hubh-dsh.cmd 启动）。HUB-H 关着时它们会连不上，关闭这个开关就恢复原样。'
+        : '已同步给命令行里的 Claude Code、Codex、DSH。HUB-H 关着时它们会连不上，关闭这个开关就恢复原样。')
+      : '开启后，命令行里的 Claude Code、Codex、DSH 也能用公司模型。HUB-H 关着时它们会连不上，关闭这个开关就恢复原样。';
+    const whatHtml = '<details class="company-external-cli-what" data-external-cli-what>'
+      + '<summary>查看会改什么</summary>'
+      + '<ul>'
+      + '<li><code>~/.claude/settings.json</code>：修改 <code>env</code> 下的本机接口地址、口令、默认模型与 <code>NO_PROXY</code></li>'
+      + '<li><code>~/.codex/config.toml</code>：修改 <code>model</code>、<code>model_provider</code>、<code>model_catalog_json</code>、<code>web_search</code> 与 <code>[model_providers.company-proxy]</code>（绝不碰 <code>~/.codex/auth.json</code>）</li>'
+      + '<li><code>~/.dsh/settings.yaml</code>：仅在原文件为 JSON 格式时写入 <code>company-proxy</code> 提供方（手写 YAML 不改动）</li>'
+      + '</ul>'
+      + '<p>默认关闭；写入的本机口令仅限 127.0.0.1 有效、不含公司账号原始登录凭据（仅当前系统登录账号下的本机进程可读），可随时点「作废并重置本机口令」立即失效。关闭开关即逐字节还原（卸载 HUB-H 前请先关闭）。</p>'
+      + '</details>';
+    return `<details class="company-external-cli" data-external-cli${on ? ' open' : ''}>`
+      + `<summary>${esc(summary)}</summary>`
+      + `<div class="company-external-cli-body">`
+      + `<p class="company-api-note" data-external-cli-note>${esc(noteText)}</p>`
+      + whatHtml
+      + `<div class="company-external-cli-actions">`
+      + `<button type="button" data-api-action="external-cli-toggle">${on ? '关闭并还原原配置' : '开启并同步外部配置'}</button>`
+      + (!snapshot?.proxy?.shared ? `<button type="button" data-api-action="external-cli-copy">复制接口地址与密钥</button>` : '')
+      + (!snapshot?.proxy?.shared ? `<button type="button" data-api-action="external-cli-rotate-key">作废并重置本机口令</button>` : '')
+      + `</div></div></details>`;
+  }
+  function bindExternalCli(target) {
+    const toggle = target.querySelector('[data-api-action="external-cli-toggle"]');
+    const copy = target.querySelector('[data-api-action="external-cli-copy"]');
+    const rotate = target.querySelector('[data-api-action="external-cli-rotate-key"]');
+    const status = () => target.querySelector('[role="status"]');
+    if (toggle) {
+      toggle.onclick = async () => {
+        const nextEnabled = !(snapshot?.externalCli?.enabled === true);
+        const model = target.querySelector('form[data-proxy-form]')?.elements?.model?.value || '';
+        toggle.disabled = true;
+        if (status()) status().textContent = nextEnabled ? '正在启动本机反代并同步外部命令行配置…' : '正在还原外部命令行原有配置…';
+        try {
+          const r = await ipcRenderer.invoke('company-proxy:external-cli', { enabled: nextEnabled, model });
+          if (r?.externalCli || r?.proxy) {
+            snapshot = { ...snapshot, externalCli: r.externalCli || snapshot?.externalCli, proxy: r.proxy || snapshot?.proxy };
+            refreshProxyBlocks(target);
+          }
+          if (!r?.ok) throw new Error(r?.error || '操作没成功');
+          if (status()) {
+            status().textContent = nextEnabled
+              ? (r.externalCli?.dshSynced === false
+                ? 'Claude Code 与 Codex 已同步；DSH 为手写 YAML 未改动（可用 hubh-dsh.cmd 启动）。'
+                : '外部命令行配置已同步（关闭开关可随时还原）。')
+              : (r.dshSkippedYaml
+                ? 'Claude Code 与 Codex 已还原；检测到 ~/.dsh/settings.yaml 已改为 YAML 格式，未覆盖你的 YAML 文件。'
+                : '已关闭外部接入并还原原有配置。');
+          }
+        } catch (error) {
+          if (status()) status().textContent = (nextEnabled ? '同步没成功：' : '还原没成功：') + error.message;
+        } finally { toggle.disabled = false; }
+      };
+    }
+    if (copy) {
+      copy.onclick = async () => {
+        copy.disabled = true;
+        if (status()) status().textContent = '正在读取本机反代连接信息…';
+        try {
+          const r = await ipcRenderer.invoke('company-proxy:external-snippet');
+          if (!r?.ok || !r?.snippet) throw new Error(r?.error || '未能生成连接信息');
+          if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(r.snippet);
+          if (status()) status().textContent = '已复制本机接口地址与密钥（仅本机 127.0.0.1 可用）。';
+        } catch (error) {
+          if (status()) status().textContent = '复制没成功：' + error.message;
+        } finally { copy.disabled = false; }
+      };
+    }
+    if (rotate) {
+      rotate.onclick = async () => {
+        rotate.disabled = true;
+        if (status()) status().textContent = '正在作废旧口令并重启本机反代…';
+        try {
+          const r = await ipcRenderer.invoke('company-proxy:rotate-key');
+          if (!r?.ok) throw new Error(r?.error || '重置口令没成功');
+          snapshot = { ...snapshot, externalCli: r.externalCli || snapshot?.externalCli, proxy: r.proxy || snapshot?.proxy };
+          refreshProxyBlocks(target);
+          if (status()) {
+            status().textContent = snapshot?.externalCli?.enabled
+              ? '旧口令已立即作废，本机反代与外部受管配置已同步换上新口令。'
+              : '旧口令已立即作废，此前导出或残留的本机口令均已失效。';
+          }
+        } catch (error) {
+          if (status()) status().textContent = '重置口令没成功：' + error.message;
+        } finally { rotate.disabled = false; }
+      };
+    }
+  }
   function refreshProxyBlocks(target) {
     const kind = target.closest('dialog')?.querySelector('[data-api-kind][aria-pressed="true"]')?.dataset.apiKind;
     const block = target.querySelector('[data-proxy-status]');
     if (block && kind) block.innerHTML = proxyStatusHtml(kind);
     const zone = target.querySelector('[data-proxy-zone]');
     if (zone && !zone.querySelector('select:focus')) { zone.innerHTML = zoneHtml(); bindZone(target); }
+    const ext = target.querySelector('[data-external-cli-wrap]');
+    if (ext) { ext.innerHTML = externalCliHtml(); bindExternalCli(target); }
   }
   function renderProxy(target, kind, value) {
     const models = value.models?.length ? value.models : [{ id: 'GLM-5.2-WX', label: 'GLM-5.2-WX' }, { id: 'deepseek-v4.1-flash-1017', label: 'DeepSeek V4.1 Flash' }];
@@ -777,10 +897,12 @@
       + models.map(m => `<option value="${esc(m.id)}"${m.id === current ? ' selected' : ''}>${esc(m.label)}</option>`).join('') + '</select></label>'
       + `<div data-proxy-zone>${zoneHtml()}</div>`
       + `<div data-proxy-status>${proxyStatusHtml(kind)}</div>`
+      + `<div data-external-cli-wrap>${externalCliHtml()}</div>`
       + '<p class="company-api-note">只用 CodeAgent 已登录的账号，不会替你登录或刷新登录；公司模型不支持联网搜索。新建会话时也可在模型菜单里换另一个模型。</p>'
       + `<p class="company-api-message" role="status" aria-live="polite"></p><footer><button type="button" data-api-action="proxy-restart">${snapshot?.proxy?.shared ? '重新连接主机' : '重新启动模型通道'}</button><button type="button" data-api-action="close">取消</button><button type="submit" class="primary">保存配置</button></footer></form>`);
     target.querySelector('[data-api-action="close"]').onclick = close;
     bindZone(target);
+    bindExternalCli(target);
     target.querySelector('[data-api-action="proxy-restart"]').onclick = async event => {
       const button = event.currentTarget, status = target.querySelector('[role="status"]');
       button.disabled = true;

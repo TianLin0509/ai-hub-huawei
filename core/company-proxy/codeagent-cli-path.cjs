@@ -89,14 +89,45 @@ function resolveCodeAgentCli(dir, { fsImpl = fs } = {}) {
     if (!hit.ok) { skipped.push({ file: hit.file, reason: hit.reason }); return null; }
     return { file: hit.file, home, layout: 'versioned', version: name, source, skipped };
   };
-  // ① current.json：{ "version": "1.2616.01", "path": "versions/1.2616.01" }，只认 versions 下一层、名字像版本号的目录。
-  if (hasCurrent && versionsReal) {
+  // ① current.json：{ "version": "1.2616.01", "path": "versions/1.2616.01" }，优先认 versions/<v>，同时自适应认安装根内任意合法相对子路径（防未来改目录名如 releases/<v>）。
+  if (hasCurrent) {
     const cur = readJson(currentFile, fsImpl);
-    const rel = String(cur?.path || (cur?.version ? 'versions/' + cur.version : '')).replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+    const rel = String(cur?.path || cur?.executable || cur?.bin || (cur?.version ? 'versions/' + cur.version : '')).replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
     const m = rel.match(/^versions\/([^/]+)$/);
-    const hit = m ? tryVersion(m[1], 'current') : null;
-    if (hit) return hit;
-    if (!m) skipped.push({ file: currentFile, reason: 'bad-current' });
+    if (m && versionsReal) {
+      const hit = tryVersion(m[1], 'current');
+      if (hit) return hit;
+    } else if (rel && !path.isAbsolute(rel) && !rel.split('/').some(seg => !seg || seg === '.' || seg === '..')) {
+      const candidate = path.resolve(root, rel);
+      const base = path.resolve(root);
+      const insideRel = path.relative(base, candidate);
+      if (insideRel && !path.isAbsolute(insideRel) && !insideRel.startsWith('..')) {
+        // 逐级确认从目标到安装根全部是真实目录/文件（无符号链接或联接）。
+        let chainOk = true;
+        const targetDir = /\.exe$/i.test(candidate) ? path.dirname(candidate) : candidate;
+        for (let cursor = targetDir; ; cursor = path.dirname(cursor)) {
+          if (!isDir(cursor, fsImpl)) { chainOk = false; break; }
+          if (path.relative(base, cursor) === '') break;
+          if (path.dirname(cursor) === cursor) { chainOk = false; break; }
+        }
+        if (chainOk) {
+          const bins = /\.exe$/i.test(candidate) ? [path.dirname(candidate)] : [path.join(candidate, 'bin'), candidate];
+          for (const binDir of bins) {
+            if (!isDir(binDir, fsImpl)) continue;
+            const hit = cliUsable(binDir, fsImpl);
+            if (hit.ok) {
+              const home = path.basename(binDir).toLowerCase() === 'bin' ? path.dirname(binDir) : binDir;
+              const ver = VERSION_DIR.test(String(cur?.version || '')) ? String(cur.version)
+                : (insideRel.split(/[\\/]/).find(seg => VERSION_DIR.test(seg)) || '');
+              return { file: hit.file, home, layout: 'versioned', version: ver, source: 'current', skipped };
+            }
+          }
+        }
+      }
+      skipped.push({ file: currentFile, reason: 'bad-current' });
+    } else {
+      skipped.push({ file: currentFile, reason: 'bad-current' });
+    }
   }
   // ② versions 下版本号最高、能用的（current.json 缺失、损坏或指向的目录不在了）。
   let names = [];
@@ -114,6 +145,10 @@ function resolveCodeAgentCli(dir, { fsImpl = fs } = {}) {
   const flat = cliUsable(path.join(root, 'bin'), fsImpl, { newLayout });
   if (flat.ok) return { file: flat.file, home: root, layout: 'flat', version: '', source: 'flat', skipped };
   if (flat.reason !== 'missing') skipped.push({ file: flat.file, reason: flat.reason });
+  // ③b 自适应有界深度扫描（仅当顶层具备 CodeAgent 安装根标志时启用，避免把普通父目录误判为安装根）：防未来新版把 versions 改名为 releases / packages 等。
+  const hasRootMarker = newLayout || hasLauncher || !!officialWrapper(root, { fsImpl });
+  const scanned = hasRootMarker ? scanNestedCli(root, fsImpl) : null;
+  if (scanned) return { ...scanned, skipped };
   // ④ 只剩启动器 / 官方入口壳 / 新结构的残骸。
   if (newLayout || hasLauncher || names.length || officialWrapper(root, { fsImpl })) return none('launcher-only');
   return none('none');
@@ -223,13 +258,67 @@ function describeSkipped(skipped = []) {
   return skipped.map(s => `${s.file}：${REASON_TEXT[s.reason] || s.reason}`);
 }
 
-// 命令行文件或它所在的目录 → 安装目录：去掉 codeagentcli.exe、bin，新布局再去掉 versions\<版本>。
+const SKIP_SCAN_DIRS = new Set(['temp', 'tmp', 'logs', 'log', 'node_modules', 'custom', 'versions', 'bin']);
+function scanNestedCli(root, fsImpl = fs, { maxDepth = 3, maxVisited = 64 } = {}) {
+  if (!isDir(root, fsImpl)) return null;
+  const candidates = [];
+  let visited = 0;
+  const walk = (dir, depth, topChild) => {
+    if (depth > maxDepth || visited >= maxVisited) return;
+    let entries = [];
+    try { entries = fsImpl.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (visited >= maxVisited) break;
+      if (!entry.isDirectory() || (entry.isSymbolicLink && entry.isSymbolicLink())) continue;
+      const name = entry.name, low = name.toLowerCase();
+      if (name.startsWith('.') || (depth === 0 && SKIP_SCAN_DIRS.has(low)) || ['temp', 'tmp', 'logs', 'node_modules'].includes(low)) continue;
+      const sub = path.join(dir, name);
+      if (!isDir(sub, fsImpl)) continue;
+      visited += 1;
+      // 检查 sub\bin\codeagentcli.exe 或 sub\codeagentcli.exe（要求若新布局则有 manifest 或位于版本子目录内）。
+      for (const binDir of [path.join(sub, 'bin'), sub]) {
+        if (!isDir(binDir, fsImpl)) continue;
+        const hit = cliUsable(binDir, fsImpl, { newLayout: true });
+        const fallbackHit = hit.ok ? hit : (!isDir(path.join(binDir, 'app'), fsImpl) ? cliUsable(binDir, fsImpl, { newLayout: false }) : hit);
+        if (fallbackHit.ok) {
+          const relSegs = path.relative(root, binDir).split(/[\\/]/);
+          const ver = relSegs.find(seg => VERSION_DIR.test(seg)) || '';
+          const home = path.basename(binDir).toLowerCase() === 'bin' ? path.dirname(binDir) : binDir;
+          candidates.push({ file: fallbackHit.file, home, layout: 'versioned', version: ver, source: 'scan' });
+          break;
+        }
+      }
+      walk(sub, depth + 1, topChild || name);
+    }
+  };
+  walk(root, 0, '');
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => compareVersionsDesc(a.version || '0', b.version || '0'));
+  return candidates[0];
+}
+
+// 命令行文件或它所在的目录 → 安装目录：去掉 codeagentcli.exe、bin，新布局再去掉 versions\<版本>（或顺着父目录找含 current.json / 官方入口壳的安装根）。
 // 注册表登记的、Hub 传来的安装目录以这一层为准；签名运行库解压的 temp\codeagent 在这一层，新布局下也可能在 versions\<版本> 那一层（native-signer 两处都认，逐级校验到这一层）。
-function installRootOf(fileOrDir) {
+function installRootOf(fileOrDir, { fsImpl = fs } = {}) {
   let clean = String(fileOrDir || '').trim().replace(/^"|"$/g, '').replace(/[\\/]+$/, '');
   if (path.basename(clean).toLowerCase() === CLI_EXE) clean = path.dirname(clean);
   if (path.basename(clean).toLowerCase() === 'bin') clean = path.dirname(clean);
-  return path.basename(path.dirname(clean)).toLowerCase() === 'versions' ? path.dirname(path.dirname(clean)) : clean;
+  if (path.basename(path.dirname(clean)).toLowerCase() === 'versions') return path.dirname(path.dirname(clean));
+  // 若位于非 versions 命名的多版本子目录（如 releases\<v>），仅当祖先的 current.json 确实指向当前子目录时才归到该祖先。
+  let cursor = clean;
+  for (let i = 0; i < 3; i += 1) {
+    const parent = path.dirname(cursor);
+    if (!parent || parent === cursor) break;
+    const cur = readJson(path.join(parent, 'current.json'), fsImpl);
+    const rel = String(cur?.path || cur?.executable || cur?.bin || '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+    if (rel && !path.isAbsolute(rel)) {
+      const target = path.resolve(parent, rel);
+      const targetHome = /\.exe$/i.test(target) ? path.dirname(target) : target;
+      if (targetHome.toLowerCase() === clean.toLowerCase() || path.dirname(targetHome).toLowerCase() === clean.toLowerCase()) return parent;
+    }
+    cursor = parent;
+  }
+  return clean;
 }
 
 module.exports = { CLI_EXE, LAUNCHER_EXE, VERSIONED_MISSING_TEXT, OFFICIAL_WRAPPERS, installRootOf, resolveCodeAgentCli, cliUsable,

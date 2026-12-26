@@ -24,7 +24,8 @@ import { createCompanyPersonalProvider, tokenFingerprint } from './signed-provid
 import { readPersonalAccessToken } from './personal-token.mjs';
 import { readPoolAccessToken } from './pool-token.mjs';
 import { createAccountRouter, PERSONAL } from './account-router.mjs';
-import { resolveUpstreamProfile, loadSigner, ProfileError, zoneFromLetter } from './upstream-profile.mjs';
+import { resolveUpstreamProfile, loadSigner, ProfileError, STRUCTURAL_FALLBACK_CODES, zoneFromLetter } from './upstream-profile.mjs';
+import { spawnRecoveredSignerWorker } from './signer-worker.mjs';
 import { KIND, createClaudeAdapter, createCodexAdapter, createDshAdapter, collectAnthropicMessage } from './adapters.mjs';
 import { createGatewayProvider, NATIVE_MESSAGES, NATIVE_AUTO, NATIVE_FALLBACK_HEADER } from './gateway-provider.mjs';
 import { createNativeProbe, nativeProbeKey, nativeUnsupported, ENDPOINT_STATUS } from './native-probe.mjs';
@@ -193,6 +194,37 @@ export function pinnedMessage(error, alias) {
   }
 }
 const stamp = () => new Date().toISOString();
+
+export function formatSignerReadyLine({ codeagentVersion, adapterSha256, firstInit, sources }) {
+  const fb = firstInit?.fallback?.active ? firstInit.fallback : null;
+  const fbInfo = fb
+    ? `; fallback=true used=${fb.usedVersion || codeagentVersion} installed=${fb.installedVersion || 'none'} reason=${fb.reason || 'FALLBACK'}`
+    : '';
+  const initText = firstInit?.ran ? `ran ${firstInit.ms} ms, cli runs ${firstInit.cliRuns}` : 'not needed';
+  return `signer ready (CodeAgent ${codeagentVersion}${fbInfo}; adapter ${String(adapterSha256 || '').slice(0, 12)}; first-init ${initText}; sources ${JSON.stringify(sources)})`;
+}
+
+const FALLBACK_REASON_TEXT = Object.freeze({
+  SIGNER_NATIVE_LOAD_FAILED: '新版的签名组件没加载成功',
+  SIGNER_NATIVE_CREATE_FAILED: '新版的签名组件初始化没成功',
+  SIGNER_NATIVE_FILES_MISSING: '没找到新版的签名组件文件',
+  CODEAGENT_CLI_MISSING: '没找到新版的命令行程序',
+  CODEAGENT_CLI_UNAVAILABLE: '新版的命令行程序暂时无法运行',
+  SIGNER_INIT_FAILED: '新版的签名组件运行中断，已自动退回上一版',
+});
+
+export function plainFallbackReason(code) {
+  return FALLBACK_REASON_TEXT[code] || '新版签名初始化未完成';
+}
+
+export function formatFallbackNotice(fallback) {
+  if (!fallback?.active) return null;
+  const inst = fallback.installedVersion ? `已装新版 ${fallback.installedVersion}，` : '';
+  const tail = fallback.workerReverted
+    ? '点「重新启动模型通道」可再次尝试新版。'
+    : '后台空闲时会自动重探新版，也可点「重新启动模型通道」立即重试新版。';
+  return `当前正在使用旧版 CodeAgent ${fallback.usedVersion} 签名运行（${inst}${plainFallbackReason(fallback.reason)}）。${tail}`;
+}
 
 function parseArgs(argv) {
   const o = { port: 18765, dataDir: '', parentPid: 0, mock: false, maxConcurrent: 4, timeoutMs: 15 * 60 * 1000, maxTokensCap: 32768 };
@@ -410,7 +442,17 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
   // the plain-words state, and /admin/status reports code INITIALIZING.
   const startup = { ready: false, code: 'INITIALIZING', message: '公司模型反代正在准备公司上游…', missing: [], zone: null, firstInit: null };
   let upstream = null; // { signer, profile, tokenFor(account), testOrigin }
+  let fallbackSnapshot = null; // { signer, profile, adapterSha256, firstInit } retained in-process when started in fallback
   let mock = null;
+  let liveStats = null;
+  let isStopping = false;
+  let reprobingFallback = null, fallbackTimerTries = 0;
+  let workerAutoRestarts = 0, workerCrashPinnedFallback = false, healChain = Promise.resolve(null);
+  const retiringWorkers = new Set();
+  const customReprobeInterval = Number(env.AI_HUB_FALLBACK_REPROBE_MS) > 0;
+  const fallbackReprobeMs = customReprobeInterval
+    ? Math.max(50, Number(env.AI_HUB_FALLBACK_REPROBE_MS))
+    : 10 * 60_000;
   const prepareUpstream = async () => { try {
     if (opts.mock) {
       const { startMockUpstream, createMockSigner, MOCK_IDENTITY_PATH, MOCK_IDENTITY_FIELDS } = await import('./mock-upstream.mjs');
@@ -443,13 +485,25 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
       }
       const { signer, adapterSha256, firstInit } = await loadSigner(profile, { workDir });
       startup.firstInit = firstInit;
-      log(`signer ready (CodeAgent ${profile.codeagentVersion}; adapter ${adapterSha256.slice(0, 12)}; first-init ${firstInit.ran ? `ran ${firstInit.ms} ms, cli runs ${firstInit.cliRuns}` : 'not needed'}; sources ${JSON.stringify(profile.sources)})`);
+      if (firstInit?.fallback?.active) {
+        fallbackSnapshot = {
+          signer,
+          profile: { ...profile },
+          adapterSha256,
+          firstInit: JSON.parse(JSON.stringify(firstInit)),
+        };
+      } else {
+        fallbackSnapshot = null;
+      }
+      workerAutoRestarts = 0;
+      workerCrashPinnedFallback = false;
+      log(formatSignerReadyLine({ codeagentVersion: profile.codeagentVersion, adapterSha256, firstInit, sources: profile.sources }));
       if (firstInit.probe?.attempts?.some(attempt => attempt.error)) {
         log(`signer recovered after retry: first-init=${JSON.stringify(firstInit)}`);
       }
       upstream = { signer, profile, token: null };
     }
-    startup.ready = true; startup.code = null; startup.message = null;
+    startup.ready = true; startup.code = null; startup.message = formatFallbackNotice(startup.firstInit?.fallback);
   } catch (error) {
     startup.code = error instanceof ProfileError ? error.code : 'STARTUP_FAILED';
     startup.message = error instanceof ProfileError ? error.message : '公司模型反代启动失败：' + String(error?.code || error?.message || 'unknown').slice(0, 120);
@@ -460,13 +514,168 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
     log(`upstream not ready: ${startup.code}${startup.missing.length ? ' missing=' + startup.missing.join(',') : ''}${error?.diagnostics ? ' diagnostics=' + JSON.stringify(error.diagnostics) : ''}${error?.firstInit ? ' first-init=' + JSON.stringify(error.firstInit) : ''}`);
   } };
   let upstreamReady = prepareUpstream();
+  const retireOldSigner = oldSigner => {
+    // Only terminate isolated worker subprocesses during live hot-swap; never call FreeLibrary
+    // (lib.unload) on an in-process native libsnap_engine.dll while the proxy process is running,
+    // because Go/Rust c-shared DLLs on Windows deadlock DllMain(DLL_PROCESS_DETACH) on background threads.
+    if (!oldSigner || !oldSigner.isWorker || typeof oldSigner.cleanup !== 'function') return;
+    retiringWorkers.add(oldSigner);
+    const step = (tries = 0) => {
+      if (!isStopping && ((liveStats?.inFlight || 0) > 0 || (liveStats?.queued || 0) > 0) && tries < 30) {
+        const t = setTimeout(() => step(tries + 1), 2000);
+        t.unref?.();
+        return;
+      }
+      retiringWorkers.delete(oldSigner);
+      try { oldSigner.cleanup(); } catch { /* ignore */ }
+    };
+    step();
+  };
+  const spawnWorkerWithMonitor = zoneOverride => spawnRecoveredSignerWorker({
+    dataDir: opts.dataDir,
+    workDir,
+    env,
+    zoneOverride,
+    hubParentPid: opts.parentPid,
+    onUnexpectedExit: info => {
+      if (!isStopping && info?.signer) void healBrokenWorker(info.signer, `exit:${info.code ?? info.signal ?? 'unknown'}`);
+    },
+  });
+  const healBrokenWorker = (failedSigner, trigger = 'request') => {
+    if (isStopping || opts.mock || !failedSigner?.isWorker) return Promise.resolve(upstream?.signer || null);
+    const next = healChain.catch(() => null).then(async () => {
+      if (isStopping || upstream?.signer !== failedSigner) return upstream?.signer || null;
+      const crashedVersion = upstream?.profile?.codeagentVersion || fallbackSnapshot?.firstInit?.fallback?.installedVersion || null;
+      const safeTrigger = SAFE_CODE.test(String(trigger || '')) ? trigger : 'worker_exit';
+      try { failedSigner.cleanup?.(); } catch { /* already gone */ }
+      const zoneOverride = startup.zone?.zone ? { zone: startup.zone.zone } : null;
+      let revertReason = 'SIGNER_INIT_FAILED';
+      if (workerAutoRestarts < 1) {
+        workerAutoRestarts += 1;
+        log(`signer worker exited unexpectedly (${safeTrigger}); attempting automatic restart (${workerAutoRestarts}/1)`);
+        try {
+          const workerRes = await spawnWorkerWithMonitor(zoneOverride);
+          if (isStopping) {
+            try { workerRes.signer?.cleanup?.(); } catch { /* ignore */ }
+            return null;
+          }
+          if (workerRes.ok && workerRes.signer) {
+            const nextProfile = workerRes.profile;
+            upstream = { signer: workerRes.signer, profile: nextProfile, token: null };
+            startup.firstInit = workerRes.firstInit;
+            startup.zone = nextProfile.zoneInfo || startup.zone;
+            startup.message = null;
+            log(formatSignerReadyLine({ codeagentVersion: nextProfile.codeagentVersion, adapterSha256: workerRes.adapterSha256, firstInit: workerRes.firstInit, sources: nextProfile.sources }));
+            log(`signer worker restarted automatically (attempt ${workerAutoRestarts}/1; version=${nextProfile.codeagentVersion}; pid=${workerRes.signer.workerPid || 'unknown'})`);
+            return workerRes.signer;
+          }
+          const candidateReason = String(workerRes?.reason || workerRes?.code || '');
+          if (STRUCTURAL_FALLBACK_CODES.has(candidateReason)) revertReason = candidateReason;
+        } catch (err) {
+          const candidateCode = String(err?.code || '');
+          if (STRUCTURAL_FALLBACK_CODES.has(candidateCode)) revertReason = candidateCode;
+        }
+      }
+      if (isStopping) return null;
+      if (fallbackSnapshot?.signer && typeof fallbackSnapshot.signer.isAvailable === 'function' && fallbackSnapshot.signer.isAvailable()) {
+        workerCrashPinnedFallback = true;
+        const restoredProfile = { ...fallbackSnapshot.profile };
+        const revertedFallback = {
+          active: true,
+          usedVersion: restoredProfile.codeagentVersion,
+          installedVersion: crashedVersion,
+          reason: revertReason,
+          workerReverted: true,
+        };
+        const revertedFirstInit = { ...fallbackSnapshot.firstInit, fallback: revertedFallback };
+        upstream = { signer: fallbackSnapshot.signer, profile: restoredProfile, token: null };
+        startup.firstInit = revertedFirstInit;
+        startup.zone = restoredProfile.zoneInfo || startup.zone;
+        startup.message = formatFallbackNotice(revertedFallback);
+        log(formatSignerReadyLine({ codeagentVersion: restoredProfile.codeagentVersion, adapterSha256: fallbackSnapshot.adapterSha256, firstInit: revertedFirstInit, sources: restoredProfile.sources }));
+        log(`signer worker unavailable after auto-restart; reverted to archived CodeAgent ${restoredProfile.codeagentVersion} (installed=${crashedVersion || 'unknown'} reason=${revertReason})`);
+        refreshCatalog('fallback-reverted').catch(() => {});
+        return fallbackSnapshot.signer;
+      }
+      startup.ready = false;
+      startup.code = 'SIGNER_INIT_FAILED';
+      startup.message = '新版 CodeAgent 签名组件异常退出且无可用旧版归档，请点「重新启动模型通道」重试。';
+      log('upstream not ready: SIGNER_INIT_FAILED');
+      return null;
+    });
+    healChain = next;
+    return next;
+  };
+  const reprobeFromFallback = why => {
+    if (opts.mock || isStopping || !startup.ready || !startup.firstInit?.fallback?.active) return Promise.resolve({ ok: true, fallback: false });
+    if (reprobingFallback) return reprobingFallback;
+    if (why === 'timer') {
+      if (workerCrashPinnedFallback) return Promise.resolve({ ok: false, skipped: 'worker-crash-pinned' });
+      if ((liveStats?.inFlight || 0) > 0 || (liveStats?.queued || 0) > 0) return Promise.resolve({ ok: false, skipped: 'busy' });
+      fallbackTimerTries++;
+      // After 12 tries (2 hours at default 10-min interval), gently back off to every 3rd tick (30 min) instead of permanently locking out recovery.
+      if (!customReprobeInterval && fallbackTimerTries > 12 && fallbackTimerTries % 3 !== 0) {
+        return Promise.resolve({ ok: false, skipped: 'backoff' });
+      }
+    }
+    reprobingFallback = (async () => {
+      try {
+        const zoneOverride = startup.zone?.zone ? { zone: startup.zone.zone } : null;
+        // Run recovered-version probing and native FFI loading inside an isolated hidden child process
+        // so loading a second koffi.node / libsnap_engine.dll never blocks or deadlocks this proxy process.
+        const workerRes = await spawnWorkerWithMonitor(zoneOverride);
+        if (!workerRes.ok) {
+          if (workerRes.reason) {
+            log(`signer fallback reprobe (${why}): installed CodeAgent still unavailable (${SAFE_CODE.test(String(workerRes.reason)) ? workerRes.reason : 'FALLBACK'})`);
+            return { ok: false, stillFallback: true, reason: workerRes.reason };
+          }
+          const errCode = SAFE_CODE.test(String(workerRes.code || '')) ? workerRes.code : 'REPROBE_FAILED';
+          log(`signer fallback reprobe (${why}) failed: ${errCode}`);
+          return { ok: false, stillFallback: true, code: errCode };
+        }
+        if (isStopping) {
+          try { workerRes.signer?.cleanup?.(); } catch { /* ignore */ }
+          return { ok: false, stopping: true };
+        }
+        const nextProfile = workerRes.profile;
+        const prevSigner = upstream?.signer;
+        const prevVersion = upstream?.profile?.codeagentVersion || 'old';
+        workerAutoRestarts = 0;
+        workerCrashPinnedFallback = false;
+        upstream = { signer: workerRes.signer, profile: nextProfile, token: null };
+        startup.firstInit = workerRes.firstInit;
+        startup.zone = nextProfile.zoneInfo || startup.zone;
+        startup.message = null;
+        fallbackTimerTries = 0;
+        log(formatSignerReadyLine({ codeagentVersion: nextProfile.codeagentVersion, adapterSha256: workerRes.adapterSha256, firstInit: workerRes.firstInit, sources: nextProfile.sources }));
+        log(`signer recovered from fallback (${prevVersion} -> ${nextProfile.codeagentVersion}; trigger=${why})`);
+        refreshCatalog('fallback-recovered').catch(() => {});
+        retireOldSigner(prevSigner);
+        return { ok: true, upgraded: true, version: nextProfile.codeagentVersion };
+      } catch (error) {
+        log(`signer fallback reprobe (${why}) failed: ${SAFE_CODE.test(String(error?.code || '')) ? error.code : 'REPROBE_FAILED'}`);
+        return { ok: false, stillFallback: true, code: error?.code || 'REPROBE_FAILED' };
+      } finally {
+        reprobingFallback = null;
+      }
+    })();
+    return reprobingFallback;
+  };
   // 首次签名初始化这类暂时性失败（CodeAgent 命令行起得慢、退出太快、超时）：Hub 在下一个调用方到来时可以要求重做一次
   // （POST /admin/retry-upstream），不让整个反代一直停在「未就绪」、之后所有功能都立刻失败（2026-12-06 全新用户验收）。
-  // 要用户处理的（区域、登录、版本）不重做。
+  // 要用户处理的（区域、登录、版本）不重做。回退运行期间调 retry-upstream 则在后台非中断重探新版。
   const RETRYABLE = new Set(['SIGNER_NATIVE_FILES_MISSING', 'SIGNER_INIT_TIMEOUT', 'SIGNER_INIT_NO_STAMP', 'SIGNER_INIT_CLI_FAILED', 'STARTUP_FAILED']);
   let preparingAgain = null, upstreamRetries = 0;
   const retryUpstream = () => {
-    if (startup.ready) return { ok: true, ready: true };
+    if (startup.ready) {
+      if (startup.firstInit?.fallback?.active) {
+        workerCrashPinnedFallback = false;
+        workerAutoRestarts = 0;
+        void reprobeFromFallback('manual');
+        return { ok: true, ready: true, reprobing: true };
+      }
+      return { ok: true, ready: true };
+    }
     if (preparingAgain) return { ok: true, retrying: true };
     if (!RETRYABLE.has(startup.code) || upstreamRetries >= 2) return { ok: false, code: startup.code, retries: upstreamRetries };
     upstreamRetries++;
@@ -654,6 +863,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
   delete env.AI_HUB_API_GATEWAY_SOURCES; delete process.env.AI_HUB_API_GATEWAY_SOURCES;
   const stats = { started: stamp(), requests: 0, ok: 0, failed: 0, retries: 0, inFlight: 0, queued: 0, byKind: { claude: 0, codex: 0, dsh: 0 }, byModel: {}, lastError: null,
     gateway: { requests: 0, ok: 0, failed: 0, inFlight: 0, lastFirstMs: null } };
+  liveStats = stats;
   let active = 0; const waiters = [];
   const acquire = () => active < opts.maxConcurrent ? (active++, Promise.resolve()) : new Promise(r => { stats.queued++; waiters.push(r); });
   const release = () => { const next = waiters.shift(); if (next) { stats.queued--; next(); } else active--; };
@@ -723,7 +933,28 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
       try {
         // 短暂失败（连不上、5xx、首帧前断流或假死）在这里重试，客户端看不到（upstream-retry.mjs）。
         // 每次尝试用自己的 attemptSignal：首帧超时只中止这一次，用户取消照样传到底。
-        const response = await completeWithRetry(attemptSignal => router.complete(body, { signal: attemptSignal, sessionTag, kind, pin }), { signal,
+        // 若热切后的独立签名子进程（isWorker）在请求前或签名阶段意外退出，先自愈（自动重启一次，再不行退回上一版归档）再透明重签。
+        const runWithWorkerHeal = async attemptSignal => {
+          for (let healTry = 0; ; healTry++) {
+            const curSigner = upstream?.signer;
+            if (curSigner?.isWorker && !curSigner.isAvailable()) {
+              await healBrokenWorker(curSigner, 'pre-request');
+              if (!startup.ready) throw Object.assign(new Error(startup.message || 'COMPANY_SIGNER_UNAVAILABLE'), { code: startup.code || 'COMPANY_SIGNER_UNAVAILABLE' });
+            }
+            const usedSigner = upstream?.signer;
+            try {
+              return await router.complete(body, { signal: attemptSignal, sessionTag, kind, pin });
+            } catch (err) {
+              const isSignerErr = /SIGNER|SIGNATURE/i.test(String(err?.code || ''));
+              if (healTry < 2 && isSignerErr && !attemptSignal?.aborted && usedSigner?.isWorker && !usedSigner.isAvailable()) {
+                await healBrokenWorker(usedSigner, 'mid-request');
+                if (startup.ready) continue;
+              }
+              throw err;
+            }
+          }
+        };
+        const response = await completeWithRetry(runWithWorkerHeal, { signal,
           onRetry: r => { stats.retries++; log(`${kind} ${body.model} upstream ${r.reason}; retry ${r.attempt} in ${r.delayMs}ms`); } });
         if (response.ok) stats.ok++; else { stats.failed++; stats.lastError = `upstream HTTP ${response.status}`; }
         log(`${kind} ${body.model} -> HTTP ${response.status} via ${router.accountFor(sessionTag) || '-'} in ${Date.now() - started}ms`);
@@ -845,8 +1076,8 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
   const readJson = async req => { const c = []; let n = 0; for await (const x of req) { n += x.length; if (n > 64 * 1024 * 1024) throw new Error('too large'); c.push(x); } return JSON.parse(Buffer.concat(c).toString('utf8')); };
   const json = (res, status, value) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(value)); };
   const status = () => ({ ok: true, ready: startup.ready, code: startup.code, message: startup.message, missing: startup.missing, diagnostics: startup.diagnostics || null,
-    zone: startup.zone, firstInit: startup.firstInit,
-    version: VERSION, mock: opts.mock, pid: process.pid, port: opts.port, models: catalog.models.map(m => m.id),
+    zone: startup.zone, firstInit: startup.firstInit, fallback: startup.firstInit?.fallback?.active ? startup.firstInit.fallback : null,
+    version: VERSION, mock: opts.mock, pid: process.pid, workerPid: upstream?.signer?.workerPid || null, port: opts.port, models: catalog.models.map(m => m.id),
     modelCatalog: { source: catalog.source, refreshedAt: catalog.refreshedAt, lastError: catalog.lastError, models: catalog.models.map(m => ({ id: m.id, label: m.label })) }, systemCa, stats, router: router.snapshot(),
     gateway: (() => {
       const def = gateways.get(DEFAULT_GATEWAY_ID)?.config;
@@ -971,13 +1202,23 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
   log(`listening on http://127.0.0.1:${address.port} (ready=${startup.ready}; max ${opts.maxConcurrent} concurrent)`);
   process.once('SIGINT', () => stop('SIGINT')); process.once('SIGTERM', () => stop('SIGTERM'));
   const forgetTimer = setInterval(() => router.forget(), 10 * 60_000); forgetTimer.unref();
+  const fallbackReprobeTimer = opts.mock ? null : setInterval(() => {
+    if (startup.ready && startup.firstInit?.fallback?.active) void reprobeFromFallback('timer');
+  }, fallbackReprobeMs);
+  fallbackReprobeTimer?.unref?.();
   if (opts.parentPid > 0) {
     const watch = setInterval(() => { try { process.kill(opts.parentPid, 0); } catch (e) { if (e?.code === 'ESRCH') stop('parent exited'); } }, 3000);
     watch.unref();
   }
   const reason = await stopped;
+  isStopping = true;
+  clearInterval(forgetTimer);
+  if (fallbackReprobeTimer) clearInterval(fallbackReprobeTimer);
   try { proxy.server.closeAllConnections(); await Promise.race([proxy.close(), new Promise(r => setTimeout(r, 2000))]); } catch { /* closing */ }
   await mock?.close();
+  for (const w of retiringWorkers) { try { w.cleanup?.(); } catch { /* closing */ } }
+  retiringWorkers.clear();
+  try { if (opts.mock || upstream?.signer?.isWorker) upstream?.signer?.cleanup?.(); } catch { /* closing */ }
   try { const state = JSON.parse(await readFile(statePath, 'utf8')); if (state.pid === process.pid) await rm(statePath, { force: true }); } catch { /* already gone */ }
   log(`stopped (${reason})`);
   return { ok: true, stats };

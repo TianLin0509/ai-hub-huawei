@@ -23,11 +23,11 @@ const cliPath = createRequire(import.meta.url)('./codeagent-cli-path.cjs');
 const modelPin = createRequire(import.meta.url)('./codeagent-model-pin.cjs');
 const { installRootOf } = cliPath;
 import { spawn as nodeSpawn } from 'node:child_process';
-import { mkdir, writeFile, rename, rm, lstat, open } from 'node:fs/promises';
+import { mkdir, writeFile, rename, rm, lstat, open, readdir } from 'node:fs/promises';
 import { join, dirname, basename, isAbsolute, sep } from 'node:path';
 import { homedir, userInfo } from 'node:os';
 import { randomBytes } from 'node:crypto';
-import { retainNativeRuntime, describeNativeRuntimeMiss } from './native-signer.mjs';
+import { retainNativeRuntime, describeNativeRuntimeMiss, snapshotInstallTemp } from './native-signer.mjs';
 import { restoreInheritedProxyEnv } from './inherited-proxy-env.mjs';
 
 export const STAMP_LOG = 'codeagent_signer.log';
@@ -162,7 +162,8 @@ export function queryLoadedRuntime({ pid, cliExe, spawnImpl = nodeSpawn, timeout
         // 找到文件名对的一对也报：位置不合规被拒收时，失败记录里要看得出它在哪（审查 2026-12-24 A1）。
         const seen = (Array.isArray(value?.seen) ? value.seen : [value?.dll, value?.ffi]).filter(file => typeof file === 'string');
         if (seen.length) onSeen?.(seen);
-        done(value && typeof value.dll === 'string' && typeof value.ffi === 'string' ? value : null);
+        if (value && typeof value.dll === 'string' && typeof value.ffi === 'string') { done(value); return; }
+        done(null);
       } catch { done(null); }
     });
   });
@@ -201,10 +202,32 @@ export function quoteArg(arg) {
 
 // 模型写在 --settings 文件里（settingsContent），不带 --model：--model 会把它写进用户账号的默认模型（12-23 绿区实测）。
 // modelFlag 只用于「文件里的模型没被认」后的重试（旧版 CLI），那时由 probeNativeStampOnce 跑完比对后写回。
-export function cliArguments({ mcp, settings, model, prompt, skipSafeCheck = false, modelFlag = false }) {
-  return ['--print', '--output-format', 'text', '--no-session-persistence', '--permission-mode', 'default', '--tools', '',
-    '--strict-mcp-config', '--mcp-config', mcp, '--settings', settings, '--setting-sources', '', '--disable-slash-commands',
-    ...(model && modelFlag ? ['--model', model] : []), ...(skipSafeCheck ? ['--skip-safe-check'] : []), ...(prompt ? [prompt] : [])];
+export function cliArguments({ mcp, settings, model, prompt, skipSafeCheck = false, modelFlag = false, minimal = false, omitFlags = null }) {
+  if (minimal) {
+    return ['--print', ...(model && modelFlag ? ['--model', model] : []), ...(prompt ? [prompt] : [])];
+  }
+  const omit = omitFlags instanceof Set ? omitFlags : new Set(Array.isArray(omitFlags) ? omitFlags : []);
+  const pairs = [
+    ['--print'],
+    ['--output-format', 'text'],
+    ['--no-session-persistence'],
+    ['--permission-mode', 'default'],
+    ['--tools', ''],
+    ['--strict-mcp-config'],
+    ['--mcp-config', mcp],
+    ['--settings', settings],
+    ['--setting-sources', ''],
+    ['--disable-slash-commands'],
+    ...(model && modelFlag ? [['--model', model]] : []),
+    ...(skipSafeCheck ? [['--skip-safe-check']] : []),
+  ];
+  const args = [];
+  for (const item of pairs) {
+    if (omit.has(item[0])) continue;
+    args.push(...item);
+  }
+  if (prompt) args.push(prompt);
+  return args;
 }
 export const settingsContent = model => JSON.stringify(model ? { model } : {});
 
@@ -331,6 +354,35 @@ async function readLog(file) {
   } catch (error) { return { exists: error?.code !== 'ENOENT', bytes: 0, invalid: error?.code !== 'ENOENT' }; }
 }
 
+// 自适应发现私有探测 TEMP 子目录里的签名日志（最多 3 层真实子目录，防新版把 codeagent_signer.log 挪进子目录或改日志名）。
+async function scanPrivateStampLog(tempRoot, { maxDepth = 3, maxDirs = 32 } = {}) {
+  let visited = 0;
+  const walk = async (dir, depth) => {
+    if (depth > maxDepth || visited >= maxDirs) return null;
+    visited += 1;
+    let entries = [];
+    try { entries = await readdir(dir, { withFileTypes: true }); } catch { return null; }
+    for (const entry of entries) {
+      if (!entry.isFile() || entry.isSymbolicLink() || !/\.log$/i.test(entry.name)) continue;
+      if (depth === 0 && entry.name.toLowerCase() === STAMP_LOG) continue;
+      const full = join(dir, entry.name);
+      const log = await readLog(full);
+      if (log.text && log.text.includes(MARKER)) return log;
+    }
+    if (depth === maxDepth) return null;
+    for (const entry of entries) {
+      if (visited >= maxDirs) break;
+      if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+      const sub = join(dir, entry.name);
+      try { const st = await lstat(sub); if (!st.isDirectory() || st.isSymbolicLink()) continue; } catch { continue; }
+      const hit = await walk(sub, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  return walk(tempRoot, 0);
+}
+
 // CodeAgent 1.2616 起签名日志不再写进进程的 TEMP，而是追加写到安装目录的公共临时目录
 // （<安装根>/temp/codeagent/aimarket-sdk-tmp/codeagent_signer.log，C21）。私有 TEMP 没有日志时，
 // 读这些位置在本次启动之后新追加的完整行，只认版本与本机 CodeAgent 一致的签名行（别的版本、别的进程的普通行都跳过）。
@@ -447,8 +499,11 @@ const waitForExit = (closed, ms) => new Promise(resolve => {
 
 async function probeNativeStampOnce({ cliExe, configDir, expectedVersion, workRoot, timeoutMs = 45_000, model = '',
   env = process.env, spawnImpl = nodeSpawn, powershell = POWERSHELL, pollMs = 250, privateDesktop = true, nativeRuntimeDir,
+  fallbackFfi = '', minimalArgs = false, omitFlags = null, installTempBefore = null,
   now = Date.now, waitFor = waitForExit, modelFlag = false } = {}, privateStartProcess = false) {
   const started = now();
+  const installRoot = cliExe ? installRootOf(cliExe) : '';
+  const beforeInstallTemp = installTempBefore || (nativeRuntimeDir && installRoot ? await snapshotInstallTemp(installRoot) : null);
   const report = { model: model || '', ran: true, cliStarted: false, cliExitCode: null, stoppedBy: null, logExists: false, logBytes: 0, logLines: 0,
     markerMatched: false, stampParsed: false, logVersionStatus: 'unknown', envDropped: 0, consoleMode: 'unknown',
     tempCategory: 'hub-work-temp', elapsedMs: 0, error: null, stderrPreview: [], stderrPreviewTruncated: false,
@@ -466,7 +521,8 @@ async function probeNativeStampOnce({ cliExe, configDir, expectedVersion, workRo
   // supplies a positional prompt and skips that check only in this owned, empty
   // scratch cwd with tools/MCP disabled. Empty stdin avoids duplicate prompts.
   // Both launches stay on private desktops.
-  await writeFile(promptFile, privateStartProcess ? '' : prompt + '\n', { flag: 'wx' });
+  const positionalPrompt = privateStartProcess || minimalArgs || (Array.isArray(omitFlags) && omitFlags.length > 0);
+  await writeFile(promptFile, positionalPrompt ? '' : prompt + '\n', { flag: 'wx' });
   const { env: childEnv, dropped } = cliEnvironment(env, { temp, configDir });
   // 和官方入口壳一致的证书与代理（安装目录 custom\cert.pem 等；用户已设的证书保留，C2）。
   try { cliPath.applyWrapperEnv(childEnv, installRootOf(cliExe)); } catch { /* 读不到壳照旧 */ }
@@ -475,8 +531,8 @@ async function probeNativeStampOnce({ cliExe, configDir, expectedVersion, workRo
   const shared = expectedVersion ? await sharedLogCursors(cliExe) : [];
   // 带 --model 的重试（旧版不认文件里的模型）跑完只在默认模型正好变成这个值时写回原值（core/company-proxy/codeagent-model-pin.cjs）。
   const modelGuard = model && modelFlag ? modelPin.guardAccountModel({ model, configDir }) : null;
-  const launcherEnv = { ...childEnv, HUB_STAMP_EXE: cliExe, HUB_STAMP_ARGS: cliArguments({ mcp, settings, model, modelFlag,
-    ...(privateStartProcess ? { prompt, skipSafeCheck: true } : {}) }).map(quoteArg).join(' '),
+  const launcherEnv = { ...childEnv, HUB_STAMP_EXE: cliExe, HUB_STAMP_ARGS: cliArguments({ mcp, settings, model, modelFlag, minimal: minimalArgs, omitFlags,
+    ...(positionalPrompt ? { prompt, ...(privateStartProcess && !minimalArgs ? { skipSafeCheck: true } : {}) } : {}) }).map(quoteArg).join(' '),
     HUB_STAMP_CWD: cwd, HUB_STAMP_IN: promptFile, HUB_STAMP_OUT: join(dir, 'cli-stdout.txt'), HUB_STAMP_ERR: join(dir, 'cli-stderr.txt'), ...(privateDesktop ? { HUB_STAMP_CS: PRIVATE_DESKTOP_CS } : {}) };
   if (privateStartProcess) Object.assign(launcherEnv, {
     HUB_STAMP_PRIVATE_RETRY: '1', HUB_STAMP_HOST_EXE: powershell,
@@ -520,7 +576,11 @@ async function probeNativeStampOnce({ cliExe, configDir, expectedVersion, workRo
   };
   const check = async () => {
     await checkProtocol();
-    const log = await readLog(logFile);
+    let log = await readLog(logFile);
+    if (!log.exists) {
+      const nested = await scanPrivateStampLog(temp);
+      if (nested) log = nested;
+    }
     report.logExists = log.exists; report.logBytes = log.bytes;
     if (!log.exists) {
       // 公共日志只在找到版本对得上的签名行时才算「有日志」；别的进程的普通行不影响无日志诊断与重试（审查 P1-3）。
@@ -539,9 +599,16 @@ async function probeNativeStampOnce({ cliExe, configDir, expectedVersion, workRo
     return !!parsed.stamp;
   };
   const deadline = started + timeoutMs;
+  const makeInstallTempProbe = () => ({
+    beforeSnapshot: beforeInstallTemp,
+    expectedVersion,
+    logVersionMatched: report.logVersionStatus === 'matched',
+    getLoadedSeen: () => loadedSeen,
+  });
+  const onRetained = info => { if (info?.retainedFrom) report.retainedFrom = info.retainedFrom; };
   // 查询超时不超过剩余预算（至少 1 秒），超时后不会再拖 8 秒（C25 P2-1）。
-  const retain = (versionOwn = '') => retainNativeRuntime(temp, nativeRuntimeDir, { codeagentDir: installRootOf(cliExe), versionOwn,
-    loadRuntime: () => queryLoadedRuntime({ pid: cliPid, cliExe, spawnImpl, onSeen: files => { loadedSeen = files; }, timeoutMs: Math.min(8000, Math.max(1000, deadline - now())) }) });
+  const retain = (versionOwn = '', installTempProbe = null) => retainNativeRuntime(temp, nativeRuntimeDir, { codeagentDir: installRoot, versionOwn, fallbackFfi, expectedVersion, installTempProbe, onRetained,
+    loadRuntime: async () => (await queryLoadedRuntime({ pid: cliPid, cliExe, spawnImpl, onSeen: files => { loadedSeen = files; }, timeoutMs: Math.min(8000, Math.max(1000, deadline - now())) })) || (loadedSeen.length ? { seen: loadedSeen } : null) });
   let retainTriedAt = -Infinity, loadedSeen = [];
   while (true) {
     if (await check()) {
@@ -567,18 +634,19 @@ async function probeNativeStampOnce({ cliExe, configDir, expectedVersion, workRo
   }
   if (stamp && report.logVersionStatus === 'mismatch') report.error = 'STAMP_VERSION_MISMATCH';
   let ok = !!stamp && report.logVersionStatus !== 'mismatch';
+  const retainErrCode = err => (err?.code === 'SIGNER_NATIVE_FILES_MISSING' ? 'SIGNER_NATIVE_FILES_MISSING' : 'SIGNER_INIT_CACHE_WRITE');
   // 等运行库等到超时的，循环里已经查过，不再多查一次（C25 P2-1）。
   if (ok && nativeRuntimeDir && !report.nativeRuntimeRetained && report.stoppedBy === 'timeout' && retainTriedAt > -Infinity) {
-    try { await retainNativeRuntime(temp, nativeRuntimeDir, { codeagentDir: installRootOf(cliExe), versionOwn: cliExe }); report.nativeRuntimeRetained = true; }
-    catch { ok = false; report.nativeRuntimeRetained = false; report.error = 'SIGNER_NATIVE_FILES_MISSING'; }
+    try { await retainNativeRuntime(temp, nativeRuntimeDir, { codeagentDir: installRoot, versionOwn: cliExe, fallbackFfi, installTempProbe: makeInstallTempProbe(), onRetained }); report.nativeRuntimeRetained = true; }
+    catch (err) { ok = false; report.nativeRuntimeRetained = false; report.error = retainErrCode(err); }
   } else if (ok && nativeRuntimeDir && !report.nativeRuntimeRetained) {
     // Keep the pair while the CLI still owns it: shutdown may remove its extracted
     // files. Some installations load the pair directly from their own bin folder.
     try {
-      await retain(cliExe);
+      await retain(cliExe, makeInstallTempProbe());
       report.nativeRuntimeRetained = true;
     }
-    catch { ok = false; report.nativeRuntimeRetained = false; report.error = 'SIGNER_NATIVE_FILES_MISSING'; }
+    catch (err) { ok = false; report.nativeRuntimeRetained = false; report.error = retainErrCode(err); }
   }
   // 找不到签名运行库：记下实际看到的目录名和文件名（只有名字），失败提示据此说清是换了位置、换了文件名，还是只是时机不对（#3061）。
   if (report.error === 'SIGNER_NATIVE_FILES_MISSING') {
@@ -638,19 +706,63 @@ async function probeNativeStampOnce({ cliExe, configDir, expectedVersion, workRo
 // Retry only the normal private-desktop probe when it failed without a signer
 // log. The alternative launcher remains on another private desktop. Each attempt
 // keeps the existing bounded timeout; the first tree must be stopped first.
+const UNKNOWN_FLAG_STDERR = /unknown (?:option|argument|flag)|unrecognized (?:option|argument|flag)|unexpected argument|invalid option/i;
+
+function extractRejectedFlags(lines = []) {
+  const out = new Set();
+  for (const line of lines) {
+    if (!UNKNOWN_FLAG_STDERR.test(line)) continue;
+    for (const m of String(line).matchAll(/--[a-z0-9][a-z0-9-]*/gi)) {
+      const flag = m[0].toLowerCase();
+      if (flag !== '--print') out.add(flag);
+    }
+  }
+  return [...out];
+}
+
 export async function probeNativeStamp(options = {}) {
   const now = options.now || Date.now;
   const started = now();
-  const first = await probeNativeStampOnce(options);
+  const installTempBefore = options.installTempBefore
+    || (options.nativeRuntimeDir && options.cliExe ? await snapshotInstallTemp(installRootOf(options.cliExe)) : null);
+  const baseOptions = installTempBefore ? { ...options, installTempBefore } : options;
+  const first = await probeNativeStampOnce(baseOptions);
   first.report.cliRuns = first.report.cliStarted ? 1 : 0;
-  if (first.ok || options.privateDesktop === false || first.report.consoleMode !== 'private-desktop' || !first.report.cliStarted || first.report.logExists !== false) return first;
+  // 若首轮就因新版删改 CLI flag 报 unknown option 秒退：优先只剔除报错点名的参数（保留 --no-session-persistence / --tools "" 等隔离开关），点不出参数名才退回极简 --print。
+  const firstUnknownFlag = !first.ok && first.report.cliStarted && first.report.logExists === false && first.report.cleanupConfirmed
+    && (first.report.stderrPreview || []).some(line => UNKNOWN_FLAG_STDERR.test(line));
+  if (first.ok || (!firstUnknownFlag && (options.privateDesktop === false || first.report.consoleMode !== 'private-desktop')) || !first.report.cliStarted || first.report.logExists !== false) return first;
   if (!first.report.cleanupConfirmed) { first.report.retrySuppressed = 'cleanup-unconfirmed'; return first; }
   // The first model was rejected: the retry names the next candidate. An older CLI may ignore the model in the
   // settings file, so the retry also passes --model; the account default is then restored if the CLI rewrote it.
   const rejected = first.report.error === 'CLI_MODEL_REJECTED';
   const model = rejected && options.fallbackModel ? options.fallbackModel : options.model;
-  const second = await probeNativeStampOnce({ ...options, model, privateDesktop: true, modelFlag: rejected }, true);
+  if (firstUnknownFlag) {
+    const omit = extractRejectedFlags(first.report.stderrPreview);
+    const useMinimal = omit.length === 0;
+    const needModelFlag = useMinimal || omit.includes('--settings');
+    const retried = await probeNativeStampOnce({ ...baseOptions, model, minimalArgs: useMinimal, omitFlags: omit, modelFlag: !!(model && needModelFlag) });
+    const attempts = [{ ...first.report }, { ...retried.report }];
+    retried.report = { ...retried.report, retried: true, minimalArgsFallback: true, ...(omit.length ? { omittedFlags: omit } : {}), attempts,
+      cliRuns: attempts.reduce((count, report) => count + (report.cliStarted ? 1 : 0), 0), elapsedMs: now() - started };
+    return retried;
+  }
+  const second = await probeNativeStampOnce({ ...baseOptions, model, privateDesktop: true, modelFlag: rejected }, true);
   const attempts = [{ ...first.report }, { ...second.report }];
+  const secondLines = [...(second.report.stderrPreview || []), ...(second.report.hostStderrPreview || [])];
+  const secondUnknownFlag = !second.ok && second.report.cliStarted && second.report.logExists === false && second.report.cleanupConfirmed
+    && secondLines.some(line => UNKNOWN_FLAG_STDERR.test(line));
+  const leftMs = (options.timeoutMs ?? 45_000) - (now() - started);
+  if (secondUnknownFlag && leftMs >= 5_000) {
+    const omit = extractRejectedFlags(secondLines);
+    const useMinimal = omit.length === 0;
+    const needModelFlag = useMinimal || omit.includes('--settings');
+    const third = await probeNativeStampOnce({ ...baseOptions, timeoutMs: leftMs, model, privateDesktop: true, minimalArgs: useMinimal, omitFlags: omit, modelFlag: !!(model && needModelFlag) }, true);
+    attempts.push({ ...third.report });
+    third.report = { ...third.report, retried: true, minimalArgsFallback: true, ...(omit.length ? { omittedFlags: omit } : {}), attempts,
+      cliRuns: attempts.reduce((count, report) => count + (report.cliStarted ? 1 : 0), 0), elapsedMs: now() - started };
+    return third;
+  }
   second.report = { ...second.report, retried: true, attempts,
     cliRuns: attempts.reduce((count, report) => count + (report.cliStarted ? 1 : 0), 0), elapsedMs: now() - started };
   return second;

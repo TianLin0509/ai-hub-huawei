@@ -296,6 +296,10 @@ class CompanyProxyService {
     this.proxy().setEndpointPort(this.dataDir, ready.port);
     // 同一数据目录另一个 Hub 之后改写 endpoint.json，本进程新建的会话仍连自己的反代（反馈 38a58107）。
     this.proxy().noteLiveEndpoint(this.dataDir, { port: ready.port, key: endpoint.key });
+    try {
+      const extCli = require('../core/external-cli-proxy');
+      if (extCli.isEnabled(this.dataDir)) extCli.syncExternalCli(this.dataDir, { endpoint: { port: ready.port, key: endpoint.key } });
+    } catch (error) { this.logger.warn?.('[company-proxy] external CLI sync skipped: ' + error.message); }
     await this.poll();
     if (!this.timer) { this.timer = setInterval(() => void this.poll(), POLL_MS); this.timer.unref?.(); }
     // 个人令牌临期静默续期（2026-12-09，core/company-proxy/token-keeper.js）：反代在跑才需要；测试桩模式不起。
@@ -443,7 +447,14 @@ class CompanyProxyService {
   async refreshModels() {
     const status = await this.ensureReady();
     if (status.state !== 'running') throw new Error(status.message || '公司模型暂时用不了');
-    return this.request('/admin/refresh-models', { method: 'POST', timeoutMs: 180000 });
+    const refreshed = await this.request('/admin/refresh-models', { method: 'POST', timeoutMs: 180000 });
+    if (refreshed?.ok && refreshed?.changed) {
+      try {
+        const extCli = require('../core/external-cli-proxy');
+        if (extCli.isEnabled(this.dataDir)) extCli.syncExternalCli(this.dataDir, { endpoint: this.endpoint });
+      } catch (error) { this.logger.warn?.('[company-proxy] external CLI model sync skipped: ' + error.message); }
+    }
+    return refreshed;
   }
 
   // API 网关的 Key / 地址 / 模型表改了：反代在跑就热更新（不重启，不打断别的会话）；没在跑按配置决定要不要起。

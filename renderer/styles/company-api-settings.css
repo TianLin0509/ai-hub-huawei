@@ -36,6 +36,9 @@
 .company-api-dialog [data-proxy-state=starting] .company-proxy-dot,.company-api-dialog [data-proxy-state=not-ready] .company-proxy-dot{background:var(--hw-amber,#e8780c)}
 .company-api-dialog [data-proxy-state=failed] .company-proxy-dot{background:var(--hw-red,#d63b3b)}
 .company-api-dialog .company-proxy-warn{color:var(--hw-amber,#e8780c)}
+.company-api-dialog .company-proxy-fallback-detail{margin-top:6px;font-size:var(--hw-fs-12,12px);color:var(--hw-text-2,#58626d)}
+.company-api-dialog .company-proxy-fallback-detail summary{cursor:pointer;color:var(--hw-brand,#0a59f7);user-select:none;display:inline-block}
+.company-api-dialog .company-proxy-fallback-detail p{margin:4px 0 0;font-size:var(--hw-fs-12,12px)}
 .company-api-dialog .company-proxy-zone{margin:var(--hw-sp-3,12px) 0 0}
 .company-api-dialog .company-proxy-zone p{margin:var(--hw-sp-1,4px) 0 0;font-size:var(--hw-fs-12,12px)}
 /* 一键安装（2026-11-07）：说明一句、进度条、人话进度、主按钮 */
@@ -115,3 +118,13 @@
 .company-api-dialog.is-embedded{width:auto;max-height:none;margin:0;padding:0;border:0;border-radius:0;box-shadow:none;background:transparent;overflow:visible}
 .company-api-dialog.is-embedded.api-gw-wide{width:auto}
 .company-api-dialog .company-api-close.is-back{font-size:var(--hw-fs-14,14px);padding:4px 12px;white-space:nowrap}
+/* 外部命令行可选同步区块（默认折叠，展开两句提示 + 折叠改动清单 + 三按钮间距） */
+.company-api-dialog .company-external-cli{margin:8px 0;padding:10px var(--hw-sp-4,16px);border-radius:var(--hw-r-md,16px);border:1px solid var(--hw-line,rgba(24,36,49,.08));background:var(--hw-surface-2,#f7f8fa)}
+.company-api-dialog .company-external-cli>summary{cursor:pointer;font-weight:600;color:var(--hw-text-1,#182431);user-select:none}
+.company-api-dialog .company-external-cli-body{margin-top:6px}
+.company-api-dialog .company-external-cli-body>.company-api-note{margin:0 0 6px;color:var(--hw-text-1,#182431);font-size:var(--hw-fs-13,13px);line-height:1.55}
+.company-api-dialog .company-external-cli-what{margin:0 0 6px;font-size:var(--hw-fs-12,12px);color:var(--hw-text-2,#58626d)}
+.company-api-dialog .company-external-cli-what>summary{cursor:pointer;color:var(--hw-brand,#0a59f7);user-select:none;display:inline-block}
+.company-api-dialog .company-external-cli-what ul{margin:6px 0;padding-left:18px;line-height:1.6}
+.company-api-dialog .company-external-cli-what p{margin:4px 0 0;font-size:var(--hw-fs-12,12px);line-height:1.55}
+.company-api-dialog .company-external-cli-actions{display:flex;flex-wrap:wrap;gap:var(--hw-sp-3,12px);align-items:center;margin-top:8px}

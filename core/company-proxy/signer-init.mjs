@@ -6,6 +6,14 @@ import { restoreInheritedProxyEnv } from './inherited-proxy-env.mjs';
 const cliPath = createRequire(import.meta.url)('./codeagent-cli-path.cjs');
 
 const publicErrors = new WeakSet();
+const SAFE_SIGNER_CODES = new Set([
+  'SIGNER_NATIVE_FILES_MISSING',
+  'SIGNER_NATIVE_LOAD_FAILED',
+  'SIGNER_NATIVE_CREATE_FAILED',
+  'SIGNER_CODEAGENT_MISSING',
+  'SIGNER_STAMP_INVALID',
+  'SIGNER_CONFIGURATION_INVALID',
+]);
 let active = null;
 const failure = (code, scope) => {
   const spawnSummary = Object.freeze({
@@ -194,7 +202,7 @@ export async function initializeCacheOnlySigner(options = {}) {
     if (scope.timedOut) throw failure('SIGNER_INIT_TIMEOUT', scope);
     if (scope.blocked) throw failure('SIGNER_INIT_SPAWN_BLOCKED', scope);
     if (scope.spawnFailed) throw failure('SIGNER_INIT_REGISTRY_SPAWN_FAILED', scope);
-    if (publicErrors.has(error)) throw failure(error.code, scope);
+    if (publicErrors.has(error) || SAFE_SIGNER_CODES.has(error?.code)) throw failure(error.code, scope);
     throw failure('SIGNER_INIT_FAILED', scope);
   } finally {
     await stopChildren(scope, originalSpawn);

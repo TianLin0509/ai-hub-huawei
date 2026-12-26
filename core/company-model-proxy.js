@@ -89,6 +89,12 @@ function setEndpointPort(dataDir, port) {
   if (current.port === port) return current;
   return writeEndpoint(dataDir, { ...current, port });
 }
+function rotateEndpointKey(dataDir, { preferredPort = DEFAULT_PORT } = {}) {
+  const current = readEndpoint(dataDir);
+  const port = current?.port || preferredPort;
+  liveEndpoints.delete(liveKey(dataDir));
+  return writeEndpoint(dataDir, { port, key: crypto.randomBytes(24).toString('hex') });
+}
 
 function sessionTag(sessionId) {
   const tag = String(sessionId || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
@@ -467,7 +473,7 @@ function chosenZone(dataDir) {
 module.exports = {
   ZONE_CHOICES, upstreamFile, readUpstreamConfig, setUpstreamZone, chosenZone,
   companyModels, companyModelIds, companyDefaultModel, DEFAULT_PORT, KEY_ENV, PROVIDER_ID, LABEL, GATEWAY_LABEL, GATEWAY_SUFFIX, usesGateway, gatewayModelIds, gatewayShownIds, gatewayModels, gatewayIdOf, CODEX_WINDOWS_SANDBOX_DEFAULT, codexWindowsSandbox,
-  proxyDir, endpointFile, readEndpoint, noteLiveEndpoint, ensureEndpoint, setEndpointPort, sessionTag, sessionKey, normalizePin, normalizeModel, launchModel,
+  proxyDir, endpointFile, readEndpoint, noteLiveEndpoint, ensureEndpoint, setEndpointPort, rotateEndpointKey, sessionTag, sessionKey, normalizePin, normalizeModel, launchModel,
   applyNoProxy, applyEndpointNoProxy, applyOwnEndpointNoProxy, usesProxy, applyClaudeEnv, claudeContextOf, codexCatalog, codexHome, ensureCodexHome, applyCodexEnv, dshRoute, dshContextOf, dshOwnRoute, findNodeOnPath,
 };
 // 现取的清单（旧代码按常量读，名字保留）。

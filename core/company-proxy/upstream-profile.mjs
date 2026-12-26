@@ -38,19 +38,20 @@
 // When none matches (first use, or CodeAgent was upgraded), Hub probes the CodeAgent CLI (with one no-log retry; native-stamp.mjs:
 // hidden console, fresh TEMP, signer log on), reads the build stamp from the signer log and writes the cache into (1);
 // the signer then only reads that cache (signer-init.mjs blocks any CLI start). Not a login; no token is refreshed by Hub.
-import { readFile, readdir, stat, mkdir, writeFile, lstat } from 'node:fs/promises';
+import { readFile, readdir, stat, mkdir, writeFile, lstat, rm, rename, unlink, rmdir } from 'node:fs/promises';
 import { existsSync, readdirSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { createHash } from 'node:crypto';
-import { join, isAbsolute, basename, dirname, delimiter } from 'node:path';
+import { createHash, randomBytes } from 'node:crypto';
+import { join, isAbsolute, basename, dirname, delimiter, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { initializeCacheOnlySigner } from './signer-init.mjs';
 import { probeNativeStamp, writeStampCache, configDirOf } from './native-stamp.mjs';
-import { createNativeSigner, findNativeRuntime } from './native-signer.mjs';
+import { createNativeSigner, findNativeRuntime, snapshotInstallTemp } from './native-signer.mjs';
 import { isSignerVersion } from './version-format.mjs';
+import { archiveSignerSuite, salvageExistingSignerSuite, listArchivedSuites, findReusableKoffi } from './signer-suites.mjs';
 // 命令行在安装目录里的位置（新旧两种安装布局），各处共用（Issue #850）。
 const cliPath = createRequire(import.meta.url)('./codeagent-cli-path.cjs');
 
@@ -467,19 +468,37 @@ export function signerInitReason(tried, version) {
 }
 /** Plain-words reason and fix when the first-time initialization did not produce a cache. */
 export function signerInitFailureMessage(code, { version, timeoutMs, detail, report } = {}) {
-  // 签名运行库找不到、且不是「时机不对」（#3061，2026-12-23）：可能是新版 CodeAgent 换了运行库的位置或文件名，也可能是安全软件隔离、
-  // 没有读取权限。根因没定，所以只说「可能」，按「刚升级过 / 没升级过」给办法；读不了的单独说，不叫用户回退。
-  // 只在重试过一次、两次都认不出时才这样说：CLI 退出太快把刚解出的运行库清掉（瞬时失败）时目录也会不见，单次看不出区别，重试通常就好。
-  const unknownLayout = v => v === 'no-signer-dir' || v === 'renamed-files' || v === 'unreadable';
-  const miss = code === 'SIGNER_NATIVE_FILES_MISSING' && unknownLayout(report?.nativeMiss?.verdict)
-    && report?.nativeRetry && !report.nativeRetry.ok && unknownLayout(report.nativeRetry.missVerdict)
+  // 签名运行库找不到、且不是「时机不对」（#3061，2026-12-23；#3180，2026-12-25）：可能是新版 CodeAgent 换了运行库的位置或文件名，
+  // 可能是安全软件隔离、没有读取权限，也可能是安装路径含目录联接、版本目录存在多套冲突运行库或安装根残留旧运行库。
+  // 只在重试过一次、两次都认不出（或确定性文件系统拒绝如目录联接、多套冲突运行库）时才按具体原因给操作指引。
+  const unknownLayout = v => v === 'no-signer-dir' || v === 'renamed-files' || v === 'unreadable'
+    || v === 'stale-install-pair' || v === 'multiple-pairs' || v === 'junction-blocked';
+  const deterministicBlock = v => v === 'junction-blocked' || v === 'multiple-pairs';
+  const firstVerdict = report?.nativeMiss?.verdict;
+  const retryConfirmed = report?.nativeRetry
+    ? (!report.nativeRetry.ok && unknownLayout(report.nativeRetry.missVerdict))
+    : deterministicBlock(firstVerdict);
+  const miss = code === 'SIGNER_NATIVE_FILES_MISSING' && unknownLayout(firstVerdict) && retryConfirmed
     // 「哪里都没有目录」还要排除等到超时的情形（运行库可能还没解出来，快审 P1）；有目录但文件名不对的，两次一致就够了。
-    && !(report.nativeMiss.verdict === 'no-signer-dir' && (report.stoppedBy === 'timeout' || report.nativeRetry.stoppedBy === 'timeout')) ? report.nativeMiss : null;
+    && !(firstVerdict === 'no-signer-dir' && (report.stoppedBy === 'timeout' || report.nativeRetry?.stoppedBy === 'timeout')) ? report.nativeMiss : null;
   if (miss) {
     const head = `公司模型暂时用不了：HUB-H 没能使用 CodeAgent ${version || ''} 的签名运行库。\n`;
-    if (miss.verdict === 'unreadable' || report.nativeRetry.missVerdict === 'unreadable') {
+    const effectiveVerdict = report?.nativeRetry?.missVerdict === 'unreadable' ? 'unreadable' : miss.verdict;
+    if (effectiveVerdict === 'unreadable') {
       return head + 'CodeAgent 的签名运行库所在目录读不了（没有读取权限，或被安全软件拦截、隔离）。\n' +
         '处理办法：检查安全软件有没有隔离或拦截 CodeAgent 安装目录里的文件，放行后点「重新启动模型通道」；还不行请点「一键反馈」附带诊断。';
+    }
+    if (effectiveVerdict === 'junction-blocked' || report?.nativeRetry?.missVerdict === 'junction-blocked') {
+      return head + 'CodeAgent 安装目录或临时运行库目录经过了目录联接（Junction）或符号链接，HUB-H 按安全边界不会跨链接读取签名组件。\n' +
+        '处理办法：请把 CodeAgent 直接安装在普通本地目录（不要对安装目录或 temp 目录做软链接、目录联接映射），迁回真实目录或重装后点「重新启动模型通道」；还不行请点「一键反馈」附带诊断。';
+    }
+    if (effectiveVerdict === 'multiple-pairs' || report?.nativeRetry?.missVerdict === 'multiple-pairs') {
+      return head + `当前版本的临时目录（versions\\${version || '当前版本'}\\temp\\codeagent）里同时存在多套内容不一致的签名运行库，HUB-H 无法确认哪一套有效，已拒绝混用。\n` +
+        '处理办法：先关闭所有 CodeAgent 窗口和命令行进程，删空该版本目录下的 temp\\codeagent 文件夹，再点「重新启动模型通道」让 CodeAgent 重新释放一套干净的组件；还不行请点「一键反馈」附带诊断。';
+    }
+    if (effectiveVerdict === 'stale-install-pair') {
+      return head + '在 CodeAgent 安装根目录的 temp\\codeagent 里看到了旧版残留或多套签名运行库，而当前版本目录里没有单独的一套，HUB-H 为避免混用旧版组件未直接采用。\n' +
+        '处理办法：先关闭所有 CodeAgent 窗口和命令行进程，删空 CodeAgent 安装目录下的 temp\\codeagent 文件夹，再点「重新启动模型通道」重新初始化；如果刚升级过仍不行，可先回退到升级前的版本或点「一键反馈」附带诊断。';
     }
     const seen = (miss.signerDirs || []).slice(0, 3).map(d => `${text(d.name)}（${(d.files || []).slice(0, 4).map(text).join('、') || '空'}）`).join('；');
     const found = miss.verdict === 'renamed-files'
@@ -519,6 +538,8 @@ export function signerInitFailureMessage(code, { version, timeoutMs, detail, rep
     SIGNER_INIT_SPAWN_BLOCKED: '签名模块想启动 Hub 不认识的程序，Hub 已拦下',
     SIGNER_INIT_CACHE_WRITE: '签名信息取到了，但写不进 Hub 数据目录',
     SIGNER_NATIVE_FILES_MISSING: '签名信息已取得，但未能保留 CodeAgent 的签名运行库',
+    SIGNER_NATIVE_LOAD_FAILED: 'CodeAgent 的签名运行库加载失败（可能被安全软件占用或文件损坏）',
+    SIGNER_NATIVE_CREATE_FAILED: 'CodeAgent 的签名运行库初始化失败',
   }[code] || '签名模块初始化失败';
   const step = { LOG_MISSING: '签名日志没有生成', MARKER_MISSING: '签名日志里没有签名记录', LOG_INCOMPLETE: '签名记录没写完整',
     STAMP_NOT_PARSED: '签名记录格式认不出', STAMP_VERSION_MISMATCH: '签名记录的版本和安装的 CodeAgent 不一致' }[detail];
@@ -555,16 +576,35 @@ export function windowsCrashName(code) {
   return `退出码 ${code} = 0x${u.toString(16).toUpperCase()}${WINDOWS_CRASH[u] ? ' ' + WINDOWS_CRASH[u] : ''}`;
 }
 
+const sleep = ms => (ms > 0 ? new Promise(resolve => setTimeout(resolve, ms)) : Promise.resolve());
+
+// Only confirmed structural binary / extraction / ABI failures trigger archived version fallback
+// when `allowVersionFallback !== false` (default is `true`; set `"allowVersionFallback": false` in upstream.json to disable).
+// Local disk/permission failures (`SIGNER_INIT_CACHE_WRITE`), transient timeouts, login failures,
+// or model permission errors NEVER fall back to an older version.
+export const STRUCTURAL_FALLBACK_CODES = new Set([
+  'CODEAGENT_CLI_MISSING',
+  'CODEAGENT_CLI_UNAVAILABLE',
+  'SIGNER_NATIVE_FILES_MISSING',
+  'SIGNER_NATIVE_LOAD_FAILED',
+  'SIGNER_NATIVE_CREATE_FAILED',
+]);
+
 /**
  * Resolves every value the real upstream needs. Throws ProfileError naming what is missing.
  * options.env / options.versionReader / options.archiveReader exist for tests.
  */
 export async function resolveUpstreamProfile({ dataDir, env = process.env, versionReader = installedVersion,
-  archiveReader = listArchiveText, packageFinder = findAdapterPackage, zoneDetector = detectCodeAgentZone, zoneOverride = null, dirFinder = findCodeAgentDir } = {}) {
+  archiveReader = listArchiveText, packageFinder = findAdapterPackage, zoneDetector = detectCodeAgentZone, zoneOverride = null, dirFinder = findCodeAgentDir, retryDelayMs = 1500 } = {}) {
   const profileDir = join(dataDir, 'company-model-proxy');
   const user = await readUserProfile(join(profileDir, 'upstream.json'));
+  if (user.reuseSignerCaches !== false) {
+    await salvageExistingSignerSuite({ workDir: profileDir });
+  }
   const home = text(env.USERPROFILE) || homedir();
   const profile = {
+    reuseSignerCaches: user.reuseSignerCaches !== false,
+    allowVersionFallback: user.allowVersionFallback !== false,
     codeagentDir: text(user.codeagentDir) || DEFAULT_CODEAGENT_DIR,
     signerMode: text(user.adapterPackage) ? 'adapter' : 'native',
     adapterPackage: text(user.adapterPackage),
@@ -704,7 +744,7 @@ export async function resolveUpstreamProfile({ dataDir, env = process.env, versi
     }
     missing.push('zone'); labels.zone = '所在区域';
   }
-  if (missing.length) {
+  const buildMissingProfileError = () => {
     const versionHint = !missing.includes('codeagentVersion') ? ''
       : cliPath.versionedCliMissing(profile.codeagentDir) ? '\n' + codeagentMissingText(profile.codeagentDir)
       : profile.codeagentMissing ? '\n这台电脑上没找到 CodeAgent 程序（codeagentcli.exe）：查过默认目录、PATH、常见安装目录和系统安装记录。请先安装 CodeAgent，并在命令行里登录、对话一次，然后到 Token 页「部门 API」点任一工具的「设置」，选「公司模型」后点「重新启动模型通道」。'
@@ -714,13 +754,76 @@ export async function resolveUpstreamProfile({ dataDir, env = process.env, versi
       : cliPath.versionedCliMissing(profile.codeagentDir) ? '公司模型暂时用不了：' + cliPath.VERSIONED_MISSING_TEXT
       : profile.codeagentMissing ? '公司模型暂时用不了：这台电脑上没找到 CodeAgent' : '公司模型暂时用不了：读不到 CodeAgent 版本';
     const error = new ProfileError('PROFILE_INCOMPLETE', head +
-      '\n找过：' + missing.map(k => `${labels[k]}（${(tried[k] || []).join('、') || '无'}）`).join('；') + versionHint, missing);
+      '\n找过：' + missing.map(k => `${labels[k]}（${(tried[k] || []).join('、') || '无'}）`).join('；') + versionHint, [...missing]);
     error.diagnostics = diagnostics();
-    throw error;
+    return error;
+  };
+  if (
+    missing.length === 1
+    && missing[0] === 'codeagentVersion'
+    && profile.signerMode === 'native'
+    && profile.reuseSignerCaches
+    && profile.allowVersionFallback !== false
+  ) {
+    const preArchived = await listArchivedSuites(profileDir);
+    if (preArchived.length) {
+      if (retryDelayMs > 0) await sleep(retryDelayMs);
+      if (!profile.sources.codeagentDir || profile.sources.codeagentDir === 'default' || profile.codeagentMissing) {
+        const foundAgain = await dirFinder({ env });
+        if (foundAgain) {
+          profile.codeagentMissing = false;
+          if (foundAgain !== profile.codeagentDir) profile.sources.codeagentDir = 'discovered';
+          profile.codeagentDir = foundAgain;
+          note('codeagentDir', 'retry:found');
+        } else {
+          const partialAgain = await dirFinder({ env, exists: cliPath.versionedCliMissing });
+          if (partialAgain) profile.codeagentDir = partialAgain;
+        }
+      }
+      note('codeagentVersion', 'retry:version');
+      profile.codeagentVersion = await versionReader(profile.codeagentDir);
+      if (profile.codeagentVersion) {
+        profile.sources.codeagentVersion = 'installed';
+        missing.length = 0;
+      } else if (!profile.codeagentMissing) {
+        const hubVersion = hubKnownVersion(env, profile.codeagentDir);
+        if (hubVersion) {
+          profile.codeagentVersion = hubVersion;
+          profile.sources.codeagentVersion = 'hub';
+          missing.length = 0;
+        }
+      }
+      if (missing.length === 1 && missing[0] === 'codeagentVersion' && profile.allowVersionFallback !== false) {
+        const fallbackReason = cliPath.versionedCliMissing(profile.codeagentDir) ? 'CODEAGENT_CLI_MISSING'
+          : (!profile.codeagentMissing ? 'CODEAGENT_CLI_UNAVAILABLE' : '');
+        if (fallbackReason && STRUCTURAL_FALLBACK_CODES.has(fallbackReason)) {
+          const archived = await listArchivedSuites(profileDir);
+          if (archived.length) {
+            const originalError = buildMissingProfileError();
+            const suite = archived[0];
+            profile.codeagentVersion = suite.version;
+            profile.sources.codeagentVersion = 'hub:fallback-suite';
+            profile.fallbackSuite = suite;
+            profile.fallbackReason = fallbackReason;
+            profile.fallbackOriginalError = originalError;
+            note('codeagentVersion', `hub:fallback-suite(${fallbackReason})`);
+            missing.length = 0;
+          }
+        }
+      }
+    }
   }
+  if (missing.length) throw buildMissingProfileError();
   for (const key of ['adapterPackage', 'personalCredential', 'codeagentDir']) {
     if (key === 'adapterPackage' && !profile[key]) continue;
     if (!isAbsolute(profile[key])) throw new ProfileError('PROFILE_INVALID', `上游配置里的路径必须是绝对路径：${key}`);
+  }
+  if (profile.fallbackSuite) {
+    profile.signerCacheDir = profile.fallbackSuite.cacheDir;
+    profile.sources.signerCacheDir = 'hub:fallback-suite';
+    profile.signerInit = { needed: false, fallbackSuite: true };
+    profile.diagnostics = diagnostics();
+    return profile;
   }
   const { found, tried: cacheTried } = await findSignerCache({ dataDir, env, signerCacheEnv: profile.signerCacheEnv,
     configured: profile.signerCacheDir, version: profile.codeagentVersion, reuse: user.reuseSignerCaches !== false });
@@ -797,15 +900,128 @@ export function stampProbeModels(profile, { dataDir = '', readConfigured = readC
   return { models: out.slice(0, 2), source };
 }
 
+// 下次探测开始前尽力清理上次因 Windows 原生库映射未能在退出前删掉的 <版本>.rejected-<时间戳>-<8位hex> 目录：
+// 只认该固定前缀格式、只在 native-runtime 这一层操作、逐项 lstat 拒绝任何符号链接或目录联接、删不掉静默跳过不报错。
+const REJECTED_RUNTIME_SUFFIX_RE = /^\d{13,14}-[0-9a-f]{8}$/;
+async function pruneRejectedRuntimeDirs(nativeRuntimeRoot) {
+  if (!nativeRuntimeRoot || !isAbsolute(nativeRuntimeRoot)) return;
+  try {
+    const rootStat = await lstat(nativeRuntimeRoot);
+    if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) return;
+    const entries = await readdir(nativeRuntimeRoot, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+      const idx = entry.name.indexOf('.rejected-');
+      if (idx <= 0) continue;
+      const verPart = entry.name.slice(0, idx);
+      const tailPart = entry.name.slice(idx + '.rejected-'.length);
+      if (!isSignerVersion(verPart) || !REJECTED_RUNTIME_SUFFIX_RE.test(tailPart)) continue;
+      const target = join(nativeRuntimeRoot, entry.name);
+      try {
+        const st = await lstat(target);
+        if (!st.isDirectory() || st.isSymbolicLink()) continue;
+        const children = await readdir(target, { withFileTypes: true });
+        let onlyPlainFiles = true;
+        const files = [];
+        for (const child of children) {
+          const childPath = join(target, child.name);
+          const cst = await lstat(childPath);
+          if (cst.isSymbolicLink() || !cst.isFile()) {
+            onlyPlainFiles = false;
+            break;
+          }
+          files.push(childPath);
+        }
+        if (!onlyPlainFiles) continue;
+        let allUnlinked = true;
+        for (const file of files) {
+          try { await unlink(file); } catch { allUnlinked = false; }
+        }
+        if (allUnlinked) await rmdir(target).catch(() => {});
+      } catch { /* 仍被占用或无权限时跳过，不阻塞探测 */ }
+    }
+  } catch { /* 目录尚未创建或不可读时跳过 */ }
+}
+
 /**
  * Loads the built-in signer, or an explicitly configured legacy adapter.
  * First use runs a hidden CodeAgent probe with one safe no-log retry; the stamp must match the installed version.
  * -> { signer, adapterSha256, firstInit: { ran, ms, reason, cliRuns } }
  */
-export async function loadSigner(profile, { workDir, timeoutMs = SIGNER_INIT_TIMEOUT_MS, testOnlySpawnDelegate, stampProbe = probeNativeStamp, modelReaders } = {}) {
-  // 新版安装布局（顶层只有启动器）里找不到命令行：直接说清楚，不去启动不存在的程序（Issue #850：以前落到「Windows 没能建立安全的后台运行环境」）。
-  if (cliPath.versionedCliMissing(profile.codeagentDir)) throw new ProfileError('CODEAGENT_CLI_MISSING', '公司模型暂时用不了：' + codeagentMissingText(profile.codeagentDir));
+export async function loadSigner(profile, { workDir, timeoutMs = SIGNER_INIT_TIMEOUT_MS, retryDelayMs = 1500, testOnlySpawnDelegate, stampProbe = probeNativeStamp, modelReaders } = {}) {
   const native = profile.signerMode === 'native' || !profile.adapterPackage;
+  if (native && profile.reuseSignerCaches !== false) {
+    await salvageExistingSignerSuite({ workDir, candidateCacheDirs: [profile.signerCacheDir] });
+  }
+  const tryArchivedFallback = async (reasonCode, infoFn) => {
+    if (!native || profile.reuseSignerCaches === false || profile.allowVersionFallback === false) return null;
+    if (!reasonCode || !STRUCTURAL_FALLBACK_CODES.has(String(reasonCode))) return null;
+    const suites = profile.fallbackSuite
+      ? [profile.fallbackSuite, ...(await listArchivedSuites(workDir, { excludeVersion: profile.fallbackSuite.version }))]
+      : await listArchivedSuites(workDir);
+    for (const suite of suites) {
+      const prevEnv = process.env[profile.signerCacheEnv];
+      process.env[profile.signerCacheEnv] = suite.cacheDir;
+      let fallbackSigner = null;
+      try {
+        fallbackSigner = await initializeCacheOnlySigner({
+          codeagentDir: profile.codeagentDir,
+          loadSigner: () => createNativeSigner({
+            version: suite.version,
+            cacheDir: suite.cacheDir,
+            codeagentDir: profile.codeagentDir,
+            runtimeDir: suite.runtimeDir,
+            tempDir: '',
+            appId: profile.appId,
+            telemetryUrl: profile.telemetryUrl || '',
+            allowMissingCli: true,
+          }),
+          allowStampProbe: false,
+          timeoutMs,
+          ...(testOnlySpawnDelegate ? { testOnly: true, testOnlySpawnDelegate } : {}),
+        });
+        if (fallbackSigner.codeagentVersion() === suite.version) {
+          const installedVersion = profile.fallbackSuite ? null : (profile.codeagentVersion || null);
+          if (installedVersion && installedVersion !== suite.version) profile.installedCodeAgentVersion = installedVersion;
+          profile.codeagentVersion = suite.version;
+          const fallbackMeta = { active: true, usedVersion: suite.version, installedVersion, reason: String(reasonCode) };
+          return {
+            signer: fallbackSigner,
+            adapterSha256: 'hub-native',
+            firstInit: infoFn ? infoFn({ fallback: fallbackMeta }) : { ran: false, ms: 0, reason: null, cliRuns: 0, fallback: fallbackMeta },
+          };
+        }
+        try { fallbackSigner?.cleanup?.(); } catch { /* ignore */ }
+      } catch {
+        try { fallbackSigner?.cleanup?.(); } catch { /* ignore */ }
+      } finally {
+        if (prevEnv === undefined) delete process.env[profile.signerCacheEnv];
+        else process.env[profile.signerCacheEnv] = prevEnv;
+      }
+    }
+    return null;
+  };
+  if (profile.fallbackSuite) {
+    const recovered = await tryArchivedFallback(profile.fallbackReason || 'CODEAGENT_CLI_UNAVAILABLE', null);
+    if (recovered) return recovered;
+    const origError = profile.fallbackOriginalError;
+    profile.codeagentVersion = '';
+    delete profile.sources.codeagentVersion;
+    delete profile.fallbackSuite;
+    delete profile.fallbackReason;
+    delete profile.fallbackOriginalError;
+    if (origError) throw origError;
+    throw new ProfileError('PROFILE_INCOMPLETE', '公司模型暂时用不了：读不到 CodeAgent 版本', ['codeagentVersion']);
+  }
+  // 新版安装布局（顶层只有启动器）里找不到命令行：若有历史归档套件先短延时复核一次防升级中瞬态缺文件，仍缺再按策略试归档套件或报错（Issue #850）。
+  if (cliPath.versionedCliMissing(profile.codeagentDir)) {
+    if (profile.allowVersionFallback !== false && retryDelayMs > 0 && (await listArchivedSuites(workDir)).length > 0) await sleep(retryDelayMs);
+    if (cliPath.versionedCliMissing(profile.codeagentDir)) {
+      const recovered = await tryArchivedFallback('CODEAGENT_CLI_MISSING', null);
+      if (recovered) return recovered;
+      throw new ProfileError('CODEAGENT_CLI_MISSING', '公司模型暂时用不了：' + codeagentMissingText(profile.codeagentDir));
+    }
+  }
   if (native && !isSignerVersion(profile.codeagentVersion)) throw new ProfileError('SIGNER_VERSION', '无法核实 CodeAgent 版本，请检查安装是否完整');
   let sha = 'hub-native', signerFile = '';
   const runtimeDir = join(workDir, 'native-runtime', String(profile.codeagentVersion));
@@ -833,19 +1049,37 @@ export async function loadSigner(profile, { workDir, timeoutMs = SIGNER_INIT_TIM
   const started = Date.now();
   const probeTimeoutMs = Math.max(1000, timeoutMs - 15_000);
   // Diagnostics of the first-time run (counts, booleans, categories; never the stamp, log or CLI output).
-  let probe = null, cacheWrite = null;
+  let probe = null, cacheWrite = null, initStamp = '', initVerifyModel = '';
   const info = extra => ({ ran: firstInit, ms: Date.now() - started, reason: profile.signerInit?.reason || null,
     cliRuns: probe?.cliRuns ?? (probe?.cliStarted ? 1 : 0), method: firstInit ? 'native-cli' : null, probe, cacheWrite, ...extra });
+  const discardUnverifiedInstallTempCache = async () => {
+    if (!(firstInit && native && probe?.retainedFrom === 'install-temp')) return;
+    if (resolve(signerCacheDir).toLowerCase() === resolve(join(workDir, 'signer-cache')).toLowerCase()) {
+      await rm(join(signerCacheDir, STAMP_FILE), { force: true }).catch(() => {});
+    }
+    // Windows 上已映射的 DLL 可能无法直接 unlink，但目录可重命名移出 runtimeDir，确保下次启动重新探测而不留脏目录。
+    const rejectedDir = `${runtimeDir}.rejected-${Date.now()}-${randomBytes(4).toString('hex')}`;
+    let targetToRemove = runtimeDir;
+    try {
+      await rename(runtimeDir, rejectedDir);
+      targetToRemove = rejectedDir;
+    } catch { /* runtimeDir 已不存在或无法改名时直接尝试删除原路径 */ }
+    await rm(targetToRemove, { recursive: true, force: true }).catch(() => {});
+  };
   if (firstInit) {
+    if (native) await pruneRejectedRuntimeDirs(join(workDir, 'native-runtime'));
     const workRoot = join(workDir, 'first-init');
     await mkdir(workRoot, { recursive: true });
     let result;
     const probeModels = stampProbeModels(profile, { dataDir: dirname(workDir), ...(modelReaders || {}) });
+    const fallbackFfi = native ? await findReusableKoffi(workDir, { requirePe: false }) : '';
+    const installTempBefore = native ? await snapshotInstallTemp(profile.codeagentDir) : null;
     const runProbe = async left => {
       try {
         return await stampProbe({ cliExe: cliPath.codeagentCliFile(profile.codeagentDir), configDir: configDirOf(profile.personalCredential),
           expectedVersion: profile.codeagentVersion, workRoot, timeoutMs: left, model: probeModels.models[0] || '',
-          fallbackModel: probeModels.models[1] || '', ...(native ? { nativeRuntimeDir: runtimeDir } : {}) });
+          fallbackModel: probeModels.models[1] || '', ...(native ? { nativeRuntimeDir: runtimeDir } : {}),
+          ...(fallbackFfi ? { fallbackFfi } : {}), ...(installTempBefore ? { installTempBefore } : {}) });
       } catch (error) {
         const code = /^[A-Z0-9_]{1,40}$/.test(error?.code || '') ? error.code : 'unknown';
         return { ok: false, report: { ran: true, cliStarted: false, cliExitCode: null, stoppedBy: 'start-failed',
@@ -860,19 +1094,27 @@ export async function loadSigner(profile, { workDir, timeoutMs = SIGNER_INIT_TIM
     if (!result.ok && result.report?.error === 'SIGNER_NATIVE_FILES_MISSING' && left > 20_000) {
       const again = await runProbe(left);
       nativeRetry = { ok: !!again.ok, error: again.report?.error || null,
-        // 重试也失败时才记它看到了什么、怎么结束的（失败提示据此判断要不要叫用户回退 CodeAgent，#3061）
-        ...(!again.ok && again.report?.nativeMiss ? { missVerdict: again.report.nativeMiss.verdict } : {}), ...(!again.ok && again.report?.stoppedBy ? { stoppedBy: again.report.stoppedBy } : {}) };
+        // 重试也失败时才记它看到了什么、怎么结束的（失败提示据此判断要不要叫用户回退 CodeAgent，#3061 / #3180）
+        ...(!again.ok && again.report?.nativeMiss ? { missVerdict: again.report.nativeMiss.verdict, nativeMiss: again.report.nativeMiss } : {}), ...(!again.ok && again.report?.stoppedBy ? { stoppedBy: again.report.stoppedBy } : {}) };
       if (again.ok) result = again;
     }
     probe = { ...result.report, modelSource: probeModels.source || null, ...(nativeRetry ? { nativeRetry } : {}) };
     if (!result.ok) {
-      const code = probe.error === 'SIGNER_NATIVE_FILES_MISSING' ? 'SIGNER_NATIVE_FILES_MISSING'
+      const code = probe.error === 'SIGNER_INIT_CACHE_WRITE' ? 'SIGNER_INIT_CACHE_WRITE'
+        : probe.error === 'SIGNER_NATIVE_FILES_MISSING' ? 'SIGNER_NATIVE_FILES_MISSING'
         : probe.error === 'CLI_TIMEOUT' ? 'SIGNER_INIT_TIMEOUT' : probe.cliStarted ? 'SIGNER_INIT_NO_STAMP' : 'SIGNER_INIT_CLI_FAILED';
+      const timedOutWaitingForFiles = code === 'SIGNER_NATIVE_FILES_MISSING'
+        && (probe.stoppedBy === 'timeout' || probe.nativeRetry?.stoppedBy === 'timeout');
+      const recovered = timedOutWaitingForFiles ? null : await tryArchivedFallback(code, info);
+      if (recovered) return recovered;
       const error = new ProfileError(code, signerInitFailureMessage(code, { version: profile.codeagentVersion, timeoutMs: probeTimeoutMs, detail: probe.error, report: probe }));
       error.firstInit = info(); throw error;
     }
+    initStamp = String(result.stamp || '');
+    initVerifyModel = probeModels.models[0] || '';
     try { cacheWrite = { ok: true, category: await writeStampCache(signerCacheDir, profile.codeagentVersion, result.stamp) }; }
     catch (error) {
+      await discardUnverifiedInstallTempCache();
       cacheWrite = { ok: false, category: 'hub-signer-cache', error: String(error?.code || 'unknown').slice(0, 40) };
       const failed = new ProfileError('SIGNER_INIT_CACHE_WRITE', signerInitFailureMessage('SIGNER_INIT_CACHE_WRITE', { version: profile.codeagentVersion }));
       failed.firstInit = info(); throw failed;
@@ -880,26 +1122,64 @@ export async function loadSigner(profile, { workDir, timeoutMs = SIGNER_INIT_TIM
   }
   const previous = process.env[profile.signerCacheEnv];
   process.env[profile.signerCacheEnv] = signerCacheDir; // this dedicated proxy process only
-  let summary = null;
+  let summary = null, signer = null;
+  const initCurrentOnce = () => initializeCacheOnlySigner({ codeagentDir: profile.codeagentDir,
+    loadSigner: () => native ? createNativeSigner({ version: profile.codeagentVersion, cacheDir: signerCacheDir,
+      codeagentDir: profile.codeagentDir, runtimeDir, tempDir: '', appId: profile.appId, telemetryUrl: profile.telemetryUrl || '' })
+      : import(pathToFileURL(signerFile).href),
+    allowStampProbe: false, timeoutMs,
+    onSummary: s => { summary = s; },
+    ...(testOnlySpawnDelegate ? { testOnly: true, testOnlySpawnDelegate } : {}) });
   try {
     // The stamp cache is in place now, so the signer itself never needs to start the CLI (a CLI spawn is blocked).
-    const signer = await initializeCacheOnlySigner({ codeagentDir: profile.codeagentDir,
-      loadSigner: () => native ? createNativeSigner({ version: profile.codeagentVersion, cacheDir: signerCacheDir,
-        codeagentDir: profile.codeagentDir, runtimeDir, tempDir: '', appId: profile.appId, telemetryUrl: profile.telemetryUrl || '' })
-        : import(pathToFileURL(signerFile).href),
-      allowStampProbe: false, timeoutMs,
-      onSummary: s => { summary = s; },
-      ...(testOnlySpawnDelegate ? { testOnly: true, testOnlySpawnDelegate } : {}) });
+    try {
+      signer = await initCurrentOnce();
+    } catch (firstLoadErr) {
+      if (native && firstLoadErr?.code === 'SIGNER_NATIVE_LOAD_FAILED' && retryDelayMs > 0) {
+        await sleep(retryDelayMs);
+        signer = await initCurrentOnce();
+      } else {
+        throw firstLoadErr;
+      }
+    }
     if (signer.codeagentVersion() !== profile.codeagentVersion) throw new ProfileError('SIGNER_VERSION', 'CodeAgent 版本和签名模块不一致');
     if (firstInit && (await inspectStamp(signerCacheDir, profile.codeagentVersion)).state !== 'ok') {
       throw new ProfileError('SIGNER_INIT_NO_STAMP', signerInitFailureMessage('SIGNER_INIT_NO_STAMP', { version: profile.codeagentVersion }));
     }
+    // #3180 Case 1A：从共享安装根 temp\codeagent 保留的运行库，在唯一一对 + 本次写入/加载校验基础上，
+    // 再核对传入 snapengine_signer_create 的 kernelVersion 与本地 signHash3 自检通过；
+    // 注意不调 signer.cleanup()（Windows 上 FreeLibrary 可能死锁），改为移出并清理未通过校验的缓存目录且不归档。
+    if (firstInit && native && probe?.retainedFrom === 'install-temp') {
+      const expectedKernel = `${profile.codeagentVersion}-win32-x64-${initStamp}`;
+      if (!initStamp || (typeof signer.kernelVersion === 'function' && signer.kernelVersion() !== expectedKernel)) {
+        throw new ProfileError('SIGNER_VERSION', 'CodeAgent 版本和签名模块不一致');
+      }
+      try {
+        const verified = await signer.signHash3('hub-install-temp-verify', initVerifyModel);
+        if (!verified || typeof verified.hash3 !== 'string' || !/^[a-fA-F0-9]{64}$/.test(verified.hash3)) {
+          throw Object.assign(new Error('SIGNER_NATIVE_CREATE_FAILED'), { code: 'SIGNER_NATIVE_CREATE_FAILED' });
+        }
+      } catch {
+        throw Object.assign(new Error('SIGNER_NATIVE_CREATE_FAILED'), { code: 'SIGNER_NATIVE_CREATE_FAILED' });
+      }
+    }
+    if (native) {
+      const rt = await findNativeRuntime({ codeagentDir: profile.codeagentDir, runtimeDir });
+      if (rt) {
+        await archiveSignerSuite({ workDir, version: profile.codeagentVersion, stampCacheDir: signerCacheDir, dll: rt.dll, ffi: rt.ffi });
+      }
+    }
     return { signer, adapterSha256: sha, firstInit: firstInit ? info({ signerCliBlocked: summary?.cliBlocked ?? 0 }) : { ran: false, ms: 0, reason: null, cliRuns: 0 } };
   } catch (error) {
+    signer = null;
+    await discardUnverifiedInstallTempCache();
     if (previous === undefined) delete process.env[profile.signerCacheEnv]; else process.env[profile.signerCacheEnv] = previous;
+    const recovered = await tryArchivedFallback(error?.code || 'SIGNER_INIT_FAILED', info);
+    if (recovered) return recovered;
     if (error instanceof ProfileError) { error.firstInit = info(); throw error; }
     const code = String(error?.code || '');
-    const wrapped = code === 'SIGNER_INIT_SPAWN_BLOCKED' || code === 'SIGNER_INIT_TIMEOUT'
+    const preserved = new Set(['SIGNER_INIT_SPAWN_BLOCKED', 'SIGNER_INIT_TIMEOUT', 'SIGNER_NATIVE_LOAD_FAILED', 'SIGNER_NATIVE_CREATE_FAILED', 'SIGNER_NATIVE_FILES_MISSING']);
+    const wrapped = preserved.has(code)
       ? new ProfileError(code, signerInitFailureMessage(code, { version: profile.codeagentVersion, timeoutMs }))
       : new ProfileError('SIGNER_INIT_FAILED', firstInit ? signerInitFailureMessage(code, { version: profile.codeagentVersion })
         : '签名模块初始化失败（请确认 CodeAgent 已安装并登录过）：' + (code || 'unknown'));

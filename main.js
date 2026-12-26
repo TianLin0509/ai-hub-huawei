@@ -3422,6 +3422,8 @@ const companyProxyService = new (require('./main/company-proxy-service').Company
     || require('./core/feature-runtime').inUse()
     // 员工助手接了 HUB-H 公司模型（core/weclaw-link.js）：代理要常驻，员工助手随时会来调。
     || (getHubConfig().companyCli === true && require('./core/weclaw-link').readState(getHubDataDir()).enabled)
+    // 外部原生 Claude Code / Codex / DSH 接入已开启（core/external-cli-proxy.js）：反代随 Hub 常驻。
+    || (getHubConfig().companyCli === true && require('./core/external-cli-proxy').isEnabled(getHubDataDir()))
     // 会议实时字幕开着：翻译每句都经本机反代，开着期间不停反代（字幕开时已按来源拉起，见 meeting-caption.js set）。
     || require('./core/company-assistant/meeting-caption').activeCount() > 0,
   // 换号、退回个人号、反代起不来：用会话提示条讲给用户听（renderer.js 的 session-notice）。

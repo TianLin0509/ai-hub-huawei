@@ -604,6 +604,41 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
       return settled(next.reason);
     }
     if (act === 'known:open-free-site') { require('./api-gateway-claim').openSite(); return done('已打开网站', 3000); }
+    if (act === 'known:switch-claude-proxy') {
+      say('正在检查模型通道…');
+      const current = await ipcRenderer.invoke('company-api:get').catch(() => null);
+      const claudeCfg = current?.providers?.claude;
+      const keepExistingGateway = claudeCfg?.backend === 'proxy' && claudeCfg?.upstream === 'gateway';
+      if (!keepExistingGateway) {
+        const saved = await ipcRenderer.invoke('company-api:save', { kind: 'claude', backend: 'proxy' }).catch(error => ({ ok: false, error: error.message }));
+        if (!saved || saved.ok === false) return done('切换失败：' + ((saved && saved.error) || '未知原因'), 6000);
+        // Wait briefly if proxy is starting; if this PC has neither CodeAgent nor an archived signer suite, revert cleanly.
+        let pState = saved.proxy;
+        const deadline = Date.now() + 12000;
+        while (pState && (pState.state === 'starting' || pState.state === 'stopped' || (pState.state === 'not-ready' && (!pState.code || pState.code === 'INITIALIZING'))) && Date.now() < deadline) {
+          await sleep(1000);
+          const polled = await ipcRenderer.invoke('company-proxy:status').catch(() => null);
+          pState = polled?.proxy || pState;
+        }
+        if (pState && (pState.state === 'failed' || (pState.state === 'not-ready' && pState.code && pState.code !== 'INITIALIZING'))) {
+          if (claudeCfg?.backend === 'api' || claudeCfg?.backend === 'local') {
+            await ipcRenderer.invoke('company-api:save', { kind: 'claude', backend: 'own' }).catch(() => {});
+          }
+          return done('公司模型通道当前也未就绪：可点「改用免费模型继续」或先登录一次 CodeAgent', 8000);
+        }
+      }
+      const tools = await ipcRenderer.invoke('cli-tools:state').catch(() => null);
+      if (tools && tools.available && !(tools.installed && tools.installed.claude)) {
+        say('正在安装 Claude Code…');
+        const inst = await ipcRenderer.invoke('cli-tools:install', { id: 'claude' }).catch(error => ({ ok: false, error: error.message }));
+        if (!inst || inst.ok === false) return done('Claude Code 仍未装上：' + String(inst?.error || '请检查公司网络后重试').slice(0, 100), 10000);
+      }
+      closeOverlays();
+      if (win?.WorkspaceController && typeof win.WorkspaceController.openNewSessionModal === 'function') {
+        win.WorkspaceController.openNewSessionModal({ kind: 'claude' });
+      }
+      return settled('已切到 Claude Code（公司模型）');
+    }
     if (act === 'known:w3-login') {
       say('正在打开…');
       const r = await ipcRenderer.invoke('w3-login:login').catch(error => ({ state: 'error', reason: error.message }));

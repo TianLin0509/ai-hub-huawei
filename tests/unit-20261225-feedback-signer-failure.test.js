@@ -27,7 +27,7 @@ function setup(t, lines) {
   return dir;
 }
 const summary = (t, lines) => signerFailureSummary({ dataDir: setup(t, lines), now: NOW });
-const LINE = '找不到签名运行库，运行库 renamed-files，重试 no-signer-dir';
+const LINE = '找不到签名运行库，运行库 renamed-files，重试 no-signer-dir，位置 install-temp(snap_core.dll)';
 
 test('真实反馈入口：公开 Issue 和给维护人的精简反馈都带类别，且不带日志里的任何别的内容', async t => {
   const dir = setup(t, [failed(5), `${at(4)} POST /v1/messages 503`]);
@@ -39,7 +39,7 @@ test('真实反馈入口：公开 Issue 和给维护人的精简反馈都带类�
   const { slimFeedback } = require('../core/hub-feedback-slim');
   const slim = slimFeedback({ info: { signerFailure: signerFailureSummary({ dataDir: dir, now: NOW }) }, description: input.description });
   assert.ok(slim.text.includes(`- 签名失败：${LINE}`), slim.text);
-  for (const leak of ['zhangsan01', 'secret-project', 'z00123456', 'private-model-x', 'signer-x64', 'abc123', 'snap_core', 'private-name', '5512'])
+  for (const leak of ['zhangsan01', 'secret-project', 'z00123456', 'private-model-x', 'signer-x64', 'abc123', 'private-name', '5512'])
     assert.ok(!issue.body.includes(leak) && !issue.title.includes(leak), `公开 Issue 带出了 ${leak}`);
   // 不影响去重指纹
   fs.rmSync(path.join(dir, 'diagnostics', 'company-model-proxy.log'));
@@ -66,6 +66,19 @@ test('只报最近一次还没好的签名失败', t => {
   assert.equal(signerFailureSummary({}), '');
   assert.equal(summary(t, [failed(5, 'SIGNER_INIT_NO_STAMP', { error: 'CLI_MODEL_REJECTED' })]), '没取到签名信息，模型被拒');
   assert.equal(summary(t, [failed(5), 'x'.repeat(2 * 1024 * 1024), failed(1, 'SIGNER_INIT_TIMEOUT', null)]), '初始化超时', '大日志只读末尾');
+});
+
+test('退回旧版签名还能用时也带上，并说明新版卡在哪；恢复新版后不带', t => {
+  // 行格式和反代 formatSignerReadyLine 写的一致
+  const fallback = (min, reason, installed = '1.2616.01') => `${at(min)} signer ready (CodeAgent 1.2615.02.05; fallback=true used=1.2615.02.05 installed=${installed} reason=${reason}; adapter abcdefabcdef; first-init ran 900 ms, cli runs 1; sources {})`;
+  const reprobe = `${at(3)} signer fallback reprobe (timer): CodeAgent 1.2616.01 still failing (SIGNER_NATIVE_LOAD_FAILED)`;
+  assert.equal(summary(t, [failed(9), fallback(5, 'SIGNER_NATIVE_LOAD_FAILED'), reprobe]), '已退回旧版签名，新版原因：签名运行库加载失败');
+  assert.equal(summary(t, [fallback(5, 'CODEAGENT_CLI_MISSING', 'none')]), '已退回旧版签名，新版原因：找不到新版命令行');
+  assert.equal(summary(t, [fallback(5, 'SECRET_ZHANGSAN')]), '已退回旧版签名，新版原因：其他', '不认得的原因不原样带出');
+  assert.equal(summary(t, [fallback(5, 'SIGNER_NATIVE_LOAD_FAILED'), ready(2), `${at(2)} signer recovered from fallback (1.2615.02.05 -> 1.2616.01; trigger=timer)`]), '');
+  assert.equal(summary(t, [fallback(4 * 1440, 'SIGNER_NATIVE_LOAD_FAILED')]), '', '超过 3 天');
+  assert.equal(summary(t, [failed(5, 'SIGNER_NATIVE_LOAD_FAILED', null)]), '签名运行库加载失败');
+  assert.equal(summary(t, [failed(5, 'SIGNER_NATIVE_CREATE_FAILED', null)]), '签名运行库初始化失败');
 });
 
 test('反代代码里现有的签名失败码、细分原因和运行库判断都在词表里', () => {
