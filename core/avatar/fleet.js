@@ -1661,6 +1661,28 @@ class FleetService {
   }
   drop(avatarId, itemId) { return this.finish(avatarId, itemId, 'dropped', '已丢弃'); }
   done(avatarId, itemId) { return this.finish(avatarId, itemId, 'done', '已处理'); }
+  // 批量清理「仅提醒」历史条目：只把 state === 'remind' 标为 done，绝不动 ready 待审草稿；若传入 itemIds 快照则严格只清理该快照内仍处于 remind 的条目，绝不误伤确认弹窗打开期间新到达的提醒。
+  clearReminds(avatarId, { conv = '', itemIds = null } = {}) {
+    const owner = this.need();
+    this.find(owner, avatarId);
+    const st = this.state(owner, avatarId);
+    const convFilter = String(conv || '').trim();
+    const hasIds = Array.isArray(itemIds);
+    const idSet = hasIds ? new Set(itemIds.map(x => String(x || '').trim()).filter(Boolean)) : null;
+    if (hasIds && idSet.size === 0) return { ...this.status(), ok: true, cleared: 0 };
+    let cleared = 0;
+    for (const item of Object.values(st.items || {})) {
+      if (!item || item.state !== 'remind') continue;
+      if (convFilter && item.conv !== convFilter) continue;
+      if (idSet && !idSet.has(item.id)) continue;
+      if (this.sending.has(item.id)) continue;
+      item.state = 'done';
+      this.note(st, item, 'done', '已处理');
+      cleared += 1;
+    }
+    if (cleared > 0) this.saveState(owner, avatarId, st);
+    return { ...this.status(), ok: true, cleared };
+  }
   confirmAnswered(avatarId, itemId) { return this.finish(avatarId, itemId, 'answered', '你已确认这条有人回答'); }
   remindOnly(avatarId, itemId) { const owner = this.need(), { st, item } = this.item(owner, avatarId, itemId); Object.assign(item, { state: 'remind', draft: '', why: '你改成了只提醒' }); this.saveState(owner, avatarId, st); return this.status(); }
   async redraft(avatarId, itemId) {
@@ -1808,9 +1830,14 @@ class FleetService {
     }
     return '';
   }
-  // 判断该群当前是否处于免确认自动发群生效范围内（未开或范围不含该群时不改写草稿状态）。
+  // 判断该群当前是否处于免确认自动发群生效范围内（未开或范围不含该群、或单会话覆盖为仅拟草稿/提醒时不改写草稿状态）。
   groupAutoInScope(av, conv) {
     const a = F.autoSendOf(av);
+    const useTargets = av?.kind === 'pick' || av?.kind === 'dm_pick';
+    const row = useTargets
+      ? (av?.targets || []).find(t => t.id === conv)
+      : (av?.convOverrides || []).find(t => t.id === conv);
+    if (row && (row.autoReply === false || row.action === 'remind')) return false;
     return !!(a.on && conv && (a.scope === 'all' || (a.scope === 'convs' && a.convs.some(c => c.id === conv))));
   }
   // 一批草稿写好后：开了自动回复的分身，把符合条件的草稿直接发出；不符合的留在待确认，并写明为什么没自动发。
@@ -2510,7 +2537,7 @@ class FleetService {
     };
     for (const av of fleet.avatars) {
       const st = statesByAvatar.get(av.id);
-      for (const x of [...(av.targets || []), ...(av.only || []), ...(av.skip || []), ...(av.authorities || []), ...(av.autoSend?.convs || [])]) {
+      for (const x of [...(av.targets || []), ...(av.convOverrides || []), ...(av.only || []), ...(av.skip || []), ...(av.authorities || []), ...(av.autoSend?.convs || [])]) {
         if (x && x.type !== 'group' && x.id) trackAccount(x.id, x.name);
       }
       for (const it of Object.values(st.items)) {
@@ -2560,7 +2587,7 @@ class FleetService {
       const code = fleet.paused ? 'paused' : !av.enabled ? 'off' : !login.ok ? 'waiting' : st.lastError ? 'error' : 'on';
       const autoSend0 = F.autoSendOf(av);
       const autoSend = { ...autoSend0, convs: (autoSend0.convs || []).map(viewEntity) };
-      return { ...av, targets: (av.targets || []).map(viewEntity), only: (av.only || []).map(viewEntity), skip: (av.skip || []).map(viewEntity), authorities: (av.authorities || []).map(viewEntity),
+      return { ...av, targets: (av.targets || []).map(viewEntity), ...(Array.isArray(av.convOverrides) && av.convOverrides.length ? { convOverrides: av.convOverrides.map(viewEntity) } : {}), only: (av.only || []).map(viewEntity), skip: (av.skip || []).map(viewEntity), authorities: (av.authorities || []).map(viewEntity),
         permissions: F.permissionsOf(av), customRules: F.customRulesOf(av.customRules), qaCards: F.qaCardsOf(av.qaCards),
         tone: av.tone || '本人原声', liveStatus: av.liveStatus || '', liveStatusAt: Number(av.liveStatusAt) || 0, syncCalendar: !!av.syncCalendar, roleBg: av.roleBg || '',
         windowCount: Number(av.windowCount) || 20, schedule: av.schedule || 'all',

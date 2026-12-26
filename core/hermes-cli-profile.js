@@ -71,8 +71,8 @@ function gitBashFor(env) {
 
 // ---------- 模型线路 ----------
 // 直接复用 opencode 的线路清单（公司模型 / 自有接口 / DeepSeek / Token Plan，地址、钥匙、模型表一样），模型编号也同一写法：线路名/模型。
-function availableRoutes(config = {}, env = process.env, { dataDir, sessionId } = {}) {
-  return require('./opencode-cli-profile').availableRoutes(config, env, { dataDir, sessionId: sessionId || 'hermes-catalog' });
+function availableRoutes(config = {}, env = process.env, { dataDir, sessionId, contextWindowOverride } = {}) {
+  return require('./opencode-cli-profile').availableRoutes(config, env, { dataDir, sessionId: sessionId || 'hermes-catalog', agent: 'hermes', contextWindowOverride });
 }
 const routeLabel = route => route.gateway ? 'API 网关' : ROUTE_LABELS[route.id] || route.id;
 const splitModel = value => require('./opencode-cli-profile').splitModel(value);
@@ -121,7 +121,7 @@ function buildHermesOptions(kind, opts, config = {}, dataDir, baseEnv = process.
   const runtime = resolveHermesRuntime(baseEnv);
   if (!runtime) throw new Error('没有找到 Hermes。' + HERMES_INSTALL_HINT);
   dataDir = dataDir || require('./data-dir').getHubDataDir();
-  const routes = availableRoutes(config, baseEnv, { dataDir, sessionId: opts.id });
+  const routes = availableRoutes(config, baseEnv, { dataDir, sessionId: opts.id, contextWindowOverride: opts.contextWindowOverride });
   let model = String(opts.model || '').trim();
   const problem = model ? savedRouteProblem(model, routes) : null;
   if (problem) throw Object.assign(new Error(problem.message), { code: 'HERMES_ROUTE_MISSING', route: problem });

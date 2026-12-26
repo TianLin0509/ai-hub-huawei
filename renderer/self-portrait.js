@@ -59,22 +59,60 @@ function replyLevel(min) {
 }
 const hourSpan = (from, to) => (Number.isFinite(Number(from)) && Number.isFinite(Number(to)) ? `${Number(from)}:00–${Number(to)}:00 最活跃` : '');
 
-function createSelfPortrait({ ipcRenderer, rerender = () => {}, flash = () => {}, confirm = () => {} }) {
-  const st = { loaded: false, loading: false, error: '', status: null, portrait: null, running: false, steps: {}, last: null, page: {}, edit: null, busy: '', seq: 0 };
+function createSelfPortrait({ ipcRenderer, getOwner = () => '', rerender = () => {}, flash = () => {}, confirm = () => {} }) {
+  const st = { owner: '', loadSeq: 0, loaded: false, loading: false, error: '', status: null, portrait: null, empty: null, running: false, steps: {}, last: null, page: {}, edit: null, busy: '', seq: 0 };
   const invoke = async (name, payload) => {
     const r = await ipcRenderer.invoke(name, payload);
     if (!r || r.ok === false) throw new Error(r?.error || '没有收到结果，请重试');
     return r;
   };
+  function reset(nextOwner = '') {
+    st.loadSeq += 1;
+    st.owner = String(nextOwner || '').trim();
+    st.loaded = false;
+    st.loading = false;
+    st.error = '';
+    st.status = null;
+    st.portrait = null;
+    st.empty = null;
+    st.running = false;
+    st.steps = {};
+    st.last = null;
+    st.page = {};
+    st.edit = null;
+    st.busy = '';
+  }
+  function ensureOwner(capturedOwner = '') {
+    const liveOwner = String(getOwner?.() || '').trim();
+    const expected = String(capturedOwner || st.owner || liveOwner).trim();
+    if (liveOwner && expected && liveOwner !== expected) {
+      reset(liveOwner);
+      st.error = 'WeLink 登录账号已切换，已取消本次操作，请等待新账号画像加载完成';
+      rerender();
+      void load();
+      return null;
+    }
+    return expected;
+  }
   async function load() {
+    const seq = ++st.loadSeq;
+    const reqOwner = String(getOwner?.() || '').trim();
     st.loading = true;
     try {
       const r = await invoke('self-distill:status');
+      if (seq !== st.loadSeq) return;
+      const curOwner = String(getOwner?.() || '').trim();
+      const resOwner = String(r.owner || '').trim();
+      if (curOwner && ((reqOwner && reqOwner !== curOwner) || (resOwner && resOwner !== curOwner))) return;
+      st.owner = resOwner || curOwner || st.owner;
       st.status = r; st.portrait = r.portrait || null; st.running = !!r.running; st.error = ''; st.empty = r.empty || null;
     } catch (e) {
+      if (seq !== st.loadSeq) return;
       // 主进程还没有这组接口（旧版本）：如实说明，不假装能用。
       st.error = /No handler registered/i.test(e?.message || '') ? '这个版本还没装好「蒸馏自己」，更新后再试' : e.message;
-    } finally { st.loading = false; st.loaded = true; rerender(); }
+    } finally {
+      if (seq === st.loadSeq) { st.loading = false; st.loaded = true; rerender(); }
+    }
   }
   function onProgress(_event, ev) {
     if (!ev || !ev.step) return;
@@ -91,32 +129,45 @@ function createSelfPortrait({ ipcRenderer, rerender = () => {}, flash = () => {}
   function onChanged() { if (st.loaded && !st.loading) void load(); }
   ipcRenderer.on?.('self-distill:changed', onChanged);
   async function runDistill(statsOnly = false, useDefault = false, refresh = false) {
+    const expectedOwner = ensureOwner();
+    if (expectedOwner === null) return;
     st.running = true; st.steps = {}; st.empty = null; st.last = { step: 'collect', text: refresh ? '正在从 WeLink 取最近的消息…' : '正在取材…' }; st.error = ''; rerender();
-    try { await invoke('self-distill:run', statsOnly ? { statsOnly: true } : useDefault ? { useDefault: true } : refresh ? { refresh: true } : {}); } catch (e) { st.running = false; st.error = e.message; rerender(); }
+    try {
+      await invoke('self-distill:run', {
+        ...(statsOnly ? { statsOnly: true } : useDefault ? { useDefault: true } : refresh ? { refresh: true } : {}),
+        ...(expectedOwner ? { expectedOwner } : {}),
+      });
+    } catch (e) { st.running = false; st.error = e.message; rerender(); }
   }
   // 「扩大到近 100 天」：后台补建长期档案，按钮立刻变「正在开始补建…」，建好后主进程自动重新蒸馏。
   async function startBackfill() {
+    const expectedOwner = ensureOwner();
+    if (expectedOwner === null) return;
     st.busy = 'backfill'; st.error = ''; rerender();
     try {
-      await invoke('self-distill:backfill');
+      await invoke('self-distill:backfill', expectedOwner ? { expectedOwner } : {});
       st.empty = null; flash('已开始补建长期档案（约 1 小时），建好后自动重新蒸馏');
       await load();
     } catch (e) { st.error = e.message; } finally { st.busy = ''; rerender(); }
   }
   // Issue #529：「是我」——按钮立刻变「正在确认…」，主进程写进本人额外账号后自动重新蒸馏（进度照常逐步显示）。
   async function confirmSelf(account) {
+    const expectedOwner = ensureOwner();
+    if (expectedOwner === null) return;
     st.busy = 'confirm'; st.error = ''; rerender();
     try {
       const seq = st.seq;
-      await invoke('self-distill:confirm-self', { account });
+      await invoke('self-distill:confirm-self', { account, ...(expectedOwner ? { expectedOwner } : {}) });
       // 复审 r1 P1-3：主进程在返回前就开始重蒸，出错/完成的进度可能先到；已经收到进度就以它为准，不盖回「蒸馏中」。
       if (st.seq === seq) { st.empty = null; st.running = true; st.last = { step: 'collect', text: '已记下这个账号是你，正在重新蒸馏…' }; }
     } catch (e) { st.error = e.message; } finally { st.busy = ''; rerender(); }
   }
   // 「不是我」：换下一个候选；都不是就回到原来的说明。
   async function rejectSelf(account) {
+    const expectedOwner = ensureOwner();
+    if (expectedOwner === null) return;
     st.busy = 'reject'; st.error = ''; rerender();
-    try { const r = await invoke('self-distill:reject-self', { account }); st.empty = r.empty || null; }
+    try { const r = await invoke('self-distill:reject-self', { account, ...(expectedOwner ? { expectedOwner } : {}) }); st.empty = r.empty || null; }
     catch (e) { st.error = e.message; } finally { st.busy = ''; rerender(); }
   }
   // Issue #923：公司模型登录失效——就地拉起 CodeAgent 登录，登录好后点「重试」。
@@ -129,17 +180,21 @@ function createSelfPortrait({ ipcRenderer, rerender = () => {}, flash = () => {}
     } catch (e) { st.error = e.message; } finally { st.busy = ''; rerender(); }
   }
   async function savePatch(patch, done = '已保存') {
+    const expectedOwner = ensureOwner();
+    if (expectedOwner === null) return;
     st.busy = 'save'; rerender();
     try {
-      const r = await invoke('self-distill:save', { patch });
+      const r = await invoke('self-distill:save', { patch, ...(expectedOwner ? { expectedOwner } : {}) });
       st.portrait = r.portrait || (r.v ? r : applyPatch(st.portrait, patch));
       flash(done);
     } catch (e) { st.error = e.message; } finally { st.busy = ''; rerender(); }
   }
   async function setApply(target, on) {
+    const expectedOwner = ensureOwner();
+    if (expectedOwner === null) return;
     st.busy = 'apply:' + target; rerender();
     try {
-      const r = await invoke('self-distill:apply', { target, on });
+      const r = await invoke('self-distill:apply', { target, on, ...(expectedOwner ? { expectedOwner } : {}) });
       st.portrait = { ...st.portrait, apply: r.apply || { ...(st.portrait?.apply || {}), [target]: on } };
       flash(on ? `已应用到${(APPLY.find(x => x[0] === target) || [])[1] || target}` : '已关闭，那边恢复原样');
     } catch (e) { st.error = e.message; } finally { st.busy = ''; rerender(); }
@@ -165,8 +220,12 @@ function createSelfPortrait({ ipcRenderer, rerender = () => {}, flash = () => {}
     if (op === 'sd-ca-login') { await caLogin(); return; }
     if (op === 'sd-backend') { await useBackend(d.k || 'codeagent'); return; }
     if (op === 'sd-delete') {
+      const capturedOwner = ensureOwner();
+      if (capturedOwner === null) return;
       confirm({ title: '删除全部画像？', body: '画像和蒸馏的中间结果都会从本机删除；助理、分身、桌宠、社区、PPT 立刻恢复原样。可以随时重新蒸馏。', yes: '全部删除', run: async () => {
-        try { await invoke('self-distill:delete'); st.portrait = null; st.edit = null; st.page = {}; flash('画像已全部删除'); await load(); } catch (e) { st.error = e.message; rerender(); }
+        const expectedOwner = ensureOwner(capturedOwner);
+        if (expectedOwner === null) return;
+        try { await invoke('self-distill:delete', expectedOwner ? { expectedOwner } : {}); st.portrait = null; st.edit = null; st.page = {}; flash('画像已全部删除'); await load(); } catch (e) { st.error = e.message; rerender(); }
       } });
       return;
     }
@@ -293,7 +352,7 @@ function createSelfPortrait({ ipcRenderer, rerender = () => {}, flash = () => {}
     if (!p) return `<section class="avx-detail" data-self-portrait>${head}${err}<div class="avx-body">${emptyView()}</div></section>`;
     return `<section class="avx-detail" data-self-portrait>${head}${err}${reasonBox() || backendPick()}${emptyBox()}${backfillLine()}${progressBar()}<div class="avx-body"><div class="sd-grid">${speakCol(p)}${habitsCol(p)}${applyCol(p)}</div></div></section>`;
   }
-  return { st, load, act, input, change, html, destroy() { ipcRenderer.removeListener?.('self-distill:progress', onProgress); ipcRenderer.removeListener?.('self-distill:changed', onChanged); } };
+  return { st, load, reset, act, input, change, html, destroy() { ipcRenderer.removeListener?.('self-distill:progress', onProgress); ipcRenderer.removeListener?.('self-distill:changed', onChanged); } };
 }
 
 module.exports = { createSelfPortrait, APPLY, STEPS, FIRST_HINT, PAGE, paginate, patchFor, applyPatch, talkLevel, replyLevel, replyValue, pct };

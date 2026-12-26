@@ -6968,6 +6968,7 @@ async function switchSessionScene(sessionId, sceneId, inputBox, { fresh }) {
     ...(s.codexSpeedTier ? { codexSpeedTier: s.codexSpeedTier } : {}),
     ...(s.deepseekRoute ? { deepseekRoute: s.deepseekRoute } : {}),
     ...(typeof s.contextMax === 'number' ? { contextMax: s.contextMax } : {}),
+    ...(s.contextWindowOverride ? { contextWindowOverride: s.contextWindowOverride } : {}),
     // 换场景沿用这个会话记下的 MCP 档位（没传档位的新会话会按 none 起）。
     ...(s.mcpProfile ? { mcpProfile: s.mcpProfile } : {}),
     ...(purpose ? { purpose } : {}),
@@ -11427,6 +11428,7 @@ ipcRenderer.on('status-event', (_e, payload) => {
   const session = sessions.get(payload.sessionId);
   let surfaceChanged = !session;
   if (session) {
+    if (session.contextWindowOverride) payload = require('../core/claude-context-fallback').withStatusWindow(session, payload);
     const beforeSurface = sessionSurfaceSignature(session);
     const beforePersist = persistSignature(session);
     const beforeTelemetry = telemetrySignature(session);
@@ -11436,7 +11438,7 @@ ipcRenderer.on('status-event', (_e, payload) => {
     if (typeof payload.contextPct === 'number') session.contextSource = 'statusline';
     if (Object.prototype.hasOwnProperty.call(payload, 'contextPct') && !keepTranscriptCtx) session.contextPct = payload.contextPct;
     if (Object.prototype.hasOwnProperty.call(payload, 'contextUsed') && !keepTranscriptCtx) session.contextUsed = payload.contextUsed;
-    if (Object.prototype.hasOwnProperty.call(payload, 'contextMax')) session.contextMax = payload.contextMax;
+    if (Object.prototype.hasOwnProperty.call(payload, 'contextMax') && (!session.contextWindowOverride || payload.contextMax > 0)) session.contextMax = payload.contextMax;
     if (Object.prototype.hasOwnProperty.call(payload, 'contextEffectiveMax')) {
       session.contextEffectiveMax = payload.contextEffectiveMax;
     }
@@ -14343,6 +14345,7 @@ ipcRenderer.on('session-updated', (_e, { session }) => {
   if (typeof session.contextPct === 'number') local.contextPct = session.contextPct;
   if (typeof session.contextUsed === 'number') local.contextUsed = session.contextUsed;
   if (typeof session.contextMax === 'number') local.contextMax = session.contextMax;
+  if (session.contextWindowOverride) local.contextWindowOverride = session.contextWindowOverride;
   let persistRuntimeContext = false;
   if (typeof session.contextEffectiveMax === 'number'
       && local.contextEffectiveMax !== session.contextEffectiveMax) {
@@ -14510,6 +14513,7 @@ function persistWorkscene(flush = false, forceFull = false) {
         contextUsed: typeof s.contextUsed === 'number' ? s.contextUsed : null,
         sessionUsage: s.sessionUsage || null,
         contextMax: typeof s.contextMax === 'number' ? s.contextMax : null,
+        ...(s.contextWindowOverride ? { contextWindowOverride: s.contextWindowOverride } : {}),
         contextEffectiveMax: typeof s.contextEffectiveMax === 'number' ? s.contextEffectiveMax : null,
         contextEffectiveObservedAt: typeof s.contextEffectiveObservedAt === 'number'
           ? s.contextEffectiveObservedAt
@@ -15220,6 +15224,7 @@ function dormantSessionFromMeta(meta) {
     contextUsed: typeof meta.contextUsed === 'number' ? meta.contextUsed : null,
     sessionUsage: meta.sessionUsage || null,
     contextMax: typeof meta.contextMax === 'number' ? meta.contextMax : null,
+    ...(meta.contextWindowOverride ? { contextWindowOverride: meta.contextWindowOverride } : {}),
     contextEffectiveMax: typeof meta.contextEffectiveMax === 'number' ? meta.contextEffectiveMax : null,
     contextEffectiveObservedAt: typeof meta.contextEffectiveObservedAt === 'number'
       ? meta.contextEffectiveObservedAt

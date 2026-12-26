@@ -1,0 +1,15 @@
+{
+  "各 Agent 上下文窗口": "Context window by agent",
+  "Claude Code · Codex · DSH · 已并入 Token 页「部门 API」": "Claude Code · Codex · DSH · Now under Department API on the Token page",
+  "前往 Token 页": "Go to Token",
+  "验收中": "Under review",
+  "默认按模型目录自动识别。可填 32K–2M，保存后仅对新建会话生效。超出模型或网关上限可能报错，风险自担，可随时切回「自动」。": "Auto uses the model catalog. Enter 32K–2M for new sessions. Exceeding the model or gateway limit can cause errors. Use at your own risk or switch back to Auto.",
+  "实际容量和压缩时机以客户端和模型为准。除 Claude Code、Codex 外，仅影响 Hub 配置的模型目录。CodeAgent 由服务端决定，ZCode 暂不支持。": "Clients and models determine actual limits and compaction. Only Claude Code and Codex support overrides outside Hub-managed catalogs. CodeAgent is server-controlled. ZCode is not supported.",
+  "请输入 32K 到 2M 之间的整数 token 数，例如 512K、1M 或 1000000。": "Enter a whole number of tokens from 32K to 2M, such as 512K, 1M or 1000000.",
+  "这个工具不支持手动设置上下文窗口。": "This tool does not support a custom context window.",
+  "外部命令行同步失败，请在连接设置中重新同步。": "External CLI sync failed. Sync again in connection settings.",
+  "上下文窗口 · {0}": "Context window · {0}",
+  "上下文大小": "Context size",
+  "自动": "Auto",
+  "自定义": "Custom"
+}

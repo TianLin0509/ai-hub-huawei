@@ -85,6 +85,18 @@
 #config-main-view[data-settings-page=files]>.config-field{padding:9px 0 12px;margin:0 0 8px;border-bottom:1px solid var(--cfg-line)}
 #config-main-view[data-settings-page=files]>.config-field label{font-weight:600;font-size:14px}
 #config-main-view[data-settings-page=files] input{min-width:0}
+#cfg-context-windows{margin:10px 0;border-block:1px solid var(--cfg-line);font-size:13px}
+#cfg-context-windows summary{padding:10px 0;cursor:pointer;font-weight:600}
+#cfg-context-windows p{margin:0 0 8px;color:var(--cfg-mute);font-size:12px;line-height:1.5}
+#cfg-context-windows .cfg-window-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,390px),1fr));gap:5px 24px;margin:8px 0}
+#cfg-context-windows [data-window-kind]{display:grid;align-items:center;grid-template-columns:1fr 46px 44px 44px 38px minmax(80px,1fr);gap:3px}
+#cfg-context-windows :is(button,input){box-sizing:border-box;height:28px;font:inherit;font-size:12px;border-radius:6px;padding:0 5px;color:inherit}
+#cfg-context-windows input{min-width:0;border:1px solid var(--cfg-line);background:var(--cfg-base)}
+#cfg-context-windows button{cursor:pointer;border:0;background:var(--cfg-side)}
+#cfg-context-windows button:is(:hover,[aria-pressed=true]){color:var(--cfg-blue);background:var(--cfg-wash)}
+#cfg-context-windows button[aria-pressed=true]{box-shadow:inset 0 0 0 1px currentColor;font-weight:600}
+#cfg-context-windows input:focus-visible{outline:2px solid var(--cfg-blue)}
+#cfg-context-windows #cfg-window-error,#cfg-context-windows input[aria-invalid=true]{border-color:currentColor;color:var(--status-danger)}
 #config-main-view[data-settings-page=files] #cfg-work-file-original{min-width:0}
 #config-modal .config-modal-actions{align-items:center;gap:12px;margin-top:10px;padding-top:10px;border-top:1px solid var(--cfg-line)}
 #config-modal #cfg-changes-review{margin-right:auto;color:var(--cfg-blue);background:transparent;border:none;cursor:pointer}

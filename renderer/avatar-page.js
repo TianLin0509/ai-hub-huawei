@@ -169,11 +169,22 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
       autoBox = null;
       for (const k of Object.keys(pickers)) delete pickers[k];
       s3View?.resetForOwner?.(nextOwner);
+      portrait.reset(nextOwner);
       if (isOpen() && data?.available) void loadTargets();
+      if (isOpen()) {
+        let reloadedGroup = false;
+        if (!reloadedGroup && (selfView || (!legacyMode && s3View?.state?.subtab === 'portrait'))) {
+          void portrait.load();
+        }
+      }
     } else if (nextOwner && !confirmedOwner) {
       confirmedOwner = nextOwner;
       if (wiz && wiz.owner && wiz.owner !== nextOwner) wiz = null;
       s3View?.syncOwner?.(nextOwner);
+      if (portrait.st.loaded && portrait.st.owner && portrait.st.owner !== nextOwner) {
+        portrait.reset(nextOwner);
+        if (isOpen() && (selfView || (!legacyMode && s3View?.state?.subtab === 'portrait' && s3View?.state?.portraitMode !== 'group'))) void portrait.load();
+      }
     }
     if (sel !== 'all' && !avatar(sel)) { sel = 'all'; tab = 'inbox'; }
   };
@@ -310,11 +321,16 @@ ${data?.reason || ''}`);
     if (!(targets?.groups || []).length && !(targets?.people || []).length && (targetsFailed || targets?.reason)) return `<p class="avx-m">${esc(noGroupsText())} ${retry}</p>`;
     return '';
   }
-  async function run(label, op, payload) {
+  async function run(label, op, payload, done = '') {
     busy = label; error = ''; render();
-    try { const r = await call(op, payload); accept(r); return r; } catch (e) { error = e.message; return null; } finally { busy = ''; render(); }
+    try {
+      const r = await call(op, payload);
+      accept(r);
+      if (done) flash(done, null, { deferRender: true });
+      return r;
+    } catch (e) { error = e.message; return null; } finally { busy = ''; render(); }
   }
-  const save = patch => run('正在保存', 'update', { avatarId: sel, patch });
+  const save = (patch, done = '') => run('正在保存', 'update', { avatarId: sel, patch }, done);
   async function setGateway(choice, done = '') {
     busy = '正在保存'; error = ''; render();
     try {
@@ -325,8 +341,8 @@ ${data?.reason || ''}`);
       return true;
     } catch (e) { error = e.message; return false; } finally { busy = ''; render(); }
   }
-  const portrait = createSelfPortrait({ ipcRenderer, rerender: () => { if (isOpen() && selfView && !typing()) render(); }, flash: t => flash(t), confirm: box => { confirmBox = box; render(); } });
-  const flash = (text, action = null) => { notice = { text, action }; clearTimeout(noticeTimer); noticeTimer = setTimeout(() => { notice = null; if (isOpen() && !typing()) render(); }, action ? 12000 : 4000); noticeTimer.unref?.(); };
+  const portrait = createSelfPortrait({ ipcRenderer, getOwner: () => confirmedOwner, rerender: () => { if (isOpen() && (selfView || (!legacyMode && s3View?.state?.subtab === 'portrait' && s3View?.state?.portraitMode !== 'group')) && !typing()) render(); }, flash: t => flash(t), confirm: box => { confirmBox = box; render(); } });
+  const flash = (text, action = null, { deferRender = false } = {}) => { notice = { text, action }; clearTimeout(noticeTimer); noticeTimer = setTimeout(() => { notice = null; if (isOpen() && !typing()) render(); }, action ? 12000 : 4000); noticeTimer.unref?.(); if (!deferRender && isOpen() && !typing()) render(); };
   function setLegacyUi(on) {
     legacyMode = !!on;
     try {
@@ -339,16 +355,12 @@ ${data?.reason || ''}`);
     esc, when, paginate,
     getData: () => data, getOwner: () => confirmedOwner, isIdentityConfirmed: () => identityConfirmed, getTargets: () => targets, setTargets: v => { if (v) targets = v; }, getSel: () => sel, setSel: v => { sel = v; }, getCur: () => cur(),
     getBusy: () => busy, getError: () => error, setError: v => { error = v; }, getNotice: () => notice, flash,
-    call, run, runAny, save: patch => save(patch), autoSet: (p, d) => autoSet(p, d), loadTargets: (r, o) => loadTargets(r, o),
+    call, run, runAny, save: (patch, done) => save(patch, done), autoSet: (p, d) => autoSet(p, d), loadTargets: (r, o) => loadTargets(r, o),
     openModelPickerInPlace: (a, e) => openModelPickerInPlace(a, e), openWelinkLogin: o => openWelinkLogin(o), installWelinkCli: () => installWelinkCli(),
     welinkCliMissing, welinkNeedsLogin, getCliInstall: () => cliInstall, getChecking: () => checking,
     openSelfView: () => { selfView = true; render(); void portrait.load(); },
-    openGroupView: () => {
-    },
-    hasGroupDistill: () => {
-      let ok = false;
-      return ok;
-    },
+    renderSelfPortrait: () => portrait.html({ back: false }),
+    loadSelfPortrait: () => { void portrait.load(); },
     openFeedback: () => openFeedback(),
     setLegacyUi,
     openLegacyWizard: () => startWizard(),
@@ -439,19 +451,27 @@ ${data?.reason || ''}`);
       if (sub && !modalHtml) {
         const curBar = root.querySelector?.('.s3-subview-bar'), curBody = root.querySelector?.('[data-s3-subview-body]');
         if (curBar && curBody && curBar.getAttribute?.('data-s3-subview') === sub.kind && root.children?.length === 2) {
+          root.__s3LastHtml = '';
           curBody.innerHTML = sub.body;
           root.querySelectorAll('[data-sc]').forEach(e => { if (keep[e.dataset.sc]) e.scrollTop = keep[e.dataset.sc]; });
           placeCliInstallProgress();
           return;
         }
       }
+      const nextHtml = (sub ? `${sub.bar}<div class="avx-main" data-s3-subview-body>${sub.body}</div>` : s3View.renderHtml()) + modalHtml;
+      if (root.__s3LastHtml === nextHtml) {
+        placeCliInstallProgress();
+        return;
+      }
+      root.__s3LastHtml = nextHtml;
       const prevKeep = new Map([...root.querySelectorAll('[data-keep]')].map(e => [e.dataset.keep, e]));
-      root.innerHTML = (sub ? `${sub.bar}<div class="avx-main" data-s3-subview-body>${sub.body}</div>` : s3View.renderHtml()) + modalHtml;
+      root.innerHTML = nextHtml;
       root.querySelectorAll('[data-keep]').forEach(e => { const old = prevKeep.get(e.dataset.keep), html = e.outerHTML; if (old && old.__avxHtml === html) e.replaceWith(old); else e.__avxHtml = html; });
       root.querySelectorAll('[data-sc]').forEach(e => { if (keep[e.dataset.sc]) e.scrollTop = keep[e.dataset.sc]; });
       placeCliInstallProgress();
       return;
     }
+    root.__s3LastHtml = '';
     const prevKeep = new Map([...root.querySelectorAll('[data-keep]')].map(e => [e.dataset.keep, e]));
     // 页头按钮组内容没变时沿用原来的元素（2026-12-04 实测）：页面刚打开时状态每几百毫秒刷新一次、整页重画，
     // 鼠标按下和松开之间按钮被换成新元素，这一下点击就丢了（点了没反应）。按钮组原样保留，点击不会丢。
@@ -1362,9 +1382,24 @@ ${data?.reason || ''}`);
     if (op === 'provider-settings') { openModelPickerInPlace(b, event); return; }
     if (op === 'repair-provider') { await repairProvider(b.dataset.account, b); return; }
     if (op === 'self-open') {
+      if (!legacyMode && data?.avatars?.length && !s3View.state.initOpen) {
+        selfView = false;
+        s3View.state.subtab = 'portrait';
+        s3View.state.portraitMode = 'self';
+        s3View.state.menuOpen = false;
+        wiz = null;
+        render();
+        void portrait.load();
+        return;
+      }
       selfView = true; wiz = null; render(); void portrait.load(); return;
     }
-    if (op === 'self-back') { selfView = false; render(); return; }
+    if (op === 'self-back') {
+      selfView = false;
+      if (!legacyMode && s3View.state.subtab === 'portrait') s3View.state.subtab = 'overview';
+      render();
+      return;
+    }
     if (op.startsWith('sd-')) { await portrait.act(op, b.dataset); return; }
     if (op === 'sel') {
       selfView = false; sel = b.dataset.id; tab = 'inbox'; logPage = 0; logPick = -1; scopePage = 0; inboxFit = 0; render(); return;
@@ -1645,7 +1680,8 @@ ${data?.reason || ''}`);
   const onAssistantChanged = () => {
     if (!isOpen() || cliInstall?.busy || batch?.running) return;
     void loadWelinkAuth();
-    if (selfView && portrait.st.status?.reason && /登录/.test(portrait.st.status.reason)) void portrait.load();
+    const viewingSelf = selfView || (!legacyMode && s3View?.state?.subtab === 'portrait' && s3View?.state?.portraitMode !== 'group');
+    if (viewingSelf && portrait.st.status?.reason && /登录/.test(portrait.st.status.reason)) void portrait.load();
     if (!busy && data && !data.missing && (!data.available || welinkNeedsLogin())) { void runAny('', RECHECK).catch(() => {}); return; }
     if (!busy && data?.available) {
       void load({ soft: true });

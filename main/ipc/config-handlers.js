@@ -112,6 +112,7 @@ function toMaskedConfig(config) {
     // 哪些种类在设置里显式写过 cardRunModes（没写过的群聊 DSH 默认跟随结构化开关）。
     ...(config.cardRunModesSet && typeof config.cardRunModesSet === 'object' ? { cardRunModesSet: config.cardRunModesSet } : {}),
     ...structuredPrimaryForm(config),
+    agentContextWindows: require('../../core/agent-context-windows').normalized(config.agentContextWindows),
     notificationEnabled: notifications.enabled,
     notificationIncludePreview: notifications.includePreview,
     notificationNotifyGroupChats: notifications.notifyGroupChats,
@@ -176,6 +177,7 @@ function toEditableConfig(config) {
     operationsRestoreRoot: operations.restoreRoot,
     teamAutoApproveLeads: config.team?.autoApproveLeads !== false,
     ...structuredPrimaryForm(config),
+    agentContextWindows: require('../../core/agent-context-windows').normalized(config.agentContextWindows),
     ...workspaceRootForm(config),
     ...workFileRootForm(config),
   };
@@ -486,6 +488,12 @@ function buildConfigJsonUpdate(existing, newConfig) {
     } : {}),
   };
 
+  if (H('agentContextWindows')) {
+    const windows = require('../../core/agent-context-windows').merge(merged.runtime?.agentContextWindows, newConfig.agentContextWindows);
+    merged.runtime = { ...merged.runtime };
+    if (Object.keys(windows).length) merged.runtime.agentContextWindows = windows;
+    else delete merged.runtime.agentContextWindows;
+  }
   if (require('../../core/company-api-config').isCompany()) {
     // This form only owns general UI settings in the company edition. API
     // overrides have their own IPC; hidden legacy fields must not add defaults.
@@ -1439,6 +1447,11 @@ function registerConfigIpc(ipcMain, deps) {
   });
 
   ipcMain.handle('save-hub-config', (_e, newConfig) => {
+    if (newConfig && Object.hasOwn(newConfig, 'agentContextWindows')) {
+      // 先校验整组，再执行同一笔提交中可能包含的目录迁移等操作。
+      try { require('../../core/agent-context-windows').merge({}, newConfig.agentContextWindows); }
+      catch (error) { return { success: false, error: 'invalid_context_window', message: error.message }; }
+    }
     if (newConfig && Object.hasOwn(newConfig, 'moveInstalledTools')) {
       return require('./tool-move-handlers').saveWithMove(deps.toolMove?.(), newConfig, persistConfig);
     }
@@ -1506,7 +1519,16 @@ function registerConfigIpc(ipcMain, deps) {
         });
       });
     }
-    return workFileRootNote ? { success: true, workFileRootNote } : { success: true };
+    const result = workFileRootNote ? { success: true, workFileRootNote } : { success: true };
+    if (['claude', 'codex', 'dsh'].some(k => Object.hasOwn(newConfig.agentContextWindows || {}, k))) {
+      try {
+        const ext = require('../../core/external-cli-proxy'), dir = featureDataDir();
+        if (ext.isEnabled(dir)) ext.syncExternalCli(dir, { endpoint: deps.companyProxyService?.endpoint || null });
+      } catch {
+        result.contextSyncWarning = '外部命令行同步失败，请在连接设置中重新同步。';
+      }
+    }
+    return result;
   }
 
   ipcMain.handle('check-config-missing', () => {

@@ -238,6 +238,7 @@ function _buildSessionPayload(hubId, data, existing = loadSessionFile(hubId)) {
     contextUsed: typeof data.contextUsed === 'number' ? data.contextUsed : null,
     sessionUsage: data.sessionUsage || null,
     contextMax: typeof data.contextMax === 'number' ? data.contextMax : null,
+    ...(require('./agent-context-windows').valid(data.contextWindowOverride) ? { contextWindowOverride: data.contextWindowOverride } : {}),
     contextEffectiveMax: typeof data.contextEffectiveMax === 'number' ? data.contextEffectiveMax : null,
     contextEffectiveObservedAt: typeof data.contextEffectiveObservedAt === 'number'
       ? data.contextEffectiveObservedAt

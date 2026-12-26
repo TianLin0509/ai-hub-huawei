@@ -8,13 +8,14 @@ const tomlString = value => JSON.stringify(String(value || ''));
 // 自有接口常见多模态模型：允许贴图；读不到上下文上限的未知模型按 256000 算，免得过早压缩历史。
 const REASONING_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const UNKNOWN_CONTEXT_WINDOW = 256000;
-function apiModelCatalog(ids) {
+function apiModelCatalog(ids, contextWindowOverride) {
+  const window = require('./agent-context-windows').valid(contextWindowOverride) ? contextWindowOverride : UNKNOWN_CONTEXT_WINDOW;
   const base = require('./company-model-proxy').codexCatalog(ids, 'Own API model', [], { cap: Infinity });
   return { models: base.models.map(m => ({ ...m, default_reasoning_level: 'low', input_modalities: ['text', 'image'],
-    context_window: UNKNOWN_CONTEXT_WINDOW, max_context_window: UNKNOWN_CONTEXT_WINDOW,
+    context_window: window, max_context_window: window,
     supported_reasoning_levels: REASONING_LEVELS.map(effort => ({ effort, description: effort })) })) };
 }
-function writeCodexApiHome(codexHome, { provider = 'openai-api', baseUrl, model = '', apiKey = '', wireApi = 'responses', projectDir, requiresAuth = true, reasoningEffort = 'low', modelList = null }) {
+function writeCodexApiHome(codexHome, { provider = 'openai-api', baseUrl, model = '', apiKey = '', wireApi = 'responses', projectDir, requiresAuth = true, reasoningEffort = 'low', modelList = null, contextWindowOverride }) {
   if (!baseUrl) throw new Error('Codex 自有 API 请填写接口地址');
   const projectKey = path.resolve(projectDir || os.homedir());
   const chat = require('./company-api-config').wireApi(wireApi || 'responses') === 'chat';
@@ -24,7 +25,7 @@ function writeCodexApiHome(codexHome, { provider = 'openai-api', baseUrl, model 
   fs.mkdirSync(codexHome, { recursive: true });
   const ids = [...new Set([model, ...(Array.isArray(modelList) ? modelList : [])].map(id => String(id || '').trim()).filter(Boolean))];
   const catalogPath = Array.isArray(modelList) && ids.length ? path.join(codexHome, 'api-model-catalog.json') : null;
-  if (catalogPath) fs.writeFileSync(catalogPath, JSON.stringify(apiModelCatalog(ids), null, 2), 'utf8');
+  if (catalogPath) fs.writeFileSync(catalogPath, JSON.stringify(apiModelCatalog(ids, contextWindowOverride), null, 2), 'utf8');
   // 只接管 Hub 生成的顶层键，Codex 写下的 [hooks.state.*]、[tui] 等保留（同 DeepSeek profile）。
   require('./codex-managed-config').writeHubManagedCodexConfig(path.join(codexHome, 'config.toml'), [
     'disable_response_storage = true',

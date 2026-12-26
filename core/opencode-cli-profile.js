@@ -97,16 +97,18 @@ function diagnoseOpencode(env = process.env) {
 
 // ---------- 模型线路 ----------
 // 复用 pi 的线路清单（同一套钥匙、同一个公司反代），换成 opencode 的 provider 写法（内置的 @ai-sdk/openai-compatible，不用联网下载）。
-function availableRoutes(config = {}, env = process.env, { dataDir, sessionId } = {}) {
+function availableRoutes(config = {}, env = process.env, { dataDir, sessionId, agent = 'opencode', contextWindowOverride = config.agentContextWindows?.[agent] } = {}) {
+  // 这些工具借用 Pi 的来源和模型清单，各自的窗口互不继承。
+  const window = require('./agent-context-windows').forLaunch(agent, { contextWindowOverride }, config);
   const routes = [];
   let piRoutes = [];
-  try { piRoutes = require('./pi-cli-profile').availableRoutes(config, env, { dataDir, sessionId: sessionId || 'opencode-catalog' }); } catch (_) {}
+  try { piRoutes = require('./pi-cli-profile').availableRoutes(config, env, { dataDir, sessionId: sessionId || 'opencode-catalog', contextWindowOverride: null }); } catch (_) {}
   for (const r of piRoutes) {
     const provider = ROUTE_PROVIDERS[r.id];
     if (!provider) continue;
     const baseURL = r.id === 'deepseek' ? DEEPSEEK_BASE : String(r.providerConfig?.baseUrl || '').replace(/\/+$/, '');
     if (!baseURL) continue;
-    const contextOf = id => r.providerConfig?.models?.find(m => m.id === id)?.contextWindow || 128000;
+    const contextOf = id => window || r.providerConfig?.models?.find(m => m.id === id)?.contextWindow || 128000;
     routes.push({ id: r.id, provider, keyEnv: r.id === 'company' ? r.keyEnv : 'AI_HUB_OPENCODE_' + r.id.toUpperCase() + '_KEY', key: r.key,
       gateway: !!r.gateway, baseURL, models: r.models.slice(), imageModels: (r.imageModels || []).slice(), defaultModel: r.defaultModel, contextOf, thinking: r.id === 'company' });
   }
@@ -115,7 +117,7 @@ function availableRoutes(config = {}, env = process.env, { dataDir, sessionId } 
     try {
       const own = require('./company-model-proxy').dshOwnRoute({ baseURL: config.dshApiBaseUrl, apiKey: config.dshApiKey, model: config.dshApiModel });
       routes.unshift({ id: 'own', provider: ROUTE_PROVIDERS.own, keyEnv: 'AI_HUB_OPENCODE_OWN_KEY', key: own.key, baseURL: own.baseURL,
-        models: [own.model], defaultModel: own.model, contextOf: () => 128000, own: true, thinking: true });
+        models: [own.model], defaultModel: own.model, contextOf: () => window || 128000, own: true, thinking: true });
     } catch (_) { /* 自有接口没填全：这条线不可用 */ }
   }
   return routes;
@@ -184,7 +186,7 @@ function permissionConfig(mode) {
 function prepareOpencodeLaunch(kind, opts, config, dataDir, baseEnv, { card = false } = {}) {
   const runtime = resolveOpencodeRuntime(baseEnv);
   if (!runtime) throw new Error('没有找到 opencode。' + OPENCODE_INSTALL_HINT);
-  const routes = availableRoutes(config, baseEnv, { dataDir, sessionId: opts.id });
+  const routes = availableRoutes(config, baseEnv, { dataDir, sessionId: opts.id, contextWindowOverride: opts.contextWindowOverride });
   let model = String(opts.model || '').trim();
   const problem = model ? savedRouteProblem(model, routes) : null;
   if (problem) throw Object.assign(new Error(problem.message), { code: 'OPENCODE_ROUTE_MISSING', route: problem });

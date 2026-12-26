@@ -2,6 +2,7 @@
 // 「AI HUB 用户调研」5 题版（2026-12-07 起，产品负责人定题；取代 12-04 的「三大功能共创调研」）：
 // - 主页活动卡与「提 issue 有奖」卡并排（同一行），右上角 × 一键收起（收起键名换了新版本号，收起过旧卡的老用户也能再看到一次）；
 // - 点「去答题」打开调研窗口：5 题一页列出，每题一个输入框、实时字数；点一次「提交」按题序逐条走一键反馈的内源 Issue 链路
+//   （复用同一个 IPC，不另起入口），每题 1 条 Issue，标题带【调研·…】前缀；每条的结果就地显示 #iid；
 // - 已成功的题记在本机，部分失败时只重试失败的那几条，再次打开显示「已提交 #iid」不重发；
 //   本机内源直连不可用时，把还没提交的回答整理成一条带进「一键反馈」窗口接着发，内容不丢；
 // - 奖励是随机抽奖（Gemini Ultra 家庭组车位），细则沿用 issue-reward.js 的就地展开（同一套 data-ir 标记）。
@@ -25,27 +26,31 @@
   const toast = text => window.__hubToast?.(text);
 
   function loadConfig() {
-    const fallback = { start: '2026-12-07', end: '2026-12-24', drawDate: '2026-12-25', seats: 5, seedRule: '12-24 上证指数收盘点数', winners: [] };
+    const fallback = { start: '2026-12-07', end: '', drawDate: '', seats: 5, seedRule: '公告日上证指数收盘点数', winners: [], voiceEnabled: false };
     try { return { ...fallback, ...require('../core/feature-survey-config.json') }; } catch { return fallback; }
   }
   const CONFIG = loadConfig();
   const mmdd = iso => String(iso || '').slice(5);
-  // 活动所处阶段：未开始 / 进行中（附剩余天数，含当天）/ 已结束。日期按本机当天比较。
+  // 活动所处阶段：未开始 / 进行中（end 留空为长期开放；填了截止日则附剩余天数，含当天）/ 已结束。日期按本机当天比较。
   function period(now = new Date()) {
     const pad = n => String(n).padStart(2, '0');
     const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-    const phase = today < CONFIG.start ? 'before' : today > CONFIG.end ? 'over' : 'on';
-    const daysLeft = phase === 'on' ? Math.round((Date.parse(CONFIG.end) - Date.parse(today)) / 86400000) + 1 : 0;
-    const daysSinceEnd = phase === 'over' ? Math.round((Date.parse(today) - Date.parse(CONFIG.end)) / 86400000) : 0;
-    return { phase, daysLeft, daysSinceEnd, start: mmdd(CONFIG.start), end: mmdd(CONFIG.end), draw: mmdd(CONFIG.drawDate) };
+    const startStr = String(CONFIG.start || '').trim();
+    const endStr = String(CONFIG.end || '').trim();
+    const drawStr = String(CONFIG.drawDate || '').trim();
+    const evergreen = !endStr;
+    const phase = (startStr && today < startStr) ? 'before' : (!evergreen && today > endStr) ? 'over' : 'on';
+    const daysLeft = (!evergreen && phase === 'on') ? Math.round((Date.parse(endStr) - Date.parse(today)) / 86400000) + 1 : 0;
+    const daysSinceEnd = (!evergreen && phase === 'over') ? Math.round((Date.parse(today) - Date.parse(endStr)) / 86400000) : 0;
+    return { phase, evergreen, daysLeft, daysSinceEnd, start: mmdd(startStr), end: mmdd(endStr), draw: mmdd(drawStr) };
   }
   const hasWinners = () => Array.isArray(CONFIG.winners) && CONFIG.winners.length > 0;
-  // 当前该怎么显示（每次打开窗口、回到主页时重算）：结束后不再收答卷，按钮置灰；
-  // 结束满 7 天自动隐藏主页卡，配置了中签名单的继续显示、按钮改为查看名单。
+  // 当前该怎么显示（每次打开窗口、回到主页时重算）：长期开放时持续可答题；
+  // 若配置了截止日期，结束后不再收答卷、按钮置灰，结束满 7 天自动隐藏主页卡，配置了中签名单的继续显示、按钮改为查看名单。
   function phaseState(now = new Date()) {
     const p = period(now);
     const ended = p.phase === 'over';
-    const badge = ended ? '已结束' : p.phase === 'before' ? `${p.start} 开始` : `还剩 ${p.daysLeft} 天`;
+    const badge = ended ? '已结束' : p.phase === 'before' ? `${p.start} 开始` : p.evergreen ? '长期开放' : `还剩 ${p.daysLeft} 天`;
     const winners = hasWinners();
     return {
       ended, badge,
@@ -57,10 +62,15 @@
 
   function rulesItems() {
     const p = period();
+    const timeRule = p.evergreen
+      ? '活动时间：长期开放，欢迎随时反馈'
+      : p.draw
+        ? `活动时间：${p.start} 至 ${p.end}（含当天）；${p.draw} 开奖`
+        : `活动时间：${p.start} 至 ${p.end}（含当天）`;
     const items = [
-      `活动时间：${p.start} 至 ${p.end}（含当天）；${p.draw} 开奖`,
+      timeRule,
       '参与方式：在本页回答 5 道题，点一次提交，每题以你的内源账号公开提交为 1 条 Issue',
-      `抽奖资格：5 题均有效作答（每题去掉空白后不少于 ${RULES.MIN_CHARS} 字，不能是「无」「挺好」这类凑字），每人 1 次`,
+      '抽奖资格：5 题均填写有效反馈（不限字数），每人 1 次',
       `奖品：Gemini Ultra 家庭组车位，共 ${CONFIG.seats} 个`,
       `开奖：以 ${CONFIG.seedRule} 为随机种子，资格名单按首条 Issue 编号排序后抽取；名单与过程公布在项目动态，任何人可复算`,
     ];
@@ -135,7 +145,7 @@
 
   // ---------- 提交计划（纯函数，便于单测） ----------
   // answers: {n: 文本}；done: 本机已成功的题；status: 本次会话里每题的结果（failed / uncertain）。
-  // 返回：要提交哪几题、哪些题字数不够或像凑字（拦下让用户改）、按钮该显示什么。
+  // 返回：要提交哪几题、哪些题无效（如有）、按钮该显示什么。
   function planOf(answers = {}, done = {}, status = {}) {
     const todo = [], invalid = [], uncertain = [];
     let failed = 0;
@@ -183,7 +193,7 @@
     return QUESTIONS.map(x => `<div class="fs-item" data-fs-item="${x.n}">`
       + `<div class="fs-item-head"><span class="fs-no">${x.n}</span><label class="fs-item-q" for="fs-answer-${x.n}">${esc(x.text)}</label>`
       + `<span class="fs-count" data-fs-count="${x.n}"></span><span class="fs-chip" data-fs-chip="${x.n}"></span></div>`
-      + `<textarea class="fs-answer" id="fs-answer-${x.n}" data-fs-answer="${x.n}" rows="2" placeholder="写下你的真实想法，至少 ${RULES.MIN_CHARS} 字"></textarea>`
+      + `<textarea class="fs-answer" id="fs-answer-${x.n}" data-fs-answer="${x.n}" rows="2" placeholder="写下你的真实想法（不限字数）"></textarea>`
       + '</div>').join('');
   }
 
@@ -265,9 +275,8 @@
         count.className = 'fs-count';
       } else {
         if (st.valid) validCount++;
-        count.textContent = st.reason === 'empty' ? `0/${RULES.MIN_CHARS} 字`
-          : st.valid ? `${st.len} 字 ✓` : st.reason === 'filler' ? `${st.len} 字 · 请写具体些` : `${st.len}/${RULES.MIN_CHARS} 字`;
-        count.className = 'fs-count' + (st.valid ? ' ok' : st.reason === 'empty' ? '' : ' warn');
+        count.textContent = st.valid ? `已写 ${st.len} 字 ✓` : '';
+        count.className = 'fs-count' + (st.valid ? ' ok' : '');
         if (hits.length) { count.textContent = `含${VOICE.describeHits(hits)}，请改掉再提交`; count.className = 'fs-count risk'; }
       }
       const s = status[x.n];
@@ -305,6 +314,7 @@
   const actionsHtml = list => `<div class="fs-msg-actions">${list.join('')}</div>`;
   const HANDOFF_BTN = '<button type="button" class="au-btn small" data-fs-handoff>转到一键反馈继续 ›</button>';
 
+  // 本机内源直连不可用时，把还没提交的回答整理成一条带进「一键反馈」窗口，由它按现有规则选择提交方式（登录或改发维护人）发出。
   function handoffInput() {
     const done = loadDone(), a = answers();
     const rest = QUESTIONS.filter(x => !done[x.n] && RULES.effectiveLength(a[x.n]));
@@ -322,6 +332,7 @@
     void openFb({ description: input.description, title: input.title, category: 'feature' });
   }
 
+  // force：上一次「待核实」、用户确认内源里确实没建出来后，只重提待核实的那几题，交给内源接口跳过防重复锁。
   // reissue：改发过维护人的题，内源恢复后补提为 Issue（不再改发维护人），补上后才计入抽奖。
   async function submit({ force = false, reissue = false } = {}) {
     if (sending) return;
@@ -341,28 +352,28 @@
     }
     const badList = (force || reissue) ? list.filter(n => !RULES.isValidAnswer(a[n])) : [];
     if (badList.length) {
-      message('warn', sp(`第 ${badList.join('、')} 题现在不是有效作答（至少 ${RULES.MIN_CHARS} 字、不能凑字），请补充后再重试。`));
+      message('warn', sp(`第 ${badList.join('、')} 题还没有填写内容，请填写后再重试。`));
       return;
     }
     if (!force && !reissue && plan.invalid.length) {
-      const why = plan.invalid.map(x => sp(x.reason === 'filler' ? `第 ${x.n} 题像是凑字` : `第 ${x.n} 题还差 ${RULES.MIN_CHARS - x.len} 字`)).join('；');
-      message('warn', `${why}。${sp('补充具体些，或清空这题再提交。')}`);
+      const why = plan.invalid.map(x => sp(`第 ${x.n} 题还没有有效内容`)).join('；');
+      message('warn', `${why}。${sp('请填写内容，或清空这题再提交。')}`);
       box(plan.invalid[0].n).focus();
       return;
     }
     if (!list.length) {
       if (plan.uncertain.length) message('warn', sp(`还有 ${plan.uncertain.length} 条待核实，请先去「我的反馈」看看是否已创建。`) + actionsHtml(['<button type="button" class="au-btn small" data-fs-force>确认没有创建，重试</button>']));
-      else message('warn', '请先回答至少一题（每题至少 15 字）');
+      else message('warn', '请先至少回答一题');
       return;
     }
     let ipc;
     try { ipc = require('electron').ipcRenderer; } catch { ipc = null; }
-    if (!ipc) { message('error', '提交通道还没准备好，请稍后重试'); return; }
+    if (!ipc) { message('error', '提交服务还没准备好，请稍后重试'); return; }
     sending = true;
     const btn = q('submit');
     btn.textContent = '提交中…';
     btn.disabled = true;
-    message('info', '正在核对内源提交通道…');
+    message('info', '正在核对内源提交服务…');
     for (const n of list) status[n] = { state: 'waiting' };
     paint();
     let st = null;
@@ -429,7 +440,10 @@
     const failed = list.filter(n => status[n]?.state === 'failed');
     const unsure = list.filter(n => status[n]?.state === 'uncertain');
     const okText = ok.length ? `${sp(`已提交 ${ok.length} 条`)}：${ok.map(n => sp(done[n].iid ? `第 ${n} 题 #${esc(done[n].iid)}` : `第 ${n} 题（改发维护人）`)).join('，')}。` : '';
-    const lottery = eligible(done) ? sp(`🎉 5 题都已有效提交，你已获得 1 次抽奖资格，${esc(period().draw)} 开奖。`) : '';
+    const drawDate = period().draw;
+    const lottery = eligible(done)
+      ? sp(drawDate ? `🎉 5 题都已有效提交，你已获得 1 次抽奖资格，${esc(drawDate)} 开奖。` : '🎉 5 题都已有效提交，你已获得 1 次抽奖资格，后续定期开奖并公布名单。')
+      : '';
     const relayed = QUESTIONS.filter(x => done[x.n] && !done[x.n].iid && status[x.n]?.state !== 'uncertain').map(x => x.n);
     const reissueFailed = list.filter(n => status[n]?.state === 'reissue-failed');
     if (!failed.length && !unsure.length && relayed.length) {

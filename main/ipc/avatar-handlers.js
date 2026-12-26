@@ -74,7 +74,7 @@ function gatewayRow(dataDir, deps = {}) {
 // 外发消息、附件选取/修改/打开、撤回、自动回复开关与批量操作仅允许主窗口主页面调用（与助理待审卡同口径）。
 const MAIN_FRAME_ONLY = new Set([
   'send', 'pick-attachment', 'remove-attachment', 'toggle-attachment-kind', 'open-attachment',
-  'recall', 'finish-many', 'auto-send', 'create', 'one-click-setup', 'rebuild-memory', 'set-leader', 'update', 'remove', 'pause-all',
+  'recall', 'finish-many', 'clear-reminds', 'auto-send', 'create', 'one-click-setup', 'rebuild-memory', 'set-leader', 'update', 'remove', 'pause-all',
   'persona', 'tryout-run', 'tryout-rate', 'tryout-cancel',
   'drop', 'done', 'remind-only', 'redraft', 'correct-item', 'correction-toggle', 'reassign-target',
   'work-cwd', 'pick-source',
@@ -133,6 +133,8 @@ function registerAvatarIpc(ipcMain, getService, { dialog = null, getWindow = () 
     redraft: (s, r) => s.redraft(id(r), item(r)),
     // 待确认批量处理（#2256）：action = send | drop | done，items = [{ avatarId, itemId, text? }]，逐条返回结果。
     'finish-many': (s, r) => s.finishMany(String(r?.action || ''), Array.isArray(r?.items) ? r.items : []),
+    // 批量清理旧提醒（仅把 state === 'remind' 标为 done，绝不动 ready 待审草稿；支持 itemIds 快照锁定）。
+    'clear-reminds': (s, r) => s.clearReminds(id(r), { conv: String(r?.conv || ''), ...(Array.isArray(r?.itemIds) ? { itemIds: r.itemIds } : {}) }),
     relogin: (s, r) => s.recheckLogin({ retryTick: r?.retryTick === true, avatarId: id(r), itemId: item(r) }),
     recheck: (s, r) => s.recheckLogin({ retryTick: r?.retryTick === true, avatarId: id(r), itemId: item(r) }),
     session: (s, r) => s.sessionOf(id(r)),

@@ -311,8 +311,10 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
     return e && Array.isArray(e.candidates) ? e.candidates.find(c => c.account === String(account ?? '')) || null : null;
   }
   // 「是我」：写进已有的「本人额外账号」（助理设置 phone.extraIds，绑定当前登录账号；助理、分身、蒸馏同时生效），然后自动重蒸。
-  async function confirmSelf({ account } = {}) {
-    const o = need(), c = pendingCandidate(o, account);
+  async function confirmSelf({ account, expectedOwner } = {}) {
+    const o = need();
+    assertExpectedOwner(o, expectedOwner);
+    const c = pendingCandidate(o, account);
     if (!c) throw new Error('只能确认这次列出的候选账号，请重新蒸馏一次');
     const digits = /^[A-Za-z]?(\d{8})$/.exec(c.account)?.[1];
     const a = assistant();
@@ -351,8 +353,10 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
     return st.state === 'online' && st.login?.ok === true && st.login.uid ? String(st.login.uid) : '';
   }
   // 「不是我」：换下一个候选；都不是就回到原来的说明，不写任何设置。
-  function rejectSelf({ account } = {}) {
-    const o = need(), c = pendingCandidate(o, account);
+  function rejectSelf({ account, expectedOwner } = {}) {
+    const o = need();
+    assertExpectedOwner(o, expectedOwner);
+    const c = pendingCandidate(o, account);
     if (!c) return { ok: true, empty: lastEmpty ? emptyView(lastEmpty) : null };
     rejected.add(`${o}|${c.account.toLowerCase()}`);
     store.audit(o, { op: 'reject-self', convs: c.convs });
@@ -367,7 +371,7 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
     const o = owner(), p = o ? store.read(o) : null, b = backend();
     let job = null;
     if (o) try { job = assistant()?.archive?.status?.(o)?.job || null; } catch { job = null; }
-    return { ok: true, enabled: !!p, portrait: p, archiveReady: o ? archiveReady(o) : false, backendLabel: b.label, backendOk: !b.none, running,
+    return { ok: true, owner: o || '', enabled: !!p, portrait: p, archiveReady: o ? archiveReady(o) : false, backendLabel: b.label, backendOk: !b.none, running,
       empty: lastEmpty && o && lastEmpty.owner === o ? emptyView(lastEmpty) : null, backfill: job ? { phase: job.phase || '', done: job.done || 0, total: job.total || 0, startedAt: job.startedAt || 0 } : backfill && backfill.owner === o ? { phase: '准备', done: 0, total: 0, startedAt: backfill.at } : null,
       ...(o ? {} : { reason: '还没确认 WeLink 登录：先在「助理」页完成登录和取数' }) };
   }
@@ -411,6 +415,11 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
     }
   }
   function run(req = {}) {
+    const exp = typeof req?.expectedOwner === 'string' ? req.expectedOwner.trim() : '';
+    if (exp) {
+      const o = need();
+      assertExpectedOwner(o, exp);
+    }
     if (running) return { ok: true, started: false, running: true };
     running = true;
     const job = (req.refresh ? refreshThenRun(req, epoch) : runNow(req, epoch)).finally(() => { running = false; });
@@ -434,8 +443,9 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
     await runNow({ ...req, refresh: false }, myEpoch);
   }
   // 「扩大到近 100 天」：后台补建长期档案（约 1 小时），建好后自动重新蒸馏一次。
-  function startBackfill() {
+  function startBackfill(req = {}) {
     const o = need(), a = assistant();
+    assertExpectedOwner(o, req?.expectedOwner);
     if (!a?.archive?.start) throw new Error('这个版本的助理不支持补建长期档案');
     if (backfill) return { ok: true, started: false, running: true };
     let p;
@@ -461,16 +471,26 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
     return { ok: true, started: true };
   }
   function need() { const o = owner(); if (!o) throw new Error('还没确认 WeLink 登录：先在「助理」页完成登录和取数'); return o; }
-  function save({ patch } = {}) {
-    const o = need(), p = store.read(o);
+  function assertExpectedOwner(o, expectedOwner) {
+    const exp = typeof expectedOwner === 'string' ? expectedOwner.trim() : '';
+    if (exp && !WA.same(exp, o)) {
+      throw new Error('WeLink 登录账号已切换，已取消本次操作，请刷新画像后重试');
+    }
+  }
+  function save({ patch, expectedOwner } = {}) {
+    const o = need();
+    assertExpectedOwner(o, expectedOwner);
+    const p = store.read(o);
     if (!p) throw new Error('还没有画像，先点「蒸馏自己」');
     const next = store.write(o, SD.applyPatch(p, patch || {}));
     store.audit(o, { op: 'save', catchphrases: next.speak.catchphrases.length, tone: next.speak.tone.length, examples: next.speak.examples.length, topics: next.habits.topics.length, tags: (next.tags || []).filter(t => t.on).length });
     changed('save');
     return { ok: true, portrait: next };
   }
-  function apply({ target, on } = {}) {
-    const o = need(), p = store.read(o);
+  function apply({ target, on, expectedOwner } = {}) {
+    const o = need();
+    assertExpectedOwner(o, expectedOwner);
+    const p = store.read(o);
     if (!p) throw new Error('还没有画像，先点「蒸馏自己」');
     if (!SD.TARGETS.includes(target)) throw new Error('未知的应用对象');
     const next = store.write(o, { ...p, apply: { ...SD.emptyApply(), ...p.apply, [target]: !!on } });
@@ -478,8 +498,9 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
     changed('apply');
     return { ok: true, apply: next.apply };
   }
-  function remove() {
+  function remove(req = {}) {
     const o = need();
+    assertExpectedOwner(o, req?.expectedOwner);
     epoch += 1; // 在途的蒸馏作废，不会把画像写回来
     store.remove(o); corpus = null;
     changed('delete');
@@ -538,13 +559,13 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
   function registerIpc(ipcMain) {
     const wrap = fn => async (_e, req = {}) => { try { return await fn(req || {}); } catch (e) { return { ok: false, error: e.message }; } };
     ipcMain.handle('self-distill:status', wrap(() => status()));
-    ipcMain.handle('self-distill:run', wrap(req => run({ statsOnly: !!req.statsOnly, useDefault: !!req.useDefault, refresh: !!req.refresh })));
-    ipcMain.handle('self-distill:backfill', wrap(() => startBackfill()));
+    ipcMain.handle('self-distill:run', wrap(req => run({ statsOnly: !!req.statsOnly, useDefault: !!req.useDefault, refresh: !!req.refresh, ...(req.expectedOwner ? { expectedOwner: req.expectedOwner } : {}) })));
+    ipcMain.handle('self-distill:backfill', wrap(req => startBackfill(req)));
     ipcMain.handle('self-distill:confirm-self', wrap(req => confirmSelf(req)));
     ipcMain.handle('self-distill:reject-self', wrap(req => rejectSelf(req)));
     ipcMain.handle('self-distill:save', wrap(req => save(req)));
     ipcMain.handle('self-distill:apply', wrap(req => apply(req)));
-    ipcMain.handle('self-distill:delete', wrap(() => remove()));
+    ipcMain.handle('self-distill:delete', wrap(req => remove(req)));
     // 约定：直接返回 forTarget 结果；关着或出错都给 null（渲染侧按关闭处理）。
     ipcMain.handle('self-distill:for-target', async (_e, req = {}) => { try { return await forTargetIpc(req || {}); } catch { return null; } });
   }

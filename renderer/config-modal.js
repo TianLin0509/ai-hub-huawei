@@ -1,6 +1,7 @@
 'use strict';
 
 const { normalizeCardDisplayConfig } = require('../core/card-display-config.js');
+const contextWindows = require('./config-context-windows');
 
 const DEFAULT_CODEX_MODEL = 'gpt-5.6-sol';
 const DEFAULT_CLAUDE_SUBSCRIPTION_MODEL = 'claude-opus-5[1m]';
@@ -476,6 +477,7 @@ function createConfigModalController({
       setWorkspaceRootForm(cfg);
       if (configEl('cfg-team-auto-approve')) configEl('cfg-team-auto-approve').checked = cfg.teamAutoApproveLeads !== false;
       require('./config-structured-primary').paintStructuredPrimaryForm(document, cfg);
+      contextWindows.paint(document, cfg);
       if (configEl('cfg-fail-notice')) configEl('cfg-fail-notice').checked = require('./fail-notice-pref').failNoticeEnabled();
       if (configEl('cfg-approval-chime')) configEl('cfg-approval-chime').checked = require('./approval-chime').approvalChimeEnabled();
       updateClaudeBackendControls();
@@ -689,10 +691,13 @@ function createConfigModalController({
       clearTimeout(savedMessageTimer);
       changes?.refresh();
       const msg = document.getElementById('config-save-msg');
+      const agentContextWindows = contextWindows.read(document);
+      if (!agentContextWindows) return;
       const notificationForm = readNotificationForm();
       const operationsForm = readOperationsForm();
       const notificationTarget = getNotificationTarget();
       const newConfig = {
+        ...(Object.keys(agentContextWindows).length ? { agentContextWindows } : {}),
         sessionModelUnavailablePolicy: configEl('cfg-model-unavailable-policy')?.value || 'auto-switch-notify',
         proxy: document.getElementById('cfg-proxy').value.trim() || undefined,
         ...readCardDisplayForm(),
@@ -800,6 +805,10 @@ function createConfigModalController({
             : '已保存更改。';
           if (restartNote) { msg.style.whiteSpace = 'pre-line'; msg.textContent += '\n' + restartNote; }
           msg.className = 'config-save-msg success';
+          if (result.contextSyncWarning) {
+            msg.textContent = result.contextSyncWarning;
+            msg.className = 'config-save-msg error';
+          }
           if (result.moveError) {
             msg.textContent = result.moveError;
             msg.className = 'config-save-msg error';

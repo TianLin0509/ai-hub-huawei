@@ -223,7 +223,7 @@ function claudeContextOf(dataDir, model, gateway, gatewayId = '') {
   return Number.isInteger(value) && value >= 32000 ? value : 0;
 }
 
-function applyClaudeEnv(env, { dataDir, sessionId, model, account, gateway = false, gatewayId = '' }) {
+function applyClaudeEnv(env, { dataDir, sessionId, model, account, gateway = false, gatewayId = '', contextWindowOverride }) {
   const endpoint = requireEndpoint(dataDir, { gateway });
   const chosen = launchModel(model, { gateway, dataDir, gatewayId });
   for (const key of ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR', 'CLAUDE_CODE_SESSION_ACCESS_TOKEN', 'ANTHROPIC_API_BASE_URL']) delete env[key];
@@ -236,8 +236,13 @@ function applyClaudeEnv(env, { dataDir, sessionId, model, account, gateway = fal
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1',
     CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1', API_TIMEOUT_MS: '900000',
   });
-  const window = claudeContextOf(dataDir, chosen, gateway, gatewayId);
-  if (window) env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(window); else delete env.CLAUDE_CODE_MAX_CONTEXT_TOKENS;
+  const connection = require('./claude-connection-settings');
+  const manual = connection.contextEnv(contextWindowOverride);
+  if (manual) Object.assign(env, manual, { ANTHROPIC_MODEL: connection.modelForWindow(chosen, contextWindowOverride) });
+  else {
+    const window = claudeContextOf(dataDir, chosen, gateway, gatewayId);
+    if (window) env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(window); else delete env.CLAUDE_CODE_MAX_CONTEXT_TOKENS;
+  }
   applyEndpointNoProxy(env, endpoint);
   return chosen;
 }
@@ -249,11 +254,15 @@ const CODEX_INSTRUCTIONS = `You are a coding agent running in the Codex CLI on t
 - Reply to the user in the language they use (usually Chinese). Be concise and state what you changed and how you verified it.`;
 // Codex 不认识公司模型的名字时会按通用默认值跑；给它一份目录，说明收什么输入、不用联网搜索。
 // 输入：目录声明能收图片的公司模型给 text+image（Codex 才会把贴的图、view_image 读的图发出来，Issue #191），其余只收文字。
-function codexCatalog(ids = companyModelIds(), description = 'Company model via local proxy', known = companyModels(), { cap = 128000 } = {}) {
+function codexCatalog(ids = companyModelIds(), description = 'Company model via local proxy', known = companyModels(), { cap = 128000, contextWindowOverride } = {}) {
   // 上下文按目录给的输入上限（公司模型与网关模型都一样，2026-11-27 放开原来的 128000 封顶：DeepSeek V4.1 输入上限 344064，
   // 封在 128K 会让 Codex 提前压缩、改写历史，前缀缓存随之作废；与 DSH 11-25 的做法一致）。读不到输入上限时仍用 128000。
   const imagesOf = slug => modelCatalog.seesImages(known, slug);
-  const windowOf = slug => { const m = known.find(x => x.id === slug); return m && m.input ? Math.min(m.input, cap) : 128000; };
+  const windowOf = slug => {
+    if (require('./agent-context-windows').valid(contextWindowOverride)) return contextWindowOverride;
+    const m = known.find(x => x.id === slug);
+    return m && m.input ? Math.min(m.input, cap) : 128000;
+  };
   const entry = slug => ({ slug, display_name: slug, description,
     // 默认 low（2026-12-07，最快出字）；三档都列出来，用户在 Codex 里能调档（以前只有 medium 一档，调不了）。
     default_reasoning_level: 'low', supported_reasoning_levels: [
@@ -282,12 +291,13 @@ function gatewayLabelOf(dataDir, gatewayId) {
   try { return `${require('./api-sources').labelOf(dataDir, id)}（经本机反代）`; } catch { return GATEWAY_LABEL; }
 }
 const CODEX_EFFORTS = new Set(['low', 'medium', 'high']);
-function ensureCodexHome(dataDir, { model, projectDir, gateway = false, gatewayId = '', effort = 'low' }) {
+function ensureCodexHome(dataDir, { model, projectDir, gateway = false, gatewayId = '', effort = 'low', contextWindowOverride }) {
   const endpoint = requireEndpoint(dataDir, { gateway });
   const home = codexHome(dataDir, { gateway, gatewayId });
   fs.mkdirSync(home, { recursive: true });
   const catalog = path.join(home, 'company-model-catalog.json');
-  fs.writeFileSync(catalog, JSON.stringify(gateway ? codexCatalog(gatewayModelIds(dataDir, gatewayId), 'API gateway model via local proxy', gatewayModels(dataDir, gatewayId), { cap: Infinity }) : codexCatalog(companyModelIds(dataDir), undefined, companyModels(dataDir), { cap: Infinity }), null, 2), 'utf8');
+  const limits = { cap: Infinity, contextWindowOverride };
+  fs.writeFileSync(catalog, JSON.stringify(gateway ? codexCatalog(gatewayModelIds(dataDir, gatewayId), 'API gateway model via local proxy', gatewayModels(dataDir, gatewayId), limits) : codexCatalog(companyModelIds(dataDir), undefined, companyModels(dataDir), limits), null, 2), 'utf8');
   const projectKey = path.resolve(projectDir || require('node:os').homedir());
   require('./codex-managed-config').writeHubManagedCodexConfig(path.join(home, 'config.toml'), [
     'disable_response_storage = true',
@@ -333,9 +343,9 @@ function ensureCodexHome(dataDir, { model, projectDir, gateway = false, gatewayI
 // 部门 API 网关线路同样 2 次：11-28 黄区夜测网关中途断流是 Codex·GLM 失败的主因之一，实测重发能接上。
 // Mid-reply upstream drops can only be reported as response.failed by the proxy; let Codex re-run the request twice.
 const CODEX_STREAM_RETRIES = 2;
-function applyCodexEnv(env, { dataDir, sessionId, model, projectDir, account, gateway = false, gatewayId = '', effort }) {
+function applyCodexEnv(env, { dataDir, sessionId, model, projectDir, account, gateway = false, gatewayId = '', effort, contextWindowOverride }) {
   const endpoint = requireEndpoint(dataDir, { gateway });
-  env.CODEX_HOME = ensureCodexHome(dataDir, { model, projectDir, gateway, gatewayId, effort });
+  env.CODEX_HOME = ensureCodexHome(dataDir, { model, projectDir, gateway, gatewayId, effort, contextWindowOverride });
   env[KEY_ENV] = sessionKey(endpoint, sessionId, account, { gateway, gatewayId });
   for (const key of ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'CODEX_API_KEY']) delete env[key];
   applyEndpointNoProxy(env, endpoint);
@@ -361,11 +371,12 @@ function dshContextOf(models, id) {
   const value = m ? m.input : 0;
   return Number.isInteger(value) && value > DSH_CONTEXT_FALLBACK ? value : DSH_CONTEXT_FALLBACK;
 }
-function dshRoute({ dataDir, sessionId, model, account, gateway = false, gatewayId = '', midStreamRetry = false }) {
+function dshRoute({ dataDir, sessionId, model, account, gateway = false, gatewayId = '', midStreamRetry = false, contextWindowOverride }) {
   const endpoint = requireEndpoint(dataDir, { gateway });
   const ids = gateway ? gatewayModelIds(dataDir, gatewayId) : companyModelIds(dataDir);
   const known = gateway ? null : companyModels(dataDir);
-  const contextOf = id => (gateway ? gatewayConfig().contextOf(gwScope(dataDir, gatewayId), id) : dshContextOf(known, id));
+  const contextOf = id => require('./agent-context-windows').valid(contextWindowOverride) ? contextWindowOverride
+    : (gateway ? gatewayConfig().contextOf(gwScope(dataDir, gatewayId), id) : dshContextOf(known, id));
   return {
     providerId: PROVIDER_ID, keyEnv: KEY_ENV, key: sessionKey(endpoint, sessionId, account, { gateway, gatewayId }), baseURL: origin(endpoint) + '/v1',
     model: launchModel(model, { gateway, dataDir, gatewayId }),
@@ -394,7 +405,7 @@ const OWN_PROVIDER_ID = 'hub-own-api';
 const OWN_KEY_ENV = 'AI_HUB_DSH_OWN_KEY';
 // 2026-12-07：同一接口的其他模型（modelList，设置里测试连接时拿到的列表）也一起给 DSH，会话里能切换；
 // 思考档 low / medium / high 都可选，默认 low；上下文窗口有目录探测值就按探测值，未知模型保持保守默认 128000（防 128K 模型不及时压缩导致 400）。
-function dshOwnRoute({ dataDir = '', baseURL, apiKey, model, modelList = [] }) {
+function dshOwnRoute({ dataDir = '', baseURL, apiKey, model, modelList = [], contextWindowOverride }) {
   const base = String(baseURL || '').trim().replace(/\/+$/, '');
   if (!/^https?:\/\//i.test(base)) throw new Error('DSH 自有接口还没填接口地址：请到 Token 页「部门 API」点 DSH 的「设置」，选「自有接口」填写 OpenAI 兼容地址（通常以 /v1 结尾），或改选「API 网关」。');
   const id = String(model || '').trim();
@@ -402,6 +413,7 @@ function dshOwnRoute({ dataDir = '', baseURL, apiKey, model, modelList = [] }) {
   const ids = [...new Set([id, ...(Array.isArray(modelList) ? modelList : []).map(x => String(x || '').trim()).filter(Boolean)])];
   const known = dataDir ? companyModels(dataDir) : null;
   const contextOf = mid => {
+    if (require('./agent-context-windows').valid(contextWindowOverride)) return contextWindowOverride;
     if (!dataDir) return DSH_CONTEXT_FALLBACK;
     const c = dshContextOf(known, mid);
     return c > DSH_CONTEXT_FALLBACK ? c : gatewayConfig().contextOf(dataDir, mid);

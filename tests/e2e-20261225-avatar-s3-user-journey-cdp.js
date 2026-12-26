@@ -40,12 +40,17 @@ function seedSnapshot(dataDir, now) {
       ...people.map(([id, name]) => ({ id, name, group: false })),
       { id: 'g001', name: '算法架构讨论群', group: true },
       { id: 'g002', name: '版本答疑同步群', group: true },
+      { id: 'g003', name: 'AI-Hub-Sample用户交流群3', group: true },
     ],
     messages: {}, meetings: [], calendar: [], mails: [], errors: [],
   };
   snap.messages.c001 = [m('c001', '李明', 'c001', '下午有空核对一下参数吗？', 25)];
   snap.messages.b001 = [m('b001', '王主管', 'b001', '下周三前能把对比报告发出来吗？', 15)];
   snap.messages.g001 = [m('g001', '算法架构讨论群', 'c002', '请问共享文档放在哪个目录下？', 10, { sender: '陈工', atMe: true })];
+  snap.messages.g003 = [
+    m('g003', 'AI-Hub-Sample用户交流群3', 'c001', '明天发版窗口几点截止？', 20, { sender: '李明', atMe: true }),
+    m('g003', 'AI-Hub-Sample用户交流群3', 'c002', '离线安装包校验文档在哪看？', 12, { sender: '陈工', atMe: true }),
+  ];
   const dir = path.join(dataDir, 'company-assistant');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, `raw-${snap.day}.json`), JSON.stringify(snap));
@@ -58,6 +63,16 @@ function seedSnapshot(dataDir, now) {
 }
 
 function seedActiveItems(dataDir, avId, now, snap) {
+  const fleetPath = path.join(dataDir, 'avatar', h16(ME), 'fleet.json');
+  const fleetJson = JSON.parse(fs.readFileSync(fleetPath, 'utf8'));
+  const avObj = fleetJson.avatars.find(a => a.id === avId);
+  if (avObj) {
+    avObj.targets = [
+      ...(avObj.targets || []).filter(t => t.id !== 'g003'),
+      { id: 'g003', name: 'AI-Hub-Sample用户交流群3', type: 'group', action: 'remind', autoReply: false },
+    ];
+    fs.writeFileSync(fleetPath, JSON.stringify(fleetJson, null, 2));
+  }
   const agentDir = path.join(dataDir, 'avatar', h16(ME), 'agents', avId);
   fs.mkdirSync(agentDir, { recursive: true });
   const curState = fs.existsSync(path.join(agentDir, 'state.json'))
@@ -66,6 +81,8 @@ function seedActiveItems(dataDir, avId, now, snap) {
   const kBoss = snap.messages.b001.at(-1).key;
   const kColleague = snap.messages.c001.at(-1).key;
   const kGroup = snap.messages.g001.at(-1).key;
+  const kG3a = snap.messages.g003[0].key;
+  const kG3b = snap.messages.g003[1].key;
 
   curState.cursor = Object.fromEntries(snap.conversations.map(c => [c.id, now]));
   curState.items = {
@@ -82,6 +99,20 @@ function seedActiveItems(dataDir, avId, now, snap) {
       text: '下午有空核对一下参数吗？', action: 'draft', level: 3, state: 'ready',
       draft: '四点半评审会结束后可以核对', flags: [], confidence: 78,
       why: '待确认草稿', basis: '日程状态',
+    },
+    [`g003:${kG3a}`]: {
+      id: `g003:${kG3a}`, conv: 'g003', convName: 'AI-Hub-Sample用户交流群3', group: true, account: 'c001', who: '李明',
+      firstKey: kG3a, lastKey: kG3a, since: now - 20 * 60000, at: now - 20 * 60000, count: 1,
+      text: '明天发版窗口几点截止？', action: 'remind', level: 2, state: 'remind',
+      draft: '', flags: [], confidence: 0,
+      why: '群友询问发版截止时间（这里的动作设的是「提醒」，不写草稿；要草稿到「生效范围」把动作改成「起草」）',
+    },
+    [`g003:${kG3b}`]: {
+      id: `g003:${kG3b}`, conv: 'g003', convName: 'AI-Hub-Sample用户交流群3', group: true, account: 'c002', who: '陈工',
+      firstKey: kG3b, lastKey: kG3b, since: now - 12 * 60000, at: now - 12 * 60000, count: 1,
+      text: '离线安装包校验文档在哪看？', action: 'remind', level: 2, state: 'remind',
+      draft: '', flags: [], confidence: 0,
+      why: '群友询问文档位置（这里的动作设的是「提醒」，不写草稿；要草稿到「生效范围」把动作改成「起草」）',
     },
     [`g001:${kGroup}`]: {
       id: `g001:${kGroup}`, conv: 'g001', convName: '算法架构讨论群', group: true, account: 'c002', who: '陈工',
@@ -307,8 +338,9 @@ function seedActiveItems(dataDir, avId, now, snap) {
     await click('#avatar-page [data-s3="perm-sw"][data-key="commitHold"]');
     await until(`document.querySelector('#avatar-page [data-s3="perm-sw"][data-key="commitHold"]')?.getAttribute('aria-checked') === 'true'`);
     await click('#avatar-page [data-s3="perm-num"][data-key="minConf"][data-val="85"]');
+    await until(`document.querySelector('#avatar-page [data-s3="perm-num"][data-key="minConf"][data-val="85"]')?.classList.contains('on')`);
     await click('#avatar-page [data-s3="perm-num"][data-key="dailyCap"][data-val="100"]');
-    await _waitMs(250);
+    await until(`document.querySelector('#avatar-page [data-s3="perm-num"][data-key="dailyCap"][data-val="100"]')?.classList.contains('on')`);
     fleet = readFleetDisk();
     assert.equal(fleet.avatars[0].permissions.minConf, 85);
     assert.equal(fleet.avatars[0].permissions.dailyCap, 100);
@@ -360,10 +392,59 @@ function seedActiveItems(dataDir, avId, now, snap) {
     await until(() => railHas(c, 'btn-avatar'));
     await c.eval(`document.querySelectorAll('dialog[open]').forEach(d=>d.close())`);
     await railClick(c, click, 'btn-avatar');
-    await until(`!!document.querySelector('#avatar-page .s3-lay') && document.querySelectorAll('#avatar-page .s3-card-ai.pending').length === 2`);
+    await until(`!!document.querySelector('#avatar-page .s3-lay') && document.querySelectorAll('#avatar-page .s3-card-ai.pending').length === 4`);
     await checkScreenMetrics('08-s3-active-stream');
+    {
+      const shot = await c.send('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(path.join(out, '08-s3-active-stream.png'), Buffer.from(shot.data, 'base64'));
+    }
 
-    // 3.0 批量发出护栏：点「批量发出就绪草稿」必须先弹二次确认框，点取消零外发
+    // 3.0a 验证长群名中间省略保留尾号、提醒卡去重与清洗旧「生效范围」、快捷切「仅拟草稿」与「清理旧提醒」不动草稿
+    const polishCheck = await c.eval(`(()=>{
+      const g3Btn = document.querySelector('#avatar-page .s3-chat-it[data-id="g003"]');
+      const g3Title = g3Btn?.querySelector('.s3-chat-tx b')?.getAttribute('title') || '';
+      const g3Text = g3Btn?.querySelector('.s3-chat-tx b')?.textContent || '';
+      const g3Sub = g3Btn?.querySelector('.s3-chat-tx span')?.textContent || '';
+      const remindCard = [...document.querySelectorAll('#avatar-page .s3-turn')].find(t => (t.textContent || '').includes('明天发版窗口几点截止'));
+      const badge = remindCard?.querySelector('.s3-wait-tag')?.textContent || '';
+      const body = remindCard?.querySelector('.s3-card-txt')?.textContent || '';
+      const hasSwitchBtn = !!remindCard?.querySelector('[data-s3="chat-mode"][data-id="g003"][data-val="draft"]');
+      const streamText = document.querySelector('#avatar-page .s3-stream')?.textContent || '';
+      return { g3Title, g3Text, g3Sub, badge, body, hasSwitchBtn, hasLegacyWord: streamText.includes('生效范围') };
+    })()`);
+    assert.equal(polishCheck.g3Title, 'AI-Hub-Sample用户交流群3');
+    assert.ok(polishCheck.g3Text.includes('…') && polishCheck.g3Text.endsWith('3'), `长群名应中间省略保留尾号 3，实测: ${polishCheck.g3Text}`);
+    assert.equal(polishCheck.g3Sub, '仅重要提醒', `左栏应准确显示「仅重要提醒」，实测: ${polishCheck.g3Sub}`);
+    assert.equal(polishCheck.badge, '仅提醒 · 未起草');
+    assert.equal(polishCheck.body, '群友询问发版截止时间', '提醒正文应清洗旧版括号提示且不与标题重复');
+    assert.equal(polishCheck.hasLegacyWord, false, '提醒卡不应再露出过时「生效范围」词');
+    assert.equal(polishCheck.hasSwitchBtn, true, '当前设为仅提醒的会话应显示「该会话改为仅拟草稿」快捷按钮');
+
+    // 点「该会话改为仅拟草稿」：落盘 draft + autoReply:false（不自动发消息），卡片标题对齐且按钮消失
+    const sendsBeforeSwitch = readCliLog().filter(a => a[1] === 'send-to-user' || a[1] === 'send-to-group').length;
+    await click('#avatar-page [data-s3="chat-mode"][data-id="g003"][data-val="draft"]');
+    await until(`!document.querySelector('#avatar-page [data-s3="chat-mode"][data-id="g003"][data-val="draft"]')`);
+    const g3After = readFleetDisk().avatars[0].targets.find(t => t.id === 'g003');
+    assert.equal(g3After?.action, 'draft');
+    assert.equal(g3After?.autoReply, false, '改为仅拟草稿绝不开启自动外发');
+    assert.equal(readCliLog().filter(a => a[1] === 'send-to-user' || a[1] === 'send-to-group').length, sendsBeforeSwitch);
+    const reconciled = await c.eval(`({
+      sub: document.querySelector('#avatar-page .s3-chat-it[data-id="g003"] .s3-chat-tx span')?.textContent || '',
+      badge: [...document.querySelectorAll('#avatar-page .s3-turn')].find(t => (t.textContent || '').includes('明天发版窗口几点截止'))?.querySelector('.s3-wait-tag')?.textContent || '',
+    })`);
+    assert.equal(reconciled.sub, '仅拟草稿');
+    assert.equal(reconciled.badge, '当时设为仅提醒（现已改为仅拟草稿）');
+
+    // 点「清理旧提醒（2 条）」：先弹二次确认框，确认后只清 2 条提醒、保留 2 条待审草稿
+    await click('#avatar-page [data-s3="clear-old-reminds"]');
+    await until(`!!document.querySelector('#avatar-page [data-keep="confirm"]')`);
+    const confirmBody = await c.eval(`document.querySelector('#avatar-page [data-keep="confirm"]')?.textContent || ''`);
+    assert.ok(confirmBody.includes('绝不动任何已写好的待审草稿'), `清理旧提醒确认框须写明不动草稿: ${confirmBody}`);
+    await click('#avatar-page [data-av="confirm-yes"]');
+    await until(`document.querySelectorAll('#avatar-page .s3-card-ai.pending').length === 2`);
+    assert.equal(readCliLog().filter(a => a[1] === 'send-to-user' || a[1] === 'send-to-group').length, sendsBeforeSwitch, '清理旧提醒绝不外发消息');
+
+    // 3.0b 批量发出护栏：点「批量发出就绪草稿」必须先弹二次确认框，点取消零外发
     const sendsInit = readCliLog().filter(a => a[1] === 'send-to-user' || a[1] === 'send-to-group').length;
     await click('#avatar-page [data-s3="send-all-ready"]');
     await until(`!!document.querySelector('#avatar-page [data-keep="confirm"]')`);
@@ -406,17 +487,51 @@ function seedActiveItems(dataDir, avId, now, snap) {
     await until(`(document.querySelector('#avatar-page .s3-stream')?.textContent||'').includes('已记入自定义应答规则')`);
     assert.ok(readFleetDisk().avatars[0].customRules.some(r => r.desc.includes('联调环境地址')), '底部输入框自然语言交代规则已落盘');
 
-    // 3.4 深色主题检查 + 旅程 4：我的画像返回 + 新旧界面一键无损切换
+    // 3.4 深色主题检查 + 旅程 4：我的画像一级 Tab（零重复菜单入口）+ 左侧矢量图标与长群名中间省略 + 提醒卡打磨 + 新旧界面一键无损切换
+    // 校验左侧栏矢量图标无「群/全」字，且无破图
+    const sideIconCheck = await c.eval(`(()=>{
+      const avas = [...document.querySelectorAll('#avatar-page .s3-chat-it .s3-ava')];
+      const allSvg = avas.length >= 2 && avas.every(el => !!el.querySelector('svg'));
+      const anyChar = avas.some(el => /[群全]/.test(el.textContent || ''));
+      const g3 = [...document.querySelectorAll('#avatar-page .s3-chat-it .s3-chat-tx b')].find(b => (b.getAttribute('title') || '').includes('AI-Hub-Sample用户交流群3'));
+      return { count: avas.length, allSvg, anyChar, g3Text: g3 ? g3.textContent : '', g3Title: g3 ? g3.getAttribute('title') : '' };
+    })()`);
+    assert.equal(sideIconCheck.allSvg, true, `左侧栏会话头像应全部为矢量 SVG 图标: ${JSON.stringify(sideIconCheck)}`);
+    assert.equal(sideIconCheck.anyChar, false, `左侧栏图标不应再出现「群/全」文字: ${JSON.stringify(sideIconCheck)}`);
+
+    // 校验 ⋯ 菜单已去除重复的「我的说话画像」入口
+    await click('#avatar-page [data-s3="toggle-menu"]');
+    await until(`!!document.querySelector('#avatar-page .s3-menu')`);
+    const dupSelfMenuCount = await c.eval(`document.querySelectorAll('#avatar-page .s3-menu [data-av="self-open"]').length`);
+    assert.equal(dupSelfMenuCount, 0, '右上角 ⋯ 菜单不应再重复挂载蒸馏自己入口');
+    await click('#avatar-page [data-s3="toggle-menu"]');
+    await until(`!document.querySelector('#avatar-page .s3-menu')`);
+
+    // 校验顶部「我的画像」一级 Tab 不折行、1440px 一屏零纵向滚动且承接蒸馏自己视图
+    const tabWrapCheck = await c.eval(`(()=>{
+      const btns = [...document.querySelectorAll('#avatar-page .s3-utabs button')];
+      const tops = new Set(btns.map(b => Math.round(b.getBoundingClientRect().top)));
+      const nav = document.querySelector('#avatar-page .s3-utabs');
+      return { count: btns.length, rows: tops.size, overflow: nav ? Math.max(0, nav.scrollWidth - nav.clientWidth) : 99 };
+    })()`);
+    assert.equal(tabWrapCheck.count, 7, `顶部应有 7 个一级 Tab（含我的画像），实测: ${JSON.stringify(tabWrapCheck)}`);
+    assert.equal(tabWrapCheck.rows, 1, `顶部 Tab 栏在 1440 宽下不应折行: ${JSON.stringify(tabWrapCheck)}`);
+    assert.ok(tabWrapCheck.overflow <= 2, `顶部 Tab 栏不应横向溢出: ${JSON.stringify(tabWrapCheck)}`);
+
+    await click('#avatar-page [data-s3="subtab"][data-val="portrait"]');
+    await until(`!!document.querySelector('#avatar-page [data-self-portrait]')`);
+    await checkScreenMetrics('08b-tab-portrait');
+    {
+      const shot = await c.send('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(path.join(out, '08b-tab-portrait.png'), Buffer.from(shot.data, 'base64'));
+    }
+
+    await click('#avatar-page [data-s3="subtab"][data-val="overview"]');
+    await until(`!!document.querySelector('#avatar-page .s3-stream')`);
+
     await c.eval(`document.documentElement.setAttribute('data-theme', 'dark')`);
     await _waitMs(150);
     await checkScreenMetrics('09-s3-dark-theme');
-
-    await click('#avatar-page [data-s3="toggle-menu"]');
-    await until(`!!document.querySelector('#avatar-page .s3-menu [data-av="self-open"]')`);
-    await click('#avatar-page .s3-menu [data-av="self-open"]');
-    await until(`!!document.querySelector('#avatar-page [data-av="self-back"]') && !!document.querySelector('#avatar-page [data-self-portrait]')`);
-    await click('#avatar-page [data-av="self-back"]');
-    await until(`!!document.querySelector('#avatar-page .s3-lay')`);
 
     await click('#avatar-page [data-s3="toggle-menu"]');
     await until(`!!document.querySelector('#avatar-page .s3-menu [data-s3="switch-legacy"]')`);

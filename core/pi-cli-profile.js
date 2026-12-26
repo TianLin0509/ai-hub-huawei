@@ -126,14 +126,15 @@ function companyImageModels(dataDir, ids) {
     return ids.filter(id => seesImages(known, id));
   } catch { return []; }
 }
-function availableRoutes(config = {}, env = process.env, { dataDir, sessionId } = {}) {
+function availableRoutes(config = {}, env = process.env, { dataDir, sessionId, contextWindowOverride = config.agentContextWindows?.pi } = {}) {
+  const window = require('./agent-context-windows').forLaunch('pi', { contextWindowOverride }, config);
   const routes = [];
   if (config.companyCli) {
     try {
       // 部门 API key 用户（DSH 选的是反代里的 API 网关上游）：pi 和 DSH 走同一条网关，会话钥匙带网关标记、模型用网关上的模型。
       // 以前这里不看网关设置，一律走 CodeAgent 那条公司上游：没装 CodeAgent 的网关用户一发消息就报错（2026-11-20 同事反馈）。
       const gateway = config.dshBackend === 'proxy' && config.dshUpstream === 'gateway';
-      const route = require('./company-model-proxy').dshRoute({ dataDir, sessionId: sessionId || 'pi-catalog', model: config.dshApiModel, gateway });
+      const route = require('./company-model-proxy').dshRoute({ dataDir, sessionId: sessionId || 'pi-catalog', model: config.dshApiModel, gateway, contextWindowOverride: window });
       // 账号模型目录声明能收图片的公司模型（Issue #191）：input 带 image，pi 的读图工具才会把图发出去；网关线路不声明（行为不变）。
       const imageModels = gateway ? [] : companyImageModels(dataDir, route.providerConfig.models.map(m => m.id));
       routes.push({ id: 'company', imageModels, provider: route.providerId, keyEnv: route.keyEnv, key: route.key, gateway,
@@ -150,7 +151,7 @@ function availableRoutes(config = {}, env = process.env, { dataDir, sessionId } 
   const planModels = tokenPlanModels();
   if (planKey && planModels.length) routes.push({ id: 'tokenplan', provider: 'hub-tokenplan', keyEnv: 'AI_HUB_PI_TOKEN_PLAN_KEY', key: planKey,
     providerConfig: { name: 'Token Plan 套餐', baseUrl: PLAN_BASE_URL, api: 'openai-completions', apiKey: '$AI_HUB_PI_TOKEN_PLAN_KEY',
-      models: planModels.map(id => ({ id, name: id, reasoning: true, input: ['text'], contextWindow: 128000, maxTokens: 16384, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } })) },
+      models: planModels.map(id => ({ id, name: id, reasoning: true, input: ['text'], contextWindow: window || 128000, maxTokens: 16384, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } })) },
     models: planModels, defaultModel: planModels[0] });
   return routes;
 }
@@ -224,7 +225,7 @@ function preparePiLaunch(kind, opts, config = {}, dataDir, baseEnv = process.env
   if (!runtime || runtime.legacy) throw new Error((runtime?.legacy ? `找到的是已弃用的旧包 ${LEGACY_PACKAGE}。` : '没有找到 pi。') + PI_INSTALL_HINT);
   const node = nodeFor(baseEnv);
   if (!node) throw new Error('pi 需要 Node.js 22.19 或更新版本，本机没有找到。' + PI_INSTALL_HINT);
-  const routes = availableRoutes(config, baseEnv, { dataDir, sessionId: opts.id });
+  const routes = availableRoutes(config, baseEnv, { dataDir, sessionId: opts.id, contextWindowOverride: opts.contextWindowOverride });
   let model = String(opts.model || '').trim();
   let { provider, id } = splitModel(model);
   const source = savedRouteSource(opts.piProfileId);

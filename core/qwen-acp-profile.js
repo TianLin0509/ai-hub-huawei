@@ -116,8 +116,8 @@ function terminalReady(text) {
 function terminalPrelude() { return null; }
 
 // ---------- 模型线路 ----------
-function availableRoutes(config = {}, env = process.env, { dataDir, sessionId } = {}) {
-  return require('./opencode-cli-profile').availableRoutes(config, env, { dataDir, sessionId: sessionId || 'qwen-catalog' });
+function availableRoutes(config = {}, env = process.env, { dataDir, sessionId, contextWindowOverride } = {}) {
+  return require('./opencode-cli-profile').availableRoutes(config, env, { dataDir, sessionId: sessionId || 'qwen-catalog', agent: 'qwen', contextWindowOverride });
 }
 const routeLabel = route => route.gateway ? 'API 网关' : ROUTE_LABELS[route.id] || route.id;
 const splitModel = value => require('./opencode-cli-profile').splitModel(value);
@@ -213,7 +213,7 @@ function permissionFor(mode) {
 function resolveLaunch(opts = {}, config = {}, dataDir, baseEnv = process.env, { trustCwd = null, mode = null } = {}) {
   dataDir = dataDir || require('./data-dir').getHubDataDir();
   let model = String(opts.model || '').trim();
-  const routes = availableRoutes(config, baseEnv, { dataDir, sessionId: opts.id });
+  const routes = availableRoutes(config, baseEnv, { dataDir, sessionId: opts.id, contextWindowOverride: opts.contextWindowOverride });
   // 卡片里 qwen 报回的模型是不带线路的名字（如 mock-model）：恢复、交接时按名字找回它所在的线路，找不到再用默认线路。
   if (model && !isHubModel(model)) { const hit = routes.find(r => r.models.includes(model)); model = hit ? `${hit.provider}/${model}` : ''; }
   const problem = model ? savedRouteProblem(model, routes) : null;
@@ -357,7 +357,7 @@ function buildQwenCliOptions(kind, opts, config = {}, dataDir, baseEnv = process
   const runtime = requireRuntime(baseEnv);
   dataDir = dataDir || require('./data-dir').getHubDataDir();
   const perm = permissionFor(opts.autonomous === true ? null : opts.permissionMode);
-  const routes = availableRoutes(config, baseEnv, { dataDir, sessionId: opts.id });
+  const routes = availableRoutes(config, baseEnv, { dataDir, sessionId: opts.id, contextWindowOverride: opts.contextWindowOverride });
   const model = groupDefaultModel(opts.model, routes);
   // 和终端方式同一口径：完全放开才信任工作目录（qwen 在不受信目录里不许 yolo）；自动改文件在终端里按每步确认跑。
   const trust = perm.mode === 'bypassPermissions' && opts.cwd ? opts.cwd : null;

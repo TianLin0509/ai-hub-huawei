@@ -13,12 +13,21 @@ function isClaudeSession(session) {
   return /^claude(?:-resume)?$/.test(String(session?.kind || ''));
 }
 
-// 上下文窗口：状态栏报过就用它；模型名带 [1m] 的是百万窗口；其余按 Claude Code 默认的 200K。
+// 优先用 CLI 回报的实际值。尚未回报时，按本次启动的手动值、模型标志和默认值依次推算。
 function contextWindowFor(session) {
   const reported = Number(session?.contextMax);
   if (Number.isFinite(reported) && reported > 0) return reported;
+  if (require('./agent-context-windows').valid(session?.contextWindowOverride)) return session.contextWindowOverride;
   const model = String(session?.currentModel?.id || session?.currentModel?.displayName || '');
   return /\[1m\]|(?:^|[-_\s])1m\b/i.test(model) ? LONG_WINDOW : DEFAULT_WINDOW;
+}
+
+// 部分状态栏只有用量，窗口缺失或为 0。沿用已知分母，避免切回客户端猜的默认百分比。
+function withStatusWindow(session, payload) {
+  if (!session?.contextWindowOverride || !isClaudeSession(session) || payload.contextMax > 0
+      || payload.contextEffectiveMax > 0 || !(payload.contextUsed > 0)) return payload;
+  const contextMax = contextWindowFor(session);
+  return { ...payload, contextMax, contextPct: Math.min(100, payload.contextUsed / contextMax * 100) };
 }
 
 // 从会话累计用量（含最近一次请求的输入量 context）推出上下文占用；推不出返回 null。
@@ -50,8 +59,10 @@ function contextUnknownReason(session) {
 function contextSourceNote(session) {
   if (session?.contextSource !== 'transcript') return '';
   const window = contextWindowFor(session);
-  return `按会话记录里最近一次回复估算（窗口 ${window >= LONG_WINDOW ? '1M' : Math.round(window / 1000) + 'K'}）`;
+  const label = session.contextWindowOverride ? require('./agent-context-windows').display(window) || String(window)
+    : window >= LONG_WINDOW ? '1M' : Math.round(window / 1000) + 'K';
+  return `按会话记录里最近一次回复估算（窗口 ${label}）`;
 }
 
-module.exports = { DEFAULT_WINDOW, LONG_WINDOW, isClaudeSession, contextWindowFor, transcriptContext,
+module.exports = { DEFAULT_WINDOW, LONG_WINDOW, isClaudeSession, contextWindowFor, transcriptContext, withStatusWindow,
   shouldApplyTranscript, contextUnknownReason, contextSourceNote };

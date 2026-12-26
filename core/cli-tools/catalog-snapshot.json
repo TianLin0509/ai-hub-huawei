@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "publishedAt": "2026-12-25T07:54:31.134Z",
+  "publishedAt": "2026-12-26T20:51:23.894Z",
   "components": [
     {
       "id": "claude",
@@ -320,5 +320,5 @@
       }
     }
   ],
-  "signature": "7d55235968e2c1b2422eb7324b8c6ffa80c6452af7e1ff6c34bd0a38d9e95831bbdd8c59270d56bf6dbaaccc252ce450306379be9a72a2fe1a0df9839974e300"
+  "signature": "9bb7ce729f7def8b8604d19f8ef5315ec8788243c6aab5fa0061be87662ffb4e81c5e3e4b474667360ee0dcdca8379983fe1b93df2e0a730ef9af7bae315b40d"
 }

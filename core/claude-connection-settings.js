@@ -17,6 +17,23 @@ const CONNECTION_KEYS = Object.freeze([
   ...PROVIDER_KEYS,
 ]);
 
+// Claude Code treats custom IDs and recognized models differently. The former
+// use MAX_CONTEXT_TOKENS. Native long-context models have a separate compaction
+// window (100K minimum). Never disable compaction or change a provider's ID.
+// https://code.claude.com/docs/en/model-config#context-window-and-auto-compaction
+function contextEnv(n) {
+  if (!require('./agent-context-windows').valid(n)) return null;
+  return { CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(n),
+    ...(n >= 100000 ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(n) } : {}) };
+}
+
+// The CLI strips [1m] before dispatch. Only opt into the documented variants
+// at launch. Preserve the original ID in the Hub catalog and pinned model.
+function modelForWindow(model, n) {
+  return n === 1000000 && /^(?:opus|sonnet|claude-(?:opus|sonnet)-4-6(?:-\d{8})?)$/i.test(model)
+    ? model + '[1m]' : model;
+}
+
 function connectionEnv(values = {}, env = {}, model = '') {
   const explicit = values.COMPANY_CLI
     ? values.CLAUDE_BACKEND === 'proxy' || values.CLAUDE_API_BASE_URL || values.CLAUDE_API_KEY || values.CLAUDE_API_MODEL
@@ -64,8 +81,10 @@ function settingsFiles(env, cwd) {
   return [...new Set(files)];
 }
 
-function connectionSettings({ values, env = {}, model = '', cwd, fsModule = fs } = {}) {
-  const overlay = connectionEnv(values, env, model);
+function connectionSettings({ values, env = {}, model = '', cwd, fsModule = fs, contextWindowOverride } = {}) {
+  const manual = contextEnv(contextWindowOverride);
+  const selected = connectionEnv(values, env, modelForWindow(model, contextWindowOverride));
+  const overlay = manual ? { ...selected, ...manual } : selected;
   if (!overlay) return { env: null, notice: '' };
   const conflicts = new Set();
   for (const file of settingsFiles(env, cwd)) {
@@ -88,4 +107,4 @@ function assertSettingsSupport(connection, args) {
     { code: 'CLAUDE_CONNECTION_SETTINGS_UNSUPPORTED' });
 }
 
-module.exports = { CONNECTION_KEYS, PROVIDER_KEYS, connectionEnv, connectionSettings, assertSettingsSupport };
+module.exports = { CONNECTION_KEYS, PROVIDER_KEYS, connectionEnv, connectionSettings, assertSettingsSupport, contextEnv, modelForWindow };

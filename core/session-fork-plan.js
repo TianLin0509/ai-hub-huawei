@@ -96,6 +96,7 @@ function planSessionFork({ source, siblingPool = [], meeting = null, rendererTit
   if (source.fastMode === false) opts.fastMode = false;
   if (source.codexSpeedTier) opts.codexSpeedTier = source.codexSpeedTier;
   if (typeof source.contextMax === 'number') opts.contextMax = source.contextMax;
+  if (source.contextWindowOverride) opts.contextWindowOverride = source.contextWindowOverride;
 
   let kind;
   let needsAcpFork = false;

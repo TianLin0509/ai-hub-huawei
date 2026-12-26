@@ -117,11 +117,12 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
   const entry = profile.providers?.[kind];
   // 公司版 DSH 选了「公司模型」：经本机反代用 CodeAgent 账号（core/company-model-proxy.js），不走套餐和 DeepSeek 备用线路。
   // 选了「自有接口」：用户自己的 OpenAI 兼容地址直连（2026-11-20），其余启动步骤与公司模型相同。
+  const contextWindowOverride = require('./agent-context-windows').forLaunch(kind, opts, config);
   const companyRoute = kind === 'deepseek-acp' && config.companyCli && config.dshBackend === 'proxy'
     ? require('./company-model-proxy').dshRoute({ dataDir, sessionId: opts.dshCardKeyTag || opts.id, model: opts.model || config.dshApiModel, account: opts.companyProxyAccount,
-      gateway: config.dshUpstream === 'gateway', gatewayId: apiSource ? apiSource.gatewayId : '', midStreamRetry: !!(opts.dshCliRuntime && !opts.dshCardAcp) })
+      gateway: config.dshUpstream === 'gateway', gatewayId: apiSource ? apiSource.gatewayId : '', midStreamRetry: !!(opts.dshCliRuntime && !opts.dshCardAcp), contextWindowOverride })
     : kind === 'deepseek-acp' && config.companyCli && config.dshBackend === 'api'
-      ? require('./company-model-proxy').dshOwnRoute({ dataDir, baseURL: config.dshApiBaseUrl, apiKey: config.dshApiKey, model: opts.model || config.dshApiModel, modelList: dshOwnModelList(config) }) : null;
+      ? require('./company-model-proxy').dshOwnRoute({ dataDir, baseURL: config.dshApiBaseUrl, apiKey: config.dshApiKey, model: opts.model || config.dshApiModel, modelList: dshOwnModelList(config), contextWindowOverride }) : null;
   // 套餐额度用完且配了 DeepSeek Key 时，DeepSeek 旧 Harness 整条会话改走 DeepSeek 官方 API；千问 / GLM 等重置（core/token-plan-fallback.js）。
   const fallback = require('./token-plan-fallback');
   const requestedRoute = kind === 'deepseek-acp' ? opts.deepseekRoute : undefined;

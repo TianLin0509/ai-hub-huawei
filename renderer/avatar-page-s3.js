@@ -1,7 +1,7 @@
 'use strict';
 // 数字分身 · 新版默认界面（对话主页风 S3）：
-// 左栏：我的数字分身（鲸鱼娘立绘 + 自动回复总开关）+ 值守会话名册（柔和单字圆标，点击按会话过滤动态）+ 底部「+ 管理回复范围」
-// 右栏：顶部 6 个清晰子页签（对话动态 / 回复范围 / 权限护栏 / 风格定制 / 上下文 / 沙盒试答）+ 模型状态与 ⋯ 菜单（支持一键切回旧版）
+// 左栏：我的数字分身（鲸鱼娘立绘 + 自动回复总开关）+ 值守会话名册（清爽矢量图标 + 长群名中间省略，点击按会话过滤动态）+ 底部「+ 管理回复范围」
+// 右栏：顶部 7 个清晰子页签（对话动态 / 回复范围 / 权限护栏 / 风格定制 / 上下文 / 沙盒试答 / 我的画像）+ 模型状态与 ⋯ 菜单（支持一键切回旧版）
 // 严守：零外网依赖、零硬编码颜色（样式全引 --hw-*）、1440×900 一屏不溢出、老用户数据 100% 原地兼容。
 
 const F = require('../core/avatar/fleet-rules');
@@ -17,6 +17,7 @@ const SUBTABS = [
   ['custom', '风格定制'],
   ['ctx', '上下文'],
   ['try', '沙盒试答'],
+  ['portrait', '我的画像'],
 ];
 
 const STATUS_PRESETS = [
@@ -28,6 +29,55 @@ const STATUS_PRESETS = [
 const CHK_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 const UP_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
 const MORE_SVG = '<svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="9" r="1.5"/><circle cx="9" cy="9" r="1.5"/><circle cx="14.5" cy="9" r="1.5"/></svg>';
+const ALL_CHAT_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a8.5 8.5 0 0 1-8.5 8.5c-1.4 0-2.7-.3-3.9-.9L4 21l1.4-4.2A8.5 8.5 0 1 1 21 12Z"/><path d="M8.5 10.5h7M8.5 14h4.5"/></svg>';
+const GROUP_CHAT_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9.5" cy="8.5" r="3"/><path d="M3.5 18.5a6 6 0 0 1 12 0"/><circle cx="16.5" cy="9.5" r="2.3"/><path d="M16.2 14.2a4.6 4.6 0 0 1 4.3 4.3"/></svg>';
+const DM_CHAT_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 19a7 7 0 0 1 14 0"/></svg>';
+
+const LEGACY_REMIND_HINT_RE = /（(?:这里的动作设的是「提醒」[^）]*|当前设为「仅提醒」[^）]*)）/g;
+const WAS_CONFIG_REMIND_RE = /这里的动作设的是「提醒」|当前设为「仅提醒」/;
+
+function cleanRemindWhy(raw) {
+  return String(raw || '').replace(LEGACY_REMIND_HINT_RE, '').trim();
+}
+
+function stableTintIndex(id) {
+  const s = String(id || '');
+  let h = 0;
+  for (let i = 0; i < s.length; i += 1) h = ((h * 31) + s.charCodeAt(i)) >>> 0;
+  return h % 6;
+}
+
+function charDisplayWidth(ch) {
+  const cp = ch.codePointAt(0) || 0;
+  return cp > 0x7f ? 2 : 1;
+}
+
+// 左侧栏长群名中间省略：保留前缀与末尾区分字符（如系列群尾号），避免截断后撞脸。
+function middleEllipsis(raw, maxUnits = 16) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const chars = [...s];
+  const widths = chars.map(charDisplayWidth);
+  const total = widths.reduce((a, b) => a + b, 0);
+  if (total <= maxUnits) return s;
+  const headBudget = Math.floor((maxUnits - 2) * 0.48);
+  const tailBudget = Math.max(4, maxUnits - 2 - headBudget);
+  let headEnd = 0, hw = 0;
+  while (headEnd < chars.length && hw + widths[headEnd] <= headBudget) {
+    hw += widths[headEnd];
+    headEnd += 1;
+  }
+  if (headEnd === 0 && chars.length) headEnd = 1;
+  let tailStart = chars.length, tw = 0;
+  while (tailStart > headEnd && tw + widths[tailStart - 1] <= tailBudget) {
+    tailStart -= 1;
+    tw += widths[tailStart];
+  }
+  if (tailStart <= headEnd) return s;
+  const head = chars.slice(0, headEnd).join('').replace(/\s+$/, '');
+  const tail = chars.slice(tailStart).join('').replace(/^\s+/, '');
+  return `${head}…${tail}`;
+}
 
 const STATUS_LIKE_RE = /开会|会议|评审|外出|出差|休假|请假|不在|忙碌|语音|电话|勿扰|下班|午休|回来了|正常值守/;
 const RULE_LIKE_RE = /如果|遇到|有人问|当同事|统一回|统一答|不要答|一律|规则|口径|转草稿|别答应/;
@@ -49,7 +99,8 @@ function createAvatarS3View(deps) {
     call, run, runAny, save, autoSet, loadTargets,
     openModelPickerInPlace, openWelinkLogin, installWelinkCli,
     welinkCliMissing, welinkNeedsLogin, getCliInstall, getChecking,
-    openSelfView, openGroupView, hasGroupDistill, openFeedback,
+    renderSelfPortrait, loadSelfPortrait,
+    openFeedback,
     setLegacyUi, openLegacyWizard,
     getTryOf, loadTryout, runTryout, tryAct,
     getLearnOf, loadLearned, toggleCard,
@@ -61,6 +112,7 @@ function createAvatarS3View(deps) {
   const st = {
     owner: '',
     subtab: 'overview',
+    portraitMode: 'self',
     chatFilter: 'all',
     menuOpen: false,
     initOpen: false,
@@ -113,6 +165,7 @@ function createAvatarS3View(deps) {
 
   function resetForOwner(nextOwner = '') {
     st.owner = String(nextOwner || '').trim();
+    st.portraitMode = 'self';
     st.chatFilter = 'all';
     st.menuOpen = false;
     st.initOpen = false;
@@ -207,69 +260,122 @@ function createAvatarS3View(deps) {
     return F.isTargetAuto(av, t) ? 'auto' : 'draft';
   }
 
+  function convConfigOf(av, d, convId, isGroup, leader = false) {
+    const autoActive = isAvatarAutoActive(av, d);
+    const useTargets = av?.kind === 'pick' || av?.kind === 'dm_pick';
+    const t = useTargets ? (av?.targets || []).find(x => x.id === convId) : null;
+    if (t) {
+      const rawMode = targetModeOf(av, t);
+      const mode = rawMode === 'remind' ? 'remind' : (leader ? 'draft' : rawMode);
+      const isRemindCfg = t.action === 'remind' || t.action === 'watch';
+      return { configured: true, mode, inTargets: true, canSetConvDraft: isRemindCfg, canUpgradeAvatarDraft: false };
+    }
+    const coveredByWide = av?.kind === 'all'
+      || (av?.kind === 'groups' && isGroup)
+      || ((av?.kind === 'dm' || av?.kind === 'dm_pick') && !isGroup);
+    if (coveredByWide) {
+      const ov = !useTargets ? (av?.convOverrides || []).find(x => x.id === convId) : null;
+      if (ov) {
+        const rawMode = targetModeOf(av, ov);
+        const mode = rawMode === 'remind' ? 'remind' : (leader ? 'draft' : rawMode);
+        const isRemindCfg = ov.action === 'remind' || ov.action === 'watch';
+        return { configured: true, mode, inTargets: false, canSetConvDraft: isRemindCfg, canUpgradeAvatarDraft: false };
+      }
+      if (av.action === 'remind' || av.action === 'watch') {
+        return { configured: true, mode: 'remind', inTargets: false, canSetConvDraft: true, canUpgradeAvatarDraft: false };
+      }
+      const autoCovered = !leader && autoActive && (
+        av.autoSend?.scope === 'all'
+        || (av.autoSend?.scope === 'dm' && !isGroup)
+        || (av.kind === 'dm_pick' && !isGroup && av.autoSend?.scope === 'convs')
+      );
+      return { configured: true, mode: autoCovered ? 'auto' : 'draft', inTargets: false, canSetConvDraft: false, canUpgradeAvatarDraft: false };
+    }
+    return { configured: false, mode: 'draft', inTargets: false, canSetConvDraft: false, canUpgradeAvatarDraft: false };
+  }
+
   function watchedRosterOf(av, d) {
     const map = new Map();
     const known = new Map(allKnownChats().map(c => [c.id, c]));
-    for (const t of av?.targets || []) {
-      const meta = known.get(t.id);
-      map.set(t.id, {
-        id: t.id,
-        name: t.name || meta?.name || t.id,
-        type: t.type === 'user' ? 'user' : 'group',
-        leader: !!meta?.leader,
-        atOnly: typeof t.atOnly === 'boolean' ? t.atOnly : !!av.atOnly,
-        mode: meta?.leader ? 'draft' : targetModeOf(av, t),
-        inTargets: true,
-      });
+    const pendingForAv = [...extList(), ...(d?.items || [])].filter(x => !x.avatarId || x.avatarId === av.id);
+    const itemsByConv = new Map();
+    for (const it of pendingForAv) {
+      if (!it.conv) continue;
+      if (!itemsByConv.has(it.conv)) itemsByConv.set(it.conv, []);
+      itemsByConv.get(it.conv).push(it);
     }
-    for (const it of [...extList(), ...(d?.items || [])].filter(x => !x.avatarId || x.avatarId === av.id)) {
+    const useTargets = av?.kind === 'pick' || av?.kind === 'dm_pick';
+    if (useTargets) {
+      for (const t of av?.targets || []) {
+        const meta = known.get(t.id);
+        const cfg = convConfigOf(av, d, t.id, t.type !== 'user', !!meta?.leader);
+        map.set(t.id, {
+          id: t.id,
+          name: t.name || meta?.name || t.id,
+          type: t.type === 'user' ? 'user' : 'group',
+          leader: !!meta?.leader,
+          atOnly: typeof t.atOnly === 'boolean' ? t.atOnly : !!av.atOnly,
+          mode: cfg.mode,
+          inTargets: true,
+        });
+      }
+    }
+    for (const it of pendingForAv) {
       if (!it.conv || map.has(it.conv)) continue;
+      const meta = known.get(it.conv);
+      const convItems = itemsByConv.get(it.conv) || [];
+      const leader = !!meta?.leader || convItems.some(x => (x.flags || []).some(f => f === 'leader' || f === 'leader-present'));
+      const cfg = convConfigOf(av, d, it.conv, !!it.group, leader);
+      const onlyReminds = convItems.length > 0 && convItems.every(x => !x.external && x.state === 'remind');
       map.set(it.conv, {
         id: it.conv,
         name: it.convName || it.who || it.conv,
         type: it.group ? 'group' : 'user',
-        leader: (it.flags || []).some(f => f === 'leader' || f === 'leader-present'),
+        leader,
         atOnly: !!av.atOnly,
-        mode: 'draft',
-        inTargets: false,
+        mode: cfg.configured ? cfg.mode : (onlyReminds ? 'remind' : 'draft'),
+        inTargets: cfg.inTargets,
       });
     }
     for (const lg of (av?.autoLog || []).slice(0, 12)) {
       if (!lg.conv || map.has(lg.conv)) continue;
       const meta = known.get(lg.conv);
+      const cfg = convConfigOf(av, d, lg.conv, !!lg.group, !!meta?.leader);
       map.set(lg.conv, {
         id: lg.conv,
         name: lg.group ? (lg.where || meta?.name || lg.conv) : (lg.who || meta?.name || lg.conv),
         type: lg.group ? 'group' : 'user',
         leader: !!meta?.leader,
         atOnly: !!av.atOnly,
-        mode: meta?.leader ? 'draft' : (av.autoSend?.on ? 'auto' : 'draft'),
-        inTargets: false,
+        mode: cfg.configured ? cfg.mode : (meta?.leader ? 'draft' : (av.autoSend?.on ? 'auto' : 'draft')),
+        inTargets: cfg.inTargets,
       });
     }
     for (const lg of (av?.log || []).filter(r => r.act === 'sent' || r.act === 'recalled' || r.act === 'auto-sent').slice(0, 12)) {
       if (!lg.conv || map.has(lg.conv)) continue;
       const meta = known.get(lg.conv);
+      const cfg = convConfigOf(av, d, lg.conv, !!lg.group, !!meta?.leader);
       map.set(lg.conv, {
         id: lg.conv,
         name: lg.group ? (lg.where || meta?.name || lg.conv) : (lg.who || meta?.name || lg.conv),
         type: lg.group ? 'group' : 'user',
         leader: !!meta?.leader,
         atOnly: !!av.atOnly,
-        mode: meta?.leader ? 'draft' : (av.autoSend?.on ? 'auto' : 'draft'),
-        inTargets: false,
+        mode: cfg.configured ? cfg.mode : (meta?.leader ? 'draft' : (av.autoSend?.on ? 'auto' : 'draft')),
+        inTargets: cfg.inTargets,
       });
     }
     if (st.chatFilter !== 'all' && !map.has(st.chatFilter) && known.has(st.chatFilter)) {
       const meta = known.get(st.chatFilter);
+      const cfg = convConfigOf(av, d, meta.id, meta.type !== 'user', !!meta.leader);
       map.set(st.chatFilter, {
         id: meta.id,
         name: meta.name || meta.id,
         type: meta.type === 'user' ? 'user' : 'group',
         leader: !!meta.leader,
         atOnly: !!av.atOnly,
-        mode: meta.leader ? 'draft' : (av.autoSend?.on ? 'auto' : 'draft'),
-        inTargets: false,
+        mode: cfg.configured ? cfg.mode : (meta.leader ? 'draft' : (av.autoSend?.on ? 'auto' : 'draft')),
+        inTargets: cfg.inTargets,
       });
     }
     return [...map.values()];
@@ -596,7 +702,7 @@ function createAvatarS3View(deps) {
     </div>`;
   }
 
-  function renderPendingCard(av, it) {
+  function renderPendingCard(av, it, d) {
     const k = keyOf(it), edits = getEdits(), ack = getAck(), ackNote = getAckNote(), fixes = getFixes();
     const fx = fixes[k];
     const isRemind = it.state === 'remind' && !it.external;
@@ -604,13 +710,28 @@ function createAvatarS3View(deps) {
     const isEditing = !!st.editingDrafts[k];
     const busy = getBusy();
     const flags = it.flags || [];
+    const knownMeta = allKnownChats().find(c => c.id === it.conv);
+    const isLeader = !!knownMeta?.leader || flags.includes('leader') || flags.includes('leader-present');
+    const convCfg = isRemind ? convConfigOf(av, d, it.conv, !!it.group, isLeader) : null;
+    const wasConfigRemind = isRemind && (it.action === 'remind' || WAS_CONFIG_REMIND_RE.test(String(it.why || '')));
+    const remindBadge = !isRemind ? ''
+      : wasConfigRemind && convCfg?.configured && convCfg.mode === 'draft' ? '当时设为仅提醒（现已改为仅拟草稿）'
+      : wasConfigRemind && convCfg?.configured && convCfg.mode === 'auto' ? '当时设为仅提醒（现已改为自动回复）'
+      : flags.includes('leader') ? '上级保护 · 仅提醒（未起草）'
+      : flags.includes('leader-present') ? '含上级群聊 · 仅提醒（未起草）'
+      : wasConfigRemind ? '仅提醒 · 未起草'
+      : '需你过目 · 未起草';
+    const remindBody = isRemind ? (cleanRemindWhy(it.why) || '分身判断这条需要你本人过目决定。') : '';
+    const quickDraftBtn = isRemind && convCfg?.canSetConvDraft
+      ? `<button type="button" class="s3-btn sm" data-s3="chat-mode" data-id="${esc(it.conv)}" data-name="${esc(it.convName || it.who || it.conv)}" data-type="${it.group ? 'group' : 'user'}" data-val="draft" ${busy ? 'disabled' : ''}>该会话改为仅拟草稿</button>`
+      : '';
     const whyBadge = it.external
       ? (it.kind === 'promise' ? '群分身承诺待回收' : `群分身转交 · 把握 ${it.confidence || 0}%`)
+      : isRemind ? remindBadge
       : flags.includes('leader') ? '上级保护 · 草稿待你确认'
       : flags.includes('leader-present') ? '含上级群聊 · 草稿待你确认'
       : flags.includes('commit') ? '排期承诺护栏拦截 · 草稿待你确认'
       : it.autoHeld ? `护栏留待确认 · ${it.autoHeld}`
-      : isRemind ? (it.why || '重要消息提醒')
       : `草稿就绪${it.confidence ? ` · 把握 ${it.confidence}%` : ''}`;
     const whereLabel = it.group ? `${it.convName || '群聊'} · ${it.who || '同事'}` : `${it.who || it.convName || '私聊'} · 私聊`;
     const atts = Array.isArray(it.attachments) ? it.attachments : [];
@@ -628,9 +749,10 @@ function createAvatarS3View(deps) {
             <span class="s3-faint s3-num">${esc(when(it.at))}</span>
           </div>
           ${fx ? renderFixPanel(it, k, fx, draftVal) : isRemind ? `
-            <div class="s3-card-txt">${esc(it.why || '分身判断这条需要你本人过目决定。')}</div>
+            <div class="s3-card-txt">${esc(remindBody)}</div>
             <div class="s3-card-acts">
               <button type="button" class="s3-btn sm pri" data-av="redraft" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}" ${busy ? 'disabled' : ''}>让分身起草回复</button>
+              ${quickDraftBtn}
               <button type="button" class="s3-btn sm" data-av="done" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}" ${busy ? 'disabled' : ''}>知道了</button>
               <button type="button" class="s3-link-muted" data-av="drop" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}" ${busy ? 'disabled' : ''}>忽略</button>
             </div>
@@ -703,13 +825,24 @@ function createAvatarS3View(deps) {
     const tryState = getTryOf(av.id);
 
     const blocks = [];
+    const readyPending = pending.filter(i => !i.external && i.state === 'ready');
+    const remindPending = pending.filter(i => !i.external && i.state === 'remind');
+    const draftTotal = readyPending.length + pending.filter(i => i.external).length;
 
-    if (pending.length >= 2) {
+    if (draftTotal >= 2 || remindPending.length >= 2) {
+      const stripText = draftTotal >= 2 && remindPending.length >= 2
+        ? `当前有 ${draftTotal} 条待审草稿、${remindPending.length} 条历史提醒`
+        : draftTotal >= 2
+          ? `当前有 ${draftTotal} 条草稿待你拍板（上级与承诺类会单独二次核验）`
+          : draftTotal
+            ? `当前有 ${remindPending.length} 条历史提醒待查看（另有 ${draftTotal} 条待审草稿，清理时不受影响）`
+            : `当前有 ${remindPending.length} 条历史提醒待查看`;
       blocks.push(`<div class="s3-batch-strip">
-        <span>当前有 <b class="s3-num">${pending.length}</b> 条草稿待你拍板（上级与承诺类会单独二次核验）</span>
+        <span class="s3-num">${stripText}</span>
         <div class="s3-row-acts">
-          <button type="button" class="s3-btn sm pri" data-s3="send-all-ready">批量发出就绪草稿</button>
-          <button type="button" class="s3-btn sm" data-s3="drop-all-filtered">全部忽略</button>
+          ${readyPending.length >= 2 ? '<button type="button" class="s3-btn sm pri" data-s3="send-all-ready">批量发出就绪草稿</button>' : ''}
+          ${remindPending.length >= 2 ? `<button type="button" class="s3-btn sm s3-num" data-s3="clear-old-reminds">清理旧提醒（${remindPending.length} 条）</button>` : ''}
+          ${draftTotal >= 2 ? '<button type="button" class="s3-btn sm" data-s3="drop-all-filtered">全部忽略</button>' : ''}
         </div>
       </div>`);
     }
@@ -739,7 +872,7 @@ function createAvatarS3View(deps) {
       blocks.push(`<div class="s3-bub-ai"><img class="s3-ai-av" src="${WHALE_SRC}" alt=""><div class="s3-card-ai"><span class="s3-ok-tag"><i class="s3-dot ok pulse"></i>正在沙盒模拟试答「${esc(tryState.running.question)}」（零外发）…</span> <button type="button" class="s3-link-muted" data-av="try-stop">停止</button></div></div>`);
     }
 
-    for (const it of pending) blocks.push(renderPendingCard(av, it));
+    for (const it of pending) blocks.push(renderPendingCard(av, it, d));
     for (const row of sentStream) blocks.push(renderAutoSentCard(av, row));
 
     if (!blocks.length) {
@@ -1242,6 +1375,14 @@ function createAvatarS3View(deps) {
     </div></div>`;
   }
 
+  function renderPanePortrait() {
+    let gdSwitch = '';
+    let activeMode = 'self';
+    let body = '';
+    if (!body) body = typeof renderSelfPortrait === 'function' ? renderSelfPortrait() : '';
+    return `<div class="s3-portrait-pane">${gdSwitch}<div class="s3-portrait-body">${body}</div></div>`;
+  }
+
   function renderHtml() {
     syncOwner();
     const d = getData();
@@ -1253,24 +1394,30 @@ function createAvatarS3View(deps) {
     const pendingAll = [...extList(), ...(d.items || []).filter(i => i.avatarId === av.id)];
     const pendingByConv = new Map();
     for (const it of pendingAll) if (it.conv) pendingByConv.set(it.conv, (pendingByConv.get(it.conv) || 0) + 1);
+    const readyAllCount = pendingAll.filter(i => i.external || i.state === 'ready').length;
+    const remindAllCount = pendingAll.filter(i => !i.external && i.state === 'remind').length;
 
     const autoActive = isAvatarAutoActive(av, d);
     const subText = d.paused || !av.enabled
       ? '已暂停运行'
       : autoActive
         ? `自动答 · 今日 ${Number(av.stats?.auto) || 0} 条`
-        : `仅拟草稿 · 待审 ${pendingAll.length} 条`;
+        : readyAllCount === 0 && remindAllCount > 0
+          ? `仅提醒 · 待看 ${remindAllCount} 条`
+          : remindAllCount > 0
+            ? `仅拟草稿 · 待审 ${readyAllCount} / 提醒 ${remindAllCount}`
+            : `仅拟草稿 · 待审 ${readyAllCount} 条`;
 
-    let gdMenuBtn = '';
-
-    const tabBody = {
+    const tabRenderers = {
       overview: () => renderOverviewStream(av, d, roster),
       scope: () => renderPaneScope(av),
       perm: () => renderPanePerm(av, d),
       custom: () => renderPaneCustom(av),
       ctx: () => renderPaneCtx(av),
       try: () => renderPaneTry(av),
-    }[st.subtab]();
+      portrait: () => renderPanePortrait(),
+    };
+    const tabBody = (tabRenderers[st.subtab] || tabRenderers.overview)();
 
     return `<div class="s3-lay">
       <aside class="s3-side" aria-label="数字分身会话名册">
@@ -1288,7 +1435,7 @@ function createAvatarS3View(deps) {
 
         <div class="s3-chat-list" data-sc="s3-chats">
           <button type="button" class="s3-chat-it ${st.chatFilter === 'all' && st.subtab === 'overview' ? 'on' : ''}" data-s3="pick-chat" data-id="all">
-            <span class="s3-ava all">全</span>
+            <span class="s3-ava all" data-icon="all">${ALL_CHAT_SVG}</span>
             <div class="s3-chat-tx">
               <b class="s3-el">全部对话动态</b>
               <span class="s3-el">值守 ${roster.length} 个会话 · 今日代答 ${Number(av.stats?.auto) || 0}</span>
@@ -1296,18 +1443,25 @@ function createAvatarS3View(deps) {
             ${pendingAll.length ? `<span class="s3-badge-wait s3-num">${pendingAll.length}</span>` : ''}
           </button>
 
-          ${roster.map((c, idx) => {
+          ${roster.map(c => {
             const pCnt = pendingByConv.get(c.id) || 0;
-            const ch = c.type === 'group' ? '群' : String(c.name || '友').slice(0, 1);
+            const isGroup = c.type === 'group';
+            const iconSvg = isGroup ? GROUP_CHAT_SVG : DM_CHAT_SVG;
+            const tintIdx = stableTintIndex(c.id);
+            const displayName = middleEllipsis(c.name, 16);
             const pausedNow = !!(d.paused || !av.enabled);
-            const sub = pausedNow ? '已暂停 · 恢复后值守' : c.leader ? '上级保护 · 转草稿' : c.mode === 'auto' && autoActive ? (c.type === 'group' && c.atOnly ? '仅 @我 · 自动回' : '自动回复') : c.mode === 'remind' ? '仅重要提醒' : '仅拟草稿';
+            const sub = pausedNow ? '已暂停 · 恢复后值守'
+              : c.mode === 'remind' ? (c.leader ? '上级保护 · 仅提醒' : '仅重要提醒')
+              : c.leader ? '上级保护 · 仅拟草稿'
+              : c.mode === 'auto' && autoActive ? (isGroup && c.atOnly ? '仅 @我 · 自动回' : '自动回复')
+              : '仅拟草稿';
             return `<button type="button" class="s3-chat-it ${st.chatFilter === c.id && st.subtab === 'overview' ? 'on' : ''}" data-s3="pick-chat" data-id="${esc(c.id)}">
-              <span class="s3-ava t${idx % 6}">${esc(ch)}</span>
+              <span class="s3-ava t${tintIdx}" data-icon="${isGroup ? 'group' : 'user'}">${iconSvg}</span>
               <div class="s3-chat-tx">
-                <b class="s3-el">${esc(c.name)}</b>
+                <b class="s3-el" title="${esc(c.name)}">${esc(displayName)}</b>
                 <span class="s3-el">${esc(sub)}</span>
               </div>
-              ${pCnt ? `<span class="s3-badge-wait s3-num">${pCnt}</span>` : `<span class="${c.mode === 'auto' && !c.leader && autoActive ? 's3-acc-txt' : 's3-faint'}" style="font-size:12px">${pausedNow ? '暂停' : c.mode === 'auto' && !c.leader && autoActive ? '自动' : '待审'}</span>`}
+              ${pCnt ? `<span class="s3-badge-wait s3-num">${pCnt}</span>` : `<span class="${c.mode === 'auto' && !c.leader && autoActive ? 's3-acc-txt' : 's3-faint'}" style="font-size:12px">${pausedNow ? '暂停' : c.mode === 'auto' && !c.leader && autoActive ? '自动' : c.mode === 'remind' ? '提醒' : '拟稿'}</span>`}
             </button>`;
           }).join('')}
         </div>
@@ -1326,8 +1480,6 @@ function createAvatarS3View(deps) {
             ${statusStripHtml()}
             <button type="button" class="s3-more-btn" data-s3="toggle-menu" aria-label="更多操作" aria-expanded="${st.menuOpen}">${MORE_SVG}</button>
             ${st.menuOpen ? `<div class="s3-menu" role="menu">
-              <button type="button" data-av="self-open"><span>我的说话画像（蒸馏自己）</span><span>→</span></button>
-              ${gdMenuBtn}
               <button type="button" data-s3="open-init"><span>重新一键配置当前分身</span><span>✦</span></button>
               <button type="button" data-av="open-session"><span>查看后台推理会话</span><span>→</span></button>
               <button type="button" data-av="pause-all"><span>${d.paused ? '恢复全部运行' : '暂停全部分身'}</span><span>${d.paused ? '▶' : '⏸'}</span></button>
@@ -1344,15 +1496,33 @@ function createAvatarS3View(deps) {
     </div>`;
   }
 
-  async function saveTargetMode(av, convId, mode) {
+  async function saveTargetMode(av, convId, mode, fallbackMeta = null) {
     const known = allKnownChats().find(c => c.id === convId);
+    const isWide = av.kind === 'all' || av.kind === 'groups' || av.kind === 'dm';
+    // 全范围分身（all / groups / dm）单会话调整只写入 convOverrides，绝不改写全局 action 或放开其他群的自动外发权限（高危-1）。
+    if (isWide) {
+      const existingOv = (av.convOverrides || []).find(t => t.id === convId);
+      const ovEntry = existingOv
+        ? { ...existingOv, action: mode === 'remind' ? 'remind' : 'draft', autoReply: mode === 'auto' }
+        : { id: convId, name: fallbackMeta?.name || known?.name || convId, type: fallbackMeta?.type || known?.type || 'group', action: mode === 'remind' ? 'remind' : 'draft', autoReply: mode === 'auto' };
+      const nextOverrides = existingOv
+        ? (av.convOverrides || []).map(t => (t.id === convId ? ovEntry : t))
+        : [...(av.convOverrides || []), ovEntry];
+      const ok = await save({ convOverrides: nextOverrides });
+      if (ok) {
+        flash(mode === 'draft'
+          ? '该会话已改为「仅拟草稿」（不自动发消息）'
+          : `已设为「${mode === 'auto' ? '自动回复' : '仅提醒'}」`);
+      }
+      return;
+    }
     const existing = (av.targets || []).find(t => t.id === convId);
     const entry = existing
       ? { ...existing, action: mode === 'remind' ? 'remind' : 'draft', autoReply: mode === 'auto' }
-      : { id: convId, name: known?.name || convId, type: known?.type || 'group', action: mode === 'remind' ? 'remind' : 'draft', autoReply: mode === 'auto' };
-    // 先把其他旧目标当前的「真实生效」autoReply 布尔值显式固化下来：总开关没开时其他旧目标一律为 false，绝不把未开启的私聊或群顺带打开（H1-1）。
+      : { id: convId, name: fallbackMeta?.name || known?.name || convId, type: fallbackMeta?.type || known?.type || 'group', action: mode === 'remind' ? 'remind' : 'draft', autoReply: mode === 'auto' };
+    // 先把其他旧目标当前的「真实生效」autoReply 布尔值显式固化下来：总开关没开或受外层 scope 限制时其他旧目标绝不被顺带放开（H1-1 / 高危-1）。
     const wasMasterOn = !!(av.autoSend?.on && (av.permissions?.autoText !== false));
-    const normalizedOthers = (av.targets || []).map(t => (t.id === convId ? entry : { ...t, autoReply: !!(wasMasterOn && F.isTargetAuto(av, t)) }));
+    const normalizedOthers = (av.targets || []).map(t => (t.id === convId ? entry : { ...t, autoReply: !!(wasMasterOn && isEffectiveTargetAuto(av, t)) }));
     const nextTargets = existing ? normalizedOthers : [...normalizedOthers, entry];
     // 若当前为 dm_pick / dm 且总开关原先未生效（autoSend.on 关闭或 autoText 关闭），首次只对单个群或单个同事点「自动回」时一律收窄为 pick，严防顺带把全部私聊一起打开。
     const downgradeDmPick = mode === 'auto' && !wasMasterOn && (av.kind === 'dm_pick' || av.kind === 'dm');
@@ -1370,7 +1540,9 @@ function createAvatarS3View(deps) {
           : '已为该会话开启自动回复（其他会话保持原方式不变）'
       );
     } else {
-      flash(`已设为「${mode === 'auto' ? '自动回复' : mode === 'remind' ? '仅提醒' : '仅拟草稿'}」`);
+      flash(mode === 'draft'
+        ? '该会话已改为「仅拟草稿」（不自动发消息）'
+        : `已设为「${mode === 'auto' ? '自动回复' : '仅提醒'}」`);
     }
   }
 
@@ -1566,6 +1738,21 @@ function createAvatarS3View(deps) {
       if (st.subtab === 'scope' || st.subtab === 'ctx') void loadTargets();
       if (st.subtab === 'try') void loadTryout(av.id);
       if (st.subtab === 'custom') void loadLearned(av.id, true);
+      if (st.subtab === 'portrait') {
+        let loadedGd = false;
+        if (!loadedGd && typeof loadSelfPortrait === 'function') loadSelfPortrait();
+      }
+      render();
+      return true;
+    }
+    if (op === 'portrait-mode') {
+      const nextMode = b.dataset.val === 'group' ? 'group' : 'self';
+      st.portraitMode = nextMode;
+      let loadedGd = false;
+      if (!loadedGd) {
+        st.portraitMode = 'self';
+        if (typeof loadSelfPortrait === 'function') loadSelfPortrait();
+      }
       render();
       return true;
     }
@@ -1651,11 +1838,17 @@ function createAvatarS3View(deps) {
       const pending = (d.items || []).filter(i => i.avatarId === av.id && (st.chatFilter === 'all' || i.conv === st.chatFilter));
       if (!pending.length) return true;
       const doDropAll = async () => {
-        const r = await run('正在批量忽略', 'finish-many', {
-          action: 'drop',
-          items: pending.map(i => ({ avatarId: i.avatarId, itemId: i.id })),
-        });
-        if (r) flash(`已忽略 ${r.succeeded || 0} 条待办`);
+        let succeeded = 0;
+        for (let off = 0; off < pending.length; off += 200) {
+          const chunk = pending.slice(off, off + 200);
+          const r = await run('正在批量忽略', 'finish-many', {
+            action: 'drop',
+            items: chunk.map(i => ({ avatarId: i.avatarId, itemId: i.id })),
+          });
+          if (!r) return;
+          succeeded += Number(r.succeeded) || 0;
+        }
+        flash(`已忽略 ${succeeded} 条待办`);
       };
       if (typeof confirm === 'function') {
         confirm({
@@ -1669,9 +1862,58 @@ function createAvatarS3View(deps) {
       }
       return true;
     }
+    if (op === 'clear-old-reminds') {
+      const reminds = (d.items || []).filter(i => i.avatarId === av.id && !i.external && i.state === 'remind' && (st.chatFilter === 'all' || i.conv === st.chatFilter));
+      if (!reminds.length) return true;
+      const itemIds = reminds.map(i => i.id);
+      const convScope = st.chatFilter !== 'all' ? st.chatFilter : '';
+      const draftKeepCount = (d.items || []).filter(i => i.avatarId === av.id && (i.external || i.state === 'ready') && (st.chatFilter === 'all' || i.conv === st.chatFilter)).length;
+      const doClearReminds = async () => {
+        const r = await run('正在清理旧提醒', 'clear-reminds', {
+          avatarId: av.id,
+          itemIds,
+          ...(convScope ? { conv: convScope } : {}),
+        });
+        if (r) {
+          flash(`已将 ${r.cleared ?? 0} 条旧提醒标为「知道了」`);
+          return;
+        }
+        // 兼容未注册 avatar:clear-reminds 的旧主进程：先按最新数据与快照 ID 求交集并复核仍为 state === 'remind'，再按 200 条分片走 finish-many(done)，绝不误伤待审草稿或弹窗期间新到的提醒。
+        if (/No handler registered/i.test(String(getError() || ''))) {
+          setError('');
+          const snapSet = new Set(itemIds);
+          const liveReminds = (getData()?.items || []).filter(i => i.avatarId === av.id && !i.external && i.state === 'remind' && snapSet.has(i.id) && (!convScope || i.conv === convScope));
+          let cleared = 0;
+          for (let off = 0; off < liveReminds.length; off += 200) {
+            const chunk = liveReminds.slice(off, off + 200);
+            const cr = await run('正在清理旧提醒', 'finish-many', {
+              action: 'done',
+              items: chunk.map(i => ({ avatarId: i.avatarId, itemId: i.id })),
+            });
+            if (!cr) return;
+            cleared += Number(cr.succeeded) || 0;
+          }
+          flash(`已将 ${cleared} 条旧提醒标为「知道了」`);
+        }
+      };
+      if (typeof confirm === 'function') {
+        confirm({
+          title: `清理 ${reminds.length} 条旧提醒？`,
+          body: `将把当前视图中 ${reminds.length} 条「仅提醒」条目批量标为「知道了」并移出列表，不会发送任何消息，也绝不动任何已写好的待审草稿${draftKeepCount ? `（当前 ${draftKeepCount} 条待审草稿将原样保留）` : ''}。`,
+          yes: `确认清理 ${reminds.length} 条`,
+          run: doClearReminds,
+        });
+      } else {
+        await doClearReminds();
+      }
+      return true;
+    }
     if (op === 'comp-mode') { st.composerMode = b.dataset.val === 'try' ? 'try' : 'teach'; render(); return true; }
     if (op === 'quick-submit') { await submitQuickComposer(av); return true; }
-    if (op === 'chat-mode') { await saveTargetMode(av, b.dataset.id, b.dataset.val); return true; }
+    if (op === 'chat-mode') {
+      await saveTargetMode(av, b.dataset.id, b.dataset.val, { name: b.dataset.name, type: b.dataset.type });
+      return true;
+    }
 
     // 回复范围
     if (op === 'upgrade-action-draft') {
@@ -1737,7 +1979,7 @@ function createAvatarS3View(deps) {
     if (op === 'perm-sw') {
       const key = b.dataset.key, curP = av.permissions || F.permissionsOf(av);
       const nextVal = !(curP[key] !== false);
-      if (await save({ permissions: { ...curP, [key]: nextVal } })) {
+      if (await save({ permissions: { [key]: nextVal } })) {
         if (!nextVal && key === 'leaderDraft') { flash('后果提示：已关闭上级转草稿护栏，分身将可能对上级私聊及含上级群聊直接自动发言！'); render(); }
         else if (!nextVal && key === 'commitHold') { flash('后果提示：已关闭应承拦截护栏，含“没问题我来 / 今天给”等排期承诺的回复也将直接外发！'); render(); }
         else if (!nextVal && key === 'autoText') { flash('已关闭纯文本自动直发，后续消息将全部留作草稿待你确认'); render(); }
@@ -1745,8 +1987,8 @@ function createAvatarS3View(deps) {
       return true;
     }
     if (op === 'perm-num') {
-      const key = b.dataset.key, curP = av.permissions || F.permissionsOf(av);
-      if (await save({ permissions: { ...curP, [key]: Number(b.dataset.val) } })) flash('护栏阈值已更新');
+      const key = b.dataset.key;
+      await save({ permissions: { [key]: Number(b.dataset.val) } }, '护栏阈值已更新');
       return true;
     }
 
@@ -2021,4 +2263,4 @@ function createAvatarS3View(deps) {
   return { renderHtml, onClick, onInput, onCompositionEnd, onChange, onKeyDown, resetForOwner, syncOwner, state: st };
 }
 
-module.exports = { createAvatarS3View, classifyQuickInstruction };
+module.exports = { createAvatarS3View, classifyQuickInstruction, middleEllipsis, cleanRemindWhy, stableTintIndex };

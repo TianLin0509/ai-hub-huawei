@@ -146,8 +146,8 @@ function terminalPrelude(screenText) {
 }
 
 // ---------- 模型线路 ----------
-function availableRoutes(config = {}, env = process.env, { dataDir, sessionId } = {}) {
-  return require('./opencode-cli-profile').availableRoutes(config, env, { dataDir, sessionId: sessionId || 'kimi-catalog' });
+function availableRoutes(config = {}, env = process.env, { dataDir, sessionId, contextWindowOverride } = {}) {
+  return require('./opencode-cli-profile').availableRoutes(config, env, { dataDir, sessionId: sessionId || 'kimi-catalog', agent: 'kimi', contextWindowOverride });
 }
 const routeLabel = route => route.gateway ? 'API 网关' : ROUTE_LABELS[route.id] || route.id;
 const splitModel = value => require('./opencode-cli-profile').splitModel(value);
@@ -297,7 +297,7 @@ function resolveRoute(opts = {}, config = {}, dataDir, baseEnv = process.env, su
   // 公司版用不了 Kimi 自己的登录（公司内网）：一条 Hub 线路都没有时报原因，不静默落到它自带的模型。
   if (!model && !hub && config.companyCli) throw require('./hub-route-proxy').noRouteError('Kimi Code', 'KIMI_COMPANY_ROUTE_NOT_READY');
   if (!hub) return { route: null, model: model && nativeModelConfigured(model, baseEnv) ? model : '', env: {}, secrets: [], profileId: 'kimi:native', home: null };
-  const routes = availableRoutes(config, baseEnv, { dataDir, sessionId: opts.id });
+  const routes = availableRoutes(config, baseEnv, { dataDir, sessionId: opts.id, contextWindowOverride: opts.contextWindowOverride });
   const problem = model ? savedRouteProblem(model, routes) : null;
   if (problem) throw Object.assign(new Error(problem.message), { code: 'KIMI_ROUTE_MISSING', route: problem });
   if (!model && routes[0]) model = `${routes[0].provider}/${routes[0].defaultModel}`;

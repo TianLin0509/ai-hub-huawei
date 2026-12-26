@@ -779,6 +779,7 @@ function registerSessionIpc(ipcMain, deps) {
       cwd: old.cwd, title: old.title, model: sessionModelId(old), effort: old.effort, permissionMode: old.permissionMode, workspaceGuard: old.workspaceGuard === true,
       purpose: old.purpose, autonomous: old.autonomous, addDirs: old.addDirs, workspaceLabel: old.workspaceLabel, hubTeamMember: old.hubTeamMember === true,
       pinned: old.pinned, bottomed: old.bottomed, meetingId: old.meetingId || undefined, mcpProfile: require('../../core/claude-mcp-profile').carriedMcpProfile(old.kind, old), contextMax: old.contextMax,
+      ...(old.contextWindowOverride ? { contextWindowOverride: old.contextWindowOverride } : {}),
       completionNotificationEnabled: old.completionNotificationEnabled === true,
       ...(old.taskMode ? { taskMode: old.taskMode } : {}),
       ...(/^codeagent(?:-resume)?$/.test(String(old.kind || '')) ? { codeagentTools: old.codeagentTools === 'none' ? 'none' : 'all' } : {}),
@@ -2997,6 +2998,7 @@ function registerSessionIpc(ipcMain, deps) {
       ...(/^codeagent(?:-resume)?$/.test(String(old.kind || '')) ? { codeagentTools: old.codeagentTools === 'none' ? 'none' : 'all' } : {}),
       ...(old.codexSpeedTier ? { codexSpeedTier: old.codexSpeedTier } : {}),
       ...(typeof old.contextMax === 'number' ? { contextMax: old.contextMax } : {}),
+      ...(old.contextWindowOverride ? { contextWindowOverride: old.contextWindowOverride } : {}),
       // 后台自动会话没人守在终端前：重启后仍按自动档（权限旁路等）启动，和休眠恢复一致。
       ...(old.autonomous === true ? { autonomous: true } : {}),
       // 点名的 API 源、本机配置线路、命名 API 账号等：重启后仍走原来的源（和休眠恢复同口径，core/api-source-route.js carryFields）。

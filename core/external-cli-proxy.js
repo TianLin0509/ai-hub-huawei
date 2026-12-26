@@ -431,7 +431,7 @@ function applyClaudeExternal(homeDir, { originUrl, token, chosenModel, contextTo
   writeAtomic(file, JSON.stringify(root, null, 2) + '\n');
 }
 
-function applyCodexExternal(homeDir, { dataDir, originUrl, token, chosenModel }) {
+function applyCodexExternal(homeDir, { dataDir, originUrl, token, chosenModel, contextWindowOverride }) {
   const pm = proxyModel();
   const codexDir = path.join(homeDir, '.codex');
   fs.mkdirSync(codexDir, { recursive: true });
@@ -439,7 +439,7 @@ function applyCodexExternal(homeDir, { dataDir, originUrl, token, chosenModel })
   const currentToml = readTomlStrictIfPresent(codexFile, 'Codex config.toml');
 
   const catalogFile = path.join(codexDir, CODEX_CATALOG_FILE);
-  const catalog = pm.codexCatalog(pm.companyModelIds(dataDir), 'Company model via AI HUB-H local proxy', pm.companyModels(dataDir), { cap: Infinity });
+  const catalog = pm.codexCatalog(pm.companyModelIds(dataDir), 'Company model via AI HUB-H local proxy', pm.companyModels(dataDir), { cap: Infinity, contextWindowOverride });
   writeAtomic(catalogFile, JSON.stringify(catalog, null, 2) + '\n');
 
   const tomlString = v => JSON.stringify(String(v || ''));
@@ -468,7 +468,7 @@ function applyCodexExternal(homeDir, { dataDir, originUrl, token, chosenModel })
   writeAtomic(codexFile, nextToml);
 }
 
-function buildDshProviderPayload(dataDir, originUrl, token, chosenModel) {
+function buildDshProviderPayload(dataDir, originUrl, token, chosenModel, contextWindowOverride) {
   const pm = proxyModel();
   const baseURL = originUrl + '/v1';
   const ids = pm.companyModelIds(dataDir);
@@ -483,7 +483,7 @@ function buildDshProviderPayload(dataDir, originUrl, token, chosenModel) {
     reasoning: 'low',
     models: ids.map(id => ({
       id,
-      contextWindow: pm.dshContextOf(known, id),
+      contextWindow: contextWindowOverride || pm.dshContextOf(known, id),
       maxTokens: 32768,
       reasoningEfforts: { low: 'low', medium: 'medium', high: 'high' },
       compat: { supportsDeveloperRole: false, thinkingFormat: 'deepseek', supportsStore: false, maxTokensField: 'max_tokens' },
@@ -492,9 +492,9 @@ function buildDshProviderPayload(dataDir, originUrl, token, chosenModel) {
   return { providerId: pm.PROVIDER_ID, model, providerConfig };
 }
 
-function applyDshExternal(homeDir, backup, { dataDir, originUrl, token, chosenModel }) {
+function applyDshExternal(homeDir, backup, { dataDir, originUrl, token, chosenModel, contextWindowOverride }) {
   if (backup?.dsh?.existed && !backup.dsh.isJson) return false;
-  const { providerId, model, providerConfig } = buildDshProviderPayload(dataDir, originUrl, token, chosenModel);
+  const { providerId, model, providerConfig } = buildDshProviderPayload(dataDir, originUrl, token, chosenModel, contextWindowOverride);
   const dshFile = path.join(homeDir, '.dsh', 'settings.yaml');
   let obj = {};
   if (fs.existsSync(dshFile)) {
@@ -516,11 +516,11 @@ function applyDshExternal(homeDir, backup, { dataDir, originUrl, token, chosenMo
   return true;
 }
 
-function writeWrappers(dataDir, { originUrl, claudeToken, codexToken, dshToken, chosenModel }) {
+function writeWrappers(dataDir, { originUrl, claudeToken, codexToken, dshToken, chosenModel, windows }) {
   const dir = wrapperDir(dataDir);
   fs.mkdirSync(dir, { recursive: true });
   const pm = proxyModel();
-  const dshPayload = buildDshProviderPayload(dataDir, originUrl, dshToken, chosenModel);
+  const dshPayload = buildDshProviderPayload(dataDir, originUrl, dshToken, chosenModel, windows.dsh);
   const dshPatches = [
     { id: 'llm-pi-ai', config: { providers: { [dshPayload.providerId]: dshPayload.providerConfig } } },
     { id: 'agent-default-model', config: { provider: dshPayload.providerId, model: dshPayload.model } },
@@ -535,6 +535,7 @@ function writeWrappers(dataDir, { originUrl, claudeToken, codexToken, dshToken, 
     `$env:ANTHROPIC_BASE_URL = ${JSON.stringify(originUrl)}`,
     `$env:ANTHROPIC_AUTH_TOKEN = ${JSON.stringify(claudeToken)}`,
     `$env:ANTHROPIC_MODEL = ${JSON.stringify(chosenModel)}`,
+    ...(windows.claude ? [`$env:CLAUDE_CODE_MAX_CONTEXT_TOKENS = "${windows.claude}"`] : []),
     `$env:OPENAI_BASE_URL = ${JSON.stringify(originUrl + '/v1')}`,
     `$env:OPENAI_API_KEY = ${JSON.stringify(codexToken)}`,
     `$env:${pm.KEY_ENV} = ${JSON.stringify(dshToken)}`,
@@ -548,9 +549,10 @@ function writeWrappers(dataDir, { originUrl, claudeToken, codexToken, dshToken, 
     '',
   ].join('\r\n');
   writeAtomic(path.join(dir, 'hubh-claude.cmd'), cmdHeader
+    + (windows.claude ? `set "CLAUDE_CODE_MAX_CONTEXT_TOKENS=${windows.claude}"\r\n` : '')
     + `set "ANTHROPIC_BASE_URL=${originUrl}"\r\nset "ANTHROPIC_AUTH_TOKEN=${claudeToken}"\r\nset "ANTHROPIC_MODEL=${chosenModel}"\r\nclaude %*\r\n`, 0o700);
   writeAtomic(path.join(dir, 'hubh-codex.cmd'), cmdHeader
-    + `set "OPENAI_API_KEY=${codexToken}"\r\nset "${pm.KEY_ENV}=${codexToken}"\r\ncodex %*\r\n`, 0o700);
+    + `set "OPENAI_API_KEY=${codexToken}"\r\nset "${pm.KEY_ENV}=${codexToken}"\r\ncodex${windows.codex ? ' -c model_context_window=' + windows.codex : ''} %*\r\n`, 0o700);
   writeAtomic(path.join(dir, 'hubh-dsh.cmd'), cmdHeader
     + `set "${pm.KEY_ENV}=${dshToken}"\r\ndsh --patch "%~dp0hubh-dsh-patch.yaml" %*\r\n`, 0o700);
   return dir;
@@ -776,16 +778,19 @@ function applySyncInternal(dataDir, { env = process.env, homeDir = '', endpoint 
   const claudeToken = pm.sessionKey(ep, 'ext_claude', pin);
   const codexToken = pm.sessionKey(ep, 'ext_codex', pin);
   const dshToken = pm.sessionKey(ep, 'ext_dsh', pin);
-  const contextTokens = pm.claudeContextOf(dataDir, chosenModel, false);
+  // 只读当前实例的偏好；临时目录不能借用另一个实例的配置。
+  const windows = path.resolve(dataDir) === path.resolve(require('./data-dir').getHubDataDir())
+    ? require('./hub-config').getConfig().agentContextWindows || {} : {};
+  const contextTokens = windows.claude || pm.claudeContextOf(dataDir, chosenModel, false);
 
   let dshSynced = false;
   let wrappers = '';
   let next = null;
   try {
     applyClaudeExternal(resolvedHome, { originUrl, token: claudeToken, chosenModel, contextTokens, hostEnv: env });
-    applyCodexExternal(resolvedHome, { dataDir, originUrl, token: codexToken, chosenModel });
-    dshSynced = applyDshExternal(resolvedHome, backup, { dataDir, originUrl, token: dshToken, chosenModel });
-    wrappers = writeWrappers(dataDir, { originUrl, claudeToken, codexToken, dshToken, chosenModel });
+    applyCodexExternal(resolvedHome, { dataDir, originUrl, token: codexToken, chosenModel, contextWindowOverride: windows.codex });
+    dshSynced = applyDshExternal(resolvedHome, backup, { dataDir, originUrl, token: dshToken, chosenModel, contextWindowOverride: windows.dsh });
+    wrappers = writeWrappers(dataDir, { originUrl, claudeToken, codexToken, dshToken, chosenModel, windows });
     next = writeState(dataDir, {
       enabled: true,
       model: chosenModel,

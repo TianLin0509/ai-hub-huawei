@@ -92,6 +92,7 @@
    "renderer/community-welcome.js",
    "renderer/completion-notification-toggle.js",
    "renderer/config-modal.js",
+   "renderer/config-context-windows.js",
    "renderer/config-settings-tabs.js",
    "renderer/display-presets.js",
    "renderer/appearance-settings.js",

@@ -1002,6 +1002,13 @@
             </select>
             <p class="config-hint">会话固定创建或手动选择的模型。自动模式只换同家族可用型号；跨家族须手动确认，暂停状态不会因恢复或重启解除。</p>
           </div>
+          <details id="cfg-context-windows" data-settings-page="accounts">
+            <summary>各 Agent 上下文窗口</summary>
+            <p id="cfg-window-hint">默认按模型目录自动识别。可填 32K–2M，保存后仅对新建会话生效。超出模型或网关上限可能报错，风险自担，可随时切回「自动」。</p>
+            <div class="cfg-window-grid"></div>
+            <p role="alert" id="cfg-window-error" hidden></p>
+            <p>实际容量和压缩时机以客户端和模型为准。除 Claude Code、Codex 外，仅影响 Hub 配置的模型目录。CodeAgent 由服务端决定，ZCode 暂不支持。</p>
+          </details>
           <div class="config-field">
             <label>HTTP 代理 <span class="config-label-hint">（VPN/Clash 端口）</span></label>
             <input type="text" id="cfg-proxy" placeholder="http://127.0.0.1:7890" spellcheck="false">

@@ -406,7 +406,7 @@ test('「我的分身」默认起草；动作设成提醒的，在「为什么�
     await h.tick();
     const item = service.status().items.find(i => i.avatarId === old.id && i.conv === 'g2');
     assert.equal(item.state, 'remind');
-    assert.match(item.why, /动作设的是「提醒」.*改成「起草」/);
+    assert.match(item.why, /当前设为「仅提醒」.*「回复范围」改为「拟草稿」/);
   } finally { h.cleanup(); }
 });
 

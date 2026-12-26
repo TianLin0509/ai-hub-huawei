@@ -98,6 +98,7 @@ function applyPatch(current, patch = {}) {
   if ('action' in patch) next.action = action(patch.action);
   if ('atOnly' in patch) next.atOnly = !!patch.atOnly;
   if ('targets' in patch) next.targets = targets(patch.targets);
+  if ('convOverrides' in patch) next.convOverrides = targets(patch.convOverrides);
   if ('only' in patch) next.only = people(patch.only);
   if ('skip' in patch) next.skip = people(patch.skip, LIST_MAX);
   if ('persona' in patch) next.persona = text(patch.persona, 3000);
@@ -162,7 +163,9 @@ function matchAvatar(av, m) {
   if (!av.enabled || has(av.skip, m.conv) || has(av.skip, m.account)) return null;
   if (av.only?.length && !has(av.only, m.account)) return null;
   const useTargets = av.kind === 'pick' || av.kind === 'dm_pick';
-  const hit = useTargets ? (av.targets || []).find(t => t.id === m.conv && (t.type === 'group') === !!m.group) : null;
+  const hit = useTargets
+    ? (av.targets || []).find(t => t.id === m.conv && (t.type === 'group') === !!m.group)
+    : (av.convOverrides || []).find(t => t.id === m.conv && (t.type === 'group') === !!m.group);
   const needAt = m.group ? (typeof hit?.atOnly === 'boolean' ? hit.atOnly : !!av.atOnly) : false;
   if (needAt && !m.atMe) return null;
   if (av.kind === 'pick') {
@@ -173,7 +176,7 @@ function matchAvatar(av, m) {
     return (hit && typeof hit.autoReply === 'boolean') ? { score: 3, action: hit.action } : { score: 1, action: av.action };
   }
   if ((av.kind === 'groups' && !m.group) || (av.kind === 'dm' && m.group)) return null;
-  return { score: 1, action: av.action };
+  return { score: 1, action: hit ? hit.action : av.action };
 }
 function routeMessage(avatars, m) {
   let best = null;
@@ -339,8 +342,8 @@ function applyResult(item, r, av) {
     return { ...out, state: 'ready', draft: reply, why: out.why || '已按你的要求写好草稿，等你确认', asked: false };
   }
   if (r.action === 'skip') return item.group ? { ...out, state: 'skipped', why: out.why || '不需要处理' } : remind(out.why || '分身判断不用回，你看一眼');
-  // 动作设成「提醒」的范围不写草稿：在「为什么交给你」里说清怎么改，免得以为分身坏了。
-  if (item.action === 'remind') return remind(`${out.why || '需要你看一下'}（这里的动作设的是「提醒」，不写草稿；要草稿到「生效范围」把动作改成「起草」）`);
+  // 动作设成「提醒」的范围不写草稿：说明当前动作，引导到「回复范围」改为「拟草稿」。
+  if (item.action === 'remind') return remind(`${out.why || '需要你看一下'}（当前设为「仅提醒」，不写草稿；要草稿可到「回复范围」改为「拟草稿」）`);
   if (r.action === 'remind' || item.level < 3) return remind();
   const bad = check(reply);
   if (bad) return remind(bad === EMPTY_DRAFT ? (out.why || bad) : bad);
@@ -426,7 +429,9 @@ function autoSendBlock(av, item, { sentToday = 0, flags: fresh = null, lastGroup
   if (av?.schedule === 'work' && !inWorkHours(now)) return '当前不在工作时段（工作日 08:30–19:30），留给你确认';
   if (av?.schedule === 'busy' && !inMeeting && !isBusyLiveStatus(av, now)) return '当前未处于会议或忙碌状态，留给你确认';
   const useTargets = av?.kind === 'pick' || av?.kind === 'dm_pick';
-  const targetRow = useTargets ? (av?.targets || []).find(t => t.id === item.conv) : null;
+  const targetRow = useTargets
+    ? (av?.targets || []).find(t => t.id === item.conv)
+    : (av?.convOverrides || []).find(t => t.id === item.conv);
   if (targetRow && (targetRow.autoReply === false || targetRow.action === 'remind')) return '这个会话设为仅拟草稿，留给你确认';
   if (a.scope === 'dm' && item.group) return '只对私聊自动回复，群消息留给你确认';
   if (a.scope === 'convs') {

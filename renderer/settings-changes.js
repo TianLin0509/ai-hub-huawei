@@ -1,6 +1,7 @@
 'use strict';
 
 const { KINDS } = require('./config-structured-primary');
+const { AGENTS } = require('../core/agent-context-windows');
 
 // 只跟踪需要点击保存的偏好。账号编辑器、授权字段和各自独立保存的模块不进入草稿。
 const fields = new Map([
@@ -25,6 +26,7 @@ const fields = new Map([
   ['aliyun-metrics-url', 'aliyunMetricsUrl', '指标 URL'],
   ['operations-restore-root', 'operationsRestoreRoot', 'Checkpoint 恢复目录'],
   ...KINDS.map(kind => ['structured-primary-' + kind, 'structuredPrimaryByKind', '结构化主通道 · ' + kind]),
+  ...Object.entries(AGENTS).map(([key, name]) => ['window-' + key, 'agentContextWindows', '上下文窗口 · ' + name]),
 ].map(([id, key, title]) => ['cfg-' + id, { key, title }]));
 
 function valueOf(el) {
@@ -79,8 +81,8 @@ function createDraft(document) {
     for (const id of changed.keys()) {
       const { key } = fields.get(id);
       if (!key || !Object.hasOwn(config, key)) continue;
-      if (key === 'structuredPrimaryByKind') {
-        const family = id.slice('cfg-structured-primary-'.length);
+      if (key === 'structuredPrimaryByKind' || key === 'agentContextWindows') {
+        const family = id.slice(key === 'agentContextWindows' ? 'cfg-window-'.length : 'cfg-structured-primary-'.length);
         (result[key] ||= {})[family] = config[key][family];
       } else result[key] = config[key];
     }
@@ -226,11 +228,13 @@ function mountSettingsChanges(document, preview) {
   }
   function start(target, { previewDraft = true } = {}) {
     if (draft.start(target) && previewDraft) preview();
+    require('./config-context-windows').refresh(document);
     refresh();
     instantUndo.init();
   }
   function discard() {
     draft.reset();
+    require('./config-context-windows').refresh(document);
     preview();
     refresh();
   }

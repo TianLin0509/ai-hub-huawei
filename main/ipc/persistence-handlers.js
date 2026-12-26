@@ -97,6 +97,7 @@ const RESUME_META_FIELDS = [
   'contextUsed',
   'sessionUsage',
   'contextMax',
+  'contextWindowOverride',
   'contextEffectiveMax',
   'contextEffectiveObservedAt',
   'lastCompletedAt',

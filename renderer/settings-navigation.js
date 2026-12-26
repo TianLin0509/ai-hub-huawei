@@ -65,6 +65,7 @@ const TARGETS = [
   ['pet','cfg-hub-pet-role','桌宠角色'],
   ['pet','cfg-hub-pet-mode','说话频率'],
   ['accounts','cfg-model-unavailable-policy','会话原模型不可用时',['模型下线','换模型']],
+  ['accounts','cfg-context-windows','各 Agent 上下文窗口',['上下文大小','context window','1M','200K','400K']],
   ['agents','cfg-feature-agents','功能使用的 Agent',['功能模型','助理模型']],
   ['resources','cfg-background-section','低开销模式',['省内存','卡顿','风扇','性能档位']],
   ['meeting','cfg-meeting-section','会议功能',['会议','会议 AI','本地转写','理解间隔','截图区域']],

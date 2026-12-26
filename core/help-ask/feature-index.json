@@ -1,6 +1,6 @@
 {
  "$comment": "设置页搜索与 Ctrl+K 命令面板用的功能/设置索引，由 tools/help-manual/build-help-manual.js 从界面代码生成，不要手改。",
- "version": "5.6.407",
+ "version": "5.6.408",
  "items": [
   {
    "id": "f001",
@@ -1915,6 +1915,29 @@
     },
     {
      "highlight": "#cfg-approval-chime"
+    }
+   ]
+  },
+  {
+   "id": "settings-cfg-context-windows",
+   "kind": "config",
+   "name": "各 Agent 上下文窗口",
+   "aliases": [
+    "上下文大小",
+    "context window",
+    "1M",
+    "200K",
+    "400K"
+   ],
+   "where": "设置 → 模型与账号 → 接入与默认模型",
+   "desc": "",
+   "steps": [
+    {
+     "click": "#options-settings",
+     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
+    },
+    {
+     "highlight": "#cfg-context-windows"
     }
    ]
   },

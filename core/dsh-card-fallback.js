@@ -37,6 +37,7 @@ function fromInfo(info = {}) {
     bottomed: info.bottomed === true ? true : undefined, completionNotificationEnabled: info.completionNotificationEnabled === true ? true : undefined,
     meetingId: info.meetingId || undefined, ...(info.meetingId && info.groupChatMember === true ? { groupChatMember: true } : {}),
     companyProxyAccount: info.companyProxyAccount, deepseekRoute: info.deepseekRoute, contextMax: info.contextMax,
+    ...(info.contextWindowOverride ? { contextWindowOverride: info.contextWindowOverride } : {}),
     workspaceGuard: info.workspaceGuard === true ? true : undefined, workspaceLabel: info.workspaceLabel, pinned: info.pinned,
     mcpProfile: info.mcpProfile || undefined, addDirs: Array.isArray(info.addDirs) && info.addDirs.length ? info.addDirs : undefined,
     // 点名了 API 源的会话（R2）：改回终端后仍走同一个源，口径同 resume-session-handlers 的恢复（没有源 id 的老网关会话 = 默认源）。

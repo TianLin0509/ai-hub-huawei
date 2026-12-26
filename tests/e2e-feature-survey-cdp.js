@@ -20,11 +20,11 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const freePort = () => new Promise(resolve => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
 
 const ANSWERS = [
-  '分身功能最好用，能帮我整理会议纪要，愿意推荐给组里同事',
-  '启动有点慢，希望首次打开时能显示进度并缩短到十秒以内',
+  '好用',
+  '侧栏太挤',
   '希望增加团队共享的提示词库，大家可以互相复用好的写法',
-  '是组长在周会上演示后推荐的，之后在内源首页又看到了介绍',
-  '感谢团队一直快速响应反馈，希望继续保持这样的迭代节奏',
+  '同事推荐',
+  '加油',
 ];
 
 async function startMockCodehub() {
@@ -118,11 +118,14 @@ async function main() {
 
     // 1. 主页卡
     const home = await cdp.eval(`(()=>{const a=document.querySelector('#issue-reward-card').getBoundingClientRect(),c=document.querySelector('#feature-survey-card'),b=c.getBoundingClientRect();
-      return {sameRow:Math.abs(a.top-b.top)<2, aRight:a.right, bLeft:b.left, bottom:Math.max(a.bottom,b.bottom), vh:innerHeight, text:c.textContent};})()`);
+      return {sameRow:Math.abs(a.top-b.top)<2, aRight:a.right, bLeft:b.left, bottom:Math.max(a.bottom,b.bottom), vh:innerHeight, text:c.textContent, phase:c.querySelector('[data-fs=phase]').textContent, goText:c.querySelector('[data-fs=go]').textContent, goDisabled:c.querySelector('[data-fs=go]').disabled};})()`);
     assert.ok(home.sameRow && home.bLeft > home.aRight, '两张活动卡并排');
     assert.ok(home.bottom <= home.vh, '活动卡在一屏内');
     assert.match(home.text, /AI HUB 用户调研/);
     assert.match(home.text, /答 5 题抽 Gemini Ultra 家庭组车位/);
+    assert.equal(home.phase, '长期开放', '活动卡徽标为长期开放');
+    assert.equal(home.goText, '去答题 ›', '按钮恢复为去答题');
+    assert.equal(home.goDisabled, false, '按钮可点击');
     await shot('20261207-m28-01-home-card.png');
     report.checks.push(`主页调研卡可见、与原活动卡并排（底边 ${Math.round(home.bottom)}px ≤ ${home.vh}px），标题与副标题正确`);
 
@@ -149,6 +152,9 @@ async function main() {
     await click('.fs-dialog .ir-rules');
     await until('!document.querySelector(".fs-dialog [data-ir-rules]").hidden', 'rules expanded');
     const rules = await cdp.eval(`document.querySelector('.fs-dialog [data-ir-rules]').textContent`);
+    assert.match(rules, /长期开放，欢迎随时反馈/);
+    assert.match(rules, /不限字数/);
+    assert.doesNotMatch(rules, /至\s*（含当天）|；\s*开奖|15 字|NaN/);
     assert.match(rules, /上证指数/); assert.match(rules, /Gemini Ultra 家庭组车位，共 5 个/); assert.doesNotMatch(rules, /Top/);
     const ov1 = await overflow('.fs-dialog .au-body');
     const dlg1 = await overflow('.fs-dialog');
@@ -158,10 +164,11 @@ async function main() {
     await click('.fs-dialog .ir-rules');
     report.checks.push(`调研窗口 5 题一页，细则展开后仍一屏（内容 ${ov1.scroll}/${ov1.client}px，窗口底边 ${Math.round(dlg1.bottom)}/${dlg1.vh}px）`);
 
-    // 3. 填 5 题 → 提交
+    // 3. 填 5 题（含 2–4 字自由短反馈）→ 提交
     await click('.fs-dialog [data-fs-answer="1"]');
     await cdp.send('Input.insertText', { text: '挺好' });
-    assert.match(await cdp.eval(`document.querySelector('.fs-dialog [data-fs-count="1"]').textContent`), /2\/15 字/, '实时字数');
+    assert.equal(await cdp.eval(`document.querySelector('.fs-dialog [data-fs-count="1"]').textContent`), '已写 2 字 ✓', '2 字自由短反馈实时有效');
+    assert.match(await cdp.eval(`document.querySelector('.fs-dialog [data-fs=eligible]').textContent`), /有效作答 1\/5/, '2 字短反馈立即计入有效作答');
     await cdp.eval(`(()=>{const e=document.querySelector('.fs-dialog [data-fs-answer="1"]');e.value='';e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
     // 心声勾选默认关（config.voiceEnabled=false）；隐私命中：标黄并拦下，不发任何请求
     assert.equal(await cdp.eval(`!!document.querySelector('.fs-dialog [data-fs=voice]')`), false, '心声勾选默认不显示');

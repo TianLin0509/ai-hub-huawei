@@ -22,7 +22,10 @@ function defaultCodexContextWindow(modelId) {
     : null;
 }
 
-function resolveCodexContextWindow(modelId, value, catalogOptions = null) {
+function resolveCodexContextWindow(modelId, value, catalogOptions = null, manual = null) {
+  // Only explicit user choices bypass the Hub's catalog cap. The CLI still
+  // reports its own effective limit independently.
+  if (require('./agent-context-windows').valid(manual)) return manual;
   const requested = normalizeCodexContextWindow(value) || defaultCodexContextWindow(modelId);
   if (!requested || !catalogOptions) return requested;
   // Bound only a requested override; newer models continue using CLI defaults.
@@ -32,8 +35,8 @@ function resolveCodexContextWindow(modelId, value, catalogOptions = null) {
     ? Math.min(requested, maximum) : requested;
 }
 
-function buildCodexContextWindowArg(value) {
-  const normalized = normalizeCodexContextWindow(value);
+function buildCodexContextWindowArg(value, manual = null) {
+  const normalized = require('./agent-context-windows').valid(manual) ? manual : normalizeCodexContextWindow(value);
   return normalized ? ` -c 'model_context_window=${normalized}'` : '';
 }
 

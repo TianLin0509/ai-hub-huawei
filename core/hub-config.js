@@ -220,6 +220,7 @@ function getConfig() {
     liteParity: require('./codeagent-lite-parity').normalizeLiteParity(rawConfig.runtime?.liteParity),
     // 不读旧的全局 runtime.structuredPrimary 布尔，也不读环境变量（只影响之后新建的会话）。
     structuredPrimaryByKind: require('./channel/registry').normalizeStructuredSwitches(rawConfig.runtime?.structuredPrimaryByKind),
+    agentContextWindows: require('./agent-context-windows').normalized(rawConfig.runtime?.agentContextWindows),
     // Only an explicit false turns the watchdog off; an absent or malformed
     // value keeps CLI-parity behaviour rather than silently disabling it.
     claudeQuotaAutoResume: String(getConfigValue('claudeQuotaAutoResume', 'HUB_CLAUDE_QUOTA_AUTO_RESUME',

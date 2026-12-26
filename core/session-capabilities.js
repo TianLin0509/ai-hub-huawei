@@ -268,6 +268,7 @@ function buildSessionResumeMeta(session, overrides = {}) {
     contextUsed: typeof session.contextUsed === 'number' ? session.contextUsed : null,
     sessionUsage: session.sessionUsage || null,
     contextMax: typeof session.contextMax === 'number' ? session.contextMax : null,
+    ...(session.contextWindowOverride ? { contextWindowOverride: session.contextWindowOverride } : {}),
     contextEffectiveMax: typeof session.contextEffectiveMax === 'number' ? session.contextEffectiveMax : null,
     contextEffectiveObservedAt: typeof session.contextEffectiveObservedAt === 'number'
       ? session.contextEffectiveObservedAt

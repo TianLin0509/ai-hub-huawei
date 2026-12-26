@@ -7,6 +7,8 @@ const crypto = require('crypto');
 const { v4: uuid } = require('uuid');
 const { EventEmitter } = require('events');
 const { getConfig } = require('./hub-config.js');
+const contextWindows = require('./agent-context-windows');
+const { modelForWindow } = require('./claude-connection-settings');
 const { getHubDataDir } = require('./data-dir');
 const { isAcpKind, buildAcpOptions, LABELS: ACP_LABELS } = require('./acp-profiles');
 const { isClaudeFamily, isCodexCliKind, isKimiCliKind, isCodeAgentKind } = require('./ai-kinds.js');
@@ -458,7 +460,7 @@ function createNativeClaudeDriver(id, kind, opts, cwd, env, legacy, resolvedCard
   const settings = [];
   if (opts.meetingId || opts.autonomous === true) settings.push(ensureGroupChatSettings(hubDataDir));
   if (!legacy && shouldUseClaudeFastSettings(cv, opts)) settings.push(resolveAsarUnpacked('claude-subscription-fast-settings.json'));
-  const connection = require('./claude-connection-settings').connectionSettings({ values: opts.claudeConnectionValues || cv, env, model: opts.model, cwd });
+  const connection = require('./claude-connection-settings').connectionSettings({ values: opts.claudeConnectionValues || cv, env, model: opts.model, cwd, contextWindowOverride: opts.contextWindowOverride });
   // 「只允许改工作目录内的文件」（core/workspace-guard.js）：hook 只写进本次启动的叠加文件。
   const shared = require('./agent-user-context').claudeSharedConfig(env, hubDataDir);
   const guard = require('./workspace-guard').settingsOverlay(kind, opts, { sessionId: id, cwd, configDir: env.CLAUDE_CONFIG_DIR, env,
@@ -473,7 +475,7 @@ function createNativeClaudeDriver(id, kind, opts, cwd, env, legacy, resolvedCard
       ...(opts.claudeOutputStyle ? { outputStyle: String(opts.claudeOutputStyle) } : {}),
       ...(['hub-assistant','hub-photo-assistant'].includes(opts.purpose) && opts.autonomous === true ? {skipDangerousModePermissionPrompt:true} : {}) },
   });
-  const launchArgs = buildClaudeNativeArgs({ model: legacy ? normalizeLegacyDeepSeekClaudeModel(opts.model) : opts.model,
+  const launchArgs = buildClaudeNativeArgs({ model: legacy ? normalizeLegacyDeepSeekClaudeModel(opts.model) : modelForWindow(opts.model, opts.contextWindowOverride),
     // 公司版本机配置线路没选模型：不带 --model，沿用 Claude Code 自己的默认模型（同 PTY 路径）。
     omitModel: !legacy && Boolean(cv.COMPANY_CLI && !opts.model),
     effort: legacy || process.env.CLAUDE_HUB_NO_EFFORT_MAX === '1' ? null
@@ -771,14 +773,14 @@ function buildClaudePtyLaunch(id, kind, opts, cwd, env, cv, exe = claudePtyExecu
   let cliTheme = null;
   try { if (prepareConfig) cliTheme = require('./cli-coldwhite-theme').ensureClaudeTheme(env, opts.hubUiTheme); }
   catch (error) { console.warn('[CLI theme] Claude:', error.message); }
-  const connection = require('./claude-connection-settings').connectionSettings({ values: cv, env, model: opts.model, cwd });
+  const connection = require('./claude-connection-settings').connectionSettings({ values: cv, env, model: opts.model, cwd, contextWindowOverride: opts.contextWindowOverride });
   const guard = require('./workspace-guard').settingsOverlay(kind, opts, { sessionId: id, cwd, addDirs: claudeNativeAddDirs(opts.addDirs, { hubDirs: opts.purpose !== 'teammate-visitor' }), configDir: env.CLAUDE_CONFIG_DIR, env });
   const settingsFile = prepareClaudeSettingsOverlay(settings, {
     directory: path.join(hubDataDir, 'native-agent-settings'), sessionId: id + '-' + require('crypto').randomUUID(),
     overrides: { ...(guard || {}), fastMode: fast, skipDangerousModePermissionPrompt: true, ...(cliTheme ? { theme: cliTheme } : {}),
       ...((opts.claudeNetworkEnv || connection.env) ? { env: { ...(opts.claudeNetworkEnv || {}), ...(connection.env || {}) } } : {}) },
   });
-  const args = buildClaudeNativeArgs({ model: opts.model, omitModel: cv.COMPANY_CLI && !opts.model,
+  const args = buildClaudeNativeArgs({ model: modelForWindow(opts.model, opts.contextWindowOverride), omitModel: cv.COMPANY_CLI && !opts.model,
     effort: process.env.CLAUDE_HUB_NO_EFFORT_MAX === '1' ? null
       : claudeLaunchEffortPlan(opts.effort, { env, cwd, settingSources: opts.settingSources }).effort,
     // 不认的值（如 Claude 不开放的 auto）落回缺省 bypass，不让建会话直接失败。
@@ -1457,15 +1459,16 @@ function applyClaudeSessionEnv(sessionEnv, cv, launch = {}) {
     // 公司模型：经本机反代用 CodeAgent 账号（core/company-model-proxy.js），会话 Key 带会话标识以便粘号。
     // 上游是 API 网关（部门 API key）时，会话 Key 带网关标记，反代转给网关（2026-11-19）。
     require('./company-model-proxy').applyClaudeEnv(sessionEnv, { dataDir: getHubDataDir(), sessionId: launch.sessionId, model: launch.model || cv.CLAUDE_API_MODEL, account: launch.companyProxyAccount,
-      gateway: cv.CLAUDE_UPSTREAM === 'gateway', gatewayId: launch.companyGatewayId || '' });
+      gateway: cv.CLAUDE_UPSTREAM === 'gateway', gatewayId: launch.companyGatewayId || '', contextWindowOverride: launch.contextWindowOverride });
     return 'proxy';
   }
+  Object.assign(sessionEnv, require('./claude-connection-settings').contextEnv(launch.contextWindowOverride));
   if (cv.COMPANY_CLI) {
     // Empty fields belong to the installed CLI. In particular, do not delete
     // its existing login environment or synthesize an endpoint/model.
     if (cv.CLAUDE_API_BASE_URL) sessionEnv.ANTHROPIC_BASE_URL = cv.CLAUDE_API_BASE_URL;
     // 一个接口多个模型时，用启动中心选的那个（R45-3 审查 P2-1），没选才用接口的默认模型。
-    if (launch.model || cv.CLAUDE_API_MODEL) sessionEnv.ANTHROPIC_MODEL = launch.model || cv.CLAUDE_API_MODEL;
+    if (launch.model || cv.CLAUDE_API_MODEL) sessionEnv.ANTHROPIC_MODEL = modelForWindow(launch.model || cv.CLAUDE_API_MODEL, launch.contextWindowOverride);
     if (cv.CLAUDE_API_KEY) {
       sessionEnv.ANTHROPIC_AUTH_TOKEN = cv.CLAUDE_API_KEY;
       for (const key of ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR', 'CLAUDE_CODE_SESSION_ACCESS_TOKEN']) delete sessionEnv[key];
@@ -1876,10 +1879,10 @@ function getCodexApiHome() {
   return path.join(getHubDataDir(), 'codex-api-profile');
 }
 
-function ensureCodexApiProfile(cv, projectDir) {
+function ensureCodexApiProfile(cv, projectDir, contextWindowOverride) {
   const baseUrl = cv.CODEX_API_BASE_URL || (cv.COMPANY_CLI ? '' : 'https://api.openai.com/v1');
   return require('./codex-api-home').writeCodexApiHome(cv.CODEX_API_HOME || getCodexApiHome(), {
-    provider: cv.CODEX_API_PROVIDER || 'openai-api', baseUrl,
+    provider: cv.CODEX_API_PROVIDER || 'openai-api', baseUrl, contextWindowOverride,
     model: cv.CODEX_API_MODEL || (cv.COMPANY_CLI ? '' : DEFAULT_MODEL_BY_KIND.codex),
     apiKey: cv.CODEX_API_KEY || '', wireApi: cv.CODEX_API_WIRE_API || 'responses', projectDir,
     requiresAuth: !!(cv.CODEX_API_KEY || !cv.COMPANY_CLI), reasoningEffort: cv.COMPANY_CLI ? require('./session-creation-defaults').COMPANY_API_DEFAULT_EFFORT : CODEX_REASONING_EFFORT,
@@ -2184,6 +2187,7 @@ function buildNativeCodexOptions(info, opts, env) {
     model_reasoning_effort:normalizeCodexEffort(info.effort),
     'windows.sandbox':'unelevated', 'notice.hide_full_access_warning':true };
   if (info.contextMax) threadConfig.model_context_window = info.contextMax;
+  if (contextWindows.valid(info.contextWindowOverride)) config.model_context_window = info.contextWindowOverride;
   if (opts.codexInstructionFile) threadConfig.model_instructions_file = opts.codexInstructionFile;
   // 显式的审批/沙箱（老会话落盘值、内部调用）优先；否则按启动中心为 Codex 选的权限模式（同 PTY 路径）。
   const nativePermission = codexNativePermission(info && info.kind, opts);
@@ -2919,6 +2923,9 @@ class SessionManager extends EventEmitter {
     else if (this.memoryService?.hubRules?.isSystemPromptFile(opts.appendSystemPromptFile)) opts = { ...opts, appendSystemPromptFile: undefined };
     const id = opts.id || uuid();
     const freshLaunch = require('./session-history-state').isFreshLaunch(kind, opts);
+    // 只在新建时取得偏好；恢复、交接沿用快照。旧会话没有快照，仍按原有逻辑启动。
+    const contextWindowOverride = contextWindows.snapshot(kind, opts, freshLaunch, getConfig());
+    opts = { ...opts, contextWindowOverride };
     // 精简默认不加载外接工具（2026-12-13 产品负责人定；Codex 复核 P1）：在主进程统一定，启动中心以外的新建入口（快捷新建、命令行等）同样生效。
     // 明确选过的（none / all）照选的；新建、没选、任务档是精简 → none；恢复、改建等路径各自带回原值（旧会话没有记录的按「加载」，与改动前一样）。
     if (isCodeAgentKind(kind)) {
@@ -3048,7 +3055,7 @@ class SessionManager extends EventEmitter {
       if (opts.effort && !CODEX_EFFORT_LEVELS.has(opts.effort)) throw new Error('Codex 思考档无效，未降低精度');
       if (opts.mcpProfile && !CODEX_MCP_PROFILES.has(opts.mcpProfile)) throw new Error('Codex MCP 配置档无效');
       if (opts.codexSpeedTier && !CODEX_SPEED_TIERS.has(opts.codexSpeedTier)) throw new Error('Codex 服务通道无效');
-      if (opts.contextMax != null && !normalizeCodexContextWindow(opts.contextMax)) throw new Error('Codex 上下文配置无效');
+      if (opts.contextMax != null && opts.contextMax !== contextWindowOverride && !normalizeCodexContextWindow(opts.contextMax)) throw new Error('Codex 上下文配置无效');
       const nativeConfig=getLaunchValues();
       if(!nativeConfig.COMPANY_CLI && !webRoute && nativeConfig.CODEX_BACKEND==='api' && !nativeConfig.CODEX_API_KEY) throw new Error('Codex API 账号未配置密钥，未切换到订阅账号');
       if(!nativeConfig.COMPANY_CLI && !webRoute && opts.codexProfile && resolveCodexSubscriptionProfile(nativeConfig,opts.codexProfile).id!==opts.codexProfile) throw new Error('Codex 账号配置不存在，未切换到默认账号');
@@ -3268,7 +3275,7 @@ class SessionManager extends EventEmitter {
 
     if (isClaude) {
       const cv = getLaunchValues();
-      applyClaudeSessionEnv(sessionEnv, cv, { sessionId: id, model: opts.model, companyProxyAccount: opts.companyProxyAccount, companyGatewayId: apiSourceId });
+      applyClaudeSessionEnv(sessionEnv, cv, { sessionId: id, model: opts.model, companyProxyAccount: opts.companyProxyAccount, companyGatewayId: apiSourceId, contextWindowOverride });
       // 助理走部门 key：Claude Code 默认把 401 也重试 10 次（假网关实测约 4 分钟才报出来），key 错时助理一直转圈。
       // 只重试 2 次（同一实测 1 次重试 7 秒就报出），首字慢的重试仍由本机反代自己做。
       if (gatewayRoute && !sessionEnv.CLAUDE_CODE_MAX_RETRIES) sessionEnv.CLAUDE_CODE_MAX_RETRIES = '2';
@@ -3634,12 +3641,12 @@ class SessionManager extends EventEmitter {
       }
       if (cv.COMPANY_CLI && cv.CODEX_BACKEND === 'proxy') {
         // 公司模型：独立的 Codex home，提供方指向本机反代；Key 放在会话环境变量里，按会话粘号。
-        require('./company-model-proxy').applyCodexEnv(sessionEnv, { dataDir: getHubDataDir(), sessionId: id,
+        require('./company-model-proxy').applyCodexEnv(sessionEnv, { dataDir: getHubDataDir(), sessionId: id, contextWindowOverride,
           model: resolveCodexLaunchModel(cv, opts.model, apiSourceId), projectDir: spawnCwd, account: opts.companyProxyAccount, gateway: cv.CODEX_UPSTREAM === 'gateway', gatewayId: apiSourceId, effort: opts.effort });
         codexSessionsRoot = path.join(sessionEnv.CODEX_HOME, 'sessions');
       } else if (isCodexApiBackend(cv)) {
         // config.toml 里的默认模型也写这次选的那个（一个接口多个模型，R45-3 审查 P2-1）。
-        sessionEnv.CODEX_HOME = ensureCodexApiProfile(cv.COMPANY_CLI && opts.model ? { ...cv, CODEX_API_MODEL: resolveCodexLaunchModel(cv, opts.model) } : cv, spawnCwd);
+        sessionEnv.CODEX_HOME = ensureCodexApiProfile(cv.COMPANY_CLI && opts.model ? { ...cv, CODEX_API_MODEL: resolveCodexLaunchModel(cv, opts.model) } : cv, spawnCwd, contextWindowOverride);
         // chat 协议经本机转换口（127.0.0.1）：同事电脑普遍挂公司代理，Codex 连本机不能被代理环境变量带走。
         require('./company-model-proxy').applyNoProxy(sessionEnv);
         // API 模式 codex 把 rollout 写到 isolated home（不写 ~/.codex/sessions）。
@@ -4106,8 +4113,8 @@ class SessionManager extends EventEmitter {
       : null;
     const normalizedContextMax = normalizeCodexContextWindow(opts.contextMax);
     const effectiveContextMax = isCodexRuntime
-      ? resolveCodexContextWindow(currentModel && currentModel.id, normalizedContextMax, { configDir: sessionEnv.CODEX_HOME })
-      : (typeof opts.contextMax === 'number' ? opts.contextMax : null);
+      ? resolveCodexContextWindow(currentModel && currentModel.id, normalizedContextMax, { configDir: sessionEnv.CODEX_HOME }, contextWindowOverride)
+      : contextWindowOverride || (typeof opts.contextMax === 'number' ? opts.contextMax : null);
 
     // 思考档换算与启动参数同一份（卡片 / PTY 驱动里按同样的 env、cwd 算过一次 --effort）：记录、提示都从这里取（#2578）。
     const claudeEffortPlan = isClaude ? claudeLaunchEffortPlan(opts.effort, { env: sessionEnv, cwd: spawnCwd, settingSources: opts.settingSources }) : null;
@@ -4214,6 +4221,7 @@ class SessionManager extends EventEmitter {
       ...(typeof opts.contextUsed === 'number' ? { contextUsed: opts.contextUsed } : {}),
       ...(opts.sessionUsage ? { sessionUsage: opts.sessionUsage } : {}),
       ...(typeof effectiveContextMax === 'number' ? { contextMax: effectiveContextMax } : {}),
+      ...(contextWindowOverride ? { contextWindowOverride } : {}),
       // contextMax is the launch request and must remain stable for
       // resume/fork/relaunch. Codex reports the clamped effective value later
       // through token_count; keep that observation in a separate field.
@@ -4938,12 +4946,13 @@ class SessionManager extends EventEmitter {
       const codexReasoningArg = buildCodexReasoningConfigArg(normalizeCodexEffort(opts.effort), codexPermissionMode)
         + require('./codex-user-config-guard').codexStatusLineConfigArg(sessionEnv.CODEX_HOME || null)
         + buildCodexSpeedTierArg(effectiveCodexSpeedTier)
-        + buildCodexContextWindowArg(effectiveContextMax);
+        + buildCodexContextWindowArg(effectiveContextMax, contextWindowOverride);
       const codexInstructionFile = opts.codexInstructionFile || null;
       let cmd;
       if (opts.channelPtyCommand?.trim() || Array.isArray(opts.channelPtyArgs)) {
         cmd = ' '+(opts.channelPtyCommand?.trim() || 'codex '+opts.channelPtyArgs
           .map(value=>"'"+String(value).replace(/'/g,"''")+"'").join(' '));
+        if (contextWindowOverride && !cmd.includes('model_context_window=')) cmd += buildCodexContextWindowArg(null, contextWindowOverride);
         // 没有显式审批 / 沙箱参数时沿用这次选的权限模式（默认完全放开，同普通终端会话）。
         if (!/--(?:dangerously-bypass-approvals-and-sandbox|ask-for-approval|sandbox)|(?:^|\s)-[as](?:\s|$)/.test(cmd)) cmd += codexBypassFlag;
       } else if (opts.codexForkSid) {
@@ -6902,7 +6911,7 @@ ${treeKill}
       const codexReasoningArg = buildCodexReasoningConfigArg(normalizeCodexEffort(s.info && s.info.effort), codexRelaunchPermission)
         + require('./codex-user-config-guard').codexStatusLineConfigArg(codexConfigDir)
         + buildCodexSpeedTierArg(resolveCodexSpeedTier(runtimeKind, s.info && s.info.codexSpeedTier))
-        + buildCodexContextWindowArg(resolveCodexContextWindow(codexRelaunchModel, s.info && s.info.contextMax, { configDir: codexConfigDir }));
+        + buildCodexContextWindowArg(resolveCodexContextWindow(codexRelaunchModel, s.info && s.info.contextMax, { configDir: codexConfigDir }), s.info?.contextWindowOverride);
       ensureCodexMcpEntries(codexConfigDir, [], CODEX_MANAGED_MCP_NAMES);
       cmd = ` codex${require('./permission-modes').codexPermissionArgs(codexRelaunchPermission).flag}${codexRelaunchModel ? ' --model ' + quotePowerShellLiteral(codexRelaunchModel) : ''}${codexReasoningArg}${this._sceneRelaunchFlags(s, 'codex')}`;
       const relaunchMcpProfile = resolveCodexMcpProfile(runtimeKind, s.info && s.info.mcpProfile);
@@ -6986,10 +6995,10 @@ ${treeKill}
       // Some PTY implementations do not retain options.env. Rebuild the Hub
       // connection instead of emitting an empty token/endpoint on relaunch.
       if (require('./claude-connection-settings').connectionEnv(cv, relaunchEnv, modelId)) {
-        applyClaudeSessionEnv(relaunchEnv, cv, { sessionId, model: modelId, companyProxyAccount: s.info?.companyProxyAccount, companyGatewayId: relaunchSource?.gatewayId || '' });
+        applyClaudeSessionEnv(relaunchEnv, cv, { sessionId, model: modelId, companyProxyAccount: s.info?.companyProxyAccount, companyGatewayId: relaunchSource?.gatewayId || '', contextWindowOverride: s.info?.contextWindowOverride });
       }
       const connection = require('./claude-connection-settings').connectionSettings({
-        values: cv, env: relaunchEnv, model: modelId, cwd: s.info?.cwd,
+        values: cv, env: relaunchEnv, model: modelId, cwd: s.info?.cwd, contextWindowOverride: s.info?.contextWindowOverride,
       });
       // 「只允许改工作目录内的文件」：原地重拉同样带上拦截 hook；放行目录与这次实际 --add-dir 的一致（会话自带的、Hub 固定的、场景加的）。
       const sceneAddDirs = (() => {
@@ -7039,7 +7048,7 @@ ${treeKill}
       if (s.info) s.info.hubRulesSystem = SessionManager.hubRulesRecord(relaunchRules);
       const rulesFlag = relaunchRules ? supportedClaudeFragment('--append-system-prompt-file', ` --append-system-prompt-file "${relaunchRules.file}"`) : '';
       const addDirFlag = supportedClaudeFragment('--add-dir', claudeNativeAddDirs(s.info && s.info.addDirs, { hubDirs: !(s.purpose === 'teammate-visitor' || (s.info && s.info.purpose === 'teammate-visitor')) }).map(dir => ` --add-dir "${dir}"`).join(''));
-      const claudeModel = resolveClaudeLaunchModel(relaunchValues(), modelId, relaunchSource?.gatewayId || '');
+      const claudeModel = modelForWindow(resolveClaudeLaunchModel(relaunchValues(), modelId, relaunchSource?.gatewayId || ''), s.info?.contextWindowOverride);
       cmd = ` claude${claudeModel ? supportedClaudeFragment('--model', ' --model ' + quotePowerShellLiteral(claudeModel)) : ''}${effortFlag}${relaunchPermissionFlag}${supportedClaudeFragment('--settings', fastFlag)}${mcpFlag}${addDirFlag}${rulesFlag}${this._sceneRelaunchFlags(s, 'claude')}${supportedClaudeFragment('--settings', isolation)}\r\n`;
     } else if (deepseekClaude.isDeepSeekClaudeKind(kind)) {
       // PTY 的环境变量（接入端点、Key、模型名、配置目录）在会话创建时已经写好，原地重拉只需同一套参数。
@@ -7281,6 +7290,7 @@ ${treeKill}
       ...(typeof info.contextUsed === 'number' ? { contextUsed: info.contextUsed } : {}),
       ...(info.sessionUsage ? { sessionUsage: info.sessionUsage } : {}),
       ...(typeof info.contextMax === 'number' ? { contextMax: info.contextMax } : {}),
+      ...(info.contextWindowOverride ? { contextWindowOverride: info.contextWindowOverride } : {}),
       ...(typeof info.contextEffectiveMax === 'number' ? { contextEffectiveMax: info.contextEffectiveMax } : {}),
       ...(info.backgroundJobs ? { backgroundJobs: info.backgroundJobs } : {}),
       ...(typeof info.contextEffectiveObservedAt === 'number'

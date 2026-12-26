@@ -559,6 +559,7 @@ function createResumeSessionHandler(deps) {
       ...(typeof meta.contextUsed === 'number' ? { contextUsed: meta.contextUsed } : {}),
       ...(meta.sessionUsage ? { sessionUsage: meta.sessionUsage } : {}),
       ...(typeof meta.contextMax === 'number' ? { contextMax: meta.contextMax } : {}),
+      ...(meta.contextWindowOverride ? { contextWindowOverride: meta.contextWindowOverride } : {}),
       ...(typeof meta.contextEffectiveMax === 'number'
         ? { contextEffectiveMax: meta.contextEffectiveMax }
         : {}),

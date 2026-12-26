@@ -12,26 +12,19 @@ const QUESTIONS = [
   { n: 4, tag: '【调研·渠道】', text: '你是从什么渠道了解到AI HUB的？' },
   { n: 5, tag: '【调研·寄语】', text: '你最想对AI HUB团队说的话' },
 ];
-const MIN_CHARS = 15;
+const MIN_CHARS = 1;
 const TITLE_MAX = 60;
 
 // 去掉所有空白后的字数（按字符计，emoji 记 1 个）
 const effectiveLength = s => Array.from(String(s == null ? '' : s).replace(/\s+/g, '')).length;
 
-// 凑字判定：去掉标点和「无 / 挺好 / 不错 / 没有」这类空话后，剩下的实义内容不足 6 个字，或整段只用了不到 5 种不同的字。
-const PUNCT = /[\s\p{P}\p{S}]+/gu;
-const FILLER = /(暂时?没有|没有了?|暂无|无|挺好的?|很好的?|都好|好用|不错|还行|还可以|一般般?|没意见|没想法|没什么|随便|哈+|啊+|嗯+|呵+|的|了|吧|呢|啦|吗|是|就|也|都|很|挺|比较|非常)/g;
-function isFiller(s) {
-  const plain = String(s == null ? '' : s).replace(PUNCT, '');
-  if (new Set(Array.from(plain)).size < 5) return true;
-  return Array.from(plain.replace(FILLER, '')).length < 6;
-}
-// 有效作答：去空白后 ≥ 15 字，且不是凑字。
+// 2026-12-26 起去掉 15 字与凑字门槛，自由反馈不拦截（保留导出以兼容旧调用方）。
+const isFiller = () => false;
+
+// 有效作答：去掉空白后非空（≥ 1 个字符）即有效，不限字数。
 function answerState(s) {
   const len = effectiveLength(s);
-  if (!len) return { len, valid: false, reason: 'empty' };
-  if (len < MIN_CHARS) return { len, valid: false, reason: 'short' };
-  if (isFiller(s)) return { len, valid: false, reason: 'filler' };
+  if (len < MIN_CHARS) return { len, valid: false, reason: 'empty' };
   return { len, valid: true, reason: '' };
 }
 const isValidAnswer = s => answerState(s).valid;
