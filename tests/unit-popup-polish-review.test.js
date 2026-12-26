@@ -140,9 +140,11 @@ test('重启恢复：「打开」对没加载进内存的会话也能用；不�
   assert.match(read('renderer/renderer.js'), /openSession:id => openSessionById\(id\),/);
 });
 
-test('「没确认收到」卡有 ×：只在本窗口隐藏这一张，不改判定、不重发', () => {
+test('「没确认收到」卡有 ×：只在本窗口收起待处理记录，不改判定、不重发', () => {
   const src = read('renderer/channel-ui.js');
-  assert.match(src, /card\.kind === 'uncertain-send' && !card\.done/);
-  assert.match(src, /hiddenCards\.add\(hiddenKey\(sessionId, card\)\);\r?\n\s*paintDecisions\(sessionId\);/);
-  assert.doesNotMatch(src.slice(src.indexOf('const hiddenCards'), src.indexOf('const title = doc.createElement')), /onDecision/, '× 不走决策（不重发、不算不发）');
+  const dismiss = src.slice(src.indexOf('const hiddenCards'), src.indexOf('const title = doc.createElement'));
+  assert.match(dismiss, /if \(!card\.done\)[\s\S]*close\.textContent = '×'[\s\S]*card\.kind === 'uncertain-send'/);
+  assert.match(dismiss, /close\.addEventListener\('click'[\s\S]*foldDecisions\(sessionId\);/);
+  assert.match(dismiss, /for \(const card of cards\) hiddenCards\.add\(hiddenKey\(sessionId, card\)\);[\s\S]*paintDecisions\(sessionId\);/);
+  assert.doesNotMatch(dismiss, /onDecision|resolveOutbox|ipcRenderer\.invoke/, '× 不走决策（不重发、不算不发）');
 });

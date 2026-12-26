@@ -13,8 +13,8 @@ test('状态点：没有会话、已关闭、运行中、卡住、等待、报�
   assert.match(bs.backstageStatus('s1', { state: 'running', meta: '12s', lastOutputAt: NOW - 5000 }, NOW).text, /运行中 · 12s/);
   const stuck = bs.backstageStatus('s1', { state: 'running', lastOutputAt: NOW - bs.STUCK_MS - 15000 }, NOW);
   assert.equal(stuck.tone, 'stuck');
-  assert.match(stuck.text, /可能卡住 · 1 分 45 秒没有新输出/);
-  assert.equal(stuck.short, '1 分 45 秒');
+  assert.match(stuck.text, /可能卡住 · 3 分 15 秒没有新输出/);
+  assert.equal(stuck.short, '3 分 15 秒');
   // 启动阶段不算卡住；没有任何输出时间也不算卡住
   assert.equal(bs.backstageStatus('s1', { state: 'starting', lastOutputAt: NOW - 10 * 60000 }, NOW).tone, 'running');
   assert.equal(bs.backstageStatus('s1', { state: 'running', lastOutputAt: 0 }, NOW).tone, 'running');

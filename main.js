@@ -3493,6 +3493,12 @@ afterStartupProceed(() => {
   t.unref?.();
 });
 app.on('will-quit', () => { try { childLifecycle.shutdownSync(); } catch (_) {} });
+// 电脑休眠时间不计入会话静默。唤醒不代替确认，不改变队列。
+app.whenReady().then(() => powerMonitor.on('resume', () => {
+  const at = Date.now();
+  require('./core/session-warning').noteResume(at);
+  sendToRenderer('session-system-resumed', { at });
+}));
 app.once('will-quit', () => { try { require('./core/codex-chat-bridge').stop(); } catch (_) {} });
 afterStartupProceed(async () => {
   await companyProxyService.syncWithConfig();

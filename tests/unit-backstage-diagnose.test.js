@@ -56,8 +56,8 @@ test('按后台会话状态：没有会话、已关闭、报错、卡住、等�
   assert.equal(run({ runtime: null }).cause, 'session-gone');
   assert.match(run({ runtime: null, canRecreate: true }).todo, /重新打开/);
   assert.equal(run({ runtime: { state: 'failed' } }).cause, 'session-failed');
-  const stuck = run({ runtime: { state: 'running', lastOutputAt: NOW - 125000 } });
-  assert.equal(stuck.cause, 'stuck'); assert.match(stuck.text, /2 分 5 秒没有新输出/); assert.ok(acts(stuck).includes('known:session-restart'));
+  const stuck = run({ runtime: { state: 'running', lastOutputAt: NOW - 185000 } });
+  assert.equal(stuck.cause, 'stuck'); assert.match(stuck.text, /3 分 5 秒没有新输出/); assert.ok(acts(stuck).includes('known:session-restart'));
   assert.equal(run({ runtime: { state: 'running', lastOutputAt: NOW - 3000 } }).cause, 'ok');
   assert.equal(run({ runtime: { state: 'waiting' } }).cause, 'waiting-input');
   assert.equal(run({ runtime: { state: 'dormant' } }).cause, 'dormant');
@@ -77,10 +77,10 @@ test('脱敏：用户名、邮箱、密钥、凭据、工号、链接参数、�
 });
 
 test('诊断信息：版本、入口、后台状态、结论、脱敏错误、能力；不带会话完整编号', () => {
-  const result = run({ runtime: { state: 'running', lastOutputAt: NOW - 125000 } });
-  const text = D.diagnosticText({ version: '5.6.117', label: '助理', sessionId: '6e612e8e-2f96-48fa-9bc6-b6d7b221abd1', kind: 'codeagent', runtime: { state: 'running', lastOutputAt: NOW - 125000 },
+  const result = run({ runtime: { state: 'running', lastOutputAt: NOW - 185000 } });
+  const text = D.diagnosticText({ version: '5.6.117', label: '助理', sessionId: '6e612e8e-2f96-48fa-9bc6-b6d7b221abd1', kind: 'codeagent', runtime: { state: 'running', lastOutputAt: NOW - 185000 },
     entry: { error: ['C:', 'Users', 'lisi', 'a.log'].join('\\') + ' ETIMEDOUT', capability: { codeagent: true, api: false } }, result, now: NOW });
-  assert.match(text, /版本：v5\.6\.117/); assert.match(text, /入口：助理/); assert.match(text, /运行中，已 2 分 5 秒没有新输出 · codeagent · 编号 6e612e8e/);
+  assert.match(text, /版本：v5\.6\.117/); assert.match(text, /入口：助理/); assert.match(text, /运行中，已 3 分 5 秒没有新输出 · codeagent · 编号 6e612e8e/);
   assert.match(text, /自检结论：后台可能卡住了（stuck）/); assert.match(text, /CodeAgent：已检测到；部门 API：未接/);
   assert.ok(!text.includes('lisi')); assert.ok(!text.includes('b6d7b221abd1'));
 });

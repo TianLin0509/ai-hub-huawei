@@ -1,4 +1,7 @@
 {
+  "收起提示，保留待处理记录": "Hide this notice and keep the pending item",
+  "查看下一条（另有 {0} 条）": "View next ({0} more)",
+  "待处理记录（{0} 条）": "Pending items ({0})",
   "正在重启这个会话…": "Restarting this session…",
   "正在按新权限重启这个会话…": "Restarting this session with the new permission…",
   "会话起来后自动回到右屏，聊天记录接着用。": "It returns to the right pane once ready, with the chat history kept.",

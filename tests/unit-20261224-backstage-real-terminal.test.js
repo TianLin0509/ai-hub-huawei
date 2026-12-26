@@ -118,10 +118,10 @@ test('右屏 / 成员视图切到终端时恢复绘制（会话在主窗口看�
   assert.equal(painted, 1);
 });
 
-test('90 秒没输出的链接：会打断的引擎写明「会中断这一轮」，挂接的 CodeAgent 不写', () => {
+test('3 分钟没输出的链接：会打断的引擎写明「会中断这一轮」，挂接的 CodeAgent 不写', () => {
   const { deriveChannelStatus } = require('../renderer/channel-status.js');
   const now = Date.now();
-  const text = session => deriveChannelStatus({ channelPrimary: 'structured', ...session }, { channel: 'structured', phase: 'active', lastOutputAt: now - 100000 },
+  const text = session => deriveChannelStatus({ channelPrimary: 'structured', ...session }, { channel: 'structured', phase: 'active', lastOutputAt: now - 190000 },
     { now, runtime: { state: 'running' } }).staleText;
   assert.match(text({ kind: 'claude', runtimeBackend: 'claude-stream-json' }), /点这里打开真实终端（会中断这一轮）$/);
   assert.match(text({ kind: 'codeagent' }), /点这里打开真实终端$/);

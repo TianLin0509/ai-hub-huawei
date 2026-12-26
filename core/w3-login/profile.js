@@ -22,8 +22,23 @@ function paths(dataDir) {
   };
 }
 
+function readJsonResult(file) {
+  let raw;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return { status: 'missing', value: undefined };
+    return { status: 'error', code: (e && e.code) || 'READ_ERR', value: undefined };
+  }
+  try {
+    return { status: 'ok', value: JSON.parse(raw) };
+  } catch {
+    return { status: 'error', code: 'PARSE_ERR', value: undefined };
+  }
+}
 function readJson(file, fallback) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
+  const r = readJsonResult(file);
+  return r.status === 'ok' ? r.value : fallback;
 }
 function writeJsonAtomic(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -110,4 +125,4 @@ function sweepBroken(dataDir) {
   return removed;
 }
 
-module.exports = { paths, readJson, writeJsonAtomic, assertOwned, prepareProfile, clearStaleEdgeLock, corruptionEvidence, removeProfile, resetProfile, sweepBroken, ROOT_NAME, PROFILE_NAME };
+module.exports = { paths, readJson, readJsonResult, writeJsonAtomic, assertOwned, prepareProfile, clearStaleEdgeLock, corruptionEvidence, removeProfile, resetProfile, sweepBroken, ROOT_NAME, PROFILE_NAME };

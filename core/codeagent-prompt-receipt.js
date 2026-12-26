@@ -1,8 +1,8 @@
 'use strict';
 
 // 同一后台 8 路实测，两轮正常 7 路从提交到 busy 最慢分别为 1.753 和 2.241 秒。
-// 只处理个人共享卡片的首问，10 秒内有任何执行证据就交还原有收发链。
-const FIRST_EVENT_MS = 10_000;
+// 慢启动也可能返回空列表，给首问与普通发送相同的等待时间再核查。
+const { SILENCE_MS, timerResumeAt } = require('./session-warning');
 const STOP_MS = 3000;
 
 function watchReceipt(client, pending, response, repeat) {
@@ -72,9 +72,17 @@ function watchReceipt(client, pending, response, repeat) {
     client.emit('receipt-check', '');
     watchReceipt(client, pending, retry, null);
   }
-  pending.receiptTimer = setTimeout(() => {
+  const waitMs = client.firstEventMs || SILENCE_MS;
+  const beginCheck = expectedAt => {
+    const left = timerResumeAt(pending, expectedAt) + waitMs - Date.now();
+    if (left > 0) {
+      pending.receiptTimer = setTimeout(beginCheck, left, Date.now() + left);
+      pending.receiptTimer.unref?.();
+      return;
+    }
     void check().catch(unknown).finally(() => { pending.receiptStopping = null; });
-  }, FIRST_EVENT_MS);
+  };
+  pending.receiptTimer = setTimeout(beginCheck, waitMs, Date.now() + waitMs);
   pending.receiptTimer.unref?.();
 }
 

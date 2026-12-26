@@ -78,7 +78,10 @@ function makeSessionItem(session, now = Date.now(), { isTeamMember = false } = {
   const runtime = getSessionRuntimeTruth(session, { now });
   const running = sessionRuntimeIsActive(session, { now }) || isGroupChatMemberRunning(session, now);
   const runStartedAt = running ? runStartedAtOf(session, now) : 0;
-  const lastActivityAt = Math.max(itemTime(session), finiteNumber(session._lastOutputTs) || 0);
+  const channel = require('./channel-status');
+  const watch = session.nativeRuntime?.liteWatch;
+  const lastActivityAt = Math.max(itemTime(session), finiteNumber(session._lastOutputTs) || 0,
+    runStartedAt, channel.lastOutputAt(session));
   const elapsedMs = running && runStartedAt > 0 ? Math.max(0, now - runStartedAt) : null;
   const contextPct = finiteNumber(session.contextPct);
   const rawUnread = !rate && sessionHasCompletedUnread(session);
@@ -96,6 +99,8 @@ function makeSessionItem(session, now = Date.now(), { isTeamMember = false } = {
     cwd: typeof session.cwd === 'string' ? session.cwd : '',
     lastMessageTime: itemTime(session),
     lastActivityAt,
+    checkSilence: channel.hasOwnWatch(session) ? watch?.phase === 'stuck' && session.nativeRuntime?.state === 'running'
+      : channel.canCheckSilence(session) && !channel.toolRunning(session),
     lastCompletedAt: finiteNumber(session.lastCompletedAt) || 0,
     lastRunDurationMs: finiteNumber(session.lastRunDurationMs),
     runStartedAt,
@@ -312,7 +317,7 @@ function buildExceptions(items, options = {}) {
       });
       continue;
     }
-    if (item.running && item.elapsedMs >= STALLED_TASK_MS
+    if (item.running && item.checkSilence !== false && item.elapsedMs >= STALLED_TASK_MS
         && now - item.lastActivityAt >= STALE_OUTPUT_MS) {
       add({
         id: `session-stalled:${item.id}`,

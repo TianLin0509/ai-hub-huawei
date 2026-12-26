@@ -3101,7 +3101,7 @@ function syncBackstageButton(visible = !currentAppToolbarView() && !!activeSessi
     backstageLabel.textContent = backstageLabel.dataset.originalLabel;
     delete backstageLabel.dataset.originalLabel;
   }
-  // 90 秒没有真实输出：后台按钮带小圆点（只有结构化会话会算出 backstageDot）。
+  // 持续静默才显示后台按钮上的小圆点。
   backstageButton.classList.toggle('has-channel-dot', structuredPlan && visible && mode !== 'pty'
     && channelUi.statusFor(planSession, { runtime: deriveSessionRuntimeStatus(planSession, { isRunning: isSessionCardWorking(planSession) }) }).backstageDot);
   codeagentCardHint?.sync({ session: planSession, view: mode, visible });
@@ -5917,8 +5917,13 @@ function _updateStreamingIndicator(sessionId) {
 
 // === 结构化会话的静默兜底行（renderer/live-silence-line.js）===
 // 回合在跑、卡片 15 秒没有新可见内容时写正在做什么；「可能卡住」与输入框状态行同源：
-// （与状态行同一个 90 秒门限）；工具在跑但 30 分钟没有任何输出也说可能卡住。给「看后台」「停止」。
+// 工具在跑但 30 分钟没有任何输出也提示可能卡住。给「看后台」「停止」。
 const _silenceVisible = new Map();
+ipcRenderer.on('session-system-resumed', (_event, { at }) => {
+  require('../core/session-warning').noteResume(at);
+  _silenceVisible.clear();
+  if (activeSessionId) _updateStreamingIndicator(activeSessionId);
+});
 function markStructuredStreamEvent(sessionId) {
   const session = sessions.get(sessionId);
   if (session?.channelPrimary === 'structured') session.lastOutputAt = Date.now();
@@ -5936,12 +5941,15 @@ function paintSilenceLine(sess, indicator, overlay, label) {
   // 换了一轮（开始时间变了）或卡片有了新内容，都从头算。
   if (!seen || seen.sig !== sig || seen.turn !== startedAt) { seen = { sig, at: now, turn: startedAt }; _silenceVisible.set(sess.id, seen); }
   const channelStatus = require('./channel-status');
+  if (!channelStatus.canCheckSilence(sess)) { removeSilenceLine(overlay, sess.id); return; }
   const ch = channelUi.statusFor(sess, { now, runtime: deriveSessionRuntimeStatus(sess, { isRunning: true }) });
   const model = silenceLine({ now, startedAt, lastVisibleAt: seen.at,
     lastEventAt: Math.max(channelStatus.lastOutputAt(sess, channelUi.store.get(sess.id)), seen.at), turns, label,
     ...(ch && ch.channel ? { stale: !!ch.stale } : {}) });
   let line = overlay.querySelector(`.live-silence-line[data-session-id="${CSS.escape(String(sess.id))}"]`);
-  if (!model) { line?.remove(); return; }
+  const activityAt = Math.max(channelStatus.lastOutputAt(sess, channelUi.store.get(sess.id)), seen.at);
+  if (!model || (seen.dismissedAt === activityAt && (!model.stuck || seen.dismissedStuck)) ||
+      (model.stuck && channelUi.hasWarning(sess.id))) { line?.remove(); return; }
   if (!line) {
     line = document.createElement('div');
     line.className = 'live-silence-line';
@@ -5949,11 +5957,21 @@ function paintSilenceLine(sess, indicator, overlay, label) {
     line.setAttribute('role', 'status');
     line.innerHTML = '<span class="live-silence-text"></span><span class="live-silence-acts">'
       + '<button type="button" class="live-silence-btn" data-silence-act="backstage" title="看后台的原始输出">看后台</button>'
-      + '<button type="button" class="live-silence-btn" data-silence-act="stop" title="中断当前这一轮">停止</button></span>';
+      + '<button type="button" class="live-silence-btn" data-silence-act="stop" title="中断当前这一轮">停止</button>'
+      + '<button type="button" class="live-silence-btn" data-silence-act="close" aria-label="收起这条（不会停止任务）" title="收起这条（不会停止任务）">×</button></span>';
     // 按这一行所属的会话操作，分屏时不会停错会话。
     const owner = String(sess.id);
     line.addEventListener('click', event => {
       const act = event.target?.closest?.('[data-silence-act]')?.dataset.silenceAct;
+      if (act === 'close') {
+        const current = _silenceVisible.get(sess.id);
+        if (current) {
+          current.dismissedAt = Number(line.dataset.activityAt);
+          current.dismissedStuck = line.dataset.stuck === '1';
+        }
+        line.remove();
+        return;
+      }
       if (act === 'backstage') { if (activeSessionId === owner) document.getElementById('btn-backstage')?.click(); }
       // 与输入框旁 ■ 同一个按钮：三家各自的中断走法都在它里面。
       else if (act === 'stop') document.querySelector(`.floating-input-bar[data-session-id="${CSS.escape(owner)}"] .floating-input-stop`)?.click();
@@ -5961,6 +5979,7 @@ function paintSilenceLine(sess, indicator, overlay, label) {
   }
   if (line.previousElementSibling !== indicator) indicator.after(line);
   line.dataset.stuck = model.stuck ? '1' : '';
+  line.dataset.activityAt = String(activityAt);
   const text = line.querySelector('.live-silence-text');
   if (text.textContent !== model.text) text.textContent = model.text;
 }
@@ -6407,7 +6426,10 @@ function clearFloatingInputStuck(bar) {
 }
 
 function reportFloatingSendFailure(sessionId, inputBox, text, reason, submissionId = '', result = null) {
-  reason = require('./composer-resend-strip').reasonText(reason);
+  const native = sessions.get(sessionId)?.nativeRuntime;
+  // 当前发送已由会话卡片提示核对，不再放回待发送框或另给一个重发按钮。
+  if (submissionId && native?.submission?.id === submissionId && native.submission.status === 'unknown') return;
+  reason = require('./composer-resend-strip').reasonText(require('../core/session-warning').warningText(reason));
   const restored = !!inputBox && !readContenteditablePlainText(inputBox) && !!text;
   if (restored) { replaceContenteditableText(inputBox, text); saveFloatingInputDraft(sessionId, inputBox); }
   // 等确认时 CLI 退回了命令行（2026-11-20）：CLI 可能在退出前已经收下这条，重发可能发两遍（Codex 复审），
@@ -6417,13 +6439,36 @@ function reportFloatingSendFailure(sessionId, inputBox, text, reason, submission
     inputBox?.closest?.('.floating-input-bar')?._resendStrip?.show({ text, reason, uncertain: true, submissionId });
     return;
   }
-  // CodeAgent 卡片模式 30 秒没接下这条（#171）：说清原因，重发条给「重新发送」；能安全换工具时再给「改用 Claude Code 继续」。不叫人去终端看。
-  const help = require('../core/codeagent-send-stall').stallHelp(sessions.get(sessionId), reason, {
+  // CodeAgent 卡片模式未接下这条（#171）：说清原因，重发条保留换工具的入口。
+  const help = codeAgentStallHelp(sessions.get(sessionId), reason);
+  showToast(help ? `${help.text}。${restored ? '原文已放回输入框。' : ''}` : `发送失败：${reason}。${restored ? '原文已放回输入框；' : ''}请先在终端核对是否已收到，再决定是否重发`, 'error', { sessionId });
+  inputBox?.closest?.('.floating-input-bar')?._resendStrip?.show({ text, reason, uncertain: true, submissionId, ...(help ? { help } : {}) });
+}
+
+function codeAgentStallHelp(session, reason) {
+  return require('../core/codeagent-send-stall').stallHelp(session, reason, {
     isMember: s => !!window.__teamUi?.memberInfo?.(s?.id),
     guardReason: require('../core/session-permission-switch').guardReason,
     kindAllowed: require('../core/distribution').kindAllowed });
-  showToast(help ? `${help.text}。${restored ? '原文已放回输入框。' : ''}` : `发送失败：${reason}。${restored ? '原文已放回输入框；' : ''}请先在终端核对是否已收到，再决定是否重发`, 'error', { sessionId });
-  inputBox?.closest?.('.floating-input-bar')?._resendStrip?.show({ text, reason, uncertain: true, submissionId, ...(help ? { help } : {}) });
+}
+
+// #171：待核对条和重发条互斥。只带走同一会话、同一提交的用户原文，不占用正在编辑的输入框。
+function stallAction(session, submission) {
+  const help = codeAgentStallHelp(session, submission.error);
+  if (!help?.alt || !submission.id) return null;
+  const delivery = floatingPromptDeliveries.get(session.id);
+  let text = delivery?.clientSubmissionId === submission.id ? delivery.handoffDraft : null;
+  if (!text) {
+    const other = sessionSplit?.secondary();
+    const turns = session.id === activeSessionId ? window._sessionTurns : other?.sessionId === session.id ? other.turns : null;
+    for (const turn of turns?.values() || []) {
+      if (turn.role === 'user' && turn.clientSubmissionId === submission.id) {
+        text = turn.assistantContext?.userText ?? turn.text;
+        break;
+      }
+    }
+  }
+  return text ? { label: help.alt, onClick: () => continueInClaudeCode(session.id, text) } : null;
 }
 
 // 「改用 Claude Code 继续」（#171，负责人 #183 拍板）：打开现成的新建会话窗口——预选 Claude Code、沿用工作目录，
@@ -6838,8 +6883,14 @@ window.__hubSessionRuntime = sessionId => {
   const rt = deriveSessionRuntimeStatus(s, { isRunning: isSessionCardWorking(s) });
   // 只给状态和计时，不给报错原文、等待说明（可能带路径、业务文字）；原文仍在报错区和终端里。
   // 最近一次「有进展」：终端输出、原生结构化内容（nativeFeedback）都算；本轮开始时间兜底，跨回合的旧时间被它盖住。
-  const turnStart = Number(s.runStartedAt) || Number(s.cardWorkingSince) || 0;
-  return { state: rt.state, meta: rt.meta, lastOutputAt: Math.max(lastPtyOutputAt.get(sessionId) || 0, Number(s.nativeFeedback?.receivedAt) || 0, turnStart) };
+  const channel = require('./channel-status');
+  const state = channelUi.store.get(sessionId);
+  const watch = s.nativeRuntime?.liteWatch;
+  const last = channel.hasOwnWatch(s)
+    ? (watch?.phase === 'stuck' && s.nativeRuntime.state === 'running' ? watch.since : 0)
+    : channel.canCheckSilence(s) && !channel.toolRunning(s, state)
+      ? Math.max(lastPtyOutputAt.get(sessionId) || 0, channel.lastOutputAt(s, state)) : 0;
+  return { state: rt.state, meta: rt.meta, lastOutputAt: last };
 };
 // 返回条看的是用户实际在操作的会话（分屏时是聚焦的那一屏），不是主区编号。
 window.__hubActiveSessionId = () => getFocusedSessionId();
@@ -7148,7 +7199,15 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   // 会话已记着待重发的原文时，重发条一建好就会画出来、问「原文在不在输入框里」——那时输入框还没建：
   // 经 resendBoxRef 读，没建好就答「不在」，草稿放回后再刷新一次（以前直接读 inputBox 会抛错，整个输入栏建不出来）。
   let resendBoxRef = null;
+  const resendToggle = document.createElement('button');
+  resendToggle.type = 'button';
+  resendToggle.className = 'composer-status-action';
+  resendToggle.hidden = true;
   bar._resendStrip = require('./composer-resend-strip').createResendStrip(document, bar, {
+    foldToggle: resendToggle,
+    onWarningChange: visible => {
+      if (sessions.get(sessionId)?.channelPrimary === 'structured') channelUi.setWarningVisible(sessionId, visible);
+    },
     store: composerResendPending, key: sessionId, waits: composerWaits,
     openBackstage: () => {
       if (pane.openTerminal) pane.openTerminal();
@@ -7177,7 +7236,12 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     const rect = el.getBoundingClientRect(), style = getComputedStyle(el);
     return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
   });
+  const reviewToggle = document.createElement('button');
+  reviewToggle.type = 'button';
+  reviewToggle.className = 'composer-status-action';
+  reviewToggle.hidden = true;
   const codexControls = createCodexNativeControls({
+    reviewToggle, stallAction,
     sessionId, invoke: (channel, payload) => ipcRenderer.invoke(channel, payload),
     openExternal: url => shell.openExternal(url),
     // 输入框上方细条里的「看后台」「在后台终端查看」：和顶栏「后台」按钮一样整屏切到后台终端（2026-12-07 用户：点后台要跳转后台，不要两列并行）。
@@ -7325,6 +7389,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     // 唤醒失败的「重试」：点下去状态行立刻变「重试中…」（wakeSurface.retry 负责置灰与恢复）。
     if (kind === 'wake-retry') { wakeSurface.retry(sessionId); return; }
     if (kind === 'reconnect') { void reconnectSession(sessionId); return; }
+    // 长时间无输出时「点这里打开真实终端」与「后台」使用同一入口。
     if (kind === 'channel-open-backstage') {
       if (activeSessionId === sessionId && currentView !== 'pty') void openMainBackstage(sessionId);
       return;
@@ -7427,7 +7492,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     const time = failure.at ? new Date(failure.at).toLocaleTimeString('zh-CN', { hour12: false }) : '时间未知';
     const head = document.createElement('div');
     head.className = 'composer-fail-detail-head';
-    head.textContent = `${time} · ${failure.message || '没有拿到具体原因'}`;
+    head.textContent = `${time} · ${require('../core/session-warning').warningText(failure.message) || '没有拿到具体原因'}`;
     const parts = [head];
     if (failure.tail && failure.tail.length) {
       const pre = document.createElement('pre');
@@ -7462,7 +7527,21 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     infoNotesDetail.hidden = !infoNotesDetail.hidden;
     infoNotesBtn.setAttribute('aria-expanded', String(!infoNotesDetail.hidden));
   });
-  statusRow.append(statusDot, statusText, statusDetail, infoNotesBtn, failFree, statusAction, failToggle, failClose);
+  const noticeClose = document.createElement('button');
+  noticeClose.type = 'button';
+  noticeClose.className = 'composer-fail-btn composer-fail-close';
+  noticeClose.textContent = '×';
+  noticeClose.hidden = true;
+  noticeClose.title = '关闭提示';
+  noticeClose.setAttribute('aria-label', noticeClose.title);
+  let dismissedNotice = '';
+  noticeClose.addEventListener('click', event => {
+    event.stopPropagation();
+    dismissedNotice = noticeClose.dataset.key;
+    const session = sessions.get(sessionId);
+    if (session) paintComposer(session);
+  });
+  statusRow.append(statusDot, statusText, statusDetail, noticeClose, reviewToggle, resendToggle, infoNotesBtn, failFree, statusAction, failToggle, failClose);
 
   // 快捷答复只把文本填进输入框并聚焦，**绝不自动发送** —— 替用户按下发送
   // 是这个界面最不该做的事：解析错一次就等于替他答错一次。
@@ -7890,6 +7969,20 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   // 底栏三个 chip、预算环、发送/停止。updateFloatingBarState 与每秒一次的
   // ticker 都调它，所以「工作中 · 38s」这类计时文案不需要各自再算一遍。
   let composerClockSignature=null;
+  // 输入栏与对话流共用一处优先级。未发的原文和需要手动核对的记录只折起，不代为处理。
+  function syncComposerWarnings(failure) {
+    const alertVisible = [codexControls.element, nativeControls.element].some(el => !el.hidden &&
+      el.querySelector('.native-strip.is-warn:not([hidden]):not(form), .native-strip.is-error:not([hidden])'));
+    paintFailNotice(alertVisible ? null : failure);
+    const blocked = alertVisible || !noticeClose.hidden || !!failure;
+    bar._resendStrip.setBlocked(blocked);
+  }
+  bar.addEventListener('click', e => {
+    if (e.target.closest?.('.native-strip-x,.native-notice-dismiss,.composer-resend-close,.composer-status-action')) {
+      setTimeout(() => { if (bar.isConnected) syncComposerWarnings(currentFailure); }, 0);
+    }
+  }, true);
+  let currentFailure = null;
   function paintComposer(session, now = Date.now(), clockOnly = false) {
     if (!session) return;
 
@@ -7904,7 +7997,8 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       showFailNotice: require('./fail-notice-pref').failNoticeEnabled(),
     });
     if (composer.dataset.state !== status.state) composer.dataset.state = status.state;
-    paintFailNotice(status.failure || null);
+    currentFailure = status.failure || null;
+    // 状态行使用当前会话的交接进度和静默判断。
     // 非结构化会话 channel.channel 为空，文字、动作、配色与原来完全一样。
     const channel = channelUi.statusFor(session, { now, runtime });
     const inBackstage = pane.isCard ? !pane.isCard() : (sessionId === activeSessionId && currentView === 'pty');
@@ -7960,7 +8054,13 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       ? `后台 ${runningJobs.length} 个：${runningJobs.map(job => job.label || job.kind || '任务').join('、')}`
       : '';
     // 原生面板里不需要用户决定的状态句（正在停止、尚未开始、配置报错……）与 CodeAgent-Lite 的「最近一步」放这里（2026-12-07），短句显示、完整内容进悬停。
-    const nativeNotice = require('./channel-status').nativeStatusNotice(session, { now });
+    let nativeNotice = require('./channel-status').nativeStatusNotice(session, { now });
+    const native = session.nativeRuntime;
+    const key = nativeNotice?.tone === 'warn' ? JSON.stringify([native?.epoch, native?.turnId, native?.submission?.id, nativeNotice.text]) : '';
+    if (!key) dismissedNotice = '';
+    if (key && (key === dismissedNotice || status.failure || native?.submission?.status === 'unknown' || session.nativeActionError)) nativeNotice = null;
+    noticeClose.hidden = !nativeNotice || !key || !!wakeLine;
+    if (noticeClose.dataset.key !== key) noticeClose.dataset.key = key;
     const nativeNoticeText = nativeNotice ? require('./channel-status').shortReason(nativeNotice.text) : '';
     const liteStepText = require('./channel-status').liteStepNotice(session, { now });
     const backgroundBusy = require('./session-background-tasks').isBackgroundPurpose(session.purpose) && isSessionCardWorking(session);
@@ -7969,7 +8069,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     // 终端按键刚被拦下：原因作为灰字放在状态行最前，恢复可输入或一阵子没再被拦后自动消失。
     const inputDroppedNote = session.channelPrimary === 'structured'
       ? inputDroppedNotes.textFor(session.id, { writable: channelTerminalWritable(session.id), at: now, visible: sessionShownNow(session.id) }) : '';
-    const detailText = [inputDroppedNote, nativeNoticeText, liteStepText, backgroundBusy ? require('./session-background-tasks').BUSY_NOTICE : '', localHealth, status.detail, jobsText, hookWarning || writingWarning || userContextWarning ? '部分功能降级 ⓘ' : '', require('../core/notice-gate').switchStatusVisible(session.claudeSwitchStatus) ? session.claudeSwitchStatus.message : ''].filter(Boolean).join(' · ');
+    const detailText = [inputDroppedNote, nativeNoticeText, liteStepText, backgroundBusy ? require('./session-background-tasks').BUSY_NOTICE : '', localHealth, require('../core/session-warning').warningText(status.detail), jobsText, hookWarning || writingWarning || userContextWarning ? '部分功能降级 ⓘ' : '', require('../core/notice-gate').switchStatusVisible(session.claudeSwitchStatus) ? session.claudeSwitchStatus.message : ''].filter(Boolean).join(' · ');
     const detail = detailText && !wakeLine ? `· ${detailText}` : '';
     if (statusDetail.textContent !== detail) statusDetail.textContent = detail;
     const detailTitle = nativeNotice && nativeNoticeText !== nativeNotice.text ? nativeNotice.text : '';
@@ -8001,13 +8101,15 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     // structural status change falls through to the complete existing paint.
     const signature=JSON.stringify([status.state,status.canStop,status.stopIntent,status.action,status.quickReplies,
       runtime.state,runtime.source,runtime.confidence,runtime.connection,runtime.turnId,runtime.epoch,
-      session.nativeRuntime?.cancellation?.status]);
+      session.nativeRuntime?.cancellation?.status, currentFailure?.key]);
     if(clockOnly&&signature===composerClockSignature)return;
     composerClockSignature=signature;
     paintNativePromptReceipts(sessionId);
     attachNativeDraft(sessionId, inputBox);
     codexControls.update(session);
     nativeControls.update(session);
+    if (native?.submission?.status === 'unknown') bar._resendStrip.clearIfSubmission(native.submission.id);
+    syncComposerWarnings(currentFailure);
 
     const replySignature = status.quickReplies.join('');
     if (quickReplyRow.dataset.signature !== replySignature) {
@@ -8273,6 +8375,10 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     commandFeedback.clear();
     // 只撤下与这段原文相同的那条待重发；别的没发出的消息还挂着（同会话可能有好几条）。
     bar._resendStrip?.forgetText(text);
+    if (!nativeCommand) {
+      bar._resendStrip?.fold?.();
+      if (sessions.get(sessionId)?.channelPrimary === 'structured') channelUi.foldDecisions(sessionId);
+    }
     // 命令执行中每秒刷新已用时间（/compact 可能要几十秒），结果回来或换了下一条命令就停；最多 10 分钟。
     let commandTicker = null;
     let stopCommandTicker = () => { if (commandTicker != null && typeof clearInterval === 'function') clearInterval(commandTicker); commandTicker = null; };
@@ -8410,6 +8516,8 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       }
     }
     const delivery = nativeCommand ? null : beginPromptDelivery(clientSubmissionId);
+    // 卡片可能先于发送回执进入待核对。随本次发送保留原文，换工具时只填草稿。
+    if (delivery && (session?.codeagentRunMode === 'serve' || session?.acpProfileId === 'codeagent-serve')) delivery.handoffDraft = userText;
     optimisticRuntimeTruth = session?.runtimeTruth;
     if (delivery) floatingPromptDeliveries.set(sessionId, delivery);
     const viewOrigin = sessions.get(sessionId)?.channelPrimary === 'structured'

@@ -713,7 +713,8 @@ function registerPromptSubmitIpc(ipcMain, deps) {
         // 只延长已交给这一轮的确认期，选型、输入检查和终端仍受原期限约束。
         if (handedOff) {
           const native = sessionManager.getNativeSession?.(request.sessionId);
-          const delay = native?.sharedQueueDelay?.(request.clientSubmissionId, CODEAGENT_SEND_TIMEOUT_MS);
+          const delay = Math.max(native?.sharedQueueDelay?.(request.clientSubmissionId, CODEAGENT_SEND_TIMEOUT_MS) || 0,
+            native?.confirmationDelay?.(request.clientSubmissionId) || 0);
           if (delay > 0) { timer = setTimeout(expire, delay); return; }
         }
         // 已交给 CLI 的只报「结果未知」，不撤销：撤销会补写粘贴结束符、停掉 Enter 重试，确认慢的消息反而留在输入框里没提交（Claude 审）。

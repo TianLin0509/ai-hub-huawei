@@ -1,12 +1,13 @@
 'use strict';
 const { isNativeNoticeDismissed, dismissNativeNotice } = require('./native-notice-dismissal');
 const { createNativeStrip, toggleClass, bindEscapeClose, createFoldButton, createFoldedStrip } = require('./native-strip');
+const { warningText } = require('../core/session-warning');
 
 function createClaudeNativeControls({ sessionId, ipcRenderer, onHistory, onRestoreDraft }) {
   const element = document.createElement('section');
   element.className = 'claude-native-controls codex-native-controls';
   element.hidden = true;
-  element.setAttribute('aria-label', '原生会话操作');
+  element.setAttribute('aria-label', '会话操作');
   bindEscapeClose(element);
   // Only for what needs the user: the same contract as the Codex panel, which
   // stays hidden unless there is an approval, a recovery step or an error.
@@ -28,7 +29,7 @@ function createClaudeNativeControls({ sessionId, ipcRenderer, onHistory, onResto
           try {
             const result = await ipcRenderer.invoke('claude-native:set-permission-mode', { sessionId, mode: 'default' });
             if (!result?.ok) throw new Error(result?.error || '引擎未确认');
-          } catch (failure) { bar.error.textContent = failure.message; button.disabled = false; }
+          } catch (failure) { bar.error.textContent = warningText(failure.message); button.disabled = false; }
         } }],
         onClose: () => { modeClosed = true; modeBox.remove(); refreshVisibility(); } });
       modeBox = bar.element; modeReset = bar.buttons.reset;
@@ -80,7 +81,7 @@ function createClaudeNativeControls({ sessionId, ipcRenderer, onHistory, onResto
         epoch: request.epoch, submissionId: request.submissionId, decision });
       if (!result?.ok) throw new Error(result?.error || '操作未确认');
     } catch (failure) {
-      error.textContent = failure.message; pendingForms.delete(form);
+      error.textContent = warningText(failure.message); pendingForms.delete(form);
       form.querySelectorAll('button,input,textarea,select').forEach(control => { if (notFold(control)) control.disabled = viewer; });
     }
     refreshVisibility();
@@ -98,7 +99,8 @@ function createClaudeNativeControls({ sessionId, ipcRenderer, onHistory, onResto
     if (runtime.permissionMode === 'plan' && !modeClosed) mountModeBox(runtime);
     else if (modeBox?.isConnected) modeBox.remove();
     const recovering = runtime.state === 'unknown' || runtime.connection === 'disconnected';
-    const actionError = recovering && session.nativeActionError === runtime.reason ? null : session.nativeActionError || null;
+    const actionError = recovering && session.nativeActionError === runtime.reason ? null
+      : warningText(session.nativeActionError) || null;
     if (actionError !== displayedActionError) {
       if (actionError) error.textContent = actionError;
       else if (error.textContent === displayedActionError) error.textContent = '';
@@ -232,7 +234,7 @@ function createClaudeNativeControls({ sessionId, ipcRenderer, onHistory, onResto
     if (p.message) box.append(el('p', p.message));
     if (p.mode === 'url') {
       if (p.url) box.append(el('p', p.url, 'codex-native-field'));
-      if (p.url && /^https?:\/\//i.test(p.url)) addButton('打开验证页面', 'button', () => { try { require('electron').shell.openExternal(p.url); } catch (failure) { error.textContent = failure.message; refreshVisibility(); } });
+      if (p.url && /^https?:\/\//i.test(p.url)) addButton('打开验证页面', 'button', () => { try { require('electron').shell.openExternal(p.url); } catch (failure) { error.textContent = warningText(failure.message); refreshVisibility(); } });
       addButton('我已完成', 'button', b => act(request, { action: 'accept' }, b), 'primary');
       addButton('不登录', 'button', b => act(request, { action: 'decline' }, b), 'quiet');
     } else {
@@ -245,7 +247,7 @@ function createClaudeNativeControls({ sessionId, ipcRenderer, onHistory, onResto
         event.preventDefault();
         if (!box.reportValidity()) return;
         try { act(request, shared.readElicitationAnswer(fields, schema), submit); }
-        catch (failure) { error.textContent = failure.message; refreshVisibility(); }
+        catch (failure) { error.textContent = warningText(failure.message); refreshVisibility(); }
       });
       addButton('跳过', 'button', b => act(request, { action: 'decline' }, b), 'quiet');
       addButton('取消', 'button', b => act(request, { action: 'cancel' }, b), 'quiet');

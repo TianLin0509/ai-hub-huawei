@@ -1,10 +1,10 @@
 'use strict';
 
 // 只对 session.channelPrimary === 'structured' 的会话生效；纯终端与旧试点（Lite / 卡片接力）会话一律返回空，界面保持原样。
-//   ② 90 秒没有真实输出：状态行变成「点这里看后台」，后台按钮带小圆点；有输出即复原
+//   ② 3 分钟没有真实输出：状态行变成「点这里看后台」，后台按钮带小圆点；有输出即复原
 //   ③ 需要用户决定的事（结果不明、需要在终端里做）作为卡片进对话流，不做浮层横幅
 
-const STALE_OUTPUT_MS = 90 * 1000;
+const { SILENCE_MS: STALE_OUTPUT_MS, lastResumeAt, warningText } = require('../core/session-warning');
 // 结构化会话的唯一判据（设计 v2 §2.3 三类会话矩阵）。
 const isStructuredSession = session => !!session && session.channelPrimary === 'structured';
 function channelFamilyOf(session) {
@@ -184,6 +184,11 @@ function channelOf(session, state) {
 
 function lastOutputAt(session, state) {
   return Math.max(
+    lastResumeAt(),
+    Number(session?.nativeRuntime?.startedAt) || 0,
+    Number(session?.nativeRuntime?.submission?.submittedAt) || 0,
+    Number(session?.runStartedAt) || 0,
+    Number(session?.cardWorkingSince) || 0,
     Number(state && state.lastOutputAt) || 0,
     Number(session && session.nativeFeedback && session.nativeFeedback.receivedAt) || 0,
     Number(session && session.lastOutputAt) || 0,
@@ -191,10 +196,25 @@ function lastOutputAt(session, state) {
 }
 
 function toolRunning(session, state) {
-  if (state && state.toolRunning === true) return true;
+  if (state?.toolRunning || state?.activeTool || session?.nativeRuntime?.liteWatch?.phase === 'tool') return true;
+  if (session?.backgroundJobs?.running?.length || session?.nativeRuntime?.background?.tasks?.length) return true;
   if (session && session.currentCardActivity && session.currentCardActivity.status === 'running') return true;
   return !!(session && Array.isArray(session.liveToolActivities)
     && session.liveToolActivities.some(item => item && item.status === 'running'));
+}
+
+// CodeAgent 已按本轮的事件、排队位置和工具时限判断过。其他位置不能再凭终端出字时间猜一次。
+function hasOwnWatch(session) {
+  return session?.codeagentRunMode === 'serve' && session.nativeRuntime?.liteParity?.silenceHint !== false;
+}
+function canCheckSilence(session) {
+  const r = session?.nativeRuntime;
+  const error = session?.nativeActionError;
+  return !hasOwnWatch(session) && (!error || require('../core/native-action-notice').noticeKind(error) === 'info') &&
+    !r?.configurationError && !r?.cancellation && !r?.requests?.length &&
+    (r?.submission?.status !== 'unknown' || (r.progressAfterUnknown && r.progressAfterUnknown === r.submission.id)) &&
+    (!r?.state || r.state === 'running') &&
+    (!r?.connection || r.connection === 'connected');
 }
 
 /**
@@ -220,6 +240,7 @@ function deriveChannelStatus(session, state, { now = Date.now(), runtime = null 
     composerHint: '', takeoverLabel: '', takeoverTo: '', busy: false, override: false, staleAge: '', title: '',
     deferred: false, forceAvailable: false, carriedText: '', cancelDeferred: false };
   if (!channel) return empty;
+  if (state?.reason) state = { ...state, reason: warningText(state.reason) };
   const phase = state && state.phase || 'active';
   const result = { ...empty, channel, family: channelFamilyOf(session) };
   // 打开真实终端会不会中断正在跑的一轮：CodeAgent、Codex 是挂接上去，不中断（Codex 退回普通连接后要重启进程，会中断）。
@@ -351,7 +372,7 @@ function deriveChannelStatus(session, state, { now = Date.now(), runtime = null 
   result.takeoverTo = 'pty';
   if (state && state.deferredTo === 'pty') result.terminalDeferred = true;
   // 状态行只留一项真正要知道的（少打扰）：有原因写原因；在跑写正在做什么；空闲不写，交给原有的运行结论。
-  // 用时、最近输出时间在卡片实况条和静默行里已经有，这里不重复；90 秒没输出时仍给「点这里打开真实终端」。
+  // 只有本次持续静默才给打开终端的入口。
   let line = '';
   if (working) {
     // 结构化事件里有正在跑的工具时写出工具名（PTY 时代只能从屏幕猜）。
@@ -362,14 +383,15 @@ function deriveChannelStatus(session, state, { now = Date.now(), runtime = null 
     line = retryLine || (tool ? `正在执行 ${String(tool).slice(0, 40)}` : '正在工作');
     const outAt = lastOutputAt(session, state);
     // 设计修订 2 第 11 条：有工具正在运行（长命令、长测试）时不算「没有输出」。
-    if (outAt > 0 && now >= outAt && now - outAt >= STALE_OUTPUT_MS && !toolRunning(session, state)) {
+    if (!blocked && !retryLine && runtime.state === 'running' && canCheckSilence(session) &&
+        outAt > 0 && now - outAt >= STALE_OUTPUT_MS && !toolRunning(session, state)) {
       result.stale = true;
       result.backstageDot = true;
       result.staleAge = `最近输出 ${formatAge(now - outAt)}前`;
       result.staleText = result.openInterrupts ? `${result.staleAge} · 点这里打开真实终端（会中断这一轮）` : `${result.staleAge} · 点这里打开真实终端`;
     }
   }
-  if (state && state.reason) { line = shortReason(state.reason); result.title = state.reason; }
+  if (state && state.reason) { result.title = state.reason; line = shortReason(result.title); }
   if (!result.text) {
     result.text = line;
     result.tone = result.stale || (state && state.reason) ? 'warn' : working ? 'run' : 'idle';
@@ -382,6 +404,7 @@ function deriveChannelStatus(session, state, { now = Date.now(), runtime = null 
 // tone：error = 侧栏红点（与运行异常同列）；wait = 算「等你处理」；busy = 只进悬停说明。非结构化会话返回 null。
 function sidebarChannelNote(session, state) {
   if (!isStructuredSession(session) || !state) return null;
+  if (state.reason) state = { ...state, reason: warningText(state.reason) };
   if (state.phase === 'fencePersistFailed') return { tone: 'error', label: '暂停发送', message: '写权没能保存' + (state.reason ? '：' + state.reason : '') };
   if (state.phase === 'failed') return { tone: 'error', label: '交接失败', message: state.reason || '交接没有完成' };
   if (state.phase === 'handing-off') return { tone: 'busy', label: '交接中', message: state.stepDetail || '正在切换通道' };
@@ -409,14 +432,14 @@ function withCarried(result, state, now) {
 function composeStatusText(ch, baseText, { inBackstage = false } = {}) {
   const base = String(baseText || '').trim();
   if (!ch || !ch.channel) return base;
-  // 已经在看后台时，90 秒提示不再指路，只把「最近输出多久前」留在状态行里。
+  // 已经在看后台时不再指路，只把「最近输出多久前」留在状态行里。
   const text = inBackstage && ch.stale && ch.staleAge && !ch.busy ? `${ch.text} · ${ch.staleAge}` : ch.text;
   if (!text) return base;
   if (ch.override || !base || ch.channel === 'structured') return text;
   return `${text} · ${base}`;
 }
 
-// 状态行的一个动作：90 秒无输出时「点这里看后台」（已经在看后台就不再指路）；终端接管中「回到卡片」。
+// 状态行的一个动作：长时间无输出时「点这里看后台」（已经在看后台就不再指路）；终端接管中「回到卡片」。
 // 结构化会话的状态行不再给「强制用终端打开」「立即接管」（都收进「后台」右键菜单）；
 // 终端接管中（真实终端路径内部）的「立即交回 / 交回结构化」保留。
 function channelStatusAction(ch, { inBackstage = false } = {}) {
@@ -449,7 +472,7 @@ function nativeStatusNotice(session, { now = Date.now() } = {}) {
     return { text: since ? `正在停止… · 已 ${seconds} 秒` : '正在停止，等待确认', tone: '' };
   }
   if (backend === 'claude-stream-json' && r.configurationChange) return { text: '正在更新设置，等待 Claude 确认', tone: '' };
-  if (r.configurationError) return { text: String(r.configurationError), tone: 'warn' };
+  if (r.configurationError) return { text: warningText(r.configurationError), tone: 'warn' };
   if (r.connection === 'unstarted') return { text: '尚未开始，收到消息后启动', tone: '' };
   return null;
 }
@@ -474,10 +497,12 @@ function liteStepNotice(session, { now = Date.now() } = {}) {
   if (session?.codeagentRunMode !== 'serve') return '';
   const r = session.nativeRuntime || {};
   if (r.cancellation?.status === 'pending') return '';
+  if ((r.state && r.state !== 'running') || (r.connection && r.connection !== 'connected') ||
+      (r.submission?.status === 'unknown' && !r.progressAfterUnknown)) return '';
   const { t } = require('../core/i18n');
   const link = LITE_LINK_NOTE[r.liteLink?.state] ? t(LITE_LINK_NOTE[r.liteLink.state]) : '';
   const watch = r.liteWatch;
-  if (!watch) return link;
+  if (!watch || (watch.turnId && r.turnId && watch.turnId !== r.turnId)) return link;
   if (watch.phase === 'stuck') return '';
   const seconds = Math.max(0, Math.round((now - (Number(watch.since) || now)) / 1000));
   let text;
@@ -659,7 +684,9 @@ module.exports = {
   realTerminalMenuItems,
   CODEAGENT_PERMISSION_INFO,
   STALE_OUTPUT_MS,
-  lastOutputAt,
+  toolRunning,
+  canCheckSilence,
+  hasOwnWatch,
   sidebarChannelNote,
   PENDING_HINT,
   formatAge,

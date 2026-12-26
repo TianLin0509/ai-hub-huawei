@@ -153,6 +153,7 @@ test('共享首问 202 后无开工事件：两次核空并等到停止才重发
     const notices = [];
     session.on('state', s => { if (s.receiptProgress && notices.at(-1) !== s.receiptProgress) notices.push(s.receiptProgress); });
     await session.start();
+    session.client.firstEventMs = 10000;
     if (scenario === 'silent') serve.silentAbort = true;
     if (['queued', 'stop'].includes(scenario)) serve.deferAbort = reply => { reply(); serve.idle(); };
     if (scenario === 'record') serve.messages.set('u', { info: { role: 'user', id: 'u' } });
@@ -1248,10 +1249,13 @@ test('R-05：没有早期执行证据时超时，迟到正文仍保留 unknown�
   serve.reply('迟到正文');
   await until(() => agentText(session) === '迟到正文', '迟到正文');
   assert.equal(session.runtime.submission.status, 'unknown');
+  assert.equal(session.runtime.progressAfterUnknown, active.id, '有正文立即收起提示，后台仍待确认');
+  await assert.rejects(session.send('没有早期证据', { clientSubmissionId: active.id }), /不会自动重发/);
   assert.equal(session.active, active);
   serve.idle();
   await until(() => session.runtime.state === 'completed', '迟到终态');
   assert.equal(session.runtime.submission.status, 'accepted');
+  assert.equal(session.runtime.progressAfterUnknown, undefined);
 });
 
 test('重订次数有限：耗尽后保留 unknown，不切换后端或放行下一轮', async t => {
@@ -1356,6 +1360,27 @@ test('恢复期间重复断线只改回 PTY 一次', async t => {
   await session.recover(client, new Error('再次断线'));
   await wait(30);
   assert.equal(fallbacks, 1);
+});
+
+test('会话警告：本条已经开始回复，发送请求丢失回包不再断开或重发', async t => {
+  const { serve, session } = await setup(t);
+  const call = session.client.call.bind(session.client);
+  let release, attempts = 0;
+  session.client.call = (method, pathname, body, timeout) => {
+    if (!pathname.includes('/prompt_async')) return call(method, pathname, body, timeout);
+    attempts++;
+    return new Promise(resolve => { release = () => resolve({ status: 0, text: '请求超时' }); });
+  };
+  const reply = session.send('继续检查这条消息');
+  await until(() => !!release, '发出请求');
+  serve.busy(); serve.reply('处理中');
+  await reply;
+  release(); await wait(20);
+  assert.equal(session.runtime.connection, 'connected');
+  assert.equal(session.runtime.submission.status, 'accepted');
+  serve.idle();
+  await until(() => lastTurn(session).status === 'completed', '正常结束');
+  assert.equal(attempts, 1);
 });
 
 test('发送结果不明时保留 unknown，不宣称中断或自动重发', async t => {
@@ -2655,7 +2680,7 @@ test('S29：结果不明但旧轮可能还在跑：新消息不报错，排在�
   assert.equal(promptTexts(serve).filter(body => body.includes('第一轮')).length, 1, '旧消息不重发');
 });
 
-test('S29 界面：旧消息结果不明、新一轮在跑：标记与「已核对」仍在，点它核对的是旧消息', async () => {
+test('S29 界面：旧消息结果不明、新一轮在跑：历史记录默认折叠，手工核对的是旧消息', async () => {
   const { createCodexNativeControls } = require('../renderer/codex-native-controls');
   class Element {
     constructor(tag) { this.tag = tag; this.children = []; this.handlers = {}; this.attrs = {}; this.dataset = {}; }
@@ -2675,7 +2700,9 @@ test('S29 界面：旧消息结果不明、新一轮在跑：标记与「已核�
     submission: { id: 'sub-2', status: 'accepted', priorUnknown: { id: 'sub-1', status: 'unknown', error: 'serve 退出，结果不明' } } };
   controls.update({ runtimeBackend: 'acp', codeagentRunMode: 'serve', nativeRuntime: runtime });
   const row = controls.element.children[0];
-  assert.ok(deep(row).some(e => e.textContent === 'serve 退出，结果不明'), '旧消息的结果不明说明还在');
+  assert.equal(row.tag, 'details');
+  assert.ok(!row.open);
+  assert.ok(!deep(row).some(e => /is-warn/.test(e.className)), '保留核对入口，不平铺旧警告');
   const review = deep(row).find(e => e.tag === 'button' && e.textContent === '已核对，继续');
   assert.ok(review, '新一轮执行中也能核对旧消息');
   await review.handlers.click();
@@ -2719,7 +2746,7 @@ test('S29 返工：两条连续结果不明都保留；带任一旧 ID 重试都
   assert.equal(session.runtime.submission.priorUnknown, undefined);
 });
 
-test('S29 返工 界面：两条结果不明各有一个标记与「已核对」，按各自 ID 核对；旧版单个对象也能显示', async () => {
+test('S29 返工 界面：两条记录默认折起，展开后按各自编号核对，旧版单个对象也能显示', async () => {
   const { createCodexNativeControls } = require('../renderer/codex-native-controls');
   class Element {
     constructor(tag) { this.tag = tag; this.children = []; this.handlers = {}; this.attrs = {}; this.dataset = {}; }
@@ -2738,8 +2765,13 @@ test('S29 返工 界面：两条结果不明各有一个标记与「已核对」
   const runtime = { connection: 'connected', state: 'running', epoch: 3,
     submission: { id: 'sub-3', status: 'accepted', priorUnknown: [{ id: 'sub-1', status: 'unknown', error: '第一条结果不明' }, { id: 'sub-2', status: 'unknown', error: '第二条结果不明' }] } };
   controls.update({ runtimeBackend: 'acp', codeagentRunMode: 'serve', nativeRuntime: runtime });
-  const rows = controls.element.children.filter(r => deep(r).some(e => e.textContent === '已核对，继续'));
-  assert.equal(rows.length, 2, '每条结果不明各一行');
+  assert.equal(controls.element.children.length, 1);
+  const list = controls.element.children[0];
+  assert.equal(list.tag, 'details');
+  assert.ok(!list.open && !('open' in list.attrs));
+  const rows = list.children.filter(r => deep(r).some(e => e.textContent === '已核对，继续'));
+  assert.equal(rows.length, 2, '两条记录各有独立核对入口');
+  assert.ok(rows.every(row => !/is-warn|is-error/.test(row.className)));
   for (const row of rows) await deep(row).find(e => e.tag === 'button' && e.textContent === '已核对，继续').handlers.click();
   assert.deepEqual(calls.map(c => c[1].submissionId), ['sub-1', 'sub-2']);
   controls.update({ runtimeBackend: 'acp', codeagentRunMode: 'serve', nativeRuntime: { ...runtime, submission: { id: 'sub-3', status: 'accepted', priorUnknown: { id: 'sub-1', status: 'unknown', error: '旧版单条' } } } });

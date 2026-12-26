@@ -4,7 +4,7 @@
 const dismissed = new WeakMap();
 function identity(session) {
   const r = session?.nativeRuntime || {};
-  return JSON.stringify([r.epoch, r.turnId, r.submission?.clientSubmissionId]);
+  return JSON.stringify([r.epoch, r.turnId, r.submission?.id, r.submission?.clientSubmissionId]);
 }
 function isNativeNoticeDismissed(session, text) {
   const record = session && dismissed.get(session);

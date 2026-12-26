@@ -219,7 +219,7 @@ function classifyProviderFailure(input = {}) {
       action:'reconcile_native_history', summary:'本条提交待核对',
       patterns:[/CLAUDE_SUBMISSION_(?:UNKNOWN|TIMEOUT)/, /Claude submission requires reconciliation/i,
         /Claude 未确认本条输入.*提交状态待核对/, /Codex 请求超时：turn\/(?:start|steer).*结果待核对/,
-        /ACP 未在期限内返回执行证据.*消息结果待核对/],
+        /ACP 未在期限内返回执行证据.*消息结果待核对/, /还没收到回复，任务可能仍在处理.*系统不会自动重发/],
     },
     {
       // DeepSeek 旧 Harness 成员：Hub 已把它改道到 DeepSeek API（main/token-plan-fallback-controller.js），重试即可恢复。

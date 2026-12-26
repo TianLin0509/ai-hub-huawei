@@ -91,20 +91,25 @@ test('选线程卡：ESC 收起成一行，点「展开」回来', () => {
   assert.ok(controls.element.querySelector('.codex-native-thread'));
 });
 
-test('结果不明：没有 ×，只能「收起」（ESC 同效），收起后能展开并点「已核对，继续」', async () => {
+test('待核对：× 与 ESC 只收起警告，打开核对记录后能点「已核对，继续」', async () => {
   const calls = [];
-  const controls = createCodexNativeControls({ sessionId: 's', document: doc, openBackstage: async () => {}, invoke: async (c, p) => { calls.push(p.action); return { ok: true }; } });
+  const reviewToggle = doc.createElement('button');
+  const controls = createCodexNativeControls({ sessionId: 's', document: doc, reviewToggle, openBackstage: async () => {}, invoke: async (c, p) => { calls.push([p.action, p.submissionId]); return { ok: true }; } });
   controls.update({ runtimeBackend: 'acp', codeagentRunMode: 'serve', nativeRuntime: { connection: 'connected', state: 'completed', epoch: 1, requests: [],
     submission: { id: 'u1', status: 'unknown', error: '结果不明' }, queued: [{ id: 'q1', status: 'held', preview: '下一句' }] } });
   const strip = controls.element.querySelector('.native-strip');
-  assert.equal(strip.querySelector('.native-strip-x'), null, '没有关掉就找不回的 ×');
-  esc(strip.querySelector('.native-strip-fold'));
-  assert.match(controls.element.textContent, /结果不明.*展开/);
-  controls.element.querySelector('.native-strip-expand').click();
+  assert.ok(strip.querySelector('.native-strip-x'));
+  esc(strip.querySelector('.native-strip-x'));
+  assert.equal(controls.element.querySelector('.lite-unknown'), null);
+  assert.equal(reviewToggle.hidden, false);
+  assert.equal(reviewToggle.textContent, '核对记录（1 条）');
+  assert.deepEqual(calls, [], '收起不确认、不重发，也不放行暂停的消息');
+  reviewToggle.click();
+  assert.equal(reviewToggle.attrs['aria-expanded'], 'true');
   const review = controls.element.querySelectorAll('button').find(b => /^已核对，继续/.test(b.textContent));
   assert.ok(review, '展开后「已核对，继续」还在');
   await review.click();
-  assert.deepEqual(calls, ['review-submission']);
+  assert.deepEqual(calls, [['review-submission', 'u1']]);
 });
 
 test('计划模式：× 后退出计划模式再进入，细条和「切回默认模式」照常出现（Codex 与 Claude）', () => {

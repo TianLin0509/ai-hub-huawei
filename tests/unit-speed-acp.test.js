@@ -52,7 +52,10 @@ test('ACP resume hydrates the same window, keeps an unfinished old turn, and can
     assert.equal(s.trimmedTurns, n - KEEP);
     assert.equal(s.history.size, KEEP);
     assert.ok(s.history.has('t1'));
-    assert.equal(s.runtime.submission.status, 'unknown');
+    assert.notEqual(s.runtime.submission.status, 'unknown', '更晚的消息已完成，旧的未完成记录不能变成当前故障');
+    assert.equal(s.runtime.submission.priorUnknown[0].status, 'unknown');
+    assert.equal(s.runtime.submission.priorUnknown[0].id, 'old-1');
+    await assert.rejects(s.send('hello', { clientSubmissionId: 'old-1' }), /不会自动重发/);
     assert.equal(s.historyStore().turns.size, n);
     assert.equal(s.historyStore().items.size, KEEP * 3);
     assert.equal(s.readToolResult({ threadId:'native', turnId:'t0', itemId:'x0' }), 'tool 0');
@@ -61,6 +64,19 @@ test('ACP resume hydrates the same window, keeps an unfinished old turn, and can
     assert.equal(old.turnId, 't0');
     assert.equal(old.outcome.answerText, 'answer 0');
   } finally { s.kill(); }
+});
+test('会话警告：旧存档只有历史时，末尾真中断要保留警告与防重', async t => {
+  const cfg = options(t);
+  const seed = new AcpSession({ ...cfg, forkHistory: [turn(0), { ...turn(1), status: 'inProgress' }] });
+  await seed.start();
+  seed.kill();
+  const session = new AcpSession(cfg);
+  try {
+    await session.start();
+    assert.equal(session.runtime.submission.status, 'unknown');
+    assert.equal(session.runtime.submission.id, 'old-1');
+    await assert.rejects(session.send('hello', { clientSubmissionId: 'old-1' }), /不会自动重发/);
+  } finally { session.kill(); }
 });
 for (const kind of ['opencode', 'pi', 'qwen', 'kimi', 'hermes']) {
   test(kind + ' keeps durable send, acknowledgement, usage, completion and replay with a single changed turn', async t => {

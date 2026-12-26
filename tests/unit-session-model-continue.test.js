@@ -266,6 +266,31 @@ test('共享后台排队超过两分钟不向输入框返回假超时，空位�
   assert.equal(attempts, 1);
 });
 
+test('会话警告：输入框等待同一条卡片消息的三分钟确认期，不影响其他消息', async t => {
+  const f = fixture(t); ordinaryApi(t, f);
+  const id = 'slow-first-reply';
+  let finish, attempts = 0, settled = false;
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const current = { active: { id, ackDeadlineAt: Date.now() + 180000 }, options: {},
+    runtime: { submission: { id, status: 'submitting' } },
+    confirmationDelay: require('../core/acp-session').AcpSession.prototype.confirmationDelay };
+  t.mock.method(watcher, 'sendToPty', (_sid, _text, _kind, options) => {
+    attempts++;
+    f.manager.getNativeSession = () => current;
+    options.onSubmissionHandoff();
+    return new Promise(resolve => { finish = resolve; });
+  });
+  const pending = f.handlers.get('session:send-prompt')(null, { sessionId: f.info.id, text: '等待首字', clientSubmissionId: id });
+  pending.then(() => { settled = true; });
+  await flush();
+  t.mock.timers.tick(179999); await flush();
+  assert.equal(settled, false);
+  assert.equal(current.confirmationDelay('other'), 0);
+  finish({ ok: true, sendStatus: 'ok' });
+  assert.notEqual((await pending).code, 'CODEAGENT_SEND_TIMEOUT');
+  assert.equal(attempts, 1);
+});
+
 test('T4：交给 CLI 后丢失确认，超时必须报告结果未知以免重复发送', async t => {
   const f = fixture(t); ordinaryApi(t, f);
   let finish;

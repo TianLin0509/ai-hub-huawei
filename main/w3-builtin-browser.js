@@ -294,33 +294,49 @@ async function readPersistCookies({ electron = defaultElectron(), portalUrl = ()
 
 async function clearPersistPartition({ electron = defaultElectron(), portalUrl = () => '' } = {}) {
   if (!electron?.session) return true;
+  // 主登录分区与帖子分区各自尽力清理（互不短路），最后合并核验结果；主分区或帖子分区刷盘/删除异常均返回 false。
+  let mainClean = true;
   try {
     const ses = electron.session.fromPartition(PERSIST_PARTITION);
     await ses.clearStorageData();
     await ses.clearAuthCache?.();
-    try { await ses.cookies?.flushStore?.(); } catch { /* 已清 */ }
-    // 一并清理帖子分区（persist:company-forum）中的同公司域单点 Cookie，保留外部合作站点的独立状态。
-    try {
-      const pUrl = typeof portalUrl === 'function' ? (portalUrl() || '') : String(portalUrl || '');
-      const scope = C.scopeForPortal(pUrl);
-      const forumSes = electron.session.fromPartition(FORUM_PARTITION);
-      if (scope?.parent && forumSes?.cookies) {
-        const all = await forumSes.cookies.get({}) || [];
-        for (const c of all) {
-          const dom = String(c.domain || '').toLowerCase().replace(/^\./, '');
-          if (dom === scope.parent || dom.endsWith('.' + scope.parent) || scope.hosts.has(dom)) {
-            const url = `${c.secure ? 'https' : 'http'}://${dom}${c.path || '/'}`;
-            await forumSes.cookies.remove?.(url, c.name).catch(() => {});
-          }
-        }
-        await forumSes.cookies.flushStore?.().catch(() => {});
-      }
-    } catch { /* 忽略 */ }
-    const left = await ses.cookies?.get?.({}) || [];
-    return Array.isArray(left) && left.length === 0;
+    await ses.cookies?.flushStore?.();
+    const left = await ses.cookies?.get?.({});
+    mainClean = Array.isArray(left) && left.length === 0;
   } catch {
-    return false;
+    mainClean = false;
   }
+  let forumClean = true;
+  try {
+    const pUrl = typeof portalUrl === 'function' ? (portalUrl() || '') : String(portalUrl || '');
+    const scope = C.scopeForPortal(pUrl);
+    const forumSes = electron.session.fromPartition(FORUM_PARTITION);
+    if (scope?.parent && forumSes?.cookies) {
+      const inScope = c => {
+        const dom = String(c?.domain || '').toLowerCase().replace(/^\./, '');
+        return !!dom && (dom === scope.parent || dom.endsWith('.' + scope.parent) || scope.hosts.has(dom));
+      };
+      let removeFailed = false;
+      const all = await forumSes.cookies.get({}) || [];
+      for (const c of all) {
+        if (!inScope(c)) continue;
+        const dom = String(c.domain || '').toLowerCase().replace(/^\./, '');
+        const url = `${c.secure ? 'https' : 'http'}://${dom}${c.path || '/'}`;
+        try {
+          if (typeof forumSes.cookies.remove !== 'function') { removeFailed = true; continue; }
+          await forumSes.cookies.remove(url, c.name);
+        } catch {
+          removeFailed = true;
+        }
+      }
+      try { await forumSes.cookies.flushStore?.(); } catch { removeFailed = true; }
+      const forumLeft = await forumSes.cookies.get({});
+      forumClean = !removeFailed && Array.isArray(forumLeft) && !forumLeft.some(inScope);
+    }
+  } catch {
+    forumClean = false;
+  }
+  return mainClean && forumClean;
 }
 
 function ensureHiddenOwner(BaseWindow) {

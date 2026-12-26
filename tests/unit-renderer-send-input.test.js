@@ -103,6 +103,12 @@ function waitFixture(t, options = {}) {
     children: [], listeners: {}, dataset: {}, hidden: false, attrs: {},
     setAttribute(k, v) { this.attrs[k] = v; },
     append(...nodes) { this.children.push(...nodes); },
+    insertBefore(child, next) {
+      this.children.splice(next ? this.children.indexOf(next) : this.children.length, 0, child);
+      child.remove = () => this.children.splice(this.children.indexOf(child), 1);
+    },
+    get childElementCount() { return this.children.length; },
+    get lastElementChild() { return this.children.at(-1); },
     addEventListener(k, fn) { this.listeners[k] = fn; },
   }) };
   const submitted = [];
@@ -122,7 +128,73 @@ function waitFixture(t, options = {}) {
     return bar._resendStrip.element;
   }
   const strip = mount(f.bar);
-  return { ...f, key, strip, mount, bars, waits, submitted, store };
+  return { ...f, key, strip, mount, bars, waits, submitted, store, doc };
+}
+
+for (const reason of ['请求超时', require('../core/session-warning').NO_REPLY, 'CodeAgent 没有确认开始处理。为防止重复执行，请核对后台记录再继续。']) {
+  test(`#171 卡片待核对只留一个换工具入口，原文只作草稿，不重发：${reason}`, async t => {
+    const text = '帮我写个脚本\n保留输入格式。';
+    const f = waitFixture(t, { text });
+    f.inputBox.closest = () => f.bar;
+    const modals = [];
+    Object.assign(f.session, { codeagentRunMode: 'serve', runtimeBackend: 'acp', agentRuntime: 'native', cwd: 'D:\\work\\demo' });
+    Object.assign(f.context, { reviewToggle: f.doc.createElement('button'),
+      createCodexNativeControls: opts => require('../renderer/codex-native-controls').createCodexNativeControls({ ...opts, document: f.doc }) });
+    f.context.window.WorkspaceController = { openNewSessionModal: opts => modals.push(opts) };
+    // 走实际输入栏接线，包含已被待核对条接管时的失败回执处理。
+    const start = source.indexOf('  const codexControls = createCodexNativeControls(');
+    const controls = vm.runInContext(source.slice(source.indexOf('function reportFloatingSendFailure('), source.indexOf('window.__hubPrefillDraft = ')) +
+      source.slice(start, source.indexOf('  bar.append(codexControls.element)', start)) + '\ncodexControls', f.context);
+    t.after(() => controls.dispose());
+    f.sendInput();
+    await new Promise(setImmediate);
+    const id = f.calls.ipc[0].payload.clientSubmissionId;
+    f.inputBox.text = '正在写的下一句';
+    const submission = { id, status: 'unknown', error: reason };
+    f.session.nativeRuntime = { epoch: 1, turnId: 't', state: 'unknown', submission,
+      connection: reason === '请求超时' ? 'disconnected' : 'connected',
+      liteWatch: { phase: 'stuck', since: 1 }, ...(reason.includes('没有确认开始处理') ? { receiptTurn: { id: 't', epoch: 1 } } : {}) };
+    controls.update(f.session);
+    f.submitted[0]({ ok: false, message: reason, unconfirmed: reason === require('../core/session-warning').NO_REPLY });
+    await new Promise(setImmediate);
+    controls.update({ ...f.session, nativeActionError: reason });
+    const warnings = () => controls.element.children.filter(row => /is-warn|is-error/.test(row.className)).length + Number(!f.strip.hidden);
+    const buttons = () => controls.element.children.flatMap(row => row.children.find(c => c.className === 'native-strip-actions')?.children || []);
+    assert.equal(warnings(), 1);
+    assert.equal(f.calls.toasts.length, 0);
+    const alt = buttons().filter(b => b.textContent === '改用 Claude Code 继续');
+    assert.equal(alt.length, 1);
+    assert.equal(modals.length, 0);
+    alt[0].listeners.click();
+    assert.equal(modals.length, 1);
+    assert.equal(modals[0].handoffDraft, text);
+    assert.equal(modals[0].kind, 'claude');
+    assert.equal(modals[0].workspace.path, f.session.cwd);
+    assert.equal(warnings(), 1);
+    buttons().find(b => b.textContent === '×').listeners.click();
+    controls.update(f.session);
+    assert.equal(warnings(), 0);
+    assert.equal(f.inputBox.text, '正在写的下一句');
+    assert.equal(submission.status, 'unknown');
+    assert.deepEqual(f.calls.ipc.map(c => c.channel), ['session:send-prompt']);
+    // 重建输入栏时旧回执已被后一次发送替换，只能按本会话的提交编号找用户原文。
+    f.context.sessionSplit = null;
+    f.context.window._sessionTurns = new Map([
+      ['u', { role: 'user', clientSubmissionId: 'old', text: '之前的原文' }],
+      ['a', { role: 'assistant', clientSubmissionId: 'old', text: '不是原文' }],
+      ['g', { role: 'user', clientSubmissionId: 'guarded', text: '只读会话原文' }],
+    ]);
+    const repaint = (id, readOnly = false) => {
+      controls.update({ ...f.session, readOnly, nativeRuntime: { ...f.session.nativeRuntime, submission: { ...submission, id } } });
+      return buttons().find(b => b.textContent === '改用 Claude Code 继续');
+    };
+    assert.equal(repaint('other'), undefined);
+    assert.equal(repaint('guarded', true), undefined);
+    t.mock.timers.tick(1500);
+    repaint('old').listeners.click();
+    assert.equal(modals[1].handoffDraft, '之前的原文');
+    assert.deepEqual(f.calls.ipc.map(c => c.channel), ['session:send-prompt']);
+  });
 }
 
 test('普通终端延迟提交，1 秒才提示，等待期间不提供重发，终端提交只有一次', async t => {
@@ -898,9 +970,11 @@ test('结构化主通道：send-prompt 带 viewOrigin（取实际窗格）；真
     const f = sendFixture({ kind: 'claude', text: '普通消息' });
     if (structured) f.session.channelPrimary = 'structured';
     f.context.pane.isCard = () => isCard;
-    f.context.channelUi = { handleSubmitResult: () => false, markQueued() {}, statusFor: () => ({ channel: 'structured' }) };
+    const folded = [];
+    f.context.channelUi = { foldDecisions: id => folded.push(id), handleSubmitResult: () => false, markQueued() {}, statusFor: () => ({ channel: 'structured' }) };
     f.sendInput();
     await new Promise(setImmediate);
+    assert.deepEqual(folded, structured ? [f.session.id] : [], '只收起本会话之前的提示');
     return f;
   };
   const card = await run();
@@ -919,7 +993,7 @@ test('结构化主通道的斜杠分流：只在写入方是结构化时分流�
     f.session.channelPrimary = 'structured';
     f.session.nativeRuntime = { capabilities: { commands: ['compact', 'usage', 'model'] } };
     const marked = [];
-    f.context.channelUi = { statusFor: () => ({ channel }), store: { markNeedsTerminal: (id, cmd) => marked.push(cmd) },
+    f.context.channelUi = { foldDecisions() {}, statusFor: () => ({ channel }), store: { markNeedsTerminal: (id, cmd) => marked.push(cmd) },
       handleSubmitResult: (id, r) => !!r?.needsTerminal, markQueued() {} };
     f.context.runStructuredSlash = route => f.calls.views.push('slash:' + route.action);
     if (bypass) f.inputBox._slashBypassText = bypass;

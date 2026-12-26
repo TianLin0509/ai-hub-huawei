@@ -6,7 +6,7 @@ const SWITCHES = Object.freeze({
   quietResume: 'Hub 重启后按会话记录静默收尾上次没结束的一轮，不报「结果不明」',
   activityTimeout: '有事件流活动就不判「结果不明」，只有真正失联才判',
   continueQueue: '「已核对，继续」一并发出被暂停的排队消息',
-  silenceHint: '15 秒无可见内容显示「正在工作」，90 秒无事件提示「可能卡住」',
+  silenceHint: '15 秒无可见内容显示「正在工作」，3 分钟没有进度再提示「可能卡住」',
   queueOrder: '排队消息显示「排队中 · 第 N 条」，可撤回到输入框',
   escStop: '输入框 Esc 在会话忙时停止本轮',
   abortOnClose: '关闭 Lite 会话时先让后台停下本轮',

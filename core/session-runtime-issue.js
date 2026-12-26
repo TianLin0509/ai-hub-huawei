@@ -333,7 +333,8 @@ function rawRuntimeIssue(session, truth, now = Date.now()) {
   if (unfinishedTurnPending(session, resolvedTruth)) return unfinishedIssue(session);
   const native = session.nativeRuntime;
   if (!native || onTerminalChannel(session)) return null;
-  const submissionUnknown = native.submission?.status === 'unknown' || native.submission?.sendStatus === 'unknown';
+  const resumed = native.progressAfterUnknown && native.progressAfterUnknown === native.submission?.id && native.connection === 'connected';
+  const submissionUnknown = !resumed && (native.submission?.status === 'unknown' || native.submission?.sendStatus === 'unknown');
   const cancellationUnknown = native.cancellation?.status === 'unknown';
   const acpRestartNote = submissionUnknown && !cancellationUnknown && native.submission?.error === ACP_RESTART_NOTE;
   const blockingSubmissionUnknown = submissionUnknown && !acpRestartNote;
@@ -387,7 +388,7 @@ function rawRuntimeIssue(session, truth, now = Date.now()) {
   const quietClaudeReceipt = session.runtimeBackend === 'claude-stream-json' && native.connection === 'connected'
     && !cancellationUnknown;
   if ((!quietClaudeReceipt && submissionUnknown) || cancellationUnknown) {
-    const message = native.submission?.error || native.reason || '提交或停止操作尚未获得原生确认';
+    const message = require('./session-warning').warningText(native.submission?.error || native.reason || '发送或停止还未确认，请查看会话记录');
     if (acpRestartNote) {
       return { rule: 'pending', label: '状态待核对', message, selfHeal: '上次对话随重启中断，发新消息即可继续', fault: null };
     }
@@ -418,13 +419,19 @@ function sessionRuntimeIssue(session, truth, opts = {}) {
       session.nativeRuntime?.connection !== 'disconnected' &&
       require('./auto-resume/decide').classifyFailure(issue.message) === 'rate') return null;
   if (issue.selfHeal && !opts?.includeSelfHeal) return null;
-  return issue;
+  return readableIssue(issue);
+}
+
+function readableIssue(issue) {
+  if (!issue?.message) return issue;
+  const message = require('./session-warning').warningText(issue.message);
+  return message === issue.message ? issue : { ...issue, message };
 }
 
 // 完整提示（含会自愈原因与等额度信息）：供侧栏悬停说明与「等额度」状态判定使用，不触发红点。
 function sessionRuntimeNotice(session, truth, opts = {}) {
   const now = Number(opts && opts.now) || Date.now();
-  return rawRuntimeIssue(session, truth || getSessionRuntimeTruth(session), now);
+  return readableIssue(rawRuntimeIssue(session, truth || getSessionRuntimeTruth(session), now));
 }
 
 module.exports = {

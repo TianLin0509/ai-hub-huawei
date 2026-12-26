@@ -146,6 +146,30 @@ test('关闭只收起提示，不发送', () => {
   assert.equal(sent, 0);
 });
 
+test('会话警告：继续对话和高优先级提示收起重发条，原文能按需找回，不自动重发', () => {
+  const store = new Map(), calls = [];
+  const foldToggle = fakeDoc().createElement('button');
+  const opts = { store, key: 's1', foldToggle, resend: text => calls.push(text) };
+  const a = mount(opts);
+  a.strip.show({ text: '整理会话记录', uncertain: true, submissionId: 'first' });
+  a.strip.fold();
+  const b = mount(opts);
+  assert.equal(b.strip.isShown(), false);
+  assert.equal(foldToggle.hidden, false);
+  b.strip.show({ text: '下一条', submissionId: 'second' });
+  assert.equal(b.strip.isShown(), true);
+  b.strip.setBlocked(true);
+  assert.equal(b.strip.isShown(), false);
+  b.strip.setBlocked(false);
+  b.strip.clearIfSubmission('second');
+  assert.equal(b.strip.isShown(), false);
+  foldToggle.click();
+  assert.equal(b.strip.isShown(), true);
+  assert.deepEqual(calls, []);
+  b.retry.click();
+  assert.deepEqual(calls, ['整理会话记录']);
+});
+
 test('空原文不显示（没有可重发的内容）', () => {
   const { strip } = mount({});
   strip.show({ text: '   ', reason: 'r' });

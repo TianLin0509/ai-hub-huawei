@@ -27,8 +27,8 @@ function fakeDoc() {
 
 test('说明：只认卡片模式 CodeAgent 会话的发送超时', () => {
   const help = stall.stallHelp(serve(), '发送失败：请求超时', deps());
-  assert.match(help.text, /CodeAgent 30 秒没接下这条消息/);
-  assert.match(help.text, /还没登录|公司网络/);
+  assert.match(help.text, /CodeAgent 还没确认收到消息/);
+  assert.match(help.text, /是否已登录|公司网络/);
   assert.equal(help.primary, '重新发送');
   assert.equal(help.alt, '改用 Claude Code 继续');
   assert.ok(stall.stallHelp(serve({ kind: 'codeagent-resume', codeagentRunMode: undefined, acpProfileId: 'codeagent-serve' }), '请求超时', deps()));
@@ -73,7 +73,7 @@ test('重发条：带说明时显示原因和两个按钮；点第二个按钮�
   const strip = createResendStrip(doc, host, { inputHas: () => true, resend: () => {}, alt: (t, e) => switched.push([t, e.help.alt]) });
   const [msg, retry, , alt] = strip.element.children;
   strip.show({ text: '帮我写个脚本', reason: '发送失败：请求超时', uncertain: true, help: stall.stallHelp(serve(), '发送失败：请求超时', deps()) });
-  assert.match(msg.textContent, /CodeAgent 30 秒没接下这条消息/);
+  assert.match(msg.textContent, /CodeAgent 还没确认收到消息/);
   assert.match(msg.textContent, /原文已放回输入框/);
   assert.doesNotMatch(msg.textContent, /终端/);
   assert.equal(retry.textContent, '重新发送');

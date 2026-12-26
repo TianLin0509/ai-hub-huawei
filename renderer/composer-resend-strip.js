@@ -121,7 +121,7 @@ function createSendWaits(refresh) {
 }
 
 function createResendStrip(doc, host, { resend, alt: onAlt = null, inputHas = () => false, store = null, key = '', waits = null,
-  openBackstage = null } = {}) {
+  openBackstage = null, foldToggle = null, onWarningChange = null } = {}) {
   const strip = doc.createElement('div');
   strip.className = 'composer-resend-strip';
   strip.hidden = true;
@@ -145,12 +145,19 @@ function createResendStrip(doc, host, { resend, alt: onAlt = null, inputHas = ()
   host.append(strip);
 
   let entries = [];
+  let blocked = false;
   const save = () => {
     if (!store || !key) return;
     if (entries.length) store.set(key, entries.map(entry => ({ ...entry }))); else store.delete(key);
   };
-  const render = () => {
+  const paint = () => {
     const entry = entries[0];
+    if (foldToggle) {
+      foldToggle.hidden = !entry || (!entry.folded && !blocked);
+      if (!foldToggle.hidden) foldToggle.textContent = `待发送记录（${entries.length} 条）`;
+      foldToggle.disabled = blocked;
+      if (entry && (entry.folded || blocked)) { strip.hidden = true; return; }
+    }
     if (!entry) {
       const id = waits?.visible(key);
       if (!id) { strip.hidden = true; return; }
@@ -168,7 +175,7 @@ function createResendStrip(doc, host, { resend, alt: onAlt = null, inputHas = ()
     }
     strip.setAttribute('role', 'alert');
     retry.hidden = false;
-    const why = reasonText(entry.reason);
+    const why = reasonText(require('../core/session-warning').warningText(entry.reason));
     const where = inputHas(entry.text) ? '原文已放回输入框' : '原文保存在这条提示里，点按钮直接发出（不动输入框里正在写的内容）';
     const more = entries.length > 1 ? `（还有 ${entries.length - 1} 条待处理）` : '';
     const help = entry.help && typeof entry.help === 'object' && entry.help.text ? entry.help : null;
@@ -184,6 +191,16 @@ function createResendStrip(doc, host, { resend, alt: onAlt = null, inputHas = ()
     strip.dataset.kind = entry.uncertain ? 'uncertain' : 'not-sent';
     strip.hidden = false;
   };
+  // 发送失败和迟到的回执可能发生在两次界面刷新之间。显示变化时同步让其他提示收起或恢复。
+  const render = () => {
+    paint();
+    onWarningChange?.(blocked || (!strip.hidden && strip.dataset.kind !== 'sending'));
+  };
+  foldToggle?.addEventListener('click', () => {
+    if (blocked) return;
+    for (const item of entries) delete item.folded;
+    save(); render();
+  });
   const removeFirst = () => {
     if (!entries.length) {
       const id = waits?.visible(key);
@@ -219,13 +236,27 @@ function createResendStrip(doc, host, { resend, alt: onAlt = null, inputHas = ()
   const sameEntry = (a, b) => (a.submissionId && b.submissionId ? a.submissionId === b.submissionId : a.text === b.text);
   const api = {
     waitFor: (id, startedAt, wasRunning) => waits?.start(key, id, startedAt, wasRunning),
-    show({ text, reason, uncertain = false, submissionId = '', help = null } = {}) {
+    show({ text, reason, uncertain = false, submissionId = '', help = null, folded = false } = {}) {
       const entry = { text: String(text || ''), reason, uncertain: !!uncertain, submissionId: String(submissionId || ''),
+        ...(folded ? { folded: true } : {}),
         ...(help && typeof help === 'object' ? { help: { text: String(help.text || ''), primary: String(help.primary || ''), alt: String(help.alt || '') } } : {}) };
       if (!entry.text.trim()) return;
       entries = entries.filter(old => !sameEntry(old, entry));
-      entries.push(entry);
+      const hidden = entries.findIndex(old => old.folded);
+      if (!folded && hidden >= 0) entries.splice(hidden, 0, entry);
+      else entries.push(entry);
       save(); render();
+    },
+    // 继续对话时收起旧提示，原文仍可找回。只有确实收到回执才按编号移除。
+    fold() {
+      if (!foldToggle || !entries.length || entries[0].folded) return;
+      for (const item of entries) item.folded = true;
+      save(); render();
+    },
+    setBlocked(value) {
+      if (!foldToggle || blocked === !!value) return;
+      blocked = !!value;
+      render();
     },
     // 全部收起（会话被清空等）。
     clear() { entries = []; save(); render(); },

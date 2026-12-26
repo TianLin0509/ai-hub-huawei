@@ -44,6 +44,234 @@ class FakeAcpClient extends EventEmitter {
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
+test('会话警告：默认等待确认满三分钟，过期前不误判，过期后同一笔不重发', async t => {
+  const client = new FakeAcpClient();
+  const s = new AcpSession({ id: 'slow', kind: 'deepseek-acp', cwd: os.tmpdir(), clientFactory: () => client });
+  await s.start();
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const sent = s.send('查清进度', { clientSubmissionId: 'slow' }).catch(error => error);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(120000);
+  assert.equal(s.runtime.submission.status, 'submitting');
+  t.mock.timers.tick(59999);
+  assert.equal(s.runtime.submission.status, 'submitting');
+  t.mock.timers.tick(1);
+  assert.equal(s.runtime.submission.status, 'unknown');
+  const error = await sent;
+  assert.doesNotMatch(error.message, /ACP|执行证据|原生会话/);
+  await assert.rejects(s.send('查清进度', { clientSubmissionId: 'slow' }), /不.*重发/);
+  client.prompt.resolve({ stopReason: 'end_turn' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(s.runtime.submission.status, 'accepted');
+});
+
+test('会话警告：重启时旧的未结束记录不能覆盖新消息，重启两次仍拒绝旧编号', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-warnings-'));
+  const sessions = [];
+  t.after(() => {
+    for (const s of sessions) s.kill();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  let client, sent = 0;
+  const create = async () => {
+    client = new FakeAcpClient();
+    client.start = async () => ({ agentCapabilities: { loadSession: true } });
+    const request = client.request.bind(client);
+    client.request = (method, ...args) => { if (method === 'session/prompt') sent++; return request(method, ...args); };
+    const s = new AcpSession({ id: 'resume', kind: 'deepseek-acp', cwd: dir, storeDir: dir, clientFactory: () => client });
+    sessions.push(s);
+    await s.start();
+    return s;
+  };
+  const old = await create();
+  const first = old.send('核查问题', { clientSubmissionId: 'first' }).catch(() => {});
+  await new Promise(resolve => setImmediate(resolve));
+  old.kill();
+  await first;
+  const next = await create();
+  assert.equal(next.runtime.submission.status, 'unknown');
+  const message = next.runtime.submission.error;
+  const second = next.send('继续查下一项', { clientSubmissionId: 'second' });
+  await new Promise(resolve => setImmediate(resolve));
+  client.update('查完了');
+  client.prompt.resolve({ stopReason: 'end_turn' });
+  await second;
+  await new Promise(resolve => setImmediate(resolve));
+  next.kill();
+  const again = await create();
+  assert.equal(again.runtime.submission.status, 'accepted');
+  assert.doesNotMatch(message, /ACP|原生会话|轮次无终态/);
+  assert.deepEqual(again.runtime.submission.priorUnknown.map(row => row.id), ['first']);
+  await assert.rejects(again.send('核查问题', { clientSubmissionId: 'first' }), /不.*重发/);
+  await assert.rejects(again._send('核查问题', { clientSubmissionId: 'first' }), /不.*重发/);
+  assert.equal(sent, 2);
+  again.reviewUnknownSubmission('first', again.runtime.epoch);
+  again.kill();
+  const reviewed = await create();
+  assert.equal(reviewed.runtime.submission.status, 'accepted');
+  assert.equal(reviewed.runtime.submission.priorUnknown, undefined);
+});
+
+test('会话警告：休眠不算静默，唤醒后既不抢报也不会一直顺延', async t => {
+  const clock = require('../core/session-warning');
+  const client = new FakeAcpClient();
+  const s = new AcpSession({ id: 'wake', kind: 'deepseek-acp', cwd: os.tmpdir(), clientFactory: () => client });
+  t.after(() => { s.kill(); clock.noteResume(0); });
+  await s.start();
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const sent = s.send('继续检查').catch(error => error);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(179000);
+  clock.noteResume();
+  t.mock.timers.tick(1000);
+  assert.equal(s.runtime.submission.status, 'submitting');
+  t.mock.timers.tick(178999);
+  assert.equal(s.runtime.submission.status, 'submitting');
+  t.mock.timers.tick(1);
+  assert.equal((await sent).message, clock.NO_REPLY);
+  assert.equal(s.runtime.submission.status, 'unknown');
+});
+
+test('会话警告：计时器早于唤醒通知，墙钟跳变只顺延一个周期', async t => {
+  const clock = require('../core/session-warning');
+  const client = new FakeAcpClient();
+  const s = new AcpSession({ id: 'wake-late', kind: 'deepseek-acp', cwd: os.tmpdir(), clientFactory: () => client });
+  t.after(() => { s.kill(); clock.noteResume(0); });
+  await s.start();
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const sent = s.send('继续检查', { clientSubmissionId: 'wake-late' }).catch(error => error);
+  await new Promise(setImmediate);
+  t.mock.timers.setTime(s.active.ackDeadlineAt + 30_001);
+  t.mock.timers.tick(0);
+  assert.equal(s.runtime.submission.status, 'submitting');
+  assert.equal(s.confirmationDelay('wake-late'), clock.SILENCE_MS + 1);
+  t.mock.timers.tick(1000);
+  clock.noteResume();
+  t.mock.timers.tick(clock.SILENCE_MS - 1001);
+  assert.equal(s.runtime.submission.status, 'submitting');
+  t.mock.timers.tick(1);
+  assert.equal(s.runtime.submission.status, 'unknown');
+  assert.equal((await sent).message, clock.NO_REPLY);
+});
+
+test('会话警告：配置忙时只需稍等，结果不明才需要重连', () => {
+  const { warningText, CHECK_SETTINGS } = require('../core/session-warning');
+  assert.equal(warningText('原生配置正在确认，请稍后发送'), '设置正在确认，请稍后再发送');
+  assert.equal(warningText('配置结果不明'), CHECK_SETTINGS);
+});
+
+test('会话警告：断线核对恰好晚 30 秒不顺延，超过 30 秒也只顺延一次', t => {
+  const { CodeAgentServeClient } = require('../core/codeagent-serve-client');
+  const client = Object.create(CodeAgentServeClient.prototype);
+  const ms = client.recoveryResultMs = 180_000;
+  const expired = [];
+  client.markUnknown = () => expired.push(client.pending.id);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const late = delay => {
+    t.mock.timers.setTime(Date.now() + ms + delay);
+    t.mock.timers.tick(0);
+  };
+  client.armRecovery(client.pending = { id: 'boundary' });
+  late(30_000);
+  assert.deepEqual(expired, ['boundary']);
+  client.armRecovery(client.pending = { id: 'late' });
+  late(30_001);
+  assert.deepEqual(expired, ['boundary']);
+  late(30_001);
+  assert.deepEqual(expired, ['boundary', 'late']);
+});
+
+test('会话警告：共享心跳与收件回执只延迟判断，其他会话事件不能确认执行', t => {
+  const { CodeAgentServeClient } = require('../core/codeagent-serve-client');
+  const session = new CodeAgentServeSession({ id: 'heartbeat', kind: 'codeagent', cwd: os.tmpdir() });
+  const client = session.client = Object.create(CodeAgentServeClient.prototype);
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const active = session.active = { at: now, id: 'c', turnId: 't' };
+  client.sessionId = 'local';
+  client.sse = {};
+  client.pending = { submitted: true };
+  t.mock.timers.tick(180000);
+  assert.equal(session.ackStillAlive(active, 180000), 0);
+  client.handleEvent({ type: 'session.status', properties: { sessionID: 'local', status: { type: 'idle' } } });
+  assert.equal(session.ackStillAlive(active, 180000), 0);
+  client.handleEvent({ type: 'server.heartbeat', properties: {} });
+  assert.equal(session.ackStillAlive(active, 180000), 180000);
+  assert.equal(client.pending.lastEventAt, undefined);
+  assert.equal(active.accepted, undefined);
+  t.mock.timers.tick(180000);
+  assert.equal(session.ackStillAlive(active, 180000), 0);
+  client.pending.lastEventAt = Date.now() - 35000;
+  assert.equal(session.ackStillAlive(active, 180000), 145000);
+});
+
+test('会话警告：冷启动收尾不能释放结果未确认的旧编号', async () => {
+  const s = new CodeAgentServeSession({ id: 'restart', kind: 'codeagent', cwd: os.tmpdir() });
+  s.runtime.submission = { id: 'old', status: 'unknown', priorUnknown: [{ id: 'older', status: 'unknown' }] };
+  s.history.set('t', { id: 't', status: 'inProgress', items: [{ type: 'userMessage', clientId: 'old' }] });
+  assert.ok(await s.settleUnfinishedOnResume({ uncertain: true, recordEvidence: {} }));
+  assert.equal(s.runtime.submission.status, 'reviewed');
+  assert.deepEqual(require('../core/acp-session').unknownSubmissionIds(s.runtime.submission), ['older', 'old']);
+  assert.equal(s.history.get('t').status, 'interrupted');
+});
+
+test('会话警告：慢响应、已排队和并行长工具不误报，真正静默和工具超时能报', () => {
+  const s = new CodeAgentServeSession({ id: 'tick', kind: 'codeagent', cwd: os.tmpdir() });
+  const at = Date.now();
+  s.active = { at, turnId: 't', id: 'c' };
+  s.runtime = { ...s.runtime, state: 'running', connection: 'connected', turnId: 't' };
+  s.client = { pending: {} };
+  const phase = ms => { s.tickLiteWatch(at + ms); return s.runtime.liteWatch?.phase; };
+  assert.equal(phase(120000), 'working');
+  assert.equal(phase(180001), 'stuck');
+  s.client.pending.ahead = 1;
+  assert.equal(phase(181000), undefined);
+  s.client.pending.ahead = 0;
+  s.items.set('long', { type: 'acpTool', status: 'inProgress', hubRunningAt: at, rawInput: { timeout: 1200000 } });
+  s.items.set('short', { type: 'acpTool', status: 'inProgress', hubRunningAt: at + 5000, rawInput: { timeout: 30000 } });
+  assert.equal(phase(910000), 'tool');
+  assert.equal(phase(1300000), 'stuck');
+  s.items.clear();
+  s.client.sse = {};
+  s.items.set('build', { type: 'acpTool', status: 'inProgress', hubRunningAt: at });
+  assert.equal(phase(910000), 'tool');
+  assert.equal(phase(1860001), 'stuck');
+  s.runtime.requests = [{ id: 'approve' }];
+  assert.equal(phase(1860002), undefined);
+  s.runtime.requests = [];
+  s.runtime.state = 'completed';
+  assert.equal(phase(1300100), undefined);
+});
+
+test('会话警告：远程重连耗尽后迟到的断开事件不能抹掉处理指引，未确认的编号仍受保护', () => {
+  const s = new CodeAgentServeSession({ id: 'remote', kind: 'codeagent', cwd: os.tmpdir() });
+  const reason = '远程连接已断开：连不上：网络不通或连接被对方断开';
+  s.runtime = { ...s.runtime, state: 'running', connection: 'connected', turnId: 't',
+    submission: { id: 'in-flight', status: 'submitting', priorUnknown: [{ id: 'old', status: 'unknown' }] } };
+  let rejected = 0;
+  s.active = { id: 'in-flight', turnId: 't', reject: () => { rejected++; } };
+  s.remoteLost(reason);
+  s.apply({ type: 'disconnect', reason });
+  assert.match(s.runtime.reason, /核对连接/);
+  assert.equal(s.runtime.connection, 'disconnected');
+  assert.deepEqual(require('../core/acp-session').unknownSubmissionIds(s.runtime.submission), ['old', 'in-flight']);
+  assert.equal(rejected, 1);
+});
+
+test('会话警告：状态行按本次开始与工具进度计时，同一会话不另判第二次静默', () => {
+  const { deriveChannelStatus } = require('../renderer/channel-status');
+  const now = Date.now();
+  const state = { channel: 'structured', phase: 'active', lastOutputAt: now - 910000 };
+  const isStale = (nativeRuntime, session = {}, overrides = {}) => deriveChannelStatus(
+    { channelPrimary: 'structured', nativeRuntime, ...session }, { ...state, ...overrides }, { now, runtime: { state: 'running' } }).stale;
+  assert.equal(isStale({ startedAt: now - 120000 }), false);
+  assert.equal(isStale({ startedAt: now - 240000 }), true);
+  assert.equal(isStale({}, {}, { activeTool: { name: 'Bash' } }), false);
+  assert.equal(isStale({ liteWatch: { phase: 'tool' } }, { codeagentRunMode: 'serve' }), false);
+  assert.equal(isStale({ liteWatch: { phase: 'stuck' } }, { codeagentRunMode: 'serve' }), false);
+  assert.equal(isStale({ state: 'completed' }), false);
+});
+
 test('#2899.1 AcpSession ackTimeout 置 unknown 后收到终态：收敛 submission、清 error、解除队列恢复与分叉阻塞', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-2899-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

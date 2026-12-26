@@ -3,6 +3,7 @@
 // 事件格式按公司真机 1.2615.02.03 抓取：文字、思考、工具、权限、提问、中断。
 // 本轮结束只认 serve 的 session.idle / session.error，不靠静默时长猜。
 const { EventEmitter } = require('node:events');
+const { SILENCE_MS, timerResumeAt } = require('./session-warning');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
@@ -111,7 +112,7 @@ function locateIn(configDir, cwd, sessionId) {
 }
 const partIndex = id => String(id || '').match(/_(\d+)$/)?.[1] ?? String(id || '');
 const PENDING_TIMEOUT_MS = 30 * 60_000;
-const RECOVERY_RESULT_MS = 30_000;
+const RECOVERY_RESULT_MS = SILENCE_MS;
 const UNDO_PAGE = 200;
 // 发消息前订事件流失败后再试几次、隔多久（2026-12-23）。
 const SUBSCRIBE_RETRIES = 2, SUBSCRIBE_RETRY_MS = 300;
@@ -720,7 +721,10 @@ class CodeAgentServeClient extends EventEmitter {
             const frame = buffer.slice(0, index);
             buffer = buffer.slice(index + 2);
             const data = frame.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trim()).join('\n');
-            if (!data) continue;
+            if (!data) {
+              if (this.pending?.submitted && frame.startsWith(':')) this.pending.heartbeatAt = Date.now();
+              continue;
+            }
             let event;
             try { event = JSON.parse(data); } catch { continue; }
             try { this.handleEvent(event, round); } catch (error) { this.fail(error); return; }
@@ -765,13 +769,16 @@ class CodeAgentServeClient extends EventEmitter {
     this.emit('transport-disconnect', error);
   }
   // 断线后「结果不明」计时：到点仍没有任何新证据就判结果不明。远程主机还在按退避重拨 ssh（最长约 2 分钟）时，到点再看一次。
-  armRecovery(pending) {
+  armRecovery(pending, delay = this.recoveryResultMs) {
+    const expectedAt = Date.now() + delay;
     pending.recoveryTimer = setTimeout(() => {
       if (this.pending !== pending) return;
       if (this.host?.remote && this.host.starting && !this.closed) { this.armRecovery(pending); return; }
+      const left = timerResumeAt(pending, expectedAt) + this.recoveryResultMs - Date.now();
+      if (left > 0) { this.armRecovery(pending, left); return; }
       pending.recoveryTimer = null;
       this.markUnknown();
-    }, this.recoveryResultMs);
+    }, delay);
     pending.recoveryTimer.unref?.();
   }
 
@@ -1168,22 +1175,26 @@ class CodeAgentServeClient extends EventEmitter {
       this.resetChildren();
       // 只在真正失联时判「结果不明」（Lite 体验补齐 activityTimeout）：期限从最近一次事件算起；期满时事件流仍连着，
       // 就只改看会话记录、继续等，不判不明（卡片另有「可能卡住」提示和停止按钮）。退路关掉时按发出时刻固定计时。
-      const expire = () => {
+      const expire = expectedAt => {
         if (this.pending !== pending) return;
         if (this.liteParity.activityTimeout) {
-          const quiet = Date.now() - (pending.lastEventAt || pending.startedAt);
-          if (quiet < this.pendingTimeoutMs) { pending.timer = setTimeout(expire, this.pendingTimeoutMs - quiet); pending.timer.unref?.(); return; }
+          const now = Date.now();
+          const quiet = now - Math.max(pending.lastEventAt || pending.startedAt, timerResumeAt(pending, expectedAt, now));
+          if (quiet < this.pendingTimeoutMs) return arm(this.pendingTimeoutMs - quiet);
           // 事件流还连着：先改看会话记录、再等一个期限；连续两个期限一个事件都没有（serve 假死）才判不明，不无限顺延。
           if (this.sse && !this.closed && !pending.quietExtended) {
             pending.quietExtended = true;
             this.watchTranscript(pending);
-            pending.timer = setTimeout(expire, this.pendingTimeoutMs); pending.timer.unref?.(); return;
+            return arm(this.pendingTimeoutMs);
           }
         }
         this.markUnknown('等待结果超时，服务端结果未知，请在后台终端查看。');
       };
-      pending.timer = setTimeout(expire, this.pendingTimeoutMs);
-      pending.timer.unref?.();
+      const arm = ms => {
+        pending.timer = setTimeout(expire, ms, Date.now() + ms);
+        pending.timer.unref?.();
+      };
+      arm(this.pendingTimeoutMs);
       // 这一轮是用户在真实终端里发的：serve 已经在跑，只接管结果，绝不再发一遍。
       const adopting = this.adopting;
       const promptText = (prompt || []).filter(part => part.type === 'text').map(part => part.text).join('\n');
@@ -1218,8 +1229,7 @@ class CodeAgentServeClient extends EventEmitter {
           if (this.closed || this.pending !== pending) return;
           if (!admitted) return this.rejectBeforeSend('已取消排队，这条消息未发出。', true);
           pending.startedAt = pending.admittedAt = Date.now();
-          pending.timer = setTimeout(expire, this.pendingTimeoutMs);
-          pending.timer.unref?.();
+          arm(this.pendingTimeoutMs);
           this.emit('receipt-check', '');
           if (this.serveStatus === 'busy') return this.rejectBeforeSend('后台终端正在处理其他消息，这条未发出。请稍后再发。');
         }
@@ -1265,7 +1275,7 @@ class CodeAgentServeClient extends EventEmitter {
         const post = (withThinking, body = parts) => this.call('POST', `/api/v2/session/${encodeURIComponent(this.sessionId || sessionId)}/prompt_async${this.query}`, { parts: body,
           permission_mode: this.permissionMode, ...(this.systemPrompt ? { append_system_prompt: this.systemPrompt } : {}),
           ...(withThinking ? { thinking_config: withThinking } : {}),
-          ...(this.model && this.provider ? { model: { providerID: this.provider, modelID: this.model } } : {}) }, 30000);
+          ...(this.model && this.provider ? { model: { providerID: this.provider, modelID: this.model } } : {}) }, SILENCE_MS);
         return post(thinking).then(res => {
           if (!thinking || ![400, 422].includes(res.status) || this.pending !== pending || this.closed) return res;
           // 先不带思考重发一次：成功了才说明是思考参数被拒，这时才记「这个模型不支持」；仍失败就照常报错，不误关思考（审查 r2-2）。
@@ -1296,6 +1306,7 @@ class CodeAgentServeClient extends EventEmitter {
       }).then(res => {
         if (!res) return;
         if (res.status >= 200 && res.status < 300) {
+          if (this.pending === pending) pending.receivedAt = Date.now();
           if (this.pending === pending && pending.requireTranscriptIdentity) {
             // 公司真机 1.2615.02.05 回 snake_case 的 message_id（msg_<48hex>），旧写法只读 messageID（复核 9d3f92e95 P0-1）。
             const id = res.json?.message_id || res.json?.messageID;
@@ -1307,6 +1318,9 @@ class CodeAgentServeClient extends EventEmitter {
           return;
         }
         if (this.pending !== pending) return;
+        // 同一条已收到工作事件，发件请求丢失回包不能把正在进行的回复断掉。明确的拒收仍按错误处理。
+        if (!res.status && !res.connectError && pending.submitted && !pending.cancelled &&
+            (pending.sawBusy || pending.lastLiveAt)) return;
         this.releaseTurn();
         clearTimeout(pending.timer);
         clearTimeout(pending.recoveryTimer);
@@ -1470,6 +1484,11 @@ class CodeAgentServeClient extends EventEmitter {
   handleEvent(event, round = this.round) {
     const p = event.properties || {};
     if (round !== this.round || !this.sessionId) return;
+    // 共享连接的心跳只能给首字等待留出时间，不能确认某一条消息执行或抹掉断流记录。
+    if (event.type === 'server.heartbeat' && !p.sessionID) {
+      if (this.pending?.submitted) this.pending.heartbeatAt = Date.now();
+      return;
+    }
     // statusSeq：本会话收到过几条状态事件（停止确认只认停止请求之后的新状态，core/codeagent-serve-session.js stopServeTurn）。
     // 缺状态类型的 session.status 不算新状态（不推进序号、不改旧状态）。
     if (p.sessionID === this.sessionId && event.type === 'session.status' && p.status?.type) { this.serveStatus = p.status.type; this.statusSeq = (this.statusSeq || 0) + 1; this.statusFresh = true; }
@@ -1524,13 +1543,15 @@ class CodeAgentServeClient extends EventEmitter {
       if (!this.pending.lastLiveAt && this.pending.followingTranscript) { this.pending.followingTranscript = false; this.emit('turn-alive', { source: 'events' }); }
       this.pending.lastLiveAt = Date.now();
     }
-    if (this.pending) { this.pending.lastEventAt = Date.now(); this.pending.quietExtended = false; }
+    // 空闲快照可能反复送来，不能一直推迟当前消息的确认或掩盖卡死。
+    const progressing = ['message.part.delta', 'message.part.updated', 'message.updated', 'permission.asked', 'question.asked'].includes(event.type)
+      || (event.type === 'session.status' && p.status?.type === 'busy');
+    if (this.pending && progressing) { this.pending.lastEventAt = Date.now(); this.pending.quietExtended = false; }
     // 断线重订后事件流又送来本轮的事件：这一轮还活着，撤掉「结果不明」计时。
     // 只认本轮在推进的事件（出字、工具、回答更新、要审批、转忙碌）；空闲之类的状态事件不算（审查 r1：会把丢了忙碌的那一轮挂到超时）。
-    if (this.pending?.recoveryTimer && (['message.part.delta', 'message.part.updated', 'message.updated', 'permission.asked', 'question.asked'].includes(event.type)
-      || (event.type === 'session.status' && p.status?.type === 'busy'))) this.confirmAlive(this.pending, 'events');
+    if (this.pending?.recoveryTimer && progressing) this.confirmAlive(this.pending, 'events');
     // 给卡片的「正在工作 / 可能卡住」提示用：每个事件报一次活动（只更新时间戳，不触发界面刷新）。
-    this.emit('activity', { visible: ['message.part.delta', 'message.part.updated', 'permission.asked', 'question.asked'].includes(event.type) });
+    if (progressing) this.emit('activity', { visible: ['message.part.delta', 'message.part.updated', 'permission.asked', 'question.asked'].includes(event.type) });
     // 低开销模式 L7：转忙碌、要审批、要回答时唤醒共享 serve；其余事件（输出、答完）只刷新活动时间，2 分钟空闲从这时算起。
     try {
       if ((event.type === 'session.status' && p.status?.type === 'busy') || event.type === 'permission.asked' || event.type === 'question.asked') this.host?.noteActivity?.();

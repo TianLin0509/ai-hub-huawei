@@ -1,11 +1,12 @@
 'use strict';
-// CodeAgent 收消息时卡住（#171，2026-12-10）：卡片模式（serve）的后台服务 30 秒没接下这条消息（prompt_async 请求超时，
+// CodeAgent 收消息时卡住（#171，2026-12-10）：卡片模式（serve）的后台服务没接下这条消息（prompt_async 请求超时，
 // core/codeagent-serve-client.js）。绿区全新用户（装了 CodeAgent 没登录、领了免费模型）5 次里 5 次：
 // 服务起来了，收第一句时卡住。以前的提示叫人「到终端看一眼」（卡片模式没有终端可看），只给「确认没收到，重发」，重发还会撞上同一个卡住的服务。
 // 这里给重发条一段说明和出路：重新发送；以及「改用 Claude Code 继续」——打开现成的新建会话窗口（预选 Claude Code、沿用工作目录），
 // 建好后把原文放进新会话的输入框，由用户自己点发送（负责人 #183 拍板：不在后台自动建会话、自动发送，权限和接入方式全走新建窗口原流程）。
-const TIMEOUT = /请求超时|timed?\s*out|ETIMEDOUT/i;
-const TEXT = 'CodeAgent 30 秒没接下这条消息。常见原因：CodeAgent 还没登录，或公司网络拦住了它连账号服务';
+const { NO_REPLY } = require('./session-warning');
+const TIMEOUT = /请求超时|timed?\s*out|ETIMEDOUT|没有确认开始处理/i;
+const TEXT = 'CodeAgent 还没确认收到消息，请先查看会话记录，再检查是否已登录或公司网络是否正常';
 const ALT = '改用 Claude Code 继续';
 
 const isServe = session => session?.codeagentRunMode === 'serve' || session?.acpProfileId === 'codeagent-serve';
@@ -17,7 +18,9 @@ const isServe = session => session?.codeagentRunMode === 'serve' || session?.acp
  */
 function stallHelp(session, reason, { isMember = null, guardReason = () => '', kindAllowed = () => true } = {}) {
   const kind = String(session?.kind || '').replace(/-resume$/, '');
-  if (kind !== 'codeagent' || !isServe(session) || !TIMEOUT.test(String(reason || ''))) return null;
+  if (kind !== 'codeagent' || !isServe(session)) return null;
+  const message = String(reason || '');
+  if (!message.includes(NO_REPLY) && !TIMEOUT.test(message)) return null;
   let guarded = true;
   try { guarded = !!guardReason(session, { isMember }); } catch { guarded = true; }
   let allowed = false;

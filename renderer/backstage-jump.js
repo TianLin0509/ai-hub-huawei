@@ -6,7 +6,7 @@
 //   - 会话未启动或已退出：2 秒内给出可见反馈并就地调用入口既有拉起逻辑起会话再进终端；起不了给出人话原因 + 「重试」 + 「诊断…」。
 // 诊断能力完整保留，挪到终端顶部返回条一行摘要 + 二级「诊断…」按钮展开详情（含一键修复、复制诊断信息、AI 帮看）。
 
-const STUCK_MS = 90 * 1000;      // 运行中且这么久没有新输出，就标成「可能卡住」
+const { SILENCE_MS: STUCK_MS } = require('../core/session-warning');
 const TICK_MS = 2000;
 const sources = new Map();       // from → { label, reopen, recreate, leave, diagnose, emptyText, closedText }
 

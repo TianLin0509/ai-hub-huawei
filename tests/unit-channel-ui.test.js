@@ -111,6 +111,57 @@ test('没有工作中指示时决策卡在最后；后续插入的卡片不会�
   assert.equal(overlay.lastElementChild, stack);
 });
 
+test('会话警告：工具中断与多条未确认消息只展示一张，关闭和翻看不代操作', () => {
+  const { ui, overlay, emit, calls } = setup();
+  const state = { sessionId: 's1', channel: 'structured', fence: 1, unknownTool: { id: 't1', name: 'Edit' },
+    uncertainSends: [{ id: 'm1', text: '检查一' }, { id: 'm2', text: '检查二' }] };
+  emit(state);
+  assert.equal(overlay.querySelectorAll('.channel-decision').length, 1);
+  assert.match(overlay.querySelector('.channel-decision-title').textContent, /Edit/);
+  ui.setWarningVisible('s1', true);
+  assert.equal(ui.hasWarning('s1'), true, '有更高优先级的警告时，静默行仍须让位');
+  assert.equal(overlay.querySelectorAll('.channel-decision').length, 0);
+  ui.setWarningVisible('s1', false);
+  assert.equal(ui.hasWarning('s1'), true);
+  overlay.querySelector('.channel-decision-x').click();
+  emit(state);
+  assert.equal(overlay.querySelectorAll('.channel-decision').length, 0);
+  for (const title of ['Edit', '检查一', '检查二']) {
+    overlay.querySelector('.channel-records').click();
+    assert.equal(overlay.querySelectorAll('.channel-decision').length, 1);
+    assert.ok(overlay.querySelector('.channel-decision').textContent.includes(title));
+  }
+  ui.foldDecisions('s1');
+  assert.equal(ui.hasWarning('s1'), false);
+  assert.equal(overlay.querySelectorAll('.channel-decision').length, 0);
+  assert.equal(ui.store.get('s1').uncertainSends.length, 2);
+  assert.equal(calls.length, 0);
+});
+
+test('会话警告：展开上一条未发送的原文、收到确认、再有需要决定的事，同步让出提示位置', () => {
+  const { ui, overlay, emit, calls } = setup();
+  const foldToggle = doc.createElement('button');
+  const strip = require('../renderer/composer-resend-strip').createResendStrip(doc, doc.createElement('div'), {
+    foldToggle, onWarningChange: visible => ui.setWarningVisible('s1', visible),
+  });
+  strip.show({ text: '检查项目', uncertain: true, submissionId: 'a' });
+  strip.fold();
+  const silent = doc.createElement('div');
+  silent.className = 'live-silence-line';
+  silent.dataset = { sessionId: 's1', stuck: '1' };
+  overlay.append(silent);
+  emit({ sessionId: 's1', channel: 'structured', fence: 1, uncertainSends: [{ id: 'b', text: '查看结果' }] });
+  const count = () => Number(strip.isShown()) + overlay.querySelectorAll('.channel-decision').length + Number(silent.isConnected);
+  assert.equal(count(), 1);
+  foldToggle.click();
+  assert.equal(strip.isShown(), true);
+  assert.equal(count(), 1, '不等下一次状态刷新');
+  strip.clearIfSubmission('a');
+  assert.equal(strip.isShown(), false);
+  assert.equal(count(), 1);
+  assert.deepEqual(calls, []);
+});
+
 test('可能没送到：重发 / 不发 走 resolve-outbox', async () => {
   const { overlay, emit, calls } = setup();
   emit({ sessionId: 's1', channel: 'structured', fence: 1, uncertainSends: [{ id: 'o1', text: '跑一下测试' }] });

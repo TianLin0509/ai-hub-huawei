@@ -18,6 +18,7 @@ const dns = require('dns');
 const { nodeRequest, ACCOUNT_PATH } = require('./http');
 
 const LOGIN_MAX_MS = 5 * 60000;
+const SILENT_HEADLESS_MAX_MS = 10000;
 const MAX_ENTRY_HITS = 4; // 同一 nonce 最多进来几次（防登录站与回调互相跳成死循环）
 
 // 回传白名单：名字 → 交给登录资料时恢复的属性（整域 .<域>、路径 /、非 Secure——Secure 的本来就带不回来）。
@@ -51,19 +52,36 @@ const REASONS = {
 const isLoopback4 = a => a === '127.0.0.1'; // 只认 127.0.0.1：本端口只听它（127.0.0.2 之类连不通）
 const DOMAIN_RE = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
 
-// 前置检查：localhost.<域> 的全部解析结果都必须是 127.0.0.1（允许同时有 ::1）。
-async function checkLocalhostDns({ domain = '', lookup = dns.promises.lookup, timeoutMs = 1500 } = {}) {
+// 前置检查：localhost.<域> 的全部解析结果都必须是 127.0.0.1（允许同时有 ::1），支持 AbortSignal 即时取消。
+async function checkLocalhostDns({ domain = '', lookup = dns.promises.lookup, timeoutMs = 1500, signal = null } = {}) {
   const host = `localhost.${domain}`;
   if (!DOMAIN_RE.test(String(domain))) return { ok: false, host };
+  if (signal?.aborted) return { ok: false, host, aborted: true };
+  let timer = null;
+  let onAbort = null;
   try {
+    const budget = Math.max(50, Number(timeoutMs) || 1500);
     const list = await Promise.race([
-      lookup(host, { all: true }),
-      new Promise((_, rej) => { const t = setTimeout(() => rej(new Error('dns timeout')), timeoutMs); t.unref?.(); }),
+      Promise.resolve().then(() => lookup(host, { all: true })),
+      new Promise((_, rej) => {
+        timer = setTimeout(() => rej(new Error('dns timeout')), budget);
+        timer.unref?.();
+      }),
+      ...(signal ? [new Promise((_, rej) => {
+        onAbort = () => rej(Object.assign(new Error('aborted'), { code: 'ABORT_ERR' }));
+        signal.addEventListener('abort', onAbort, { once: true });
+      })] : []),
     ]);
+    if (signal?.aborted) return { ok: false, host, aborted: true };
     const addrs = (Array.isArray(list) ? list : [list]).map(x => (typeof x === 'string' ? x : x && x.address)).filter(Boolean);
     const ok = addrs.length > 0 && addrs.every(a => isLoopback4(a) || a === '::1') && addrs.some(isLoopback4);
     return { ok, host };
-  } catch { return { ok: false, host }; }
+  } catch (e) {
+    return { ok: false, host, ...(signal?.aborted || e?.code === 'ABORT_ERR' ? { aborted: true } : {}) };
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+  }
 }
 
 // 门户地址 → 公司域（门户在 w3.<域> 上才有意义）；登录中心与主进程的 openExternal 守卫共用。
@@ -117,36 +135,48 @@ function page(title, text) {
 
 let active = null; // 同一时间只允许一个回调登录
 
-// 发起一次默认浏览器登录。opts：
-//   userInitiated（必须为 true）、openExternal(url)（Electron shell.openExternal；测试注入）、
-//   domain（必填，公司域）、timeoutMs（默认 5 分钟）、request（核验用传输，测试注入）、lookup（DNS，测试注入）、
+// 发起一次本地回调登录。opts：
+//   - 手动默认浏览器模式：userInitiated:true + openExternal(url)（绝不在后台自动弹默认浏览器）；
+//   - 后台无头静默免密模式：headlessSilent:true + openHeadless(url)（仅由无头空白浏览器模块调用，物理隔离 openExternal）；
+//   domain（必填，公司域）、timeoutMs（默认 5 分钟 / 无头模式 10 秒）、request（核验用传输，测试注入）、lookup（DNS，测试注入）、
 //   listenHost（默认 127.0.0.1）、log、signal、onOpened(info)。
-// 返回 Promise<{ layer:2, ok, outcome:'ok'|'need-login'|'error', reason, ms, cookies?, fallback, xgate:'unknown' }>。
+// 返回 Promise<{ layer:2, ok, outcome:'ok'|'need-login'|'error', reason, ms, cookies?, fallback, xgate:'unknown', silent? }>。
 async function startLocalCallbackLogin(opts = {}) {
   const t0 = Date.now();
   const domain = String(opts.domain || '').toLowerCase(); // 公司域由调用方传入（登录中心从门户地址推出），不写死
   const log = typeof opts.log === 'function' ? opts.log : () => {};
   const request = opts.request || nodeRequest;
   const signal = opts.signal || null;
+  const headlessSilent = opts.headlessSilent === true;
   const portalOrigin = `https://w3.${domain}`;
   const loginOrigin = `https://login.${domain}`;
   const finish = (outcome, reason, extra = {}) => {
-    const r = { layer: 2, ok: outcome === 'ok', outcome, reason, fallback: outcome !== 'ok' && !['cancelled', 'timeout', 'cb-busy', 'cb-not-user'].includes(reason), ms: Date.now() - t0, xgate: 'unknown', ...extra };
-    log(`callback ${outcome} ${reason || ''} ${r.ms}ms`.trim());
+    const r = { layer: 2, ok: outcome === 'ok', outcome, reason, fallback: outcome !== 'ok' && !['cancelled', 'timeout', 'cb-busy', 'cb-not-user'].includes(reason), ms: Date.now() - t0, xgate: 'unknown', ...(headlessSilent ? { silent: true } : {}), ...extra };
+    log(`${headlessSilent ? 'silent-callback' : 'callback'} ${outcome} ${reason || ''} ${r.ms}ms`.trim());
     return r;
   };
-  if (opts.userInitiated !== true) return finish('error', 'cb-not-user');
+  if (!headlessSilent && opts.userInitiated !== true) return finish('error', 'cb-not-user');
   if (signal?.aborted) return finish('error', 'cancelled');
   if (active) return finish('error', 'cb-busy');
-  if (typeof opts.openExternal !== 'function') return finish('error', 'cb-open-failed');
+  const openUrl = headlessSilent ? opts.openHeadless : opts.openExternal;
+  if (typeof openUrl !== 'function') return finish('error', 'cb-open-failed');
 
-  // 先占住单实例锁再做异步 DNS（审查 P1-4：否则两次并发都能越过上面的 active 检查）。
+  // 先占住单实例锁再做异步 DNS（审查 P1-4：否则两次并发都能越过上面的 active 检查）；
+  // DNS 阶段同步响应取消信号并立即释放单实例锁，避免慢 DNS 期间手动登录抢占误报 cb-busy。
   const session = { done: false };
   active = session;
   const release = () => { if (active === session) active = null; };
-  const dnsCheck = await checkLocalhostDns({ domain, lookup: opts.lookup });
-  if (signal?.aborted) { release(); return finish('error', 'cancelled'); }
-  if (!dnsCheck.ok) { release(); return finish('error', 'cb-dns'); }
+  const onPreAbort = () => { if (!session.done) { session.done = true; release(); } };
+  signal?.addEventListener('abort', onPreAbort, { once: true });
+  const dnsTimeoutMs = opts.dnsTimeoutMs ? Math.min(1500, Math.max(50, Number(opts.dnsTimeoutMs))) : (opts.timeoutMs ? Math.min(1500, Math.max(50, Number(opts.timeoutMs))) : 1500);
+  const dnsCheck = await checkLocalhostDns({ domain, lookup: opts.lookup, timeoutMs: dnsTimeoutMs, signal });
+  signal?.removeEventListener('abort', onPreAbort);
+  if (session.done || active !== session || signal?.aborted || dnsCheck.aborted) {
+    session.done = true;
+    release();
+    return finish('error', 'cancelled');
+  }
+  if (!dnsCheck.ok) { session.done = true; release(); return finish('error', 'cb-dns'); }
 
   const nonce = crypto.randomBytes(16).toString('hex');
   const base = `/w3-login/${nonce}`;
@@ -226,7 +256,7 @@ async function startLocalCallbackLogin(opts = {}) {
 
     const portFailed = () => { if (!session.done) settle(finish('error', 'cb-port')); };
     server.on('error', portFailed);
-    timer = require('./awake-time').after(() => settle(finish('need-login', 'timeout')), opts.timeoutMs || LOGIN_MAX_MS);
+    timer = require('./awake-time').after(() => settle(finish('need-login', 'timeout')), opts.timeoutMs || (headlessSilent ? SILENT_HEADLESS_MAX_MS : LOGIN_MAX_MS));
     signal?.addEventListener('abort', onAbort, { once: true });
     if (signal?.aborted) return onAbort();
     const listening = async () => {
@@ -234,9 +264,9 @@ async function startLocalCallbackLogin(opts = {}) {
       try { port = server.address().port; } catch { portFailed(); return; }
       const url = `http://localhost.${domain}:${port}${base}`;
       try {
-        await opts.openExternal(url);
+        await openUrl(url);
         if (session.done) return;
-        log(`callback opened port=${port}`);
+        log(`${headlessSilent ? 'silent-callback' : 'callback'} opened port=${port}`);
         try { opts.onOpened?.({ port }); } catch { /* 界面回调失败不影响登录 */ }
       } catch { settle(finish('error', 'cb-open-failed')); }
     };

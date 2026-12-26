@@ -94,7 +94,7 @@ function redact(text, max = 160) {
 //   from/label：入口；sessionId；runtime：会话状态（同 backstage-jump 的 __hubSessionRuntime，null=会话已关闭）；
 //   entry：入口自己报的 { error, area, capability: { codeagent: true|false|null, api: bool } }；
 //   env：{ update: { version } 有新版本时 }；canRecreate：入口能否重开会话。
-function diagnoseBackstage({ sessionId = '', runtime, entry = {}, env = {}, canRecreate = false, now = Date.now(), stuckMs = 90000 } = {}) {
+function diagnoseBackstage({ sessionId = '', runtime, entry = {}, env = {}, canRecreate = false, now = Date.now(), stuckMs = require('../core/session-warning').SILENCE_MS } = {}) {
   const actions = [];
   // 已保存过部门 key（env.gatewayKey）：「打开自有 API」换成「改用部门 key」并排第一（沿用 m3/R45 口径）。
   const add = (label, act, extra = {}) => {
@@ -260,7 +260,7 @@ const RUNTIME_TEXT = { running: '运行中', starting: '启动中', waiting: '�
 const CAP_TEXT = v => (v === true ? '已检测到' : v === false ? '未检测到' : '未知');
 
 // 一键复制的诊断信息：脱敏、不含对话内容；可以直接发给维护人或群里，也随「一键反馈」带走。
-function diagnosticText({ version = '', label = '', sessionId = '', kind = '', runtime, entry = {}, result, now = Date.now(), stuckMs = 90000 } = {}) {
+function diagnosticText({ version = '', label = '', sessionId = '', kind = '', runtime, entry = {}, result, now = Date.now(), stuckMs = require('../core/session-warning').SILENCE_MS } = {}) {
   const d = new Date(now), p = n => String(n).padStart(2, '0');
   const at = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
   const quiet = runtime?.state === 'running' && runtime.lastOutputAt > 0 ? now - runtime.lastOutputAt : 0;

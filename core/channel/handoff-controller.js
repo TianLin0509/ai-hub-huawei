@@ -39,7 +39,7 @@ const HOT_STEPS = 3;
 // 实测：带工具的结构化进程停下最长约 17 秒（机器满载时列进程表 1.5–4 秒），9 秒上限偏紧。
 const STOP_TIMEOUT_MS = 15000;
 // 串行锁内一切等待都有上限：放行一句话（投递 / 打进 TUI）最多等这么久，超时按「结果不明」留待核对，不卡住锁。
-const DELIVER_TIMEOUT_MS = 90000;
+const DELIVER_TIMEOUT_MS = require('../session-warning').SILENCE_MS;
 // 读适配器状态（远端回合是否在跑等）的上限。
 const PROBE_TIMEOUT_MS = 3000;
 // 回滚时重新拉起来源的起进程上限（不含就绪）。

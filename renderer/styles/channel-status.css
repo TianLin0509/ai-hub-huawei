@@ -27,6 +27,7 @@
 /* ③ 对话流里的决策卡：跟在最后一张卡片下面，处理后变灰并留一行记录。 */
 /* 2026-12-07：和输入框上方的紧凑决策卡同一套——白底细边、标题和按钮同一行、说明一句小字、按钮小而醒目。 */
 .channel-decisions { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 10px 52px; max-width: 760px; }
+.channel-decisions > .channel-records { align-self: flex-start; font: 12px/1.6 var(--font-sans, inherit); color: var(--fg-muted); }
 .channel-decision {
   box-sizing: border-box;
   display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; align-items: center;

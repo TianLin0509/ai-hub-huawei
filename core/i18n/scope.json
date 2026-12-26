@@ -65,6 +65,7 @@
    "renderer/paste-text-encoding.js",
    "renderer/terminal-input-controller.js",
    "renderer/channel-status.js",
+   "core/session-warning.js",
    "renderer/channel-ui.js"
   ],
   "launch": [

@@ -1,7 +1,8 @@
 'use strict';
 // CodeAgent ACP 试点会话（2026-11-22）：卡片走共享 serve，点「后台」才把真实终端接到同一会话。
 // 卡片、历史、权限、提问沿用 AcpSession；这里只多三件事：管理按需终端、serve 故障自动恢复、连续失败时请 Hub 改回 PTY。
-const { AcpSession, unknownSubmissionIds } = require('./acp-session');
+const { AcpSession, unknownSubmissionIds, ownsSubmission, archiveUnknown } = require('./acp-session');
+const { SILENCE_MS, lastResumeAt, timerResumeAt, INTERRUPTED, isTurnNotice } = require('./session-warning');
 const { CodeAgentServeClient, canonicalDir, locateCodeAgentTranscript, createTranscriptTurnReader, transcriptTurnOutcome,
   TOOL_WAIT_DEFAULT_MS, TOOL_WAIT_GRACE_MS, TOOL_WAIT_MAX_MS } = require('./codeagent-serve-client');
 const fs = require('node:fs');
@@ -28,12 +29,12 @@ const UNDO_CONFIRM_MS = 60_000;
 const SERVE_IDLE_WAIT_MS = 10 * 60_000;
 
 // 卡片绝不整轮沉默（Lite 体验补齐 silenceHint）：15 秒没有可见内容显示「正在工作 · 最近一步 + 计时」，
-// 90 秒没有任何事件提示「可能卡住」并给「看后台」「停止」。只在跨过门槛、或最近一步变了时刷新一次状态，不逐秒推界面。
+// 3 分钟没有进度才提示「可能卡住」。只在跨过门槛、或最近一步变了时刷新一次状态，不逐秒推界面。
 const WORKING_HINT_MS = 15_000;
-const STUCK_HINT_MS = 90_000;
+const STUCK_HINT_MS = SILENCE_MS;
 const WATCH_TICK_MS = 2000;
 // 有工具在跑（如 TaskOutput 阻塞等后台任务、长命令）时 serve 不发事件，这不是卡住（2026-12-07 黄区：TaskOutput 一次阻塞 3–13 分钟）。
-// 工具自己带了时限（input.timeout，毫秒）就按它再加 1 分钟，没带按 10 分钟；过了还没结果才说「可能卡住」（时限常量在 codeagent-serve-client.js，断线计时共用）。
+// 工具时限加 1 分钟宽限。未声明时限时按连接状态区分正常执行和断线核对，见 runningTool。
 // 这一轮被中途停下、serve 却只报了空闲（后台终端里按停止、别处中断）：不按「答完」收尾，写明是停下的。
 const INTERRUPTED_TEXT = '这一轮被中途停止了。';
 const INTERRUPTED_IN_TERMINAL = '这一轮在后台终端里被停止了。';
@@ -327,11 +328,13 @@ class CodeAgentServeSession extends AcpSession {
       });
       client.on('images-rejected', () => { if (this.client !== client) return; this.imagesDroppedAt = Date.now(); this.notice(IMAGES_DROPPED_NOTICE); });
       client.on('activity', ({ visible, step } = {}) => {
-        if (this.client !== client) return;
+        if (this.client !== client || !this.active || this.closed) return;
         const now = Date.now();
         this.liteActivity.eventAt = now;
         if (visible) this.liteActivity.visibleAt = now;
         if (step) this.liteActivity.step = String(step).slice(0, 160);
+        if (visible || step) this.noteProgress();
+        if (this.runtime.liteWatch?.phase === 'stuck') this.publishLite({ liteWatch: null });
       });
       client.on('turn-busy', () => {
         const now = Date.now();
@@ -346,7 +349,7 @@ class CodeAgentServeSession extends AcpSession {
         }
         if (this.client === client && this.runtime.receiptProgress) this.publishLite({ receiptProgress: null, receiptQueued: false });
         if (this.client !== client || !this.active || this.closed || !this.liteParity.activityTimeout) return;
-        try { this.acknowledge(); } catch (error) { this.emit('action-error', error.message); }
+        try { this.noteProgress(); this.acknowledge(); } catch (error) { this.emit('action-error', error.message); }
       });
       client.on('prompt-accepted', () => {
         if (this.client !== client || !this.active || this.closed || !this.notePromptDelivered()) return;
@@ -390,6 +393,9 @@ class CodeAgentServeSession extends AcpSession {
       client.on('turn-alive', ({ source } = {}) => {
         if (this.client !== client || !this.active || this.closed) return;
         this.serveTrace('turn-alive', { source });
+        this.liteActivity.eventAt = Date.now();
+        this.publishLite({ liteWatch: null });
+        this.noteProgress();
         // 已判结果不明：不再挂「已自动接上」，免得和「结果待核对」并排（等终态来了一起收起）。
         if (this.runtime.submission?.status === 'unknown') return;
         // 实时内容又来了：「正在等 X」改按卡片上的工具算，不再沿用会话记录里看到的旧工具。
@@ -402,7 +408,11 @@ class CodeAgentServeSession extends AcpSession {
       client.on('transcript-progress', ({ tool, progressed } = {}) => {
         if (this.client !== client || !this.active || this.closed) return;
         const now = Date.now();
-        if (progressed) { this.liteActivity.eventAt = now; this.liteActivity.visibleAt = now; }
+        if (progressed) {
+          this.liteActivity.eventAt = now; this.liteActivity.visibleAt = now;
+          this.noteProgress();
+          if (this.runtime.liteWatch) this.publishLite({ liteWatch: null });
+        }
         this.liteActivity.transcriptTool = tool && tool.startedAt ? tool : null;
         if (tool?.name) this.liteActivity.step = tool.name;
         if (this.runtime.liteLink?.state !== 'transcript' && this.runtime.submission?.status !== 'unknown') {
@@ -416,7 +426,7 @@ class CodeAgentServeSession extends AcpSession {
         if (this.client !== client || !this.active || this.closed) return;
         this.serveTrace('turn-unknown', { message: String(message || '').slice(0, 80) });
         // 已判结果不明：收起「已自动接上 / 按会话记录同步」，免得和「结果待核对」并排矛盾（审查 r2）。
-        this.publishLite({ liteLink: null, receiptProgress: null, receiptQueued: false, ...(source === 'receipt'
+        this.publishLite({ liteLink: null, liteWatch: null, receiptProgress: null, receiptQueued: false, ...(source === 'receipt'
           ? { state: 'unknown', reason: message, receiptTurn: { id: this.active.turnId, epoch: this.runtime.epoch } } : {}) });
         try {
           clearTimeout(this.active.timer);
@@ -833,7 +843,13 @@ class CodeAgentServeSession extends AcpSession {
   // 发出一轮后每 2 秒看一眼活动时间戳；轮次结束就收起提示、停表。
   startLiteWatch() {
     if (!this.liteParity.silenceHint || this.liteWatchTimer || this.closed) return;
-    this.liteWatchTimer = setInterval(() => this.tickLiteWatch(), this.options.liteWatchTickMs || WATCH_TICK_MS);
+    const interval = this.options.liteWatchTickMs || WATCH_TICK_MS;
+    let expectedAt = Date.now() + interval;
+    this.liteWatchTimer = setInterval(() => {
+      const now = Date.now();
+      this.tickLiteWatch(now, expectedAt);
+      expectedAt = now + interval;
+    }, interval);
     this.liteWatchTimer.unref?.();
   }
   stopLiteWatch() {
@@ -843,26 +859,30 @@ class CodeAgentServeSession extends AcpSession {
     this.liteWatchIdleTicks = 0;
     this.publishLite({ liteWatch: null, liteLink: null, receiptProgress: null, receiptQueued: false, receiptTurn: null });
   }
-  // 这一轮最近在跑的工具：卡片上停在「进行中」的工具（本轮开始后的），或按会话记录跟进时看到的、还没结果的工具，取开始得晚的那个。
-  // limitMs：过了这么久还没结果才算可能卡住（工具自带时限加 1 分钟，没带按 10 分钟）。
+  // 并行执行时只要还有工具在时限内就继续等，不能用最后启动的短命令覆盖长命令。
+  // 工具没声明时限且事件流连着，沿用长命令的 30 分钟观察期。断流核对仍按原来的 10 分钟。
   runningTool(active) {
-    const grace = this.options.liteToolGraceMs ?? TOOL_WAIT_GRACE_MS, fallback = this.options.liteToolDefaultMs ?? TOOL_WAIT_DEFAULT_MS;
+    const grace = this.options.liteToolGraceMs ?? TOOL_WAIT_GRACE_MS;
+    const fallback = this.options.liteToolDefaultMs ?? (this.client?.sse && !this.client.sse.destroyed ? 30 * 60_000 : TOOL_WAIT_DEFAULT_MS);
     const limitOf = timeout => (Number.isFinite(timeout) && timeout >= 1000 ? Math.min(timeout, TOOL_WAIT_MAX_MS) : fallback) + grace;
     let pick = null;
     for (const item of this.items.values()) {
       if (item.type !== 'acpTool' || item.status !== 'inProgress') continue;
       const since = Number(item.hubRunningAt || item.hubStartedAt) || 0;
-      if (!since || since < active.at - 2000 || (pick && pick.since >= since)) continue;
+      if (!since || since < active.at - 2000) continue;
+      const limitMs = limitOf(Number(item.rawInput?.timeout));
+      if (pick && pick.since + pick.limitMs >= since + limitMs) continue;
       const name = item.hubTool?.name || String(item.title || '工具').split(' · ')[0];
-      pick = { name: String(name).slice(0, 40), since, limitMs: limitOf(Number(item.rawInput?.timeout)) };
+      pick = { name: String(name).slice(0, 40), since, limitMs };
     }
     const fromTranscript = this.liteActivity.transcriptTool;
-    if (fromTranscript && fromTranscript.startedAt >= active.at - 2000 && (!pick || fromTranscript.startedAt > pick.since)) {
+    if (fromTranscript && fromTranscript.startedAt >= active.at - 2000 &&
+        (!pick || fromTranscript.startedAt + limitOf(Number(fromTranscript.timeoutMs)) > pick.since + pick.limitMs)) {
       pick = { name: fromTranscript.name, since: fromTranscript.startedAt, limitMs: limitOf(Number(fromTranscript.timeoutMs)) };
     }
     return pick;
   }
-  tickLiteWatch(now = Date.now()) {
+  tickLiteWatch(now = Date.now(), expectedAt = now) {
     const active = this.active;
     if (!active || this.closed) {
       // 这一轮已经结束，或发出前就失败（30 秒内一直没有轮次）：停表。
@@ -871,19 +891,28 @@ class CodeAgentServeSession extends AcpSession {
       return;
     }
     this.liteWatchSeen = true; this.liteWatchIdleTicks = 0;
-    if (this.client?.pending?.ahead) return;
+    const pending = this.client?.pending;
+    if (pending?.ahead || this.runtime.connection !== 'connected' || this.runtime.state !== 'running' ||
+        (this.runtime.turnId && this.runtime.turnId !== active.turnId) ||
+        (this.runtime.submission?.status === 'unknown' && !this.runtime.progressAfterUnknown)) {
+      if (this.runtime.liteWatch) this.publishLite({ liteWatch: null });
+      return;
+    }
     const workingMs = this.options.liteWorkingMs || WORKING_HINT_MS, stuckMs = this.options.liteStuckMs || STUCK_HINT_MS;
     // 等用户回答、正在停止时不算沉默。
     const waitingUser = (this.runtime.requests || []).length > 0, cancelling = !!active.cancelling;
-    const start = Math.max(active.at, this.client?.pending?.admittedAt || 0);
-    const eventAt = Math.max(this.liteActivity.eventAt, start), visibleAt = Math.max(this.liteActivity.visibleAt, start);
+    const start = Math.max(active.at, pending?.admittedAt || 0, timerResumeAt(active, expectedAt, now));
+    const eventAt = Math.max(this.liteActivity.eventAt, pending?.lastEventAt || 0, start);
+    const visibleAt = Math.max(this.liteActivity.visibleAt, start);
     let watch = null;
     if (!waitingUser && !cancelling && now - visibleAt >= workingMs) {
       const step = this.liteActivity.step || '';
       const tool = this.runningTool(active);
       // 工具还在它自己的时限内：写「正在等 X」，不报卡住。
       if (tool && now - tool.since < tool.limitMs) watch = { phase: 'tool', since: tool.since, tool: tool.name, step, turnId: active.turnId };
-      else if (now - eventAt >= stuckMs) watch = { phase: 'stuck', since: eventAt, step, turnId: active.turnId, ...(tool ? { tool: tool.name } : {}) };
+      else if (now - eventAt >= stuckMs && !(!active.accepted && this.firstReplyGrace(pending, start, now, stuckMs))) {
+        watch = { phase: 'stuck', since: eventAt, step, turnId: active.turnId, ...(tool ? { tool: tool.name } : {}) };
+      }
       else watch = { phase: 'working', since: start, quietSince: visibleAt, step, turnId: active.turnId };
     }
     this.publishLite({ liteWatch: watch });
@@ -916,7 +945,14 @@ class CodeAgentServeSession extends AcpSession {
       await this.waitServeIdle();
       if (this.retryStop) await this.retryStop;
     }
-    const result = super._send(text, options);
+    return super._send(text, { ...options, onDurable: binding => {
+      this.beginLiteTurn();
+      options.onDurable?.(binding);
+    } });
+  }
+  beginLiteTurn() {
+    this.clearTurnNotices();
+    if (this.runtime.liteWatch || this.runtime.liteLink) this.publishLite({ liteWatch: null, liteLink: null });
     if (this.permissionExpiredNotice) {
       this.permissionExpiredNotice = false;
       this.emit('action-error-cleared', PERMISSION_EXPIRED_NOTICE);
@@ -926,10 +962,8 @@ class CodeAgentServeSession extends AcpSession {
     this.liteWatchSeen = false;
     this.liteWatchIdleTicks = 0;
     this.startLiteWatch();
-    return result;
   }
-  // 60 秒还没见到第一段内容：连接还在、服务端还在处理本轮，就顺延，不判「结果不明」（Lite 体验补齐 activityTimeout）。
-  // 只在确有活动时顺延；一个事件都没有（serve 假死）最多等到 2 倍期限，之后照旧判「结果不明」。
+  // 首字排队不占用已拿到执行位置后的等待时间。
   sharedQueueDelay(id, ms) {
     if (this.closed || !this.active || (id && this.active.id !== id)) return 0;
     const pending = this.client?.pending;
@@ -950,11 +984,22 @@ class CodeAgentServeSession extends AcpSession {
     const pending = this.client?.pending;
     if (!this.liteParity.activityTimeout || this.closed) return 0;
     const client = this.client;
-    if (!client || client.closed || !client.pending || !client.sse) return 0;
+    if (!client || client.closed || !pending) return 0;
     const now = Date.now();
-    if (client.pending.lastEventAt && now - client.pending.lastEventAt < ms) return ms;
-    const elapsed = now - (pending.admittedAt || active.at);
-    return elapsed < 2 * ms ? Math.min(ms, 2 * ms - elapsed) : 0;
+    const last = Math.max(pending.lastEventAt || 0, this.liteActivity.eventAt || 0, pending.cutAt || 0);
+    if (last && now - last < ms) return Math.min(ms, last + ms - now);
+    return this.firstReplyGrace(pending, Math.max(pending.admittedAt || active.at, lastResumeAt()), now, ms);
+  }
+  firstReplyGrace(pending, start, now, ms) {
+    if (this.active?.inferredResumeAt) return 0; // 唤醒已经给过一个周期，不再凭共享心跳叠加。
+    // 只收到请求回执或连接心跳，再给一次等待时间。其他会话共用的连接活着，不代表本条一直有进展。
+    if (!pending || !this.client?.sse || this.client.sse.destroyed || !(pending.receivedAt || pending.heartbeatAt)) return 0;
+    return Math.max(0, Math.min(ms, start + 2 * ms - now));
+  }
+  noteProgress() {
+    const wasUnknown = this.runtime.submission?.status === 'unknown' && !this.runtime.progressAfterUnknown;
+    super.noteProgress();
+    if (wasUnknown && this.runtime.progressAfterUnknown) this.clearTurnNotices(isTurnNotice);
   }
   // Hub 重启后恢复会话：上次没结束的一轮按 CodeAgent 会话记录收尾（答完了就补齐正文），记录里没有终态就按中断收尾；
   // 不再报「结果不明」、不卡住下一条（Lite 体验补齐 quietResume）。只看本机记录文件，不调用未经证实的服务端接口。
@@ -1009,13 +1054,16 @@ class CodeAgentServeSession extends AcpSession {
       catch (error) { this.backstage?.note?.(this.label, '收尾条目保存失败：' + error.message); }
       if (!unconfirmed) this.backstage?.note?.(this.label, `恢复时收尾上次未结束的一轮：${status === 'completed' ? '按会话记录补齐' : status === 'failed' ? '会话记录里是报错' : '按中断收尾'}`);
     }
-    const ownsSubmission = turn => turn.id === submission?.turnId || (submission?.id
-      && turn.items.some(item => item.type === 'userMessage' && item.clientId === submission.id));
-    const unresolved = open.some(turn => ownsSubmission(turn) && this.history.get(turn.id)?.transcriptUnconfirmed);
+    const owned = open.find(turn => ownsSubmission(turn, submission));
+    const resolved = owned && this.history.get(owned.id);
+    const unresolved = resolved?.transcriptUnconfirmed;
     if (unresolved) {
       this.apply({ type: 'submission', submission: { ...submission, status: 'unknown', error: '正在核对后台记录' } });
-    } else if (staleSubmission && ((!retryTurnId && this.liteParity.quietResume) || open.some(ownsSubmission))) {
-      this.apply({ type: 'submission', submission: { ...submission, status: 'reviewed', error: undefined } });
+    } else if (staleSubmission && (owned || (!retryTurnId && this.liteParity.quietResume && submission.status === 'unknown'))) {
+      const keep = ['unknown', 'submitting'].includes(submission.status) && !['completed', 'failed'].includes(resolved?.status)
+        && resolved?.recoveryReason !== 'serve_restart_not_delivered';
+      this.apply({ type: 'submission', submission: { ...submission, status: 'reviewed', error: undefined,
+        ...(keep ? { priorUnknown: archiveUnknown(submission) } : {}) } });
     }
     if (last && (!retryTurnId || !this.runtime.turnId || this.runtime.turnId === last.id)) {
       const settled = this.history.get(last.id);
@@ -1847,10 +1895,12 @@ class CodeAgentServeSession extends AcpSession {
     if (this.active) this.turnNotices.add(message);
     this.emit('action-error', message);
   }
-  clearTurnNotices() {
-    const notices = [...this.turnNotices];
-    this.turnNotices.clear();
-    for (const message of notices) this.emit('action-error-cleared', message);
+  clearTurnNotices(matches = () => true) {
+    for (const message of this.turnNotices) {
+      if (!matches(message)) continue;
+      this.turnNotices.delete(message);
+      this.emit('action-error-cleared', message);
+    }
   }
 
   // 会话中途换权限档（输入框「权限」选择框，2026-12-07）：serve 按每条消息带的 permission_mode 执行（见 codeagent-serve-client.js
@@ -2133,7 +2183,7 @@ class CodeAgentServeSession extends AcpSession {
           // 远程主机自动重连成功（远端换了一代 serve）：同样算「serve 已退出」，生成中也要重新接上，不能停在「结果不明」不动。
           const serveGone = this.serveExited(error);
           if (this.active && !serveGone && !this.active.cancelling) {
-            this.notice('CodeAgent 连接已断开，当前轮次结果不明，请核对原生会话。');
+            this.notice(INTERRUPTED);
             return;
           }
           const hadActive = !!this.active;
@@ -2186,7 +2236,7 @@ class CodeAgentServeSession extends AcpSession {
             // reconnect 已把 active 清空，notice() 不会再记进本轮提示：这里显式记下，用户点「已核对，继续」时一并收起。
             const message = serveGone
               ? 'CodeAgent 后台服务退出了，这一轮结果不明（没有自动重发）；已重新接上，请核对后再继续。'
-              : '停止请求尚未得到 CodeAgent 确认，已重新接上原对话。这一轮结果不明（没有自动重发），可能仍在执行，请先核对原生会话，确认后再继续。';
+              : '停止请求尚未得到 CodeAgent 确认，已重新接上原对话。任务可能仍在执行，请先核对会话记录。';
             this.turnNotices.add(message);
             this.emit('action-error', message);
           }
@@ -2322,6 +2372,11 @@ class CodeAgentServeSession extends AcpSession {
   }
   // serve 认的工作目录：本机会话换成真实长路径；远程会话是服务器上的路径，原样给。
   serveDir() { return this.host?.remote ? String(this.options.cwd || '') : canonicalDir(this.options.cwd); }
+  apply(event) {
+    // 自动重连已耗尽。旧连接随后再报一次断开时，保留最终提示中的重新连接入口。
+    if (event.type === 'disconnect' && this.remoteLostMessage) event = { ...event, reason: this.remoteLostMessage };
+    return super.apply(event);
+  }
   // 远程连接断了且自动重连也没接上：不回落本机终端（本机没有那个目录），会话进「连接已断开」终态，
   // 输入框状态行给「核对连接」（重建会话、重新拨 ssh、接回原对话）。这一轮按结果不明收起，不自动重发。
   remoteLost(reason) {
@@ -2331,10 +2386,20 @@ class CodeAgentServeSession extends AcpSession {
     this.remoteLostReason = reason;
     console.warn(`[codeagent-remote] ${String(this.id || '').slice(0, 8)} ${reason}`);
     const message = `${reason}。点「核对连接」重新连接（会接回原对话，不会自动重发）。`;
+    this.remoteLostMessage = message;
     try {
-      if (this.active) { clearTimeout(this.active.timer); clearTimeout(this.active.cancelTimer); this.active.reject(new Error(message)); this.active = null; }
-      this.promptQueue?.hold?.(message);
+      if (this.active) {
+        const active = this.active;
+        clearTimeout(active.timer);
+        clearTimeout(active.cancelTimer);
+        active.reject(new Error(message));
+        this.active = null;
+        if (active.id && this.runtime.submission?.id === active.id) {
+          this.apply({ type: 'submission', submission: { ...this.runtime.submission, status: 'unknown', error: message } });
+        }
+      }
       this.apply({ type: 'disconnect', reason: message });
+      this.promptQueue?.hold?.(message);
       this.persist();
     } catch (error) { console.warn('[codeagent-remote] 记录断开状态失败：' + error.message); }
     this.emit('action-error', message);

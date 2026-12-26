@@ -35,18 +35,18 @@ test('结构化空闲：通道不说话，只显示原有的运行结论', () =>
   assert.equal(r.tone, 'idle');
 });
 
-test('90 秒没有真实输出：提示点后台并给后台按钮小圆点，有输出复原', () => {
+test('3 分钟没有真实输出：提示点后台并给后台按钮小圆点，有输出复原', () => {
   const store = createChannelStateStore();
   store.apply({ sessionId: 's1', channel: 'structured', phase: 'active', lastOutputAt: NOW - STALE_OUTPUT_MS - 2000 });
   const session = { channelPrimary: 'structured' };
   const stale = deriveChannelStatus(session, store.get('s1'), { now: NOW, runtime: working('03:00') });
   assert.equal(stale.stale, true);
   assert.equal(stale.backstageDot, true);
-  assert.equal(stale.staleText, '最近输出 1 分 32 秒前 · 点这里打开真实终端（会中断这一轮）');
+  assert.equal(stale.staleText, '最近输出 3 分 2 秒前 · 点这里打开真实终端（会中断这一轮）');
   assert.equal(stale.tone, 'warn');
   assert.equal(stale.text, '正在工作');
-  // 89 秒还不算
-  store.apply({ sessionId: 's1', channel: 'structured', lastOutputAt: NOW - 89_000 });
+  // 179 秒还不算
+  store.apply({ sessionId: 's1', channel: 'structured', lastOutputAt: NOW - 179_000 });
   assert.equal(deriveChannelStatus(session, store.get('s1'), { now: NOW, runtime: working('03:00') }).stale, false);
   // 新输出到达：复原
   store.apply({ sessionId: 's1', channel: 'structured', lastOutputAt: NOW - 1000 });
@@ -66,8 +66,8 @@ test('不在工作时即使很久没输出也不提示', () => {
 test('最近输出取三个真实来源里最新的一个', () => {
   const store = createChannelStateStore();
   store.apply({ sessionId: 's', channel: 'structured', lastOutputAt: NOW - 200_000 });
-  const session = { channelPrimary: 'structured', nativeFeedback: { receivedAt: NOW - 95_000 }, lastOutputAt: NOW - 100_000 };
-  assert.equal(deriveChannelStatus(session, store.get('s'), { now: NOW, runtime: working('') }).staleAge, '最近输出 1 分 35 秒前');
+  const session = { channelPrimary: 'structured', nativeFeedback: { receivedAt: NOW - 185_000 }, lastOutputAt: NOW - 190_000 };
+  assert.equal(deriveChannelStatus(session, store.get('s'), { now: NOW, runtime: working('') }).staleAge, '最近输出 3 分 5 秒前');
 });
 
 test('真实终端开着：状态行不说「接管」；这一轮在跑时提示卡片里发的话排到本轮结束；收起只在 ⋯ 里', () => {
@@ -262,11 +262,11 @@ test('状态行拼接：通道在前，原结论在后；已在后台时不再�
   assert.equal(composeStatusText({ channel: 'structured', text: '待发 1 条' }, '已完成 · 刚刚'), '待发 1 条');
   assert.equal(composeStatusText({ channel: 'structured', text: '正在工作', override: true }, '正在工作 · 5s'), '正在工作');
   assert.equal(composeStatusText({ channel: 'pty', text: '真实终端已打开' }, '在等你回答'), '真实终端已打开 · 在等你回答');
-  const stale = deriveChannelStatus({ channelPrimary: 'structured' }, { channel: 'structured', phase: 'active', lastOutputAt: NOW - 100_000 },
+  const stale = deriveChannelStatus({ channelPrimary: 'structured' }, { channel: 'structured', phase: 'active', lastOutputAt: NOW - 190_000 },
     { now: NOW, runtime: working('02:00') });
-  assert.deepEqual(channelStatusAction(stale), { kind: 'channel-open-backstage', label: '最近输出 1 分 40 秒前 · 点这里打开真实终端（会中断这一轮）' });
+  assert.deepEqual(channelStatusAction(stale), { kind: 'channel-open-backstage', label: '最近输出 3 分 10 秒前 · 点这里打开真实终端（会中断这一轮）' });
   assert.equal(channelStatusAction(stale, { inBackstage: true }), null);
-  assert.equal(composeStatusText(stale, '', { inBackstage: true }), '正在工作 · 最近输出 1 分 40 秒前');
+  assert.equal(composeStatusText(stale, '', { inBackstage: true }), '正在工作 · 最近输出 3 分 10 秒前');
   const pty = deriveChannelStatus(S, { channel: 'pty', phase: 'active' }, { now: NOW });
   assert.equal(channelStatusAction(pty), null, '真实终端开着时状态行不给收起按钮（在 ⋯ 里）');
   // 交接中的「强制用终端打开」只在「⋯」菜单里，状态行不再给。
@@ -292,7 +292,7 @@ test('接管中回到卡片失败、结构化下的附加原因如实显示', ()
   assert.equal(deriveChannelStatus(S, store.get('t'), { now: NOW }).text, '接管没有完成：终端未就绪');
 });
 
-test('90 秒提示排除工具运行：工具在跑时不算没有输出', () => {
+test('3 分钟提示排除工具运行：工具在跑时不算没有输出', () => {
   const store = createChannelStateStore();
   store.apply({ sessionId: 's', channel: 'structured', lastOutputAt: NOW - 200_000 });
   const base = { channelPrimary: 'structured' };

@@ -6,15 +6,16 @@ const { queuedPromptSummary, splitPeerMessage } = require('./queued-prompt-summa
 const { createNativeStrip, toggleClass, bindEscapeClose, createFoldButton, createFoldedStrip } = require('./native-strip');
 const { noticeKind } = require('../core/native-action-notice');
 const { clipTip } = require('./hub-tooltip.js');
+const { NO_REPLY, INTERRUPTED, warningText, isTurnNotice } = require('../core/session-warning');
 const NEVER_KEY = 'hub.nativeNotice.never';
 
 // Each form is bound to one server request and transport epoch. A state repaint
 // never replaces typed answers, and a second click cannot reply twice.
-function createCodexNativeControls({ sessionId, invoke, document: doc = document, openExternal, openBackstage, restoreDraft }) {
+function createCodexNativeControls({ sessionId, invoke, document: doc = document, openExternal, openBackstage, restoreDraft, reviewToggle, stallAction }) {
   const element = doc.createElement('section');
   element.className = 'codex-native-controls';
   element.hidden = true;
-  element.setAttribute('aria-label', '原生会话操作');
+  element.setAttribute('aria-label', '会话操作');
   bindEscapeClose(element);
   let signature = '';
   const forms = new Map();
@@ -86,11 +87,11 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     error.textContent = '';
     try {
       const result = await invoke('codex:native-action', { sessionId, ...payload });
-      if (!result || !result.ok) throw new Error(result && result.message || '原生会话未确认操作');
-      if (payload.action === 'reply') error.textContent = '回答已送达，等待原生会话确认';
+      if (!result || !result.ok) throw new Error(result && result.message || '操作还未确认，请查看会话记录');
+      if (payload.action === 'reply') error.textContent = '回答已送达，等待确认';
       else buttons.forEach(b => { b.disabled = false; });
     } catch (err) {
-      error.textContent = err.message;
+      error.textContent = warningText(err.message);
       buttons.forEach(b => { b.disabled = false; });
     }
   };
@@ -212,7 +213,7 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
           }
           const result=require('../core/acp-elicitation').validateElicitation({action:'accept',content},schema);
           reply(result);
-        }catch(err){error.textContent=err.message;}
+        }catch(err){error.textContent=warningText(err.message);}
       });
       const submit=node('button','提交回答','is-primary'); submit.type='submit';controls.append(submit);
       button('跳过',()=>reply({action:'decline'}),'quiet');button('取消',()=>reply({action:'cancel'}),'quiet');
@@ -277,7 +278,7 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
         event.preventDefault();
         if (typeof form.reportValidity === 'function' && !form.reportValidity()) return;
         try { reply({action:'accept',content:read()}); }
-        catch(err) { error.textContent = err.message; }
+        catch(err) { error.textContent = warningText(err.message); }
       });
       const confirmMcp = node('button', '确认', 'is-primary'); confirmMcp.type = 'submit'; controls.append(confirmMcp);
       button('拒绝', () => reply({action:'decline',content:null}));
@@ -320,7 +321,7 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     row.dataset.submissionId=entry.id;row.dataset.kind=info.kind;
     const stateText=held?'已暂停':queueOrder?`排队中 · 第 ${order} 条`:'待发送';
     const tag=node('span',null,'acp-queued-tag'),tagText=node('span',stateText);tag.append(tagText);
-    tag.title=held?`已暂停：${entry.reason || '等你确认后发送'}`:'AI 正在回答上一条，这一轮结束后自动发出';
+    tag.title=held?`已暂停：${warningText(entry.reason) || '等你确认后发送'}`:'AI 正在回答上一条，这一轮结束后自动发出';
     const main=node('button',null,'acp-queued-main');main.type='button';main.title='点开看全文';main.setAttribute('aria-expanded','false');
     // 发送方和正文是用户原话，英文模式不翻；为空时的占位是界面文字，照常翻。
     const from=node('span',info.from || (info.kind==='peer' ? '未命名会话' : ''),'acp-queued-from');
@@ -330,7 +331,7 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     if(info.summary)preview.dataset.i18nSkip='';
     main.append(preview,node('span',null,'acp-queued-chevron'));
     const actions=node('span',null,'acp-queued-actions');
-    if(held && entry.reason && entry.reason!==entry.preview)actions.append(node('span',`原因：${entry.reason}`,'acp-queued-reason'));
+    if(held && entry.reason && entry.reason!==entry.preview)actions.append(node('span',`原因：${warningText(entry.reason)}`,'acp-queued-reason'));
     const full=node('div',null,'acp-queued-full');full.hidden=true;
     const error=node('div','','codex-native-error acp-queued-error');
     let loaded=false;
@@ -354,7 +355,7 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
       buttons.forEach(b=>{b.disabled=true;});error.textContent='';toggleClass(row,'is-busy',true);tagText.textContent=busyText;
       if(button)button.textContent=busyText;
       try{await work();}
-      catch(err){error.textContent=err.message;toggleClass(row,'is-busy',false);tagText.textContent=stateText;if(button)button.textContent=label;buttons.forEach((b,i)=>{b.disabled=wasDisabled[i];});}
+      catch(err){error.textContent=warningText(err.message);toggleClass(row,'is-busy',false);tagText.textContent=stateText;if(button)button.textContent=label;buttons.forEach((b,i)=>{b.disabled=wasDisabled[i];});}
     };
     const queueAction=action=>invoke('acp:queue',{sessionId,id:entry.id,epoch:runtime.epoch,action});
     if(held) {
@@ -379,8 +380,12 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     row.append(tag,main,actions,full,error);
     return row;
   }
+  let reviewOpen = false;
+  reviewToggle?.addEventListener('click', () => { reviewOpen = !reviewOpen; repaint(); });
+
   function update(session) {
     if (!session || ![BACKEND,'acp'].includes(session.runtimeBackend)) {
+      if (reviewToggle) reviewToggle.hidden = true;
       element.hidden = true;
       return;
     }
@@ -401,6 +406,10 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
       session.nativeActionError ? isNativeNoticeDismissed(session, session.nativeActionError) : false,
       runtime?.configurationError,
       runtime?.submission?.status,
+      runtime?.submission?.id,
+      runtime?.submission?.error,
+      runtime?.progressAfterUnknown,
+      runtime?.reason,
       (Array.isArray(runtime?.submission?.priorUnknown) ? runtime.submission.priorUnknown : [runtime?.submission?.priorUnknown]).map(item => item?.id),
       runtime?.state,
       runtime?.connection,
@@ -433,42 +442,73 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
         children.push(bar.element);
       }
     }
-    // 结果不明的消息：之后已有新消息发出的旧消息记在 priorUnknown（列表，旧版是单个对象），加上当前提交本身不明的那条。
-    // 每条各给一个标记和「已核对」按钮，按 ID 只收起自己那条。
-    const priorList = (Array.isArray(runtime?.submission?.priorUnknown) ? runtime.submission.priorUnknown : [runtime?.submission?.priorUnknown]).filter(item => item && item.id);
-    const unknownList = [...priorList, ...(runtime?.submission?.status === 'unknown' ? [runtime.submission] : [])];
-    if (session.codeagentRunMode === 'serve' && openBackstage) unknownList.forEach((unknownSubmission, unknownIndex) => {
-      const prior = unknownSubmission !== runtime.submission;
-      const lastUnknown = unknownIndex === unknownList.length - 1;
-      const foldKey = 'unknown:' + sessionId + ':' + unknownSubmission.id;
-      // 「已核对，继续」是放行暂停队列的唯一入口：不给 ×，只能「收起」成一行，随时「展开」（第 2 轮复审）。
-      if (closedKeys.has(foldKey)) {
-        children.push(createNativeStrip({ document: doc, kind: 'unknown-folded', legacy: 'lite-unknown', tone: 'warn', tag: '结果不明',
-          text: String(unknownSubmission.error || '这一轮结果不明'),
-          actions: [{ label: '展开', primary: true, className: 'native-strip-expand', title: '展开核对，再接着发', onClick: () => { closedKeys.delete(foldKey); repaint(); } }] }).element);
-        return;
-      }
-      // 2026-12-07：一行细条「结果不明 · 错误第一句」+ 在后台终端查看 + 已核对，继续；按钮的出现条件与动作不变（不替用户重发）。
-      const actions = [{ label: '在后台终端查看', onClick: async () => { try { await openBackstage(); } catch (err) { bar.error.textContent = err.message; } } }];
-      // 连接已恢复（例如后台服务退出后重新接上）：核对过后台终端里的结果，就能接着发下一句；不替用户重发上一轮。
-      // 旧消息（prior）的「已核对」只收起它自己的标记，新一轮执行中也可以点。
-      // 首问收件不明时仍在接收迟到结果，原轮未结束不能直接放行队列。
-      if (!prior && runtime.connection === 'connected' && runtime.receiptTurn?.id &&
-          runtime.receiptTurn.id === runtime.turnId && runtime.receiptTurn.epoch === runtime.epoch) {
+    // 一次只显示当前的一个问题。先按影响选择，再处理关闭，避免点 × 后下面又冒出一条。
+    const current = runtime?.submission;
+    const prior = (Array.isArray(current?.priorUnknown) ? current.priorUnknown : [current?.priorUnknown]).filter(item => item?.id);
+    const unknown = current?.status === 'unknown' && (!!current.id || session.codeagentRunMode === 'serve');
+    const progressed = unknown && !!current.id && runtime.connection === 'connected' && runtime.progressAfterUnknown === current.id;
+    const queuedNew = unknown && runtime.queued?.some(item => item.status === 'queued' && item.id !== current.id);
+    const needsCheck = unknown && !progressed && !queuedNew;
+    const checking = runtime?.receiptTurn?.id && runtime.receiptTurn.id === runtime.turnId && runtime.receiptTurn.epoch === runtime.epoch;
+    const message = session.nativeActionError;
+    const duplicate = message && ((unknown && (message === current.error || isTurnNotice(message))) ||
+      prior.some(item => item.error === message) ||
+      ((runtime?.state === 'unknown' || runtime?.connection === 'disconnected') && message === runtime?.reason));
+    const actionNotice = message && !duplicate && !readNever().has('err-text:' + message);
+    const checkKey = 'unknown:' + sessionId + ':' + (current?.id || runtime?.turnId || runtime?.epoch);
+    const showCheck = !runtime?.emptyRecovery && needsCheck && !isClosed(checkKey) && !isNativeNoticeDismissed(session, checkKey);
+    const reviewable = item => !!item.id && runtime.connection === 'connected' && (item !== current ||
+      (!checking && !progressed && !['running', 'waiting'].includes(runtime.state) &&
+        (session.runtimeBackend !== BACKEND || ['idle', 'completed', 'interrupted', 'failed'].includes(runtime.state))));
+    const reviewAction = (item, getBar) => {
+      const heldCount = prior.length + (unknown ? 1 : 0) === 1 && liteOn(session, 'continueQueue')
+        ? (runtime.queued || []).filter(entry => entry.status === 'held').length : 0;
+      return { label: heldCount ? `已核对，继续（${heldCount} 条）` : '已核对，继续', primary: true, data: { e2eReviewUnknown: '1' },
+        title: heldCount ? `已核对，被暂停的 ${heldCount} 条消息按原顺序发出` : '已核对过后台里的结果，接着发下一句；不会重发上一轮',
+        onClick: () => action({ action: 'review-submission', submissionId: item.id, epoch: runtime.epoch }, getBar().element, getBar().error) };
+    };
+    const backstageAction = getBar => ({ label: '在后台终端查看', onClick: async () => {
+      try { await openBackstage(); } catch (err) { getBar().error.textContent = warningText(err.message); }
+    } });
+    if (showCheck) {
+      const actions = openBackstage ? [backstageAction(() => bar)] : [];
+      if (runtime.connection === 'connected' && checking) {
         actions.push({ label: '停止本轮', disabled: !!runtime.cancellation,
           onClick: () => action({ action: 'interrupt' }, bar.element, bar.error) });
-      } else if (runtime.connection === 'connected' && (prior || !['running', 'waiting'].includes(runtime.state))) {
-        // 一键「继续发送」：被暂停的排队消息随「已核对」一起按原顺序发出（主进程 continueQueue 开关）。
-        const heldCount = lastUnknown && unknownList.length === 1 && liteOn(session, 'continueQueue') ? (runtime.queued || []).filter(entry => entry.status === 'held').length : 0;
-        actions.push({ label: heldCount ? `已核对，继续（${heldCount} 条）` : '已核对，继续', primary: true, data: { e2eReviewUnknown: '1' },
-          title: heldCount ? `已核对，被暂停的 ${heldCount} 条消息按原顺序发出` : '已核对过后台里的结果，接着发下一句；不会重发上一轮',
-          onClick: () => action({ action: 'review-submission', submissionId: unknownSubmission.id, epoch: runtime.epoch }, bar.element, bar.error) });
-      }
-      const bar = strip({ kind: 'unknown-result', legacy: 'lite-unknown', tone: 'warn', tag: '结果不明', text: String(unknownSubmission.error || '这一轮结果不明'),
-        actions: [...actions, { label: '收起', quiet: true, className: 'native-strip-fold', title: '先收起成一行，稍后再核对（不改实际状态，不会重发）',
-          onClick: () => { closedKeys.add(foldKey); repaint(); } }] });
+      } else if (reviewable(current)) actions.push(reviewAction(current, () => bar));
+      const handoff = stallAction?.(session, current);
+      if (handoff) actions.push(handoff);
+      const text = runtime.connection === 'disconnected' || /中断|退出|断开|无终态/.test(current.error || '') ? INTERRUPTED : NO_REPLY;
+      const bar = strip({ kind: 'unknown-result', legacy: 'lite-unknown', tone: 'warn', tag: '待核对', text,
+        actions, closeTitle: '隐藏这次提示（保留实际状态，不会重发消息）',
+        onClose: () => { closedKeys.add(checkKey); dismissNativeNotice(session, checkKey); reviewOpen = false; repaint(); } });
       children.push(bar.element);
-    });
+    }
+    // 旧消息只在用户主动打开核对清单时展示，逐条按原编号确认。收起和关闭都不调用主进程。
+    const records = unknown && !showCheck && !progressed ? [...prior, current] : prior;
+    if (!records.length || current?.status === 'submitting' || runtime?.emptyRecovery) reviewOpen = false;
+    if (reviewToggle) {
+      reviewToggle.hidden = !records.length || !!runtime?.emptyRecovery;
+      reviewToggle.textContent = reviewOpen ? '收起记录' : `核对记录（${records.length} 条）`;
+      reviewToggle.setAttribute('aria-expanded', String(reviewOpen));
+    }
+    if (records.length && !runtime?.emptyRecovery && (!reviewToggle || reviewOpen)) {
+      const list = node(reviewToggle ? 'div' : 'details', null, 'native-review-list');
+      if (!reviewToggle) list.append(node('summary', `核对记录（${records.length} 条）`));
+      records.forEach((item, index) => {
+        const when = Number(item.submittedAt);
+        const label = Number.isFinite(when) && when > 0 ? new Date(when).toLocaleString() : `第 ${index + 1} 条`;
+        const actions = openBackstage ? [backstageAction(() => row)] : [];
+        if (reviewable(item)) actions.push(reviewAction(item, () => row));
+        else if (item === current && checking && runtime.connection === 'connected') actions.push({
+          label: '停止本轮', disabled: !!runtime.cancellation,
+          onClick: () => action({ action: 'interrupt' }, row.element, row.error) });
+        const row = strip({ kind: 'review-record', tone: 'info', tag: label,
+          text: warningText(item.error) || '请查看会话记录，确认这条消息是否已执行。', actions });
+        list.append(row.element);
+      });
+      children.push(list);
+    }
     const queued=runtime?.queued || [];
     const queueKeys=new Set();
     // 排队状态可见（CodeAgent-Lite queueOrder）：写明第几条，「撤回」把原文放回输入框。
@@ -499,15 +539,18 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     // 卡片绝不整轮沉默（CodeAgent-Lite silenceHint）：只有「可能卡住」留在这里，计时每秒走；「正在工作」进状态行。
     const watch = session.codeagentRunMode === 'serve' && !cancelling && runtime?.liteWatch;
     const stuckKey = watch ? 'stuck:' + sessionId + ':' + (runtime.turnId || '') + ':' + watch.since : '';
-    if (watch && watch.phase === 'stuck' && !isClosed(stuckKey)) {
+    if (!needsCheck && (!actionNotice || noticeKind(message) === 'info') && !runtime?.emptyRecovery && !runtime?.configurationError && !runtime?.cancellation &&
+        !requests.length && runtime?.state === 'running' && runtime.connection === 'connected' &&
+        watch && watch.phase === 'stuck' && (!watch.turnId || !runtime.turnId || watch.turnId === runtime.turnId) &&
+        !isClosed(stuckKey) && !isNativeNoticeDismissed(session, stuckKey)) {
       const bar = strip({ kind: 'lite-stuck', legacy: 'lite-watch lite-watch-stuck', tone: 'warn', tag: '可能卡住',
         actions: [
           // 「看后台」只在拿得到后台入口时给：会议成员卡没有后台入口，给了也点不动（12-07 卡片断线修复 r1 审查）。
-          ...(openBackstage ? [{ label: '看后台', onClick: async () => { try { await openBackstage(); } catch (err) { bar.error.textContent = err.message; } } }] : []),
+          ...(openBackstage ? [{ label: '看后台', onClick: async () => { try { await openBackstage(); } catch (err) { bar.error.textContent = warningText(err.message); } } }] : []),
           // 停止没发出去（报错）就把按钮改回「停止」，不留一个永远的「正在停止…」（同上）。
           { label: '停止', onClick: async (event, stop) => { stop.textContent = '正在停止…'; await action({ action: 'interrupt' }, bar.element, bar.error); if (bar.error.textContent) stop.textContent = '停止'; } },
         ],
-        closeTitle: '收起这条（不会停止任务）', onClose: () => { closedKeys.add(stuckKey); repaint(); } });
+        closeTitle: '收起这条（不会停止任务）', onClose: () => { closedKeys.add(stuckKey); dismissNativeNotice(session, stuckKey); repaint(); } });
       bar.element.setAttribute('role', 'status');
       bar.textEl.textContent = '';
       // 时长写成「1 分 35 秒」：「95 秒」不直观（12-07 卡片断线修复）。
@@ -541,14 +584,12 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
       restart.addEventListener('click',()=>action({action:'restart-empty',...runtime.emptyRecovery,confirmed:true},box,error));
       box.append(restart,error);children.push(box);
     }
-    const message = session.nativeActionError;
-    if (message && !isNativeNoticeDismissed(session, message) && !readNever().has('err-text:' + message) && !((runtime?.state === 'unknown' || runtime?.connection === 'disconnected')
-        && [runtime?.reason,runtime?.submission?.error].includes(message))) {
+    if (!needsCheck && !runtime?.emptyRecovery && actionNotice && !isNativeNoticeDismissed(session, message)) {
       // 告知（自动接上、思考强度已改发）用「提示」，额度说明用「额度」，真失败才是红色「出错了」（core/native-action-notice.js）。
       // 一行；点开看全文；× 隐藏这一次（不改实际状态、不重发），「不再提示」以后同一句不再出现。
       const kind = noticeKind(message);
       const bar = strip({ kind: 'action-' + kind, legacy: 'native-dismissible-notice', tone: kind === 'error' ? 'error' : kind === 'billing' ? 'warn' : 'info',
-        tag: kind === 'error' ? '出错了' : kind === 'billing' ? '额度' : '提示', text: message,
+        tag: kind === 'error' ? '出错了' : kind === 'billing' ? '额度' : '提示', text: warningText(message),
         actions: [{ label: '不再提示', quiet: true, className: 'native-notice-never', title: '以后同一句不再提示', onClick: () => {
           addNever('err-text:' + message); dismissNativeNotice(session, message); repaint();
         } }],

@@ -289,10 +289,32 @@ function createChannelUi({ document: doc, ipcRenderer, getSession = () => null, 
     }
   }
 
-  // 「没确认收到」卡的 ×：只在本窗口隐藏这一张（不改判定、不重发、不算「不发」），2026-12-07 复审。
+  // 只在本窗口折起待处理记录。记录和操作保留，每次只展开一张，关闭没有确认或重发的副作用。
   const hiddenCards = new Set();
+  const higherPriority = new Set();
   const hiddenKey = (sessionId, card) => `${sessionId}|${card.key}`;
-  const visibleDecisions = sessionId => deriveChannelDecisions(store.get(sessionId)).filter(card => !hiddenCards.has(hiddenKey(sessionId, card)));
+  const decisions = sessionId => deriveChannelDecisions(store.get(sessionId));
+  function hasWarning(sessionId) {
+    return higherPriority.has(sessionId) || decisions(sessionId).some(card => !card.done && !hiddenCards.has(hiddenKey(sessionId, card)));
+  }
+  function hideSilenceWarning(sessionId) {
+    const line = getOverlay()?.querySelector('.live-silence-line');
+    if (line?.dataset.sessionId === String(sessionId) && line.dataset.stuck === '1') line.remove();
+  }
+  function setWarningVisible(sessionId, visible) {
+    if (higherPriority.has(sessionId) === visible) return;
+    if (visible) higherPriority.add(sessionId);
+    else higherPriority.delete(sessionId);
+    if (sessionId !== getActiveSessionId()) return;
+    if (visible) hideSilenceWarning(sessionId);
+    if (decisions(sessionId).length) paintDecisions(sessionId);
+  }
+  function foldDecisions(sessionId) {
+    const cards = decisions(sessionId);
+    if (!cards.length) return;
+    for (const card of cards) hiddenCards.add(hiddenKey(sessionId, card));
+    if (getActiveSessionId() === sessionId) paintDecisions(sessionId);
+  }
   function buildCard(sessionId, card) {
     const el = doc.createElement('div');
     el.className = `channel-decision${card.done ? ' done' : ''}`;
@@ -300,17 +322,16 @@ function createChannelUi({ document: doc, ipcRenderer, getSession = () => null, 
     el.dataset.key = card.key;
     el.setAttribute('role', 'group');
     el.setAttribute('aria-label', card.title);
-    if (card.kind === 'uncertain-send' && !card.done) {
+    if (!card.done) {
       const close = doc.createElement('button');
       close.type = 'button';
       close.className = 'channel-decision-x';
       close.textContent = '×';
-      close.title = '先隐藏这张卡（不会重发，也不算「不发」）';
+      close.title = card.kind === 'uncertain-send' ? '先隐藏这张卡（不会重发，也不算「不发」）' : '收起提示，保留待处理记录';
       close.setAttribute('aria-label', close.title);
       close.addEventListener('click', event => {
         if (event && event.stopPropagation) event.stopPropagation();
-        hiddenCards.add(hiddenKey(sessionId, card));
-        paintDecisions(sessionId);
+        foldDecisions(sessionId);
       });
       el.append(close);
       // 焦点在卡片里时 ESC 等同 ×（只隐藏，不替你选「重发」或「不发」）。
@@ -384,18 +405,38 @@ function createChannelUi({ document: doc, ipcRenderer, getSession = () => null, 
     for (const stale of Array.from(overlay.querySelectorAll(`:scope > .${STACK_CLASS}`))) {
       if (stale.dataset.sessionId !== String(sessionId)) stale.remove();
     }
-    const cards = sessionId ? visibleDecisions(sessionId) : [];
+    const cards = decisions(sessionId);
+    const pending = cards.filter(card => !card.done);
+    const blocked = higherPriority.has(sessionId);
+    const current = !blocked && (pending.find(card => !hiddenCards.has(hiddenKey(sessionId, card))) ||
+      (!pending.length && cards.find(card => !hiddenCards.has(hiddenKey(sessionId, card)))));
+    const remaining = pending.filter(card => card !== current);
+    if (current && !current.done) hideSilenceWarning(sessionId);
     let stack = overlay.querySelector(`:scope > .${STACK_CLASS}`);
-    if (!cards.length) { if (stack) stack.remove(); return null; }
+    if (!current && !remaining.length) { if (stack) stack.remove(); return null; }
     if (!stack) {
       stack = doc.createElement('div');
       stack.className = STACK_CLASS;
       stack.dataset.sessionId = String(sessionId);
     }
-    const signature = JSON.stringify(cards.map(card => [card.key, card.done, card.desc, card.quote]));
+    const signature = JSON.stringify([blocked, current?.key, cards.map(card => [card.key, card.done, card.desc, card.quote])]);
     if (stack.dataset.signature !== signature) {
       stack.dataset.signature = signature;
-      stack.replaceChildren(...cards.map(card => buildCard(sessionId, card)));
+      stack.replaceChildren(...(current ? [buildCard(sessionId, current)] : []));
+      if (remaining.length) {
+        const more = doc.createElement('button');
+        more.type = 'button';
+        more.className = 'composer-status-action channel-records';
+        more.disabled = blocked;
+        more.textContent = current ? `查看下一条（另有 ${remaining.length} 条）` : `待处理记录（${remaining.length} 条）`;
+        more.addEventListener('click', () => {
+          const next = pending[(pending.indexOf(current) + 1) % pending.length];
+          for (const card of pending) hiddenCards.add(hiddenKey(sessionId, card));
+          hiddenCards.delete(hiddenKey(sessionId, next));
+          paintDecisions(sessionId);
+        });
+        stack.append(more);
+      }
     }
     positioning = true;
     try { placeStack(overlay, stack); } finally { positioning = false; }
@@ -410,7 +451,7 @@ function createChannelUi({ document: doc, ipcRenderer, getSession = () => null, 
     observer = new globalThis.MutationObserver(() => {
       if (positioning) return;
       const sessionId = getActiveSessionId();
-      if (!sessionId || !visibleDecisions(sessionId).length) return;
+      if (!sessionId || !decisions(sessionId).length) return;
       const stack = overlay.querySelector(`:scope > .${STACK_CLASS}`);
       const indicator = overlay.querySelector(':scope > .streaming-indicator');
       const inPlace = stack && (indicator ? stack.nextElementSibling === indicator : overlay.lastElementChild === stack);
@@ -421,6 +462,9 @@ function createChannelUi({ document: doc, ipcRenderer, getSession = () => null, 
 
   return {
     store,
+    hasWarning,
+    setWarningVisible,
+    foldDecisions,
     statusFor,
     takeover,
     isTakeoverBusy,

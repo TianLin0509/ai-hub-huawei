@@ -33,6 +33,69 @@ function make(extra = {}) {
 }
 const lite = runtime => ({ runtimeBackend: 'acp', codeagentRunMode: 'serve', nativeRuntime: { connection: 'connected', state: 'running', epoch: 1, requests: [], ...runtime } });
 
+test('会话警告：历史两条、当前异常、重复报错和静默只出一条，关闭不核对、不重发，后续新异常可见', async t => {
+  const { controls, calls } = make();
+  t.after(() => controls.update(lite({})));
+  const stale = '进程中断前轮次无终态，请核对原生会话';
+  const timeout = 'ACP 未在期限内返回执行证据；消息结果待核对';
+  const priorUnknown = [{ id: 'a', error: stale }, { id: 'b', error: timeout }];
+  const runtime = { turnId: 't', submission: { id: 'c', status: 'unknown', error: timeout, priorUnknown },
+    liteWatch: { phase: 'stuck', since: Date.now() - 910000, turnId: 't' } };
+  const warnings = () => controls.element.children.filter(row => /is-warn|is-error/.test(row.className));
+  const before = structuredClone(runtime);
+  const session = { ...lite(runtime), nativeActionError: timeout };
+  controls.update(session);
+  assert.equal(warnings().length, 1);
+  assert.equal(warnings()[0].dataset.strip, 'unknown-result');
+  assert.doesNotMatch(text(controls.element), /ACP|轮次无终态|执行证据|原生会话|submission|priorUnknown|可能卡住/);
+  const x = warnings()[0].querySelectorAll('button').find(b => b.textContent === '×');
+  assert.ok(x?.attrs['aria-label']);
+  await x.handlers.click();
+  const recreated = make().controls;
+  recreated.update(session);
+  assert.ok(recreated.element.children.every(row => !/is-warn|is-error/.test(row.className)));
+  controls.update(structuredClone(session));
+  assert.equal(warnings().length, 0);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(runtime, before);
+  controls.update(lite({ ...runtime, submission: { ...runtime.submission, id: 'd' } }));
+  assert.equal(warnings().length, 1);
+  controls.update(lite({ turnId: 'next', submission: { id: 'e', status: 'accepted', priorUnknown }, liteWatch: runtime.liteWatch }));
+  assert.equal(warnings().length, 0);
+  controls.update({ ...lite({ turnId: 'next', submission: { id: 'e', status: 'accepted', priorUnknown } }),
+    nativeActionError: '当前连接断开，请重新连接' });
+  assert.equal(warnings()[0].dataset.strip, 'action-error');
+  controls.update(lite({ ...runtime, submission: { id: 'c', status: 'accepted' }, state: 'completed' }));
+  assert.equal(warnings().length, 0);
+});
+
+test('会话警告：当前操作失败优先于静默，重绘与关闭不会露出底下一条', t => {
+  const { controls } = make();
+  t.after(() => controls.update(lite({})));
+  const session = { ...lite({ turnId: 'x', liteWatch: { phase: 'stuck', turnId: 'x', since: Date.now() - 190000 } }),
+    nativeActionError: '后台文件保存失败' };
+  controls.update(session);
+  assert.equal(controls.element.children.length, 1);
+  assert.match(text(controls.element), /后台文件保存失败/);
+  controls.element.querySelectorAll('button').find(b => b.textContent === '×').handlers.click();
+  assert.equal(controls.element.hidden, true);
+});
+
+test('会话警告：普通卡片也可关闭，重连后保留核对入口', () => {
+  for (const runtimeBackend of ['acp', 'codex-app-server']) {
+    const { controls, calls } = make();
+    const session = { runtimeBackend, nativeRuntime: { connection: 'connected', state: 'idle', epoch: 2,
+      submission: { id: 'c', status: 'unknown', error: 'ACP 返回异常' } } };
+    controls.update(session);
+    assert.equal(controls.element.children[0]?.dataset.strip, 'unknown-result');
+    assert.doesNotMatch(text(controls.element), /ACP/);
+    controls.element.querySelectorAll('button').find(b => b.textContent === '×').handlers.click();
+    assert.ok(controls.element.children.every(row => !/is-warn/.test(row.className)));
+    assert.deepEqual(calls, []);
+    assert.ok(controls.element.querySelectorAll('button').some(b => b.dataset.e2eReviewUnknown));
+  }
+});
+
 // 2026-12-07：「正在工作 · 最近一步」不再在输入框上方另起一行（和状态行、卡片实况条重复），改进输入框状态行。
 test('Lite 界面：15 秒无可见内容时，「最近一步」进状态行，输入框上方不再另起一行', t => {
   const { controls } = make();
@@ -61,11 +124,11 @@ test('Lite 界面（12-07）：工具在跑写「正在等 X · 已 N 分 N 秒�
   assert.equal(notice(lite({ liteWatch: { phase: 'tool', since: 0, tool: 'Bash' }, cancellation: { status: 'pending', requestedAt: Date.now() } })), '', '正在停止时让给「正在停止」');
 });
 
-test('Lite 界面：90 秒无事件提示「可能卡住」，给「看后台」「停止」，点停止立刻显示正在停止', async t => {
+test('Lite 界面：3 分钟无事件提示「可能卡住」，给「看后台」「停止」，点停止立刻显示正在停止', async t => {
   const { controls, calls } = make();
   t.after(() => controls.update({ runtimeBackend: 'acp', nativeRuntime: {} }));
-  controls.update(lite({ liteWatch: { phase: 'stuck', since: Date.now() - 95_000, step: '', turnId: 't' } }));
-  assert.match(text(controls.element), /可能卡住.*1 分 3\d 秒没有新动静/, '时长写成「1 分 35 秒」');
+  controls.update(lite({ liteWatch: { phase: 'stuck', since: Date.now() - 185_000, step: '', turnId: 't' } }));
+  assert.match(text(controls.element), /可能卡住.*3 分 [0-9] 秒没有新动静/, '时长写成「3 分 5 秒」');
   const buttons = controls.element.querySelectorAll('button');
   assert.deepEqual(buttons.map(b => b.textContent), ['看后台', '停止', '×'], '一行细条：看后台、停止、×');
   await buttons[0].handlers.click();

@@ -4523,6 +4523,14 @@ class SessionManager extends EventEmitter {
         info.backgroundJobs = jobs; publish();
       });
       ptyProcess.on('state', (runtime) => {
+        const previous = info.nativeRuntime;
+        if (!isProviderCli && info.nativeActionError && require('./session-warning').isTurnNotice(info.nativeActionError) &&
+            (runtime.progressAfterUnknown || (runtime.connection === 'connected' && previous?.connection !== 'connected') ||
+              (runtime.state === 'running' && runtime.turnId && runtime.turnId !== previous?.turnId) ||
+              (runtime.submission?.status === 'submitting' && runtime.submission.id !== previous?.submission?.id) ||
+              (runtime.state === 'completed' && previous?.state !== 'completed'))) {
+          info.nativeActionError = null;
+        }
         if (!isProviderCli) info.nativeRuntime = runtime;
         else info.cliRuntime = { ...runtime, source:'provider-cli', observedAt:Date.now() };
         info.status = ['running','waiting'].includes(runtime.state) ? 'running' : 'idle';

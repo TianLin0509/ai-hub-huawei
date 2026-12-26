@@ -22,7 +22,7 @@ test('兜底行：15 秒内有新可见内容不出；超过 15 秒写「正在�
   assert.equal(lastStep([{ role: 'assistant', toolCalls: tools(1) }]).text, '读 session-manager.js', '文件只留文件名');
 });
 
-test('兜底行：非结构化卡片保持 3 分钟门限（全关零影响）；结构化卡片以状态行结论（90 秒）为准', () => {
+test('兜底行：非结构化卡片保持 3 分钟门限（全关零影响）；结构化卡片以状态行结论（3 分钟）为准', () => {
   const turns = [{ role: 'assistant', id: 'a', toolCalls: tools(2) }];
   const now = T0 + 10 * 60000;
   // 不传 stale（非结构化卡片）：3 分钟门限不变。
@@ -31,8 +31,8 @@ test('兜底行：非结构化卡片保持 3 分钟门限（全关零影响）�
   const stuck = silenceLine({ now, startedAt: T0, lastVisibleAt: now - 240000, lastEventAt: now - 185000, turns });
   assert.equal(stuck.stuck, true); assert.match(stuck.text, /^可能卡住：3 分钟没有收到 Claude 的任何输出 · 已 10 分钟/);
   assert.equal(require('../renderer/live-silence-line').STUCK_MS, 3 * 60 * 1000);
-  // 结构化卡片：状态行 90 秒判没输出（stale=true）就说卡住
-  assert.equal(silenceLine({ now, startedAt: T0, lastVisibleAt: now - 240000, lastEventAt: now - 95000, turns, stale: true }).stuck, true);
+  // 结构化卡片：状态行 3 分钟判没输出（stale=true）就说卡住
+  assert.equal(silenceLine({ now, startedAt: T0, lastVisibleAt: now - 240000, lastEventAt: now - 185000, turns, stale: true }).stuck, true);
   assert.equal(silenceLine({ now, startedAt: T0, lastVisibleAt: now - 240000, lastEventAt: now - 95000, turns, stale: false }).stuck, false);
   assert.equal(silenceLine({ now, startedAt: T0, lastVisibleAt: now - 240000, lastEventAt: now - 20000, turns, stale: true }).stuck, true);
 });
