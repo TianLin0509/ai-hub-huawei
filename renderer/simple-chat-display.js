@@ -1,7 +1,7 @@
 'use strict';
 
 const { displayTurns } = require('../core/conversation-display');
-const { isPinnedAnswer } = require('../core/answer-marker');
+const { isPinnedAnswer, isTaskStatusOnly } = require('../core/answer-marker');
 const { isClaudeFamily } = require('../core/ai-kinds');
 
 // Ordinary chat is a presentation of provider records, never a rewrite of the
@@ -61,8 +61,18 @@ function mergeReply(group) {
     const at = group.indexOf(answered), said = plain(answered.text), span = group.slice(from, at);
     from = at + 1;
     if (!said || said.length >= 200 || answered === failedSay || [...span, answered].some(m => pinned.includes(m))) continue;   // 有 📌 的那段已经露出回答
-    const nearest = span.findLast(m => m.phase === (inferred ? 'commentary' : 'message') && !m.fromThinking && plain(m.text).length >= 200);
-    if (!nearest || plain(nearest.text).length < said.length * 3 || workedAfter(group, nearest, answered)) continue;
+    const spoken = m => m.phase === (inferred ? 'commentary' : 'message') && !m.fromThinking;
+    let nearest = span.findLast(m => spoken(m) && plain(m.text).length >= 200);
+    // 先保留原本展开的完整答复。中间重新干过活时，只能补回干完活之后的短结论。
+    if (!nearest || plain(nearest.text).length < said.length * 3 || workedAfter(group, nearest, answered)) {
+      if (!isTaskStatusOnly(said)) continue;
+      nearest = span.findLast(m => {
+        if (!spoken(m)) return false;
+        const text = plain(m.text);
+        return text && text.length < 200 && !isTaskStatusOnly(text);
+      });
+      if (!nearest || workedAfter(group, nearest, answered)) continue;
+    }
     fullers.add(nearest);
     if (sentences(said).every(x => sentences(nearest.text).includes(x))) repeated.add(answered);
   }

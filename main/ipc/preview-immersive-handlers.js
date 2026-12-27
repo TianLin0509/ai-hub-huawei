@@ -18,9 +18,11 @@ function bindPreviewImmersiveWindow(win) {
 // fullscreen and maximized/windowed bounds remain Electron's responsibility.
 function registerPreviewImmersiveIpc(ipcMain, { getMainWindow }) {
   let owner = null;
+  let ownerGen = 0;
   let previousFullscreen = false;
   let leaving = null;   // 正在还原窗口：等「已退出」到了才能再进，否则迟到的它会把新的全屏冲掉
   let requests = 0;
+  let stateSeq = 0;     // 单调状态代次：渲染层据此丢弃上一轮退出的迟到事件，防覆写新的进入请求
   let unsettled = false;   // 要过退出、系统还没确认：窗口原来的样子以上次记的为准
   const leave = win => {
     if (!previousFullscreen && win.isFullScreen()) {
@@ -34,15 +36,17 @@ function registerPreviewImmersiveIpc(ipcMain, { getMainWindow }) {
     win.setFullScreen(previousFullscreen);
   };
   // 以窗口的真实状态为准：迟到或多报的「已退出」不算数；真退出了界面一定跟着退出。
-  const reconcile = win => {
-    if (owner !== win || win.isDestroyed() || win.isFullScreen()) return;
+  const reconcile = (win, gen) => {
+    if (owner !== win || gen !== ownerGen || win.isDestroyed() || win.isFullScreen()) return;
     owner = null;
     win.__exitPreviewImmersive = null;
     publish(win, false);
   };
-  const later = (win, ms) => { setTimeout(reconcile, ms, win).unref?.(); };
+  const later = (win, ms, gen = ownerGen) => { setTimeout(reconcile, ms, win, gen).unref?.(); };
   const publish = (win, active) => {
-    if (!win.isDestroyed()) win.webContents.send('preview:immersive-state', { active });
+    const seq = ++stateSeq;
+    if (!win.isDestroyed()) win.webContents.send('preview:immersive-state', { active, seq });
+    return seq;
   };
   ipcMain.handle('preview:set-immersive', async (event, active) => {
     const win = getMainWindow();
@@ -58,9 +62,10 @@ function registerPreviewImmersiveIpc(ipcMain, { getMainWindow }) {
       }
       if (active && owner !== win) {
         if (!unsettled || !win.isFullScreen()) { previousFullscreen = win.isFullScreen(); unsettled = false; }
+        const gen = ++ownerGen;
         win.setFullScreen(true);
         owner = win;
-        later(win, 1500);
+        later(win, 1500, gen);
         win.__exitPreviewImmersive = () => {
           leave(win);
           owner = null;
@@ -71,7 +76,7 @@ function registerPreviewImmersiveIpc(ipcMain, { getMainWindow }) {
           win.__previewImmersiveBound = true;
           win.on('leave-full-screen', () => {
             unsettled = false;
-            if (owner === win) later(win, 120);
+            if (owner === win) later(win, 120, ownerGen);
           });
           win.on('closed', () => { if (owner === win) owner = null; });
         }
@@ -80,8 +85,8 @@ function registerPreviewImmersiveIpc(ipcMain, { getMainWindow }) {
         owner = null;
         win.__exitPreviewImmersive = null;
       }
-      publish(win, active);
-      return { ok: true, active, nativeFullscreen: win.isFullScreen() };
+      const seq = publish(win, active);
+      return { ok: true, active, nativeFullscreen: win.isFullScreen(), seq };
     } catch (error) {
       return { ok: false, error: error.message };
     }

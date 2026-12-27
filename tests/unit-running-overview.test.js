@@ -128,6 +128,8 @@ test('密钥识别：常见密钥命中，提交号、网址、UUID、普通数�
     'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U',
     'https://gw.example.com/v1?api_key=Zx81kQ09aa77Lm2P',
     '密码：Hello@2026',
+    '密码＝这里仅代表无关的私密数据',
+    '令牌＝' + 'ApiFixture0001'.repeat(2),
     'api_key = 7f3k9QpL2mN8xR4v',
     '部门的 key：Q2xpZW50U2VjcmV0S2V5MTIzNDU2Nzg5MEFCQ0RFRg',
   ];

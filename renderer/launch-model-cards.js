@@ -157,6 +157,8 @@ function defaultPick(kind, provider, { codeagentInstalled = null, preferred = ''
   const base = savedPick(kind, provider, { codeagentInstalled });
   const want = String(preferred || '');
   if (!base || !want || base.model === want) return base;
+  // 已给工具明确指定来源时，通用的模型偏好不能把新会话切到另一个来源。
+  if (base.gatewayId && base.gatewayId === provider.launchPick?.gatewayId) return base;
   const card = cardsFor(kind, provider, status, null, { codeagentInstalled }).find(c => (c.source === 'company' ? c.id : c.model) === want
     && ['gateway', 'own', 'api', 'company'].includes(c.source) && !(c.source === 'company' && codeagentInstalled === false));
   if (!card) return base;

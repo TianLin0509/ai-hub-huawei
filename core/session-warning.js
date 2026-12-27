@@ -19,7 +19,7 @@ const INTERRUPTED = '上次连接已断开，任务结果不明。请先查看�
 const CHECK_SETTINGS = '设置是否生效还不能确认，请重新连接后再发送。';
 
 // 历史存档和旧版本的错误可能带协议名。只改面向用户的说法，原始错误仍供诊断与防重判断。
-function warningText(message) {
+function warningText(message, options) {
   const text = String(message || '');
   if (/原生配置正在确认/.test(text)) return '设置正在确认，请稍后再发送';
   if (/原生配置|配置结果不明/.test(text)) return CHECK_SETTINGS;
@@ -27,7 +27,7 @@ function warningText(message) {
   if (/轮次无终态|轮次尚无终态|核对原生会话|历史轮次|原生轮次/.test(text)) return INTERRUPTED;
   if (!/\bACP\b|原生会话|submission|priorUnknown|Harness/i.test(text)) return text;
   if (/保存|写入|存储/.test(text)) return '会话记录保存失败，请检查磁盘空间和目录权限。';
-  if (/未连接|断开|连接失败|退出/.test(text)) return '后台连接已断开，请重新连接后查看记录。';
+  if (/未连接|断开|连接失败|退出/.test(text)) return options?.reconnecting ? '后台连接已断开' : '后台连接已断开，请重新连接后查看记录。';
   if (/未发送|未发出/.test(text)) return '消息未发出，请检查连接和设置后再发送。';
   return '暂时无法确认操作结果，请查看会话记录。';
 }

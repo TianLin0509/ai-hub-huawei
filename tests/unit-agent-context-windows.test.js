@@ -159,6 +159,69 @@ test('Claude fallback uses the manual denominator until the CLI reports an actua
   assert.equal(cc.modelForWindow('sonnet',null),'sonnet');
 });
 
+test('#72 Claude proxy fallback follows the actual launch budget, even with a partial status line', t => {
+  const { dataDir } = fixture(t);
+  const env = {};
+  proxy.applyClaudeEnv(env, { dataDir, sessionId, model });
+  const route = { kind:'claude', companyRoute:'proxy', currentModel:{ id:model } };
+  const sample = { context:37097 };
+  const launched = { ...route, contextMax:fallback.proxyLaunchWindow?.(env) ?? null };
+  const estimate = fallback.transcriptContext(launched, sample);
+  assert.equal(estimate.contextWindow, 326860);
+  assert.equal(estimate.contextPct, 37097 / 326860 * 100);
+  const partial = { contextUsed:37097, contextMax:0, contextPct:null };
+  assert.equal(fallback.withStatusWindow(launched, partial).contextPct, estimate.contextPct);
+  const actual = { ...partial, contextMax:409600, contextPct:9 };
+  assert.equal(fallback.withStatusWindow(launched, actual), actual);
+  assert.equal(fallback.withStatusWindow({ ...route, companyRoute:'local', contextMax:326860 }, partial), partial);
+  assert.equal(fallback.withStatusWindow({ ...route, kind:'codeagent', contextMax:326860 }, partial), partial);
+  assert.equal(fallback.withStatusWindow(route, partial), partial);
+  assert.equal(fallback.proxyLaunchWindow({}), null);
+  assert.equal(fallback.proxyLaunchWindow({ CLAUDE_CODE_MAX_CONTEXT_TOKENS:'0' }), null);
+  assert.equal(fallback.proxyLaunchWindow({ CLAUDE_CODE_MAX_CONTEXT_TOKENS:'bad' }), null);
+});
+
+test('ordinary metadata cannot restore proxy launch readings over a live status line', () => {
+  const { preserveLiveContext } = require('../core/claude-context-fallback');
+  const live = { id: 'a', kind: 'claude-resume', companyRoute: 'proxy', companyGatewayId: 'one', createdAt: 10, contextSource: 'statusline',
+    contextMax: 409600, contextPct: 10, contextUsed: 40960, nativeRuntime: { epoch: 2 } };
+  const snapshot = { title: 'renamed', contextMax: 326860, contextPct: 18, contextUsed: 37097 };
+  assert.deepEqual(preserveLiveContext(live, snapshot), { ...snapshot, contextMax: 409600, contextPct: 10, contextUsed: 40960 });
+  assert.equal(snapshot.contextMax, 326860);
+  const second = preserveLiveContext(live, { ...snapshot, id: 'a', createdAt: 11 });
+  assert.equal(second.contextMax, 409600);
+  assert.equal(second.createdAt, 11);
+  const title = { title: 'renamed' };
+  assert.equal(preserveLiveContext(live, title), title);
+  for (const patch of [{ kind:'codex' }, { companyRoute:'local' }, { contextSource:'transcript' }]) {
+    assert.equal(preserveLiveContext({ ...live, ...patch }, snapshot), snapshot);
+  }
+  for (const patch of [{ id:'b' }, { kind:'codeagent' }, { companyGatewayId:'two' }, { companyRoute:'local' }, { nativeRuntime:{ epoch:3 } }]) {
+    const next = { ...snapshot, ...patch };
+    assert.equal(preserveLiveContext(live, next), next);
+  }
+});
+
+test('收回真实终端，改用新卡片用量，继续接收同一代后续读数', () => {
+  const { preserveLiveContext } = require('../core/claude-context-fallback');
+  const { mergeChannelMeta } = require('../renderer/channel-session-merge');
+  const local = { id:'p', kind:'claude-resume', companyRoute:'proxy', contextSource:'statusline',
+    channelPrimary:'structured', agentRuntime:'pty', channel:'pty', channelFence:3,
+    contextMax:409600, contextUsed:40960, contextPct:10 };
+  const native = { id:'p', kind:'claude-resume', companyRoute:'proxy', channel:'structured', channelFence:4,
+    channelPrimary:'structured', runtimeBackend:'claude-stream-json', agentRuntime:'native',
+    nativeRuntime:{epoch:3, revision:1}, contextUsed:12500, contextMax:1000000, contextPct:12500/950000*100 };
+  const first = preserveLiveContext(local, native);
+  assert.equal(first, native);
+  assert.equal(mergeChannelMeta(local, first).swapped, true);
+  Object.assign(local, first);
+  mergeChannelMeta(local, native, {force:true});
+  assert.notEqual(local.contextSource, 'statusline');
+  const next = { ...native, nativeRuntime:{epoch:3, revision:2}, contextPct:2, contextUsed:19000 };
+  assert.equal(preserveLiveContext(local, next), next);
+  assert.equal(preserveLiveContext({ ...local, contextSource:'statusline' }, next), next);
+});
+
 test('IPC validates a sparse patch, preserves adjacent preferences and rejects unsupported tools', t => {
   const { hub } = fixture(t);
   const api = require('../main/ipc/config-handlers');

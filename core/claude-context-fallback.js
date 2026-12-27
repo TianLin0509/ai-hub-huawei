@@ -13,6 +13,12 @@ function isClaudeSession(session) {
   return /^claude(?:-resume)?$/.test(String(session?.kind || ''));
 }
 
+// 复用启动时已算好的输入预算（已扣除输出和安全余量），界面刷新不再读取模型目录。
+function proxyLaunchWindow(env) {
+  const value = Number(env?.CLAUDE_CODE_MAX_CONTEXT_TOKENS);
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
 // 优先用 CLI 回报的实际值。尚未回报时，按本次启动的手动值、模型标志和默认值依次推算。
 function contextWindowFor(session) {
   const reported = Number(session?.contextMax);
@@ -24,10 +30,36 @@ function contextWindowFor(session) {
 
 // 部分状态栏只有用量，窗口缺失或为 0。沿用已知分母，避免切回客户端猜的默认百分比。
 function withStatusWindow(session, payload) {
-  if (!session?.contextWindowOverride || !isClaudeSession(session) || payload.contextMax > 0
-      || payload.contextEffectiveMax > 0 || !(payload.contextUsed > 0)) return payload;
+  if (!isClaudeSession(session) || payload.contextMax > 0 || payload.contextEffectiveMax > 0) return payload;
+  const automatic = session.companyRoute === 'proxy' && session.contextMax > 0;
+  if (!session.contextWindowOverride && !automatic) return payload;
   const contextMax = contextWindowFor(session);
+  // 状态栏可能只更新模型名或额度。无效的窗口不能清空启动预算，已有实测百分比优先。
+  if (!(payload.contextUsed > 0) || (!session.contextWindowOverride && Number.isFinite(payload.contextPct))) {
+    return Object.hasOwn(payload, 'contextMax') ? { ...payload, contextMax } : payload;
+  }
   return { ...payload, contextMax, contextPct: Math.min(100, payload.contextUsed / contextMax * 100) };
+}
+
+// 仅真实终端的状态栏用量由界面单独接收，改名、记账的启动快照不能覆盖它。
+// 卡片的 get_context_usage 由主进程上报，此时 session-updated 本身就带着新读数。
+function preserveLiveContext(local, update) {
+  if (local.companyRoute !== 'proxy' || !isClaudeSession(local) || local.contextSource !== 'statusline'
+      || local.runtimeBackend === 'claude-stream-json' || update.runtimeBackend === 'claude-stream-json'
+      || !(local.contextMax > 0) || (update.kind && !isClaudeSession(update))
+      || (update.companyRoute && update.companyRoute !== local.companyRoute)
+      || (update.id && local.id && update.id !== local.id)
+      || (update.companyGatewayId && local.companyGatewayId && update.companyGatewayId !== local.companyGatewayId)
+      || (update.channelFence != null && local.channelFence != null && update.channelFence !== local.channelFence)
+      || (update.nativeRuntime && local.nativeRuntime && update.nativeRuntime.epoch !== local.nativeRuntime.epoch)) return update;
+  let merged = update;
+  for (const key of ['contextMax', 'contextPct', 'contextUsed']) {
+    if (Object.hasOwn(update, key) && update[key] !== local[key] && typeof local[key] === 'number') {
+      if (merged === update) merged = { ...update };
+      merged[key] = local[key];
+    }
+  }
+  return merged;
 }
 
 // 从会话累计用量（含最近一次请求的输入量 context）推出上下文占用；推不出返回 null。
@@ -64,5 +96,5 @@ function contextSourceNote(session) {
   return `按会话记录里最近一次回复估算（窗口 ${label}）`;
 }
 
-module.exports = { DEFAULT_WINDOW, LONG_WINDOW, isClaudeSession, contextWindowFor, transcriptContext, withStatusWindow,
+module.exports = { DEFAULT_WINDOW, LONG_WINDOW, isClaudeSession, proxyLaunchWindow, contextWindowFor, transcriptContext, withStatusWindow, preserveLiveContext,
   shouldApplyTranscript, contextUnknownReason, contextSourceNote };

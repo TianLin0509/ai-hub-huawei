@@ -266,6 +266,9 @@ function createWebRoundtableUi({
     sizeWatch?.observe(root);
 
     const fullscreenTarget = isSplit ? root : host;
+    let immersiveSeq = 0;
+    const isStaleImmersiveSeq = seq => Number.isFinite(seq) && seq <= immersiveSeq;
+    const noteImmersiveSeq = seq => { if (Number.isFinite(seq) && seq > immersiveSeq) immersiveSeq = seq; };
     function applyFullscreen(on) {
       if (fullscreen === on) return;
       fullscreen = on;
@@ -282,8 +285,13 @@ function createWebRoundtableUi({
       try {
         const r = await ipcRenderer.invoke('preview:set-immersive', on);
         if (!r?.ok) throw new Error(r?.error || (on ? '窗口未能切换全屏' : '窗口未能退出全屏'));
-        windowState.on = on && !leftWhilePending;
-        applyFullscreen(windowState.on);
+        const hasSeq = Number.isFinite(r.seq);
+        const stale = hasSeq && r.seq < immersiveSeq;
+        noteImmersiveSeq(r.seq);
+        if (!stale) {
+          windowState.on = on && !(hasSeq ? false : leftWhilePending);
+          applyFullscreen(windowState.on);
+        }
       } catch (e) {
         // 退不出去时保持全屏样子，「退出全屏」按钮还在、可以再点；圆桌已经收起的就必须把界面还回去。
         if (!on && (disposed || host.hidden)) applyFullscreen(false);
@@ -294,7 +302,12 @@ function createWebRoundtableUi({
       const next = fullscreenNext; fullscreenNext = null;
       if (next !== null && next !== fullscreen && !disposed && !host.hidden) await setFullscreen(next);
     }
-    const onImmersiveState = (_e, state) => { if (state?.active !== false) return; leftWhilePending = true; windowState.on = false; applyFullscreen(false); };
+    const onImmersiveState = (_e, state) => {
+      if (isStaleImmersiveSeq(state?.seq)) return;
+      noteImmersiveSeq(state?.seq);
+      if (state?.active !== false) return;
+      leftWhilePending = true; windowState.on = false; applyFullscreen(false);
+    };
     ipcRenderer.on('preview:immersive-state', onImmersiveState);
 
     function currentTable() {

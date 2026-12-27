@@ -55,6 +55,7 @@ function normalizeEvent(event) {
     reason: String(event.reason || '').trim(),
     stepDetail: String(event.stepDetail || '').trim(),
     handoffTo: ['structured', 'pty', 'pty-attached'].includes(event.handoffTo) ? event.handoffTo : null,
+    reconnectStartedAt: Number.isSafeInteger(event.reconnectStartedAt) && event.reconnectStartedAt > 0 ? event.reconnectStartedAt : null,
     fence: Number(event.fence) || 0,
     epoch: event.epoch != null && Number.isFinite(Number(event.epoch)) ? Number(event.epoch) : null,
     unknownTool: tool,
@@ -234,14 +235,19 @@ function measuredHandoffEta(session, state) {
   return sec && !(Number(elapsed?.[1]) > sec) ? ` · 约 ${sec} 秒` : '';
 }
 
+function isReconnecting(state) {
+  return state?.phase === 'handing-off' && state.handoffTo === 'structured' && state.reconnectStartedAt > 0;
+}
+
 function deriveChannelStatus(session, state, { now = Date.now(), runtime = null } = {}) {
   const channel = channelOf(session, state);
   const empty = { channel: null, text: '', tone: '', stale: false, staleText: '', backstageDot: false,
     composerHint: '', takeoverLabel: '', takeoverTo: '', busy: false, override: false, staleAge: '', title: '',
     deferred: false, forceAvailable: false, carriedText: '', cancelDeferred: false };
   if (!channel) return empty;
-  if (state?.reason) state = { ...state, reason: warningText(state.reason) };
   const phase = state && state.phase || 'active';
+  const reconnecting = isReconnecting(state);
+  if (state?.reason) state = { ...state, reason: warningText(state.reason, { reconnecting }) };
   const result = { ...empty, channel, family: channelFamilyOf(session) };
   // 打开真实终端会不会中断正在跑的一轮：CodeAgent、Codex 是挂接上去，不中断（Codex 退回普通连接后要重启进程，会中断）。
   result.openInterrupts = result.family !== 'codeagent' && (session?.runtimeBackend !== 'codex-app-server' || !!session.nativeRuntime?.transportFallback);
@@ -250,18 +256,21 @@ function deriveChannelStatus(session, state, { now = Date.now(), runtime = null 
     // 设计修订 6 K9：显示步骤名（core 的 stepDetail），不显示「第 3/10 步」。
     // 「正在启动真实终端 · 已 N 秒」要整句显示（16 字会截掉秒数）
     const step = state.stepDetail ? ` · ${shortReason(state.stepDetail, 20)}` : '';
-    // 预计时间用真机实测，不用控制器的粗估；没实测过的家族不写秒数。
-    const eta = measuredHandoffEta(session, state);
-    const why = state.reason ? ` · ${shortReason(state.reason)}` : '';
+    // 复用输入栏现有的秒钟。原地重连按同一次启动计时，收到排队更新也不从零开始。
+    const elapsed = reconnecting ? Math.floor((now - state.reconnectStartedAt) / 1000) : 0;
+    const timing = reconnecting
+      ? (elapsed > 0 && !/已(?:等待|用时|用)?\s*\d+\s*秒/.test(step) ? ` · 已等待 ${elapsed} 秒` : '')
+      : measuredHandoffEta(session, state);
+    const why = state.reason && !reconnecting ? ` · ${shortReason(state.reason)}` : '';
     result.title = [state.stepDetail, state.reason].filter(Boolean).join('\n');
     // C19：交接中排着的话也写出条数（交接完成后发出），不只写「正在交接」。
     const waiting = (Number(state.outboxPending) || 0) + (Number(state.heldElsewhere) || 0);
     const queued = waiting > 0 ? ` · 待发 ${waiting} 条` : '';
-    result.text = `正在交接${step}${eta}${queued}${why}`;
+    result.text = reconnecting ? `正在自动重连${timing}${queued}${step}` : `正在交接${step}${timing}${queued}${why}`;
     result.tone = 'busy';
     result.busy = true;
     result.override = true;
-    result.composerHint = '正在交接，消息会在交接完成后发送';
+    result.composerHint = reconnecting ? '正在自动重连，消息会在恢复连接后发送' : '正在交接，消息会在交接完成后发送';
     // 修订 5 B1：交接卡住时随时可以强制用终端打开，不排队、不禁用。
     // 入口只放「后台」右键菜单，状态行不出现这个按钮。
     result.forceAvailable = true;
@@ -404,6 +413,7 @@ function deriveChannelStatus(session, state, { now = Date.now(), runtime = null 
 // tone：error = 侧栏红点（与运行异常同列）；wait = 算「等你处理」；busy = 只进悬停说明。非结构化会话返回 null。
 function sidebarChannelNote(session, state) {
   if (!isStructuredSession(session) || !state) return null;
+  if (isReconnecting(state)) return { tone: 'busy', label: '重连中', message: state.stepDetail || '正在自动重连' };
   if (state.reason) state = { ...state, reason: warningText(state.reason) };
   if (state.phase === 'fencePersistFailed') return { tone: 'error', label: '暂停发送', message: '写权没能保存' + (state.reason ? '：' + state.reason : '') };
   if (state.phase === 'failed') return { tone: 'error', label: '交接失败', message: state.reason || '交接没有完成' };

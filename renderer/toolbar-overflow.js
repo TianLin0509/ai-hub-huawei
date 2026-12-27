@@ -146,7 +146,20 @@ function initToolbarOverflow({ document, window }) {
   };
   const ro = new window.ResizeObserver(schedule);
   const mo = new window.MutationObserver(measureNow);
-  const watch = () => { ro.observe(bar); for (const el of bar.children) ro.observe(el); for (const s of PRIORITY) { const el = bar.querySelector(s); if (el) mo.observe(el, { attributes: true, attributeFilter: ['hidden'] }); } };
+  const watch = () => {
+    ro.observe(bar);
+    for (const el of bar.children) ro.observe(el);
+    for (const s of PRIORITY) {
+      const el = bar.querySelector(s);
+      if (el) mo.observe(el, { attributes: true, attributeFilter: ['hidden'] });
+    }
+    // 清爽视图的告警和上下文是动态插入的。它们出现或文字变长时先给窗口按钮留位，
+    // 沿用标题的同帧合并，避免隐藏窗口等不到 ResizeObserver 后的下一帧。
+    for (const id of ['cp-alert', 'cp-ctx']) {
+      const el = document.getElementById(id);
+      if (el) mo.observe(el, { attributes: true, attributeFilter: ['hidden'], childList: true, characterData: true, subtree: true });
+    }
+  };
   new window.MutationObserver(() => { watch(); measureNow(); }).observe(bar, { childList: true });
   // 标题、完整路径是后填或后改的，也要重新量；上面 setPath 自己改路径文字引起的变化不算，否则会没完没了。
   const onCrumbText = records => { if (records.some(r => r.type === 'attributes' || !(r.target.closest ? r.target : r.target.parentElement)?.closest('.crumb-workspace'))) measureNow(); };

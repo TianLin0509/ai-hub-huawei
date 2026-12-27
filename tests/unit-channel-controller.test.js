@@ -187,10 +187,15 @@ process.on('exit', code => { if (code === 0 && !allPassed) { console.error('测�
 
   // C6：兜底 —— 第 1 次重连；10 分钟内第 2 次转终端并写原因；用户回到卡片后清零
   {
-    const { w, c } = world();
+    const { w, c, events } = world();
     w.alive = false;
     let r = await c.onStructuredExit('s', { reason: '退出码 1' });
     assert.strictEqual(r.action, 'reconnect');
+    const first = events.filter(e => e.phase === 'handing-off');
+    assert.ok(first.length && first[0].reconnectStartedAt > 0, '重连必须带上真实开始时刻');
+    assert.ok(first.every(e => e.reconnectStartedAt === first[0].reconnectStartedAt), '重连期间的进度不能重置起点');
+    assert.ok(!c.getState('s').reconnectStartedAt, '完成后撤下重连提示');
+    events.length = 0;
     assert.deepStrictEqual(w.starts, [['reconnect']]);
     assert.strictEqual(c.getState('s').channel, 'structured');
     w.alive = false;
@@ -201,6 +206,7 @@ process.on('exit', code => { if (code === 0 && !allPassed) { console.error('测�
     await c.takeover('s', 'structured');
     assert.strictEqual(c.getState('s').channel, 'structured');
     assert.strictEqual(c.policy.isPinnedToPty('s'), false);
+    assert.ok(!events.some(e => e.reconnectStartedAt), '转终端和手动交回都不能沿用之前重连的时刻');
     // 重连失败直接算第 2 次 → 转终端
     const y = world({ fail: { reconnect: true } });
     y.w.alive = false;

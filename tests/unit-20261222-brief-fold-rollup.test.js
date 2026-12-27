@@ -239,6 +239,13 @@ test('用户停下来正在看的那条不当面收走', () => {
 
 // #3169：先给出完整答复，后台任务或续跑又带出一句短状态，完整答复被收成一行，用户看不到答案。
 const ANSWER = '延期的是华东项目，原因是两个新接入模块的接口还没定稿，预计下周三补齐，其余两个项目按期。'.repeat(5);
+test('#3169 只更新状态时，简短的中途说明不会顶掉原来展开的完整答复', () => {
+  const text = [ANSWER, '我再同步一下待办。', '任务 #5 有意保持未完成。'];
+  const split = page(card('user', '问'), ...text.map(t => card('assistant', t)));
+  assert.equal(rolled(split), '0010');
+  const same = page(card('user', '问'), card('assistant', '', {segments: text}));
+  assert.deepEqual(same.children[1].querySelectorAll('.reply-segment').map(s => s.classList.contains('stage-rolled')), [false, true, false]);
+});
 test('最后只是一句短状态：前面那条完整答复留着不收，更早的照旧收', () => {
   assert.equal(rolled(page(card('user', '问'), card('assistant', ANSWER), card('assistant', '后台任务已全部完成。'))), '000');
   assert.equal(rolled(page(card('user', '问'), card('assistant', '先查一下。'), card('assistant', ANSWER), card('user', '通知', { kind: 'system' }), card('assistant', '已收到通知。'), card('assistant', '无需再处理。'))), '010010');
@@ -271,4 +278,22 @@ test('第三条边写边变长：更早收起的答复不会冒出来，最近�
   const seen = [];
   for (const n of [5, 20, 40, 66, 67, 120, 140, 199, 200, 400]) { p.children[3].querySelector('p').textContent = '新'.repeat(n); rollup().sync(p.children[3]); seen.push(rolled(p)); }
   assert.deepEqual(seen, [...Array(4).fill('0100'), ...Array(6).fill('0110')]);
+});
+
+test('#3169 简短结论后只有任务状态，分卡、同卡和多次状态更新都留住结论', () => {
+  const answer = '任务确实执行过，随后停止。日志中没有启动报错，需检查停止时的调度记录。';
+  const pending = '任务 #5 保持未完成。';
+  const p = page(card('user', '任务启动了吗'), card('assistant', '先查一下。'), card('assistant', answer),
+    card('user', '后台通知', {kind: 'auto-resume'}), card('assistant', pending));
+  assert.equal(rolled(p), '01000');
+  const s = page(card('user', '问'), card('assistant', '', { segments: [answer, pending, '任务 #5 仍 Pending。'] }));
+  const segments = s.children[1].querySelectorAll('.reply-segment');
+  const stamp = el('div', 'reply-stamp', '12:10 发出'), menu = el('div', 'reply-copy', '复制全文');
+  segments.at(-1).prepend(stamp); segments.at(-1).append(menu);
+  rollup().syncAll(s);
+  assert.deepEqual(segments.map(x => x.classList.contains('stage-rolled')), [false, true, false]);
+  segments.at(-1).querySelector('p').textContent = '任务 #5 保持未完成。实际原因已查到，用户取消了执行。';
+  rollup().syncAll(s);
+  assert.equal(segments[0].classList.contains('stage-rolled'), true, '正文继续输出时按普通答复处理');
+  assert.equal(rolled(page(card('user', '问'), card('assistant', answer), card('user', '新问题'), card('assistant', pending))), '0000');
 });

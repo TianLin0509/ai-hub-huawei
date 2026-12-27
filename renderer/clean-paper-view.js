@@ -281,7 +281,7 @@
     if (!(t.closest && t.closest(FG_LAYERS))) closeToolPops((t.closest && t.closest('.turn-head details.chat-process')) || (foot && foot.closest('.turn-card')?.querySelector('.turn-head details.chat-process')));
     if (pop && !pop.el.contains(e.target) && !e.target.closest('#cp-menu-btn,#cp-alert,.cp-more-btn,.cp-note-dot,#cp-side-more')) closeAll();
     // 浮起的底部状态栏：点它以外的地方就收起（审查 S4）
-    if (doc.body.classList.contains('cp-footer-peek') && !e.target.closest('#hub-system-footer, #cp-pop, #cp-alert')) doc.body.classList.remove('cp-footer-peek');
+    if (doc.body.classList.contains('cp-footer-peek') && !e.target.closest('#hub-system-footer, #cp-pop, #cp-alert, #disk-release-panel, #memory-release-panel')) doc.body.classList.remove('cp-footer-peek');
   }, true);
   doc.addEventListener('keydown', e => {
     if (e.key !== 'Escape') return;

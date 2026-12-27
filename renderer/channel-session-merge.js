@@ -31,6 +31,9 @@ function mergeChannelMeta(local, incoming, { force = false } = {}) {
   if (Object.hasOwn(incoming, 'agentRuntime')) local.agentRuntime = incoming.agentRuntime;
   const swapped = force || before !== after;
   if (!swapped) return { swapped: false };
+  // 收回终端后，状态栏不再负责上报。保留最后读数到卡片的首次更新。
+  if (local.companyRoute === 'proxy' && incoming.runtimeBackend === 'claude-stream-json'
+      && local.contextSource === 'statusline') delete local.contextSource;
   for (const key of NATIVE_KEYS) delete local[key];
   if (!isPtyView(incoming) && incoming.runtimeBackend) {
     local.runtimeBackend = incoming.runtimeBackend;

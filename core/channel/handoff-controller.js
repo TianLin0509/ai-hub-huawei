@@ -460,6 +460,9 @@ class ChannelController extends EventEmitter {
     const uncertain = st.outbox.unsure().map(e => ({ id: e.id, text: String(e.text).slice(0, 120), source: e.source, ...(e.unsureWhy ? { why: e.unsureWhy } : {}) }));
     return { sessionId, channel: st.channel, phase: st.phase, handoffTo: st.phase === 'handing-off' ? st.handoffTo || null : null, step: st.step, stepTotal: st.stepTotal,
       etaSec: st.etaSec, reason: st.reason, stepDetail: st.stepDetail, fence: st.fence, unknownTool: st.unknownTool,
+      // 只把这一次原地重连的起点交给界面。手动接管、超时换代、完成后都不沿用。
+      ...(st.phase === 'handing-off' && st.reconnectProgress && st.reconnectProgress.epoch === st.epoch
+        ? { reconnectStartedAt: st.reconnectProgress.at } : {}),
       // 合同：outboxPending 只计真正等投递的条目（pending）；已发出在途待核对的单列 outboxInFlight，
       // 不进「待发 / 排队 N 条」（空闲发首句时在途 0.5 秒也不该显示排队）。「可能没送到」见 uncertainSends。
       blocked: !!st.unknownTool, outboxPending: st.outbox.waitingCount(), outboxInFlight: st.outbox.inFlightCount(),
@@ -2519,6 +2522,7 @@ class ChannelController extends EventEmitter {
       st.handoffTo = 'structured';
       st.epoch += 1;
       live = this._token(st, ctx);
+      st.reconnectProgress = { epoch: st.epoch, at: this.now() };
       const turnWasActive = !!(this.host.isTurnActive?.(st.sessionId) || this.host.wasTurnActive?.(st.sessionId));
       this._persistHandoff(st, 'structured', 'structured');
       if (st.channel === 'pty-attached') {

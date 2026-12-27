@@ -53,6 +53,7 @@ test('RSI-Heavy-1 (#3119 根治)：启动中心选具名 API 网关源（src_*�
   view = companyApi.settings(raw).claude;
   const restored = cards.defaultPick('claude', view, { codeagentInstalled: true });
   assert.deepEqual(restored, { source: 'gateway', gatewayId: added.id, model: 'glm-5' }, '重启后精确恢复所选具名网关源与模型');
+  assert.deepEqual(cards.defaultPick('claude', view, { preferred: 'free-flash' }), restored, '通用偏好不能把新会话切到另一个来源');
   assert.equal(cards.launchPickRequest('claude', view, restored), null, '未改选时不重复写盘');
 
   const pickCompany = { source: 'company', model: 'company-m1' };
@@ -68,6 +69,7 @@ test('RSI-Heavy-1 (#3119 根治)：启动中心选具名 API 网关源（src_*�
     source: 'gateway', gatewayId: added.id, model: 'deepseek-v3',
   });
   sources.update(dir, added.id, { enabled: false });
+  assert.equal(require('../renderer/api-source-models').namedSelection('deepseek-acp', companyApi.settings(dshRaw)['deepseek-acp']), null, '停用后不再提示为已选来源');
   assert.deepEqual(cards.defaultPick('deepseek-acp', companyApi.settings(dshRaw)['deepseek-acp'], { codeagentInstalled: false }), {
     source: 'gateway', gatewayId: 'default', model: 'free-flash',
   }, '具名源被停用后自动回退到可用默认源');

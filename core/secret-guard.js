@@ -37,7 +37,8 @@ function inUrlOrData(s, index, length) {
 
 /** 返回命中的类别名（如「sk- 开头的 API Key」），没命中返回 null。 */
 function findSecret(text) {
-  const s = String(text == null ? '' : text);
+  // 中文输入法的全角等号也能分隔名称和值。只对检查副本转换，原文和代码片段保持不变。
+  const s = String(text == null ? '' : text).replace(/＝/g, '=');
   if (!s) return null;
   for (const [label, re] of RULES) if (re.test(s)) return label;
   for (const m of s.matchAll(STRONG)) if (!/^\d+$/.test(m[1])) return '带标签的密钥';

@@ -336,18 +336,31 @@
   // ---------- 多个命名 API 源（2026-12-07 R2，renderer/api-source-models.js） ----------
   // 源列表条在网关页最上面；选中默认源 +「连接设置」时下面是原来的网关表单，其余（其他源、模型勾选、添加源）由这里画。
   const srcView = require('./api-source-models');
+  let forTool = false;
   const gwSrc = { id: 'default', tab: 'connect', adding: false, query: '', page: 0, showHidden: false, sources: null, detail: null, loading: false, testing: false, removeArmed: '' };
   const srcStatus = target => target.querySelector('[data-src-panel] [role="status"]') || target.querySelector('form [role="status"]');
   function adoptSources(r) {
     if (Array.isArray(r?.sources)) gwSrc.sources = r.sources;
     if (r?.source) gwSrc.detail = { source: r.source, choices: r.choices || [] };
   }
+  function restoreToolSource(kind) {
+    const selected = srcView.namedSelection(kind, snapshot?.providers?.[kind]);
+    if (selected) viewMode[kind] = 'gateway';
+    else delete viewMode[kind];
+    Object.assign(gwSrc, { id: selected?.gatewayId || 'default', tab: 'connect', adding: false,
+      query: '', page: 0, showHidden: false, detail: null, loading: false, removeArmed: '' });
+  }
   async function loadSourceDetail(kind) {
-    gwSrc.loading = true;
-    try { const r = await ipcRenderer.invoke('api-sources:get', { sourceId: gwSrc.id }); adoptSources(r); }
+    const request = gwSrc.loading = { sourceId: gwSrc.id };
+    const panel = dialog;
+    try {
+      const r = await ipcRenderer.invoke('api-sources:get', request);
+      if (gwSrc.loading === request && gwSrc.id === request.sourceId) adoptSources(r);
+    }
     catch { /* 读不到时面板提示重试 */ }
-    finally { gwSrc.loading = false; }
-    if (dialog) render(kind);
+    if (gwSrc.loading !== request) return;
+    gwSrc.loading = false;
+    if (dialog === panel && panel?.open && panel.querySelector('[data-api-kind][aria-pressed="true"]')?.dataset.apiKind === kind) render(kind);
   }
   function renderSources(target, kind) {
     if (!gwSrc.sources) {
@@ -416,6 +429,9 @@
   function renderConnect(target, kind, detail) {
     target.insertAdjacentHTML('beforeend', `<div data-src-panel>${srcView.connectHtml(detail.source)}</div>`);
     const form = target.querySelector('[data-src-connect]'), status = () => form.querySelector('[role="status"]');
+    // 「管理」借用 Claude 的面板编辑资料，只有从工具「设置」进入才改变它的新会话来源。
+    const selectForTool = forTool;
+    if (selectForTool) form.querySelector('[type="submit"]').textContent = `保存并用于 ${LABELS[kind]}`;
     bindModel(form);
     form.elements.supportsAnthropic.onchange = async () => {
       const r = await ipcRenderer.invoke('api-sources:update', { sourceId: gwSrc.id, supportsAnthropic: form.elements.supportsAnthropic.checked }).catch(error => ({ ok: false, error: error.message }));
@@ -444,13 +460,32 @@
       const submit = form.querySelector('[type="submit"]'); submit.disabled = true;
       status().textContent = '正在核对模型并等待测试回复，最多 60 秒…';
       try {
-        const r = await verifyForm(form, 'api-sources:save', { sourceId: gwSrc.id, label: form.elements.label.value, baseURL: form.elements.baseURL.value,
+        const sourceId = detail.source.id;
+        const r = await verifyForm(form, 'api-sources:save', { sourceId, label: form.elements.label.value, baseURL: form.elements.baseURL.value,
           apiKey: form.elements.apiKey.value, model: form.elements.model.value, ...srcView.authFields(form) });
         if (!r) return;
         adoptSources(r);
         if (!r?.ok) { status().textContent = r?.error || '保存没成功'; return; }
+        let message = '已保存。新建会话点这个源的模型卡就会用新设置；进行中的会话不受影响。';
+        if (selectForTool) {
+          const source = r.source;
+          if (source?.id !== sourceId || !source.enabled || !source.keySet || !source.model || !source.enabledModels?.includes(source.model)) {
+            status().textContent = '已保存来源资料。请先启用来源并选好模型，再保存为新会话来源。';
+            return;
+          }
+          const saved = await ipcRenderer.invoke('company-api:save', { kind, launchPick: { gatewayId: sourceId, model: source.model } })
+            .catch(error => ({ ok: false, error: error.message }));
+          if (!form.isConnected || !dialog?.open) return;
+          if (saved.ok) snapshot = { ...snapshot, providers: saved.providers };
+          const chosen = saved.ok && srcView.namedSelection(kind, saved.providers?.[kind]);
+          if (chosen?.gatewayId !== sourceId) {
+            status().textContent = '已保存来源资料，未切换新会话来源。' + (saved.error || '请检查来源是否启用并勾选了可用模型。');
+            return;
+          }
+          message = `已保存。新建 ${LABELS[kind]} 会话使用「${chosen.label}」的 ${chosen.model}，进行中的会话保持原线路。`;
+        }
         render(kind);
-        const st = srcStatus(dialog); if (st) st.textContent = '已保存。新建会话点这个源的模型卡就会用新设置；进行中的会话不受影响。';
+        const st = srcStatus(dialog); if (st) st.textContent = message;
         void refreshInstall().catch(() => {});
       } catch (error) { status().textContent = '保存没成功：' + error.message; }
       finally { if (submit.isConnected) submit.disabled = false; }
@@ -704,7 +739,8 @@
         const fresh = await ipcRenderer.invoke('company-api:get');
         if (!form.isConnected || !dialog?.open) return;
         if (fresh?.ok) snapshot = fresh;
-        gwSrc.sources = null; // 源列表（已勾 K / M）跟着刷新
+        // 保存回执已包含最新的来源列表。另发一次列表请求会重画表单，抹掉刚显示的保存结果。
+        adoptSources(r);
         gwExtra = { health: r.health ?? gwExtra.health, catalog: r.catalog ?? gwExtra.catalog, claudeRoutes: r.claudeRoutes ?? gwExtra.claudeRoutes, loaded: true, running: false, for: dialog };
         render(kind);
         dialog.querySelector('form [role="status"]').textContent = `已保存。新建 ${kinds.map(k => LABELS[k]).join('、')} 会话走网关（${snapshot?.gateway?.model || form.elements.model.value}）；进行中的会话保持原线路。`;
@@ -1056,7 +1092,10 @@
       + modeSwitch(mode);
     bindClose(target);
     target.classList.toggle('api-gw-wide', mode === 'gateway'); // 网关页左右两栏，一屏放下
-    target.querySelectorAll('[data-api-kind]').forEach(button => { button.onclick = () => render(button.dataset.apiKind); });
+    target.querySelectorAll('[data-api-kind]').forEach(button => { button.onclick = () => {
+      if (forTool) restoreToolSource(button.dataset.apiKind);
+      render(button.dataset.apiKind);
+    }; });
     target.querySelectorAll('[data-api-mode]').forEach(button => { button.onclick = () => { viewMode[kind] = button.dataset.apiMode; render(kind); }; });
     if (mode === 'proxy') { renderProxy(target, kind, value); return; }
     if (mode === 'gateway') { renderGateway(target, kind, value); return; }
@@ -1137,6 +1176,8 @@
   async function open(kind = 'claude', profileId, options = {}) {
     // 「添加 API Key / API 源」只走连接管理的添加表单，不再开老表单。
     if (options?.adding === true && connPanel()) { connPanel().openConnDialog({ document, focus: 'add' }); return; }
+    forTool = options?.forTool === true && !options.sourceId && KINDS.includes(kind);
+    gwSrc.loading = false;
     // 统一窗口里每次进面板都按调用意图定模式：「管理某个来源」借道 Claude 网关页后，再点 Claude「设置」不停在网关页。
     if (connPanel() && profileId === undefined && !options?.mode) delete viewMode[kind];
     if (profileId !== undefined) { viewProfile[kind] = profileId; viewMode[kind] = 'own'; }
@@ -1153,9 +1194,11 @@
     bindClose(target);
     try {
       const [snap, list] = await Promise.all([ipcRenderer.invoke('company-api:get'), needList ? ipcRenderer.invoke('api-sources:list').catch(() => null) : null]);
+      if (target !== dialog || !target.open) return;
       snapshot = snap;
       if (list) adoptSources(list);
       if (!snapshot?.ok) throw new Error('配置无法读取');
+      if (forTool) restoreToolSource(kind);
       if (target === dialog) render(KINDS.includes(kind) ? kind : 'claude');
     } catch { if (target === dialog) { target.innerHTML = heading('无法读取 API 配置', '现有配置未改动，请稍后重试。'); bindClose(target); } }
   }

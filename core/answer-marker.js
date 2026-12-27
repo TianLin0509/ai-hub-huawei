@@ -23,4 +23,11 @@ function hasPinnedLead(text, { scanLines = 5 } = {}) {
   return lines.some(line => line.replace(LEAD_LOOSE, '').startsWith(PIN));
 }
 
-module.exports = { isPinnedAnswer, hasPinnedLead, PIN };
+// #3169：只把独立的任务状态当作收尾。凡是还带解释、结果或提问的，照常作为新答复。
+function isTaskStatusOnly(text) {
+  if (typeof text !== 'string' || !text || text.length >= 200) return false;
+  const line = text.replace(/[*\x60]/g, '').trim();
+  return /^(?:(?:后台)?任务\s*(?:[#＃]\s*\d+|\d+)|后台任务|待办(?:事项)?)\s*[：:]?\s*(?:有意)?(?:保持|仍然?|已|继续)?\s*(?:全部)?(?:未完成|已完成|完成|已更新|更新完成|更新|进行中|运行中|待处理|pending|in_progress|completed)[。.!！]?$/i.test(line);
+}
+
+module.exports = { isPinnedAnswer, hasPinnedLead, isTaskStatusOnly, PIN };

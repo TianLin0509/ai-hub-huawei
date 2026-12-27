@@ -73,7 +73,7 @@ function attachMemoryReleasePanel({ document: doc, request, execute, escapeHtml,
     const minLeft = rail && rail.width > 0 && rail.height > 0 ? Math.max(8, rail.right + 8) : 8;
     const maxLeft = Math.max(minLeft, doc.documentElement.clientWidth - panel.offsetWidth - 8);
     panel.style.left = `${Math.min(maxLeft, Math.max(minLeft, rect.left))}px`;
-    panel.style.bottom = `${Math.max(8, doc.documentElement.clientHeight - rect.top + 8)}px`;
+    panel.style.bottom = `${rect.top > 0 ? Math.max(8, doc.documentElement.clientHeight - rect.top + 8) : 8}px`;
   }
 
   function selectedItems() {

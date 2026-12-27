@@ -73,6 +73,7 @@ html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) .cp-
 :root[data-card-style="clean"] body #app-container #app-toolbar .cp-alert i { width: 7px; height: 7px; border-radius: 50%; background: var(--cp-amber-2); }
 :root[data-card-style="clean"] body #app-container #app-toolbar .cp-ctx { order: 4; display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--cp-t2); margin-right: 2px; }
 :root[data-card-style="clean"] body #app-container #app-toolbar .cp-ctx[hidden] { display: none; }
+:root[data-card-style="clean"] body #app-container #app-toolbar :is(.cp-alert, .cp-ctx) { flex: 0 0 auto; white-space: nowrap; height: 24px; box-sizing: border-box; }
 :root[data-card-style="clean"] body #app-container #app-toolbar .cp-ctx b { font-weight: 400; }
 .cp-meter { display: inline-block; width: 26px; height: 5px; border-radius: 3px; background: var(--cp-track, rgba(24,36,49,.12)); overflow: hidden; }
 .cp-meter i { display: block; height: 100%; width: 0; background: var(--cp-brand); border-radius: 3px; }
@@ -234,7 +235,7 @@ html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) .cp-
 /* 用户问题：一节加粗小标题，上方细分隔线 */
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.user { margin-top: 34px !important; padding-top: 22px !important; border-top: 1px solid var(--cp-line) !important; }
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.user .conversation-user-text,
-:root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.user .turn-body { font-size: 15px !important; font-weight: 600 !important; color: var(--cp-q, #3D4957) !important; line-height: 1.6 !important; padding: 0 !important; text-align: left !important; }
+:root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.user .turn-body { font-size: calc(15px * var(--card-code-scale, 1) * var(--main-zoom, 1)) !important; font-weight: 600 !important; color: var(--cp-q, #3D4957) !important; line-height: 1.6 !important; padding: 0 !important; text-align: left !important; }
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.user .chat-message-bubble { order: 2; }
 /* 元信息在左页边，悬停才显示 */
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card .turn-head { order: 1; position: static !important; height: 0 !important; min-height: 0 !important; padding: 0 !important; margin: 0 !important; overflow: visible !important; }
@@ -306,8 +307,8 @@ html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) .cp-
 /* 回答正文：15px / 1.85 */
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .chat-message-bubble { order: 6; margin-top: 12px !important; }
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant :is(.turn-primary, .turn-primary-copy, .turn-body, .reply-copy-frame) { padding: 0 !important; margin: 0 !important; background: transparent !important; border: 0 !important; box-shadow: none !important; }
-:root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .turn-body { font-size: 15px !important; line-height: 1.85 !important; color: var(--cp-t1) !important; }
-:root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .turn-body :is(p, li) { font-size: 15px !important; line-height: 1.85 !important; }
+:root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .turn-body { font-size: calc(15px * var(--card-code-scale, 1) * var(--main-zoom, 1)) !important; line-height: 1.85 !important; color: var(--cp-t1) !important; }
+:root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .turn-body :is(p, li) { font-size: inherit !important; line-height: 1.85 !important; }
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .turn-body p { margin: 2px 0 4px !important; }
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .turn-body :is(ol, ul) { padding-left: 1.35em !important; margin: 2px 0 !important; }
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .turn-body li { margin: 2px 0 !important; }

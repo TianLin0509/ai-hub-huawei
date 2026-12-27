@@ -107,13 +107,21 @@ async function run() {
     // 审查 r1：切看别的频率再切回，不算改了频率
     await click('.sched-kinds [data-kind="weekly"]'); await click('.sched-kinds [data-kind="daily"]');
     ok('切到「每周」再切回「每天」：仍算没改时间', (await cdp.eval(`document.querySelector('.sched-preview').textContent`)).includes('时间没改'));
+    await setTimeInput(0, '08:15:00');
+    ok('原生控件的整分带零秒仍视为旧时刻', await cdp.eval(`document.querySelector('.sched-preview').textContent.includes('时间没改')`));
     // 审查 r1：点当前高亮的「编辑」页签不清空
     await setText('改了一半的指令');
     await click('[data-tab="new"]');
     ok('点当前的「编辑」页签：表单不清空、仍在编辑', await cdp.eval(`document.querySelector('.sched-form textarea').value === '改了一半的指令' && document.querySelector('[data-tab="new"]').textContent === '编辑'`));
     await click('.sched-form [data-time-add]');
     await wait(() => cdp.eval(`document.querySelectorAll('.sched-form input[name="time"]').length === 2`), 'second time input');
-    await setTimeInput(1, '21:40');
+    await setTimeInput(1, '');
+    await click('.sched-form button[type="submit"]');
+    await wait(() => cdp.eval(`!!document.querySelector('.sched-error')?.textContent`), 'incomplete time rejected');
+    await setTimeInput(1, '21:40:05');
+    ok('不把非零秒截成整分', await cdp.eval(`document.querySelector('.sched-preview').classList.contains('bad')`));
+    await setTimeInput(1, '21:40:00');
+    ok('补齐整分时清除之前的时间格式错误', await cdp.eval(`!document.querySelector('.sched-error').textContent && !document.querySelector('.sched-preview').classList.contains('bad')`));
     await setText('老任务：汇总昨天的提交，晚上再对一次');
     const pv = await cdp.eval(`document.querySelector('.sched-preview').textContent`);
     ok(`预览带两个时刻（${pv}）`, pv.includes('08:15、21:40'));

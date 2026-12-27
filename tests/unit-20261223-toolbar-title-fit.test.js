@@ -14,14 +14,17 @@ function rig({ room, full, titleWidth, version = 0 }) {
   const need = () => path_.textContent.length * 7 + title.width + (cls.has('tb-search-icon') ? 44 : 190) - (cls.has('tb-no-version') ? version : 0);
   const bar = { classList: { add: (...c) => c.forEach(x => cls.add(x)), remove: (...c) => c.forEach(x => cls.delete(x)) }, children: [], querySelector: () => null, clientWidth: room, reads: 0, get scrollWidth() { this.reads += 1; return cls.has('tb-title-cut') ? room : Math.max(room, need()); } };
   const el = () => ({ prepend() {}, replaceChildren() {}, addEventListener() {}, append() {} });
-  const nodes = { 'app-toolbar': bar, 'toolbar-more-actions': el(), 'btn-toolbar-more': el(), 'toolbar-crumb': crumb };
+  const nodes = { 'app-toolbar': bar, 'toolbar-more-actions': el(), 'btn-toolbar-more': el(), 'toolbar-crumb': crumb, 'cp-alert': el(), 'cp-ctx': el() };
   class MO { constructor(fn) { this.fn = fn; this.on = []; observers.push(this); } observe(target, options) { this.on.push([target, options]); } }
   const window = { ResizeObserver: class { observe() {} }, MutationObserver: MO, requestAnimationFrame: fn => frames.push(fn), setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout: id => { if (id) timers[id - 1] = null; } };
   initToolbarOverflow({ window, document: { getElementById: id => nodes[id] || null, createElement: el, documentElement: { dataset: {} } } });
   const flush = () => { while (frames.length) frames.shift()(); };
   const textChanged = target => observers.filter(o => o.on.some(([t, opt]) => t === crumb && opt.subtree)).forEach(o => o.fn([{ type: 'characterData', target: { parentElement: target } }]));
   const tick = () => { for (const fn of timers.splice(0)) fn?.(); };
-  return { cls, path: path_, title, flush, tick, textChanged, frames, reads: () => bar.reads };
+  const statusChanged = (id, type) => observers.filter(o => o.on.some(([t, opt]) =>
+    t === nodes[id] && (type === 'hidden' ? opt.attributeFilter?.includes('hidden') : opt.subtree && opt[type])
+  )).forEach(o => o.fn([{ type, target: nodes[id] }]));
+  return { cls, path: path_, title, flush, tick, textChanged, frames, statusChanged, reads: () => bar.reads };
 }
 const LONG = 'C:\\Users\\alice\\gt\\49907c\\workspaces\\_scratch\\inbox-20261222-234832-76b212';
 
@@ -62,6 +65,18 @@ test('窗口没显示、没有下一帧时，最后一次变化也补量到', ()
   const t = rig({ room: 760, full: LONG, titleWidth: 220 }); t.flush(); const short = t.path.textContent; t.textChanged(t.title);
   t.title.width = 300; t.textChanged(t.title); assert.equal(t.path.textContent, short); t.tick(); // 只有定时器在走，不出帧
   assert.ok(t.path.textContent.length < short.length, '标题变长，路径接着让');
+});
+test('清爽告警出现后不能等下一帧才给窗口按钮留位，同一拍内文本更新合并量宽', () => {
+  const t = rig({ room: 760, full: LONG, titleWidth: 220 }); t.flush();
+  const before = t.reads();
+  t.statusChanged('cp-alert', 'hidden');
+  const shown = t.reads();
+  assert.ok(shown > before);
+  t.statusChanged('cp-ctx', 'childList');
+  t.statusChanged('cp-alert', 'characterData');
+  assert.equal(t.reads(), shown);
+  t.tick();
+  assert.ok(t.reads() > shown);
 });
 test('量宽时抛错一次：下一帧照常放行，之后的变化接着量', () => {
   const t = rig({ room: 760, full: LONG, titleWidth: 220 }); t.flush(); const short = t.path.textContent, q = t.title;

@@ -798,6 +798,7 @@
 }
 .turn-thinking-summary:hover { color: var(--ui-purple-2); }
 .turn-thinking-body {
+  font-size: calc(12px * var(--card-code-scale, 1) * var(--main-zoom, 1));
   margin-top: 6px;
   padding: 4px 6px 2px;
   color: var(--turn-body-fg);

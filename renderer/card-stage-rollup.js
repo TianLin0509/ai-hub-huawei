@@ -9,6 +9,7 @@
 // - 不搬动卡片：只给收起的卡或段加 stage-rolled（CSS 隐藏），在最后那张卡里插一行；每次重算先清旧标记，可重复执行。
 // - 展开状态按「会话 + 第一条被收起的回答」记在内存里，卡片整张重画后照旧。
 const ROLLED = 'stage-rolled', BOX = 'stage-rollup';
+const { isTaskStatusOnly } = require('../core/answer-marker');
 const state = new Map(); // key -> { open: boolean, rows: Set<itemId> }
 const pinned = new Set(); // 搜索命中、点「在对话中显示」后摊开的那几条：「会话|编号」
 
@@ -184,17 +185,25 @@ function watchScroll(container, card) {
 // 只在最后一次很短时才往前看，最多看 8 条，流式时不会逐张拼全文。
 const SHORT_REPLY = 200, LOOK_BACK = 8;
 // 复制菜单和时间行也在正文里（一段多出五十多字），不算回答的字数。
-function lengthOf(item) {
+function answerText(item) {
   const root = contentOf(item);
-  const extra = Array.from(root?.querySelectorAll('.reply-copy, .reply-stamp') || []).reduce((n, el) => n + el.textContent.length, 0);
-  return String(root?.textContent || '').trim().length - extra;
+  let text = String(root?.textContent || '');
+  for (const el of root?.querySelectorAll('.reply-copy, .reply-stamp') || []) text = text.replace(el.textContent, '');
+  return text.trim();
 }
 function fullerAnswer(items) {
-  const last = items.length > 1 ? lengthOf(items[items.length - 1]) : SHORT_REPLY;
-  if (last >= SHORT_REPLY) return null;
-  // 只认最近那条完整答复：它不够长就都收，不再往更早找，免得最后一条边写边变长时旧答复冒出来又收回去。
-  const nearest = items.slice(-1 - LOOK_BACK, -1).findLast(item => lengthOf(item) >= SHORT_REPLY);
-  return nearest && lengthOf(nearest) >= last * 3 ? nearest : null;
+  if (items.length < 2) return null;
+  const last = answerText(items.at(-1));
+  if (last.length >= SHORT_REPLY) return null;
+  const statusOnly = isTaskStatusOnly(last);
+  let brief = null;  // 没有完整答复时，才把纯任务状态前的短结论补回来。
+  // 长答复只看最近一条，比例不够就停止，免得末条边写边变长时更早的答复反复冒出来。
+  for (let i = items.length - 2; i >= 0 && i >= items.length - 1 - LOOK_BACK; i--) {
+    const text = answerText(items[i]);
+    if (text.length >= SHORT_REPLY) return text.length >= last.length * 3 ? items[i] : brief;
+    if (statusOnly && !brief && text && !isTaskStatusOnly(text)) brief = items[i];
+  }
+  return brief;
 }
 // 先只读：这一轮要收哪几条。没变化返回 null。
 function plan(cards) {

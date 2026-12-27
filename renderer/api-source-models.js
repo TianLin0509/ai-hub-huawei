@@ -129,4 +129,13 @@ function nextEnabled(action, source, choices, { id, checked } = {}) {
   return [...current];
 }
 
-module.exports = { authHtml, authFields, PAGE_SIZE, healthTag, barHtml, addFormHtml, connectHtml, pickerHtml, nextEnabled };
+// 概览与设置都复用启动中心的选择规则，避免把停用、已删或协议不匹配的来源显示成已选。
+function namedSelection(kind, provider) {
+  const id = provider?.launchPick?.gatewayId;
+  if (!id || id === 'default') return null;
+  const pick = require('./launch-model-cards').defaultPick(kind, provider);
+  if (pick?.gatewayId !== id) return null;
+  return { ...pick, label: provider.apiSources.find(s => s.id === id)?.label || id };
+}
+
+module.exports = { authHtml, authFields, PAGE_SIZE, healthTag, barHtml, addFormHtml, connectHtml, pickerHtml, nextEnabled, namedSelection };

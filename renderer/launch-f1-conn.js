@@ -366,7 +366,9 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
   function toolsSection() {
     const prov = state.providers;
     if (!prov) return '';
-    const rows = TOOLS.map(([k, n]) => { const p = prov[k]; const sub = [modeText(p), p?.model, (p?.apiProfiles || []).length ? `${p.apiProfiles.length} 个 API 账号` : ''].filter(Boolean).join(' · ');
+    const rows = TOOLS.map(([k, n]) => {
+      const p = prov[k], named = require('./api-source-models').namedSelection(k, p);
+      const sub = [named?.label || modeText(p), named?.model || p?.model, (p?.apiProfiles || []).length ? `${p.apiProfiles.length} 个 API 账号` : ''].filter(Boolean).join(' · ');
       return `<div class="lc-f1-conn-row" data-cn-tool="${k}"><div class="lc-f1-conn-main"><div class="lc-f1-conn-t">${n}</div><div class="lc-f1-conn-s">${esc(sub)}</div></div><div class="lc-f1-conn-acts">${btn('tool-set', '设置', { data: ` data-kind="${k}" title="公司模型 / API 网关 / 自有接口；留空沿用 CLI 本机配置"` })}</div></div>`; }).join('');
     return `<section class="lc-f1-conn-card is-list" data-cn-card="tools"><div class="lc-f1-conn-msgrow"><div class="lc-f1-conn-t">各工具用哪个来源</div></div>${rows}</section>`;
   }
@@ -856,7 +858,7 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     const instant = { claim: '正在获取…', 'test-dept': '正在测试…', 'test-own': '正在测试…', adopt: '正在验证…', quick: '正在读取…', connect: '正在测试连接…', usefree: '正在获取…' };
     if (instant[act]) { b.textContent = instant[act]; b.disabled = true; }
     if (act === 'back') { close(); onBack(); return; }
-    if (overview && act === 'tool-set') { if (!openTool(b.dataset.kind, {})) toast('设置模块尚未加载，请重启 HUB-H 后重试'); return; }
+    if (overview && act === 'tool-set') { if (!openTool(b.dataset.kind, { forTool: true })) toast('设置模块尚未加载，请重启 HUB-H 后重试'); return; }
     if (overview && act === 'src-manage') { if (!openTool('claude', { mode: 'gateway', sourceId: id })) toast('设置模块尚未加载，请重启 HUB-H 后重试'); return; }
     if (overview && act === 'src-test') { const s = (state.sources || []).find(x => x && x.id === id) || (id === 'default' ? classify().def : null); void testSource(s); return; }
     if (overview && act === 'src-remove') { void removeSource(id); return; }

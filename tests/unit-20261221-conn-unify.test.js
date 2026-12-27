@@ -105,13 +105,27 @@ test('删除要点两次：第一次只提示，第二次才调 api-sources:remo
   assert.deepEqual(t.saved.at(-1), { removed: 'src_own00001' });
 });
 
+test('各工具的来源摘要显示已选名称和模型，来源停用后不显示过期名称', async () => {
+  const source = { id: OWN.id, label: '模型区 <一>', model: 'x', models: [{ id: 'x' }, { id: 'y' }] };
+  for (const active of [true, false]) {
+    const codex = { ...PROVIDERS.codex, launchPick: { gatewayId: source.id, model: 'y' }, apiSources: active ? [source] : [] };
+    const t = setup({ mode: 'embed', handlers: { 'company-api:get': { ok: true, providers: { ...PROVIDERS, codex } } } });
+    await t.view.open();
+    await settle();
+    const row = t.host.innerHTML.split('data-cn-tool="codex"')[1].split('data-cn-tool=')[0];
+    if (active) assert.match(row, /模型区 &lt;一&gt; · y/);
+    else assert.match(row, /API 网关 · m1/);
+    assert.doesNotMatch(row, /模型区 <一>/);
+  }
+});
+
 test('「管理」「设置」在同一窗口展开细项：分别以 gateway+sourceId 与工具名调用 openTool', async () => {
   const t = setup();
   await t.view.open();
   await settle();
   t.click('src-manage', { id: 'src_own00001' });
   t.click('tool-set', { kind: 'codex' });
-  assert.deepEqual(t.tools, [['claude', { mode: 'gateway', sourceId: 'src_own00001' }], ['codex', {}]]);
+  assert.deepEqual(t.tools, [['claude', { mode: 'gateway', sourceId: 'src_own00001' }], ['codex', { forTool: true }]]);
   const none = setup({ extra: { openTool: () => false } });
   await none.view.open();
   await settle();

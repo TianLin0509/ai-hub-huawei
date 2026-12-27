@@ -8,12 +8,29 @@ const { randomUUID } = require('crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { getHubDataDir } = require('./data-dir');
 
+const IOERR_RETRY_DELAYS_MS = [20, 40, 80, 120, 200];
+
+function quarantineDatabaseFiles(filename, error) {
+  const stamp = new Date().toISOString().replace(/[-:.]/g, '').slice(0, 15);
+  let moved = false;
+  try {
+    for (const suffix of ['', '-wal', '-shm']) {
+      if (fs.existsSync(filename + suffix)) {
+        fs.renameSync(filename + suffix, `${filename}${suffix}.corrupt-${stamp}`);
+        moved = true;
+      }
+    }
+  } catch { throw error; }
+  return moved;
+}
+
 function openOwnershipDatabase(filename) {
   // Concurrent first opens can return SQLITE_BUSY immediately while changing
   // journal mode, even with busy_timeout set. Retry only this idempotent setup;
   // ownership transactions must still fail normally when their lock is busy.
   let deadline;
   let quarantined = false;
+  let ioRetries = 0;
   const pause = new Int32Array(new SharedArrayBuffer(4));
   for (;;) {
     let db;
@@ -38,19 +55,31 @@ function openOwnershipDatabase(filename) {
       // Close also rolls back incomplete setup and releases the old journal
       // mode's locks before another initializer can finish switching to WAL.
       try { db?.close(); } catch (closeError) { error.closeError = closeError; throw error; }
+      const baseCode = error?.code === 'ERR_SQLITE_ERROR' && Number.isFinite(Number(error.errcode)) ? (Number(error.errcode) & 255) : -1;
       // 库文件损坏（CORRUPT 11 / NOTADB 26）：协调库只存「哪个 Hub 打开了哪个会话」，随时可重建。
       // 改名隔离后重来一次，避免启动时直接抛出、双击没反应。
-      if (!quarantined && error.code === 'ERR_SQLITE_ERROR' && [11, 26].includes(error.errcode & 255)) {
+      if (!quarantined && (baseCode === 11 || baseCode === 26)) {
         quarantined = true;
-        const stamp = new Date().toISOString().replace(/[-:.]/g, '').slice(0, 15);
-        try {
-          for (const suffix of ['', '-wal', '-shm']) {
-            if (fs.existsSync(filename + suffix)) fs.renameSync(filename + suffix, `${filename}${suffix}.corrupt-${stamp}`);
-          }
-        } catch { throw error; }
+        quarantineDatabaseFiles(filename, error);
         continue;
       }
-      if (error.code !== 'ERR_SQLITE_ERROR' || (error.errcode & 255) !== 5) throw error;
+      // 强杀重启后偶发 SQLITE_IOERR（errcode & 255 === 10）：先做有限次短退避重试（共用 deadline 上限），
+      // 仍失败且未隔离过时隔离旧库（含 -wal / -shm）重建一次；若仍失败照常抛出，不吞真正不可写错误。
+      if (baseCode === 10) {
+        deadline ??= performance.now() + 3000;
+        const remaining = deadline - performance.now();
+        if (!quarantined && ioRetries < IOERR_RETRY_DELAYS_MS.length && remaining > 0) {
+          const delay = Math.min(IOERR_RETRY_DELAYS_MS[ioRetries++], Math.ceil(remaining));
+          if (delay > 0) Atomics.wait(pause, 0, 0, delay);
+          continue;
+        }
+        if (!quarantined) {
+          quarantined = true;
+          if (quarantineDatabaseFiles(filename, error)) continue;
+        }
+        throw error;
+      }
+      if (baseCode !== 5) throw error;
       // 1 秒在机器满载时不够：32 路并发压测里 11/32 次初始化报 database is locked
       // （2026-09-26，合并闸门也因此失败过）。每次尝试都立即失败并释放连接，放宽窗口不会造成
       // 互等；正常情况下几毫秒内就会完成。

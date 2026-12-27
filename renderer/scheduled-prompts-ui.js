@@ -130,11 +130,16 @@ function createScheduledPromptsUi({ document, ipcRenderer, toast = () => {} }) {
       const fd = new FormData(form);
       f.text = fd.get('text') || '';
       if (fd.has('date')) f.date = fd.get('date');
-      if (fd.has('time')) { const ts = fd.getAll('time').map(String); f.times = f.kind === 'once' ? [ts[0], ...f.times.slice(1)] : ts; }
+      if (fd.has('time')) {
+        // 原生时间控件也接受 HH:mm:00。仅去掉全零秒，非零秒仍按分钟精度拒绝，不提前发送。
+        const ts = fd.getAll('time').map(v => String(v).replace(/^(\d{2}:\d{2}):00(?:\.0{1,3})?$/, '$1'));
+        f.times = f.kind === 'once' ? [ts[0], ...f.times.slice(1)] : ts;
+      }
       if (fd.has('everyHours')) f.everyHours = fd.get('everyHours');
       if (fd.has('everyMinutes')) f.everyMinutes = fd.get('everyMinutes');
       if (f.kind === 'weekly') f.weekdays = fd.getAll('wd').map(Number);
       if (!editing) { const [type, ...rest] = String(fd.get('target') || '').split(':'); state.target = type ? { type, id: rest.join(':') } : null; }
+      if (err.textContent && err.textContent === pv.textContent) err.textContent = '';
       const p = preview(); pv.textContent = p.text; pv.classList.toggle('bad', !p.ok);
     };
     form.addEventListener('input', sync); form.addEventListener('change', sync); sync();

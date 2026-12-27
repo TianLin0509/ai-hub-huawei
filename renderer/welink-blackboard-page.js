@@ -552,7 +552,7 @@ function createWelinkBlackboardPage({ document, window, ipcRenderer, closeOtherP
     if (r) showMessage(mode === 'conservative_30s' ? '已切到保守模式，全机生效' : '已切到热点会话优先，全机生效');
   }
 
-  function render() {
+  function render({ snapshotOnly = false } = {}) {
     if (!page) return;
     const focusAct = document.activeElement && page.contains(document.activeElement) ? document.activeElement.getAttribute('data-wbb') || document.activeElement.getAttribute('data-wbb-tab') : null;
     const vm = viewModel(snap, { ...ui, now: Date.now(), receivedAt, feedback: !!(window.__hubFeedback && window.__hubFeedback.open) });
@@ -561,7 +561,14 @@ function createWelinkBlackboardPage({ document, window, ipcRenderer, closeOtherP
         if (isOpen() && ui.tab === 'stickers') render();
       });
     }
-    page.innerHTML = pageHtml(vm, vm.tab === 'stickers' ? stickers.html() : '');
+    // 状态刷新只会改变表情页的页头。替换整个页面会销毁原生下拉框，让正在选的套装突然收起。
+    const head = snapshotOnly && vm.tab === 'stickers' && page.querySelector('.wbb-root[data-tab="stickers"] > .wbb-head');
+    if (head) {
+      if (head.nextElementSibling?.classList.contains('wbb-errline')) head.nextElementSibling.remove();
+      head.outerHTML = headHtml(vm);
+    } else {
+      page.innerHTML = pageHtml(vm, vm.tab === 'stickers' ? stickers.html() : '');
+    }
     loginTick(vm.login);
     if (focusAct) page.querySelector(`[data-wbb="${focusAct}"],[data-wbb-tab="${focusAct}"]`)?.focus?.();
   }
@@ -592,7 +599,7 @@ function createWelinkBlackboardPage({ document, window, ipcRenderer, closeOtherP
   }
 
   async function load() {
-    ui.loading = !snap; if (!snap) render();
+    ui.loading = !snap; if (!snap) render({ snapshotOnly: true });
     try {
       const r = await invoke('snapshot');
       if (r && r.ok !== false && r.snapshot) { accept(r); ui.loadError = ''; }
@@ -601,7 +608,7 @@ function createWelinkBlackboardPage({ document, window, ipcRenderer, closeOtherP
       if (!snap) ui.loadError = /No handler/i.test(String(e && e.message)) ? '当前版本还没接上公共黑板服务' : '暂时读不到公共黑板';
     }
     ui.loading = false;
-    if (isOpen()) { render(); tick(); }
+    if (isOpen()) { render({ snapshotOnly: true }); tick(); }
   }
 
   function place() {

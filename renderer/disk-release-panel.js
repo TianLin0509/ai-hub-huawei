@@ -32,7 +32,8 @@ function attachDiskReleasePanel({ document: doc, request, execute, analyzeUsage,
     const minLeft = rail && rail.width > 0 && rail.height > 0 ? Math.max(8, rail.right + 8) : 8;
     const maxLeft = Math.max(minLeft, doc.documentElement.clientWidth - panel.offsetWidth - 8);
     panel.style.left = `${Math.min(maxLeft, Math.max(minLeft, rect.left))}px`;
-    panel.style.bottom = `${Math.max(8, doc.documentElement.clientHeight - rect.top + 8)}px`;
+    // 清爽视图收起底栏后按钮坐标归零，面板改贴窗口底边，避免重新分析时移出屏幕。
+    panel.style.bottom = `${rect.top > 0 ? Math.max(8, doc.documentElement.clientHeight - rect.top + 8) : 8}px`;
   }
   function head() {
     return '<div class="dr-head"><strong>硬盘管理</strong><span>'

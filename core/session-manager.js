@@ -4042,7 +4042,7 @@ class SessionManager extends EventEmitter {
       // opts.model（modal/picker 用户选择）必须最高优先级；只有未传时才落到 backend 默认 / DEFAULT_MODEL_BY_KIND.codex。
       // 旧写法 `isCodexApiBackend ? cv.CODEX_API_MODEL : (opts.model || ...)` 在 packy api 模式下
       // 强制覆盖用户选择，AI 群聊选 5.4/5.3 实际跑出来都是 5.5。
-      const cmid = resolveCodexLaunchModel(cv, opts.model);
+      const cmid = resolveCodexLaunchModel(cv, opts.model, apiSourceId);
       currentModel = cmid ? { id: cmid, displayName: webRoute ? webRoute.label : cmid } : null;
     } else if (isDeepSeekClaude) {
       const mid = deepseekClaude.normalizeModel(opts.model);
@@ -4112,9 +4112,15 @@ class SessionManager extends EventEmitter {
       ? resolveCodexSpeedTier(kind, opts.codexSpeedTier)
       : null;
     const normalizedContextMax = normalizeCodexContextWindow(opts.contextMax);
+    const routeFields = companyRouteFields();
+    // 代理启动时以本次下发值为准。新模型没有窗口信息时跟随 CLI 默认值，
+    // 不能从恢复参数把旧模型的输入预算再带回来。
+    const launchWindow = isClaude && routeFields.companyRoute === 'proxy'
+      ? require('./claude-context-fallback').proxyLaunchWindow(sessionEnv)
+      : (typeof opts.contextMax === 'number' ? opts.contextMax : null);
     const effectiveContextMax = isCodexRuntime
       ? resolveCodexContextWindow(currentModel && currentModel.id, normalizedContextMax, { configDir: sessionEnv.CODEX_HOME }, contextWindowOverride)
-      : contextWindowOverride || (typeof opts.contextMax === 'number' ? opts.contextMax : null);
+      : contextWindowOverride || launchWindow;
 
     // 思考档换算与启动参数同一份（卡片 / PTY 驱动里按同样的 env、cwd 算过一次 --effort）：记录、提示都从这里取（#2578）。
     const claudeEffortPlan = isClaude ? claudeLaunchEffortPlan(opts.effort, { env: sessionEnv, cwd: spawnCwd, settingSources: opts.settingSources }) : null;
@@ -4216,7 +4222,7 @@ class SessionManager extends EventEmitter {
         : testHome ? { claudeConfigDir: sessionEnv.CLAUDE_CONFIG_DIR } : {}),
       // Company edition: where this session's model calls go - proxy (公司模型), api (自有接口) or local (CLI 默认).
       // Session card and title bar show it; the pool account per session comes from the proxy status.
-      ...companyRouteFields(),
+      ...routeFields,
       ...(typeof opts.contextPct === 'number' ? { contextPct: opts.contextPct } : {}),
       ...(typeof opts.contextUsed === 'number' ? { contextUsed: opts.contextUsed } : {}),
       ...(opts.sessionUsage ? { sessionUsage: opts.sessionUsage } : {}),
@@ -4935,7 +4941,7 @@ class SessionManager extends EventEmitter {
       const cv = getLaunchValues();
       const codexModel = isDeepSeek
         ? normalizeDeepSeekModel(opts.model)
-        : resolveCodexLaunchModel(cv, opts.model);
+        : resolveCodexLaunchModel(cv, opts.model, apiSourceId);
       const codexModelArg = codexModel ? ` --model ${quotePowerShellLiteral(codexModel)}` : '';
       // Codex 的 model_reasoning_effort 是推理深度；fast 则由下面独立的
       // service_tier 控制，两者都不能和 Claude fastMode 混为一谈。

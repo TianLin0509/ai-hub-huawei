@@ -11428,7 +11428,7 @@ ipcRenderer.on('status-event', (_e, payload) => {
   const session = sessions.get(payload.sessionId);
   let surfaceChanged = !session;
   if (session) {
-    if (session.contextWindowOverride) payload = require('../core/claude-context-fallback').withStatusWindow(session, payload);
+    if (session.contextWindowOverride || session.companyRoute === 'proxy') payload = require('../core/claude-context-fallback').withStatusWindow(session, payload);
     const beforeSurface = sessionSurfaceSignature(session);
     const beforePersist = persistSignature(session);
     const beforeTelemetry = telemetrySignature(session);
@@ -14180,6 +14180,9 @@ ipcRenderer.on('session-updated', (_e, { session }) => {
   nativeSessionBootstrap.record(session);
   if (!sessions.has(session.id)) return;
   const local = sessions.get(session.id);
+  if (local.companyRoute === 'proxy' && local.contextSource === 'statusline') {
+    session = require('../core/claude-context-fallback').preserveLiveContext(local, session);
+  }
   // 讨论群只读标记双向跟主进程（整份会话资料才算数，局部更新不动；复核 d6be230b3 P0-3）。
   if (session.taskMode && session.taskMode !== local.taskMode && require('../core/task-mode').modeFor(session)) {
     local.taskMode = session.taskMode;

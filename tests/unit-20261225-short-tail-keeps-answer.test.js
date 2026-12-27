@@ -11,6 +11,31 @@ const tool = (name = 'TodoWrite') => { const m = say('', { phase: 'activity' });
 const show = (...group) => displayChatTurns([{ id: 'u', role: 'user', text: '哪个项目延期了', ts: 1, sessionId: 's' }, ...group])[1];
 const process = card => card.chatProcessMessages.map(m => m.text);
 
+test('完整答复后补了中途说明，再更新任务时仍保留完整答复', () => {
+  const note = '我再同步一下待办。', state = '任务 #5 有意保持未完成。';
+  const kept = show(say(ANSWER), tool('TaskUpdate'), say(note), tool('TaskUpdate'), say(state));
+  assert.equal(kept.text, ANSWER + '\n\n' + state);
+  assert.deepEqual(process(kept), [note]);
+  // 中间确实重新查过数据时，不能拿工具之前的内容覆盖新结论。
+  const current = '查了最新交付单，时间改为下周五。';
+  const updated = show(say(ANSWER), tool('Read'), say(current), tool('TaskUpdate'), say(state));
+  assert.equal(updated.text, current + '\n\n' + state);
+  assert.deepEqual(process(updated), [ANSWER]);
+});
+
+test('#3169 只有任务状态的收尾不能压掉不足两百字的结论，仍区分进展与真正执行的工具', () => {
+  const result = '查过执行记录，作业确实启动过，随后停止。日志中没有启动报错，需检查停止时的调度记录。';
+  const state = '任务 #5 保持未完成。';
+  const shown = show(say(result), tool('TaskUpdate'), say(state));
+  assert.equal(shown.text, result + '\n\n' + state);
+  assert.deepEqual(process(shown), []);
+  assert.equal(show(say(result), tool('Bash'), say(state)).text, state);
+  assert.equal(show(say(result, { fromThinking: true }), say(state)).text, state);
+  assert.equal(show(say(result), say('任务 #5 保持未完成，是因为数据还没到。')).text, '任务 #5 保持未完成，是因为数据还没到。');
+  assert.equal(show(say(result), say('任务 #5 是否已完成？')).text, '任务 #5 是否已完成？');
+  assert.equal(native(['user', '任务启动了吗'], ['mid', result], ['tool', 'TaskUpdate'], ['end', state]).text, shown.text);
+});
+
 test('先答完、更新待办、最后一句短话：完整答复留在回答里，两段都看得到', () => {
   const card = show(say('先看三个项目的进度。'), tool(), say(ANSWER), tool(), say('待办已全部更新完成。'));
   assert.ok(card.text.includes(ANSWER) && card.text.includes('待办已全部更新完成。'), card.text);

@@ -131,6 +131,56 @@ test('正在交接 · 约 N 秒（没有步骤名时）', () => {
   assert.equal(r.takeoverTo, 'force');
 });
 
+test('DSH 原地重连显示实际等待，刷新或新消息不重置，也不让用户重复连接', () => {
+  const store = createChannelStateStore(), s = { ...S, kind: 'deepseek-acp' };
+  const event = { sessionId: 's', phase: 'handing-off', channel: 'structured', handoffTo: 'structured',
+    epoch: 3, step: 1, stepTotal: 2, reason: '正在重连 · ACP 连接已断开', reconnectStartedAt: NOW };
+  const status = ms => deriveChannelStatus(s, store.get('s'), { now: NOW + ms });
+  const note = () => require('../renderer/channel-status').sidebarChannelNote(s, store.get('s'));
+  store.apply(event);
+  assert.equal(status(0).text, '正在自动重连');
+  assert.equal(note().label, '重连中');
+  assert.equal(status(5000).text, '正在自动重连 · 已等待 5 秒');
+  store.apply({ ...event, outboxPending: 1, heldElsewhere: 1 });
+  const mid = status(10999);
+  assert.equal(mid.text, '正在自动重连 · 已等待 10 秒 · 待发 2 条');
+  assert.doesNotMatch(mid.title + mid.composerHint, /请重新连接|ACP|交接/);
+  assert.match(mid.title, /断开/);
+  assert.equal(mid.forceAvailable, true);
+  const i18n = require('../core/i18n'), original = i18n.getLanguage();
+  try {
+    i18n.setLanguage('en');
+    assert.equal(i18n.translate(mid.text), 'Reconnecting · 10s elapsed · 2 waiting');
+    assert.equal(i18n.translate(status(0).text), 'Reconnecting · 2 waiting');
+    assert.equal(i18n.translate(note().label), 'Reconnecting');
+    assert.equal(i18n.translate(mid.title), 'Connection lost');
+    assert.equal(i18n.translate(mid.composerHint), 'Reconnecting. Messages will be sent when the connection is back.');
+    store.apply(event);
+    assert.equal(i18n.translate(status(0).text), 'Reconnecting');
+    assert.equal(i18n.translate(status(5000).text), 'Reconnecting · 5s elapsed');
+  } finally { i18n.setLanguage(original); }
+  store.apply({ ...event, stepDetail: '正在重试 · 已等待 12 秒' });
+  assert.equal(status(12100).text.match(/等待/g).length, 1);
+  store.apply({ ...event, reconnectStartedAt: NOW + 14000, epoch: 4 });
+  assert.equal(status(12000).text, '正在自动重连', '时钟回拨不显示负数');
+  assert.equal(status(15500).text, '正在自动重连 · 已等待 1 秒');
+  store.apply({ ...event, phase: 'failed' });
+  assert.match(status(16000).text, /交接没有完成.*请重新连接/);
+  assert.equal(note().tone, 'error');
+  store.apply({ sessionId: 's', phase: 'active', channel: 'structured' });
+  assert.doesNotMatch(status(20000).text, /重连|已等待/);
+});
+
+test('回到卡片、打开终端和旧版事件保留原提示，不冒用重连秒数', () => {
+  const store = createChannelStateStore(), s = { ...S, kind: 'deepseek-acp' };
+  const event = { sessionId: 's', phase: 'handing-off', channel: 'pty', handoffTo: 'structured' };
+  store.apply(event);
+  const text = () => deriveChannelStatus(s, store.get('s'), { now: NOW }).text;
+  assert.equal(text(), '正在交接 · 约 1 秒');
+  store.apply({ ...event, channel: 'structured', handoffTo: 'pty', reconnectStartedAt: NOW - 30000 });
+  assert.equal(text(), '正在交接 · 约 6 秒');
+});
+
 test('自动兜底：已转到终端继续 · 原因，原因一直保留到回到结构化', () => {
   const store = createChannelStateStore();
   store.apply({ sessionId: 's', channel: 'pty', phase: 'active', reason: '结构化进程 10 分钟内退出 2 次', auto: true, fence: 6 });
