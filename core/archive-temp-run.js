@@ -47,19 +47,19 @@ function nativeLoadMessage(error, { execPath = process.execPath } = {}) {
 }
 
 // 启动时提醒一次（只在打包后的程序里）。用户选「仍然继续」就照常运行。
-function warnIfRunningFromArchive({ app, dialog, execPath = process.execPath, isPackaged = app && app.isPackaged } = {}) {
+function warnIfRunningFromArchive({ app, ask, execPath = process.execPath, isPackaged = app && app.isPackaged } = {}) {
   if (!isPackaged || process.platform !== 'win32') return null;
   const hit = detectArchiveTempRun(execPath);
-  if (!hit || !app || !dialog) return hit;
+  if (!hit || !app || !ask) return hit;
   app.whenReady().then(async () => {
-    const { response } = await dialog.showMessageBox({
+    const { response } = await ask({
       type: 'warning', title: 'AI Hub 需要先解压',
       message: '请先解压，再运行 AI Hub',
       detail: archiveRunMessage(hit),
       buttons: ['退出', '仍然继续（不推荐）'], defaultId: 0, cancelId: 1, noLink: true,
     });
     if (response === 0) app.quit();
-  }).catch(() => { /* 提醒失败不影响启动 */ });
+  }).catch(error => console.warn('[archive] 提示未能显示', error.message));
   return hit;
 }
 

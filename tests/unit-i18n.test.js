@@ -77,13 +77,13 @@ test('主进程包装：对话框参数、菜单模板按当前语言翻译', ()
   assert.deepStrictEqual(m.translateMenuTemplate([{ label: '退出 AI Hub', submenu: [{ label: '打开' }] }]),
     [{ label: 'Quit AI Hub', submenu: [{ label: 'Open' }] }]);
   let got = null;
-  const fakeElectron = { dialog: { showMessageBox(win, o) { got = [win, o]; } }, BrowserWindow: function BW() {} };
+  const fakeElectron = { dialog: { showOpenDialog(win, o) { got = [win, o]; } }, BrowserWindow: function BW() {} };
   m.patchElectron(fakeElectron);
   const win = new fakeElectron.BrowserWindow();
-  fakeElectron.dialog.showMessageBox(win, { message: '确定' });
+  fakeElectron.dialog.showOpenDialog(win, { message: '确定' });
   assert.strictEqual(got[0], win);
   assert.strictEqual(got[1].message, 'OK');
-  fakeElectron.dialog.showMessageBox({ message: '确定' });
+  fakeElectron.dialog.showOpenDialog({ message: '确定' });
   assert.strictEqual(got[0].message, 'OK');
 });
 

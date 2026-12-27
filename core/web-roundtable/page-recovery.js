@@ -181,6 +181,47 @@
   function nameForAssistant(el) { return /assistant|model|Gemini|ChatGPT|DeepSeek|Kimi|千问|豆包|助手|回答/i.test(label(el)); }
   users = c => c.sampleUsers || turns(c, 0, c.hubPrompt);
   answers = c => c.sampleAnswers || turns(c, 1);
+  // A long follow-up can be rendered in several pre-wrap blocks. Lite reads only
+  // the first. Compare the *whole* message; a similar prefix is not evidence.
+  const liteOwns = ownsUser;
+  // Clone in document order. Computed styles are only reliable on the live page.
+  // Never mutate a site node to extract it. Limit style reads to fallback paths.
+  function visibleClone(root) {
+    const copy = root.cloneNode(true);
+    const live = root.querySelectorAll('*'), clones = copy.querySelectorAll('*');
+    for (let i = 0; i < live.length; ++i) {
+      const el = live[i];
+      if (!copy.contains(clones[i])) continue;
+      const css = getComputedStyle(el);
+      if (el.matches('[hidden],[aria-hidden="true"],[inert],script,style,template,.sr-only,.visually-hidden') ||
+          css.display === 'none' || css.visibility !== 'visible' || css.opacity === '0' || css.contentVisibility === 'hidden')
+        clones[i].remove();
+    }
+    return copy;
+  }
+  const plainText = visibleText, richText = answerMarkdown;
+  visibleText = (node,config) => plainText(config.hubRaw ? visibleClone(node) : node,config);
+  answerMarkdown = (node,config) => richText(config.hubRaw && node ? visibleClone(node) : node,config);
+  const wholePrompt = (node,c) => userText(visibleClone(node), {...c,userBody:null});
+  const fullKey = s => String(s).normalize('NFC').replace(/[\s\u200b\u2060\ufeff]/gu, '');
+  ownsUser = function (job, nodes) {
+    if (job.anchor?.wholeHash && (!nodes.length ||
+        job.anchor.wholeHash !== hash(wholePrompt(nodes.at(-1), job.config)))) return false;
+    if (liteOwns(job, nodes)) return true;
+    const c = job.config, last = nodes.at(-1), before = job.baseline;
+    if (job.anchor || !before || !last || !job.prompt || !allowed(last) ||
+        nodes.length !== before.userCount + 1 || !c.userBody ||
+        last.closest(botRoles) || last.querySelector(botRoles)) return false;
+    const key = userKey(last, c);
+    if (key && key === before.userKey) return false;
+    const want = fullKey(job.prompt);
+    if (!want) return false;
+    const whole = wholePrompt(last, c);
+    if (fullKey(whole) !== want) return false;
+    // Keep verifying the full bubble after completion, not just its first fragment.
+    job.anchor = {userCount:nodes.length, key, textHash:hash(userText(last,c)), wholeHash:hash(whole)};
+    return true;
+  };
   function adapt(job) {
     const base = original(job.config), c = { ...base, base, hubPrompt: job.prompt };
     const list = users(c), last = list.at(-1), replies = answers(c), reply = replies.at(-1);
@@ -204,7 +245,20 @@
       }
       // Native shells can contain only a thinking indicator. A supplemental reply
       // may instead be a bare text node: read its container with c.exclude applied.
-      if (!c.body && regular && base.body) c.body = base.body;
+      if (!c.body && regular && base.body) {
+        // When the site changes just its Markdown wrapper, use the completed
+        // assistant bubble. Copy controls alone can appear during streaming.
+        const ended = reply.matches('[data-message-complete]:not([data-message-complete="false"]),[data-status="completed"],[data-streaming="false"]');
+        const action = ended && all(reply, 'button,[role="button"]').some(el =>
+          !el.closest('pre,code,'+reasoning) && /^(?:复制(?:回答|全文|回复|内容)?|copy(?: response| answer| text)?)$/i.test(label(el) || el.textContent.trim()));
+        if (!action || !allowed(reply) || reply.querySelector(userRoles) ||
+            reply.querySelector('form,[contenteditable="true"],[role="alert"],[role="status"],[data-assistant-placeholder-slot]'))
+          c.body = base.body;
+        else {
+          c.hubRaw = true;
+          c.exclude += ',[role="toolbar"],.sr-only,.visually-hidden,script,style,svg,textarea,select';
+        }
+      }
     }
     const busy = !!(ownedPair && (reply.matches('[aria-busy="true"],[data-streaming="true"]') || reply.querySelector('[aria-busy="true"],[data-streaming="true"]')));
     if (busy) c.busy = [...base.busy, '[aria-busy="true"],[data-streaming="true"]'];
@@ -293,6 +347,46 @@
       if (!owned) error = '未找到可核对的本轮提问，请打开原网页核对对话后重新提取。不会重发。';
     }
     native.emit(job,status,text,error,{...more,recovery,layout:job.layout});
+  };
+
+  // For a user-requested preview only. No site button clicks, clipboard reads or
+  // synthetic "done" events. A preview has no effect until the user adopts it.
+  globalThis.__hubLiteShim.previewReply = message => {
+    const base = globalThis.YuanzhuoAdapters[message.provider];
+    if (!roles.has(base) || !message.url || cleanUrl() !== message.url ||
+        !base.conversation.test(location.pathname)) return {reason:'page'};
+    if (loginRequired(base) || pageBlocker(base,{after:true}) ||
+        (base.blocked && find(base.blocked))) return {reason:'blocked'};
+    const probe = {...message,config:base}, {last,reply} = adapt(probe);
+    const c = probe.config, before = message.baseline;
+    if (!last || !reply || !before || !allowed(reply) || reply.closest(userRoles) ||
+        last.closest(botRoles) || reply.querySelector(userRoles)) return {reason:'missing'};
+    if (stopControl(c) || find(c.busy) || probe.layout.busy ||
+        reply.querySelector('[data-assistant-placeholder-slot]') ||
+        c.pending?.some(s => find([s],reply))) return {reason:'busy'};
+    const key = userKey(last,c);
+    if ((key && before.userKey === key) || (!key && c.sampleUsers.length <= before.userCount) ||
+        (message.anchor && !ownsUser(probe,c.sampleUsers)) ||
+        (!message.anchor && c.sampleUsers.length !== before.userCount+1)) return {reason:'changed'};
+    const blocked = outside + ',' + reasoning + ',button,[role="button"],textarea,input,select,script,style,svg,[role="toolbar"],[role="status"],[role="alert"],[role="textbox"]';
+    const sel = getSelection(), range = sel?.rangeCount===1 && sel.getRangeAt(0);
+    const inside = n => reply.contains(n) && !(n.nodeType===1 ? n : n.parentElement)?.closest(blocked);
+    const selection = range && inside(range.startContainer) && inside(range.endContainer) &&
+      !range.cloneContents().querySelector(blocked) && sel.toString().trim();
+    const action = all(reply, 'button[data-clipboard-text],[role="button"][data-clipboard-text]').find(el =>
+      !el.closest('pre,code,'+reasoning) && /^(?:复制(?:回答|全文|回复|内容)?|copy(?: response| answer| text)?)$/i.test(label(el) || el.textContent.trim()));
+    const clean = visibleClone(reply);
+    clean.querySelectorAll([blocked,c.exclude,'.sr-only,.visually-hidden,.message-actions,message-actions'].filter(Boolean).join(',')).forEach(el=>el.remove());
+    clean.querySelectorAll('br,p,li,div,tr,pre,h1,h2,h3,h4').forEach(el=>el.append('\n'));
+    const raw = clean.textContent.replace(/\n{3,}/g,'\n\n').trim();
+    const copy = action?.getAttribute('data-clipboard-text')?.trim();
+    const match = copy && raw && fullKey(copy) === fullKey(raw);
+    const text = selection || (match ? copy : raw);
+    if (!text || text.length > 200000) return {reason:'missing'};
+    const question = wholePrompt(last,c);
+    if (question.length > 200000) return {reason:'changed'};
+    return {text, source: selection ? 'selection' : match ? 'copy' : 'page', question,
+      mismatch:!message.prompt || fullKey(question) !== fullKey(message.prompt)};
   };
   reread = function (message) {
     const base = globalThis.YuanzhuoAdapters[message.provider];

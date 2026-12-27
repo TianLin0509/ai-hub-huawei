@@ -13,7 +13,7 @@ function fixture(t, pageFor, patch={}) {
   const job = { id:'first', member:'gemini', status:'attention', prompt:'你是什么模型？',
     phase:'attempted', baseline:{count:0,userCount:0}, text:'已读回的内容', url:'https://gemini.google.com/app' };
   Object.assign(job,patch);
-  const table = { id:'roundtable', members:['gemini'], rounds:[{id:'one',kind:'ask',fresh:true,jobs:[job]}] };
+  const table = { id:'roundtable', captain:'gemini', members:['gemini'], rounds:[{id:'one',kind:'ask',fresh:true,jobs:[job]}] };
   fs.writeFileSync(path.join(dataDir,'web-roundtables.json'),JSON.stringify({tables:[table]}));
   const changes = [];
   const manager = createWebRoundtable({dataDir,web:{state:()=>({items:[{id:'gemini',site:'gemini'}]}),pageFor},
@@ -21,6 +21,30 @@ function fixture(t, pageFor, patch={}) {
   t.after(()=>{manager.dispose();fs.rmSync(dataDir,{recursive:true,force:true});});
   return {manager,changes};
 }
+
+test('manual adoption keeps the question, skips only this round and supplies the verified text to the next prompt',async t=>{
+  let opens=0;
+  const {manager}=fixture(t,async()=>{ opens++;throw new Error('unexpected navigation'); },{requestId:'v1',updatedAt:10});
+  const snapshot=()=>{const {revision,status,updatedAt}=get(manager.state());return {...request,revision,status,updatedAt};};
+  const first=snapshot();
+  assert.equal((await manager.rereadJob({...request,preview:true})).reason,'missing');
+  const manualText='我已核对这一轮回答\n应先看样本。';
+  for(const bad of ['  ',123,'文'.repeat(200001)])assert.throws(()=>manager.accept({...first,manualText:bad}),/正文/);
+  for(const patch of [{revision:'old'},{status:'done'},{updatedAt:11}])
+    assert.throws(()=>manager.accept({...first,manualText,...patch}),/变化/);
+  manager.skip(request);
+  assert.throws(()=>manager.accept({...first,manualText}),/变化/);
+  const summary=()=>manager.previewPrompts({tableId:request.tableId,kind:'summary'});
+  assert.throws(summary,/没有完整/);
+  const active=snapshot(),saved=manager.accept({...active,manualText:'  '+manualText+'  '});
+  assert.equal(get(saved).text,manualText);
+  assert.equal(get(saved).status,'done');
+  assert.deepEqual(saved.tables[0].members,['gemini']);
+  assert.ok(summary().prompts[0].prompt.includes(manualText));
+  assert.ok(!summary().prompts[0].prompt.includes('已读回的内容'));
+  assert.throws(()=>manager.accept({...active,manualText:'重复覆盖'}),/变化/);
+  assert.equal(opens,0);
+});
 
 test('a fast page rejection still announces progress first, keeps existing text and does not resend',async t=>{
   const calls=[];

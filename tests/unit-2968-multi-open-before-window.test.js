@@ -3,7 +3,7 @@
 // 覆盖：
 //   1. startedAt 与 process.uptime() 统一口径（2 秒内连点不漏判 + 同毫秒按 PID 破平局）
 //   2. main.js 接线不变量：promptIfAnotherHubRunning 位于 createWindow() 之前、
-//      弹独立无父窗 dialog.showMessageBox(options)（绝不传隐藏 mainWindow）、
+//      弹独立无父窗 askHubDecision(options)（绝不传隐藏 mainWindow）、
 //      选「切过去」settleStartupProceed(false) + app.exit(0) 快退（不走 app.quit() 数秒优雅关闭）、
 //      经 registerHubControlEarly 先于 createWindow 写入带 HUB_PROCESS_STARTED_AT 的控制文件、
 //      /api/instance-focus 支持启动中 pendingInstanceFocus 且托盘/最小化态双重还原前置。
@@ -160,8 +160,8 @@ test('#2968.2 main.js 启动接线：建窗前独立无父窗探测、切过去 
   const promptSegment = readyBlock.slice(promptIdx, proceedIdx);
   assert.ok(promptSegment.includes('selfStartedAt: HUB_PROCESS_STARTED_AT'), '多开探测必须使用统一的 HUB_PROCESS_STARTED_AT');
   assert.ok(promptSegment.includes('registerSelf: registerHubControlEarly'), '多开探测必须传入 registerSelf 在启动锁内完成先开登记');
-  assert.ok(promptSegment.includes('dialog.showMessageBox(options)'), '必须使用独立无父窗 dialog.showMessageBox(options)');
-  assert.ok(!promptSegment.includes('dialog.showMessageBox(mainWindow'), '不得将隐藏的 mainWindow 作为切换弹窗父窗');
+  assert.ok(promptSegment.includes('askHubDecision(options)'), '必须使用独立无父窗 askHubDecision(options)');
+  assert.ok(!promptSegment.includes('askHubDecision(options, mainWindow'), '不得将隐藏的 mainWindow 作为切换弹窗父窗');
   assert.ok(promptSegment.includes('settleStartupProceed(false)'), '选「切过去」前必须关闭后台服务放行开关');
   assert.ok(promptSegment.includes('app.exit(0)'), '选「切过去」后必须直接 app.exit(0) 快退，不走数秒优雅关闭');
   assert.ok(!promptSegment.includes('app.quit()'), '建窗前切换退出不应走 app.quit() 慢收尾');
@@ -243,7 +243,7 @@ test('#2968.4 P1-1 启动锁协调：并发同时探测与后启动先登记均�
         servers.push(server);
         hubControl.writeControlFile({ pid, hookPort: port, cdpPort: null, token, dataDir: dir, startedAt });
       },
-      showMessageBox: async () => ({ response: 0, checkboxChecked: false }),
+      askUser: async () => ({ response: 0, checkboxChecked: false }),
       quit: () => {},
       logger: { log() {}, warn() {} },
     });
@@ -273,7 +273,7 @@ test('#2968.4 P1-1 启动锁协调：并发同时探测与后启动先登记均�
         servers.push(server);
         hubControl.writeControlFile({ pid: 3002, hookPort: port, cdpPort: null, token: 'tok-3002', dataDir: dir, startedAt: T0 + 300 });
       },
-      showMessageBox: async () => ({ response: 0, checkboxChecked: false }),
+      askUser: async () => ({ response: 0, checkboxChecked: false }),
       quit: () => {},
       logger: { log() {}, warn() {} },
     });
@@ -287,7 +287,7 @@ test('#2968.4 P1-1 启动锁协调：并发同时探测与后启动先登记均�
       selfStartedAt: T0,
       isAlive: p => p === 3001 || p === 3002,
       registerSelf: async () => { throw new Error('不应再次登记为第二个先开实例'); },
-      showMessageBox: async () => { prompted = true; return { response: 0, checkboxChecked: false }; },
+      askUser: async () => { prompted = true; return { response: 0, checkboxChecked: false }; },
       quit: () => {},
       logger: { log() {}, warn() {} },
     });
@@ -457,7 +457,7 @@ test('#2968.6 Codex R2 P1 回归：真实 main.js 登记逻辑遇单次 EBUSY �
         selfStartedAt: T0,
         isAlive: p => p === 5001 || p === 5002,
         registerSelf: reg1.registerHubControlEarly,
-        showMessageBox: async () => ({ response: 0, checkboxChecked: false }),
+        askUser: async () => ({ response: 0, checkboxChecked: false }),
         quit: () => {},
         logger: { log() {}, warn() {} },
       }),
@@ -467,7 +467,7 @@ test('#2968.6 Codex R2 P1 回归：真实 main.js 登记逻辑遇单次 EBUSY �
         selfStartedAt: T0 + 50,
         isAlive: p => p === 5001 || p === 5002,
         registerSelf: reg2.registerHubControlEarly,
-        showMessageBox: async () => ({ response: 0, checkboxChecked: false }),
+        askUser: async () => ({ response: 0, checkboxChecked: false }),
         quit: () => {},
         logger: { log() {}, warn() {} },
       }),
@@ -494,7 +494,7 @@ test('#2968.6 Codex R2 P1 回归：真实 main.js 登记逻辑遇单次 EBUSY �
       selfStartedAt: T0,
       isAlive: p => p === 6001,
       registerSelf: reg.registerHubControlEarly,
-      showMessageBox: async () => { throw new Error('不应弹窗'); },
+      askUser: async () => { throw new Error('不应弹窗'); },
       quit: () => {},
       logger: { log() {}, warn() {} },
     });

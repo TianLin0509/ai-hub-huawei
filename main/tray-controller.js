@@ -11,9 +11,15 @@
 //   busyClose.list() → 正在回答的会话 [{ title }]；busyClose.ask(win, list, { allowTray }) → 'tray' | 'quit' | 'cancel' | 'wait'。
 // Issue #181（2026-12-06）：多一个「等它们答完再退出」（'wait' → busyClose.wait('quit')，见 main/quit-guard.js）；
 // 托盘「退出」以前直接退，现在也先问（没有在跑的照旧直接退）。
-function createTrayController({ Tray, Menu, getIcon, getMainWindow, focusWindow, quit, isEnabled, canNotify = () => true, closeChoice = null, busyClose = null, logger = console, title = 'AI Hub' }) {
+function createTrayController({ Tray, Menu, getIcon, getMainWindow, focusWindow, quit, isEnabled, canNotify = () => true, closeChoice = null, busyClose = null, focusDecision = () => {}, askNoTray = null, logger = console, title = 'AI Hub' }) {
   let tray = null;
   let quitting = false;
+  let asking = false;
+  const after = (value, next) => value && typeof value.then === 'function' ? value.then(next) : next(value);
+  function failed(error) {
+    logger.warn?.('[tray] 关窗选择失败，已取消：', error && error.message);
+    return 'cancel';
+  }
 
   function ensureTray() {
     if (tray) return tray;
@@ -50,78 +56,94 @@ function createTrayController({ Tray, Menu, getIcon, getMainWindow, focusWindow,
     sync();
   }
 
-  function askFirstClose(event, win) {
-    let pending = false;
-    try { pending = !!(closeChoice && closeChoice.pending()); } catch (_) { pending = false; }
-    if (!pending) return 'quit';
-    let choice = 'quit';
-    try { choice = closeChoice.ask(win); } catch (error) { logger.warn?.('[tray] 关窗选择框没弹出来，按原样退出：', error && error.message); return 'quit'; }
-    // 点了「取消」或按 Esc：窗口不关，下次点关闭再问。
-    if (choice === 'cancel') { event.preventDefault(); return 'cancel'; }
-    try { closeChoice.remember(choice === 'tray'); } catch (error) { logger.warn?.('[tray] 关窗选择没存上：', error && error.message); }
-    return choice === 'tray' ? 'tray' : 'quit';
+  function askFirstClose(win) {
+    if (!closeChoice?.pending()) return 'quit';
+    return after(closeChoice.ask(win), choice => {
+      if (choice !== 'tray' && choice !== 'quit') return 'cancel';
+      try { closeChoice.remember(choice === 'tray'); }
+      catch (error) { logger.warn?.('[tray] 关窗选择没存上：', error && error.message); }
+      return choice;
+    });
   }
 
-  // 有会话正在回答时退出前问一次。返回 'tray'（只这一次藏到托盘，不改设置）、'quit'、'wait'（等答完再退）或 'cancel'。
-  function askBusyClose(win, { allowTray = true } = {}) {
-    if (!busyClose) return 'quit';
-    let list = [];
-    try { list = busyClose.list() || []; } catch (_) { list = []; }
+  function askBusyClose(win, allowTray) {
+    const list = busyClose?.list() || [];
     if (!list.length) return 'quit';
-    let choice;
-    try { choice = busyClose.ask(win, list, { allowTray }) || 'cancel'; }
-    catch (error) { logger.warn?.('[tray] 会话在回答的关窗确认没弹出来，按原样退出：', error && error.message); return 'quit'; }
-    // 等待器没接上（老调用方）：不能假装在等，按取消处理，让用户再选。
-    // 除了「等」以外的选择（取消、最小化到托盘、仍然退出）都把已在进行的等待停掉：
-    // 否则藏到托盘后任务答完会静默退出，或「取消」了却到点照样退。
-    if (choice !== 'wait') { try { busyClose.cancelWait?.(); } catch (_) { /* 没在等就没什么可取消 */ } }
-    if (choice === 'wait') {
-      if (typeof busyClose.wait !== 'function') return 'cancel';
-      try { busyClose.wait('quit'); } catch (error) { logger.warn?.('[tray] 等答完再退出没开始：', error && error.message); return 'cancel'; }
-    }
-    return choice;
-  }
-
-  // 托盘「退出」：没有在跑的直接退；有就把窗口叫出来再问（等待进度显示在窗口里）。
-  function requestQuit() {
-    if (quitting) { quit(); return 'quit'; }
-    const win = getMainWindow();
-    let busy = 'quit';
-    if (busyClose) {
-      let list = [];
-      try { list = busyClose.list() || []; } catch (_) { list = []; }
-      if (list.length) {
-        try { focusWindow(); } catch (_) { /* 叫不出窗口也照样问 */ }
-        busy = askBusyClose(win && !win.isDestroyed() ? win : null, { allowTray: false });
+    if (!allowTray) focusWindow();
+    // 重新选择期间不能让旧的等待器自动退出。
+    busyClose.cancelWait?.();
+    return after(busyClose.ask(win, list, { allowTray }), choice => {
+      if (choice === 'wait' && typeof busyClose.wait === 'function') {
+        busyClose.wait('quit');
+        return 'wait';
       }
-    }
-    if (busy === 'quit') { quitting = true; quit(); }
-    return busy;
+      if (choice === 'tray' && allowTray) return 'tray';
+      return choice === 'quit' ? 'quit' : 'cancel';
+    });
   }
 
-  // 主窗口 close 事件里先问它：返回 true 表示已藏到托盘（或用户取消了关闭），调用方别再走退出流程。
+  function decide(win, fromTray) {
+    try {
+      if (fromTray) return askBusyClose(win, false);
+      if (isEnabled()) return 'tray';
+      return after(askFirstClose(win), choice => choice === 'quit' ? askBusyClose(win, true) : choice);
+    } catch (error) { return failed(error); }
+  }
+
+  function hide(win) {
+    try { ensureTray(); }
+    catch (error) {
+      destroyTray();
+      failed(error);
+      if (!askNoTray) return;
+      asking = true;
+      void Promise.resolve().then(() => askNoTray(win)).then(answer => {
+        asking = false;
+        // 显式选择退出之后仍然要过正在回答的会话检查。
+        if (answer === 'quit' && !win.isDestroyed() && win === getMainWindow()) return requestQuit();
+      }).catch(err => { asking = false; failed(err); });
+      return;
+    }
+    win.hide();
+    if (!isEnabled() && typeof win.once === 'function') win.once('show', () => { if (!isEnabled()) destroyTray(); });
+  }
+
+  // 同一时刻只允许一个确认。同步路径保留原来的返回契约，异步路径在 close 当场拦住再等选择。
+  function requestQuit() {
+    if (asking) { focusDecision(); return 'cancel'; }
+    if (quitting) return 'cancel';
+    const win = getMainWindow();
+    const choice = decide(win && !win.isDestroyed() ? win : null, true);
+    const finish = answer => {
+      asking = false;
+      if (answer === 'quit' && !quitting) { quitting = true; quit(); }
+      return answer;
+    };
+    if (!choice?.then) return finish(choice);
+    asking = true;
+    return choice.catch(failed).then(finish);
+  }
+
   function interceptClose(event) {
     if (quitting) return false;
+    if (asking) { event.preventDefault(); focusDecision(); return true; }
     const win = getMainWindow();
     if (!win || win.isDestroyed()) return false;
-    let once = false;
-    if (!isEnabled()) {
-      const choice = askFirstClose(event, win);
-      if (choice === 'cancel') return true;
-      if (choice !== 'tray' || !isEnabled()) {
-        const busy = askBusyClose(win);
-        if (busy === 'cancel' || busy === 'wait') { event.preventDefault(); return true; }
-        if (busy !== 'tray') return false;
-        once = true;
-      }
-    }
-    try { ensureTray(); } catch (error) { logger.warn?.('[tray] 托盘图标没建起来，按原样退出：', error && error.message); return false; }
+    const choice = decide(win, false);
+    if (choice === 'quit') return false;
     event.preventDefault();
-    win.hide();
-    // 只这一次藏到托盘：窗口再打开时，没开托盘功能就把临时图标收起。
-    if (once && typeof win.once === 'function') win.once('show', () => { if (!isEnabled()) destroyTray(); });
-    // 不再弹 Windows 气泡「已最小化到托盘」（2026-12-04 提示盘点 D08）：首次关窗的选择框已说明去了托盘，
-    //   托盘图标本身就是可见反馈；canNotify 参数保留给调用方，不再使用。
+    const finish = answer => {
+      asking = false;
+      if (quitting || win.isDestroyed() || win !== getMainWindow()) return;
+      if (answer === 'tray') hide(win);
+      if (answer === 'quit') { quitting = true; quit(); }
+    };
+    if (choice?.then) {
+      asking = true;
+      choice.catch(failed).then(finish).catch(failed);
+    } else {
+      try { finish(choice); } catch (error) { failed(error); }
+    }
     return true;
   }
 
@@ -137,7 +159,7 @@ function createTrayController({ Tray, Menu, getIcon, getMainWindow, focusWindow,
   };
 }
 
-// 首次关窗的选择框（Electron dialog.showMessageBoxSync，按钮顺序即返回下标）。文字经 main/i18n-main.js 按词典翻译。
+// 首次关窗的选择框（按钮顺序即返回下标）。文字经 main/i18n-main.js 按词典翻译。
 const CLOSE_CHOICE_BUTTONS = ['最小化到托盘', '退出 AI Hub', '取消'];
 function closeChoiceDialogOptions() {
   return {

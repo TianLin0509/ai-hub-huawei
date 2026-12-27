@@ -300,6 +300,8 @@ test('temporary CDP lease closes debug port and removes HubDockPort after early 
   const WebSocket = require('ws');
   const t = harness();
   const cdpServers = [];
+  const releasedSessions = [];
+  let nextSession = 0;
   const startMockCdp = port => new Promise(resolve => {
     const srv = http.createServer((req, res) => {
       if (req.url === '/json/version') {
@@ -315,7 +317,8 @@ test('temporary CDP lease closes debug port and removes HubDockPort after early 
         const msg = JSON.parse(String(raw));
         let result = {};
         if (msg.method === 'Target.getTargets') result = { targetInfos: [{ targetId: 't1', type: 'page', url: 'https://chatgpt.com/', title: 'ChatGPT' }] };
-        else if (msg.method === 'Target.attachToTarget') result = { sessionId: 'sess-1' };
+        else if (msg.method === 'Target.attachToTarget') result = { sessionId: 'sess-' + (++nextSession) };
+        else if (msg.method === 'Target.detachFromTarget') releasedSessions.push(msg.params.sessionId);
         else if (msg.method === 'Page.getFrameTree') result = { frameTree: { frame: { id: 'f1', url: 'https://chatgpt.com/' } } };
         else if (msg.method === 'Page.createIsolatedWorld') result = { executionContextId: 7 };
         ws.send(JSON.stringify({ id: msg.id, ...(msg.sessionId ? { sessionId: msg.sessionId } : {}), result }));
@@ -346,6 +349,14 @@ test('temporary CDP lease closes debug port and removes HubDockPort after early 
     assert.equal(t.dock.activeDebugPorts().length, 1, '圆桌租用期间临时端口处于开启状态');
     const profileDir = path.join(t.dock.profileRoot(), 'chrome-main');
     assert.equal(fs.existsSync(path.join(profileDir, 'HubDockPort')), true);
+
+    const view = await t.dock.cdpPageFor('s-lease', { siteUrl: 'https://chatgpt.com/', existingOnly: true });
+    view.release();
+    view.release();
+    for (let i = 0; i < 40 && !releasedSessions.length; i++) await sleep(20);
+    assert.deepEqual(releasedSessions, ['sess-2'], '离开圆桌只释放一次显示通道');
+    assert.equal(wc.isDestroyed(), false, '同一浏览器的其他使用者不受影响');
+    assert.equal(t.dock.activeDebugPorts().length, 1);
 
     // 3) 模拟准备阶段出错归还租约（wc.release）：300ms 防抖后自动关闭调试端口进程并删掉端口文件
     wc.release();
@@ -429,13 +440,19 @@ test('files of an earlier browser run, or of a run that is still open, are not r
   } finally { await t.done(); }
 });
 test('a window reopened at once goes back to where it was, unless it was sent home', async () => {
-  for (const [fromHome, want] of [[false, GPT + '/c/A'], [true, GPT + '/']]) {
+  for (const [fromHome, want, slow] of [[false, GPT + '/c/A'], [true, GPT + '/'], [false, GPT + '/c/A', true], [true, GPT + '/', true]]) {
     const t = harness();
     try {
       t.h.waits.push(found('1601', 5000), found('1602', 5001));
       await t.dock.open('a', { url: GPT + '/' });
       writeSession(t, 'Apps_1', appsFile([[11, [GPT + '/', GPT + '/c/A']]]));
       const lock = path.join(t.dock.profileRoot(), 'chrome-main', 'lockfile'); fs.writeFileSync(lock, '');
+      // 系统繁忙，查旧进程慢过关窗后 250ms 的后台读取。两条路径仍各自尊重用户的去向。
+      if (slow) t.h.handlers.profilePids = (m, c) => {
+        delete t.h.handlers.profilePids;
+        setTimeout(() => c.stdout.write(JSON.stringify({ rid: m.rid, ok: true, pids: [] }) + '\n'), 360);
+        return null;
+      };
       t.dock.close('a'); setTimeout(() => fs.rmSync(lock), 150);
       await t.dock.open('a', { url: GPT + '/', fromHome });
       assert.equal(t.h.browsers.at(-1).args.at(-1), '--app=' + want);

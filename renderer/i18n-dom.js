@@ -195,17 +195,6 @@ function createDomTranslator({ document, i18n, skipSelector = SKIP_SELECTOR }) {
   return { start, stop, apply, isActive: () => !!observer, walk };
 }
 
-// 系统弹框（alert/confirm/prompt）里的中文也按词典翻译。
-function patchDialogs(win, i18n) {
-  for (const name of ['alert', 'confirm', 'prompt']) {
-    const original = win[name];
-    if (typeof original !== 'function' || original.__i18n) continue;
-    const wrapped = function (message, ...rest) { return original.call(win, i18n.translate(message), ...rest); };
-    wrapped.__i18n = true;
-    win[name] = wrapped;
-  }
-}
-
 // 界面进程入口：读一次当前语言，装好翻译层，并跟随设置里的切换。
 function installI18n({ window: win = typeof window !== 'undefined' ? window : null, ipcRenderer } = {}) {
   if (!win) return null;
@@ -213,7 +202,6 @@ function installI18n({ window: win = typeof window !== 'undefined' ? window : nu
   let language = 'zh-CN';
   try { language = ipcRenderer ? ipcRenderer.sendSync('i18n:get-language') : 'zh-CN'; } catch { language = 'zh-CN'; }
   i18n.setLanguage(language);
-  patchDialogs(win, i18n);
   const translator = createDomTranslator({ document: win.document, i18n });
   if (process.env.HUB_I18N_MISS_LOG) {
     const seen = new Set();
@@ -228,4 +216,4 @@ function installI18n({ window: win = typeof window !== 'undefined' ? window : nu
   return { i18n, translator };
 }
 
-module.exports = { createDomTranslator, patchDialogs, installI18n, SKIP_SELECTOR, ATTRS };
+module.exports = { createDomTranslator, installI18n, SKIP_SELECTOR, ATTRS };

@@ -47,8 +47,17 @@ class LanPoolService {
     const revision = this.revision;
     const task = pool.fetchSnapshot(client).then(snapshot => {
       if (revision !== this.revision) return this.cached;
+      const modelIds = pool.catalogIds(snapshot.models);
+      const modelsChanged = snapshot.ready && modelIds.length && JSON.stringify(client.modelIds) !== JSON.stringify(modelIds);
+      if (modelsChanged) {
+        // Existing clients pick up the host catalog on their next regular refresh.
+        const current = pool.read(this.dataDir);
+        if (!current.client?.enabled || current.client.address !== client.address || current.client.key !== client.key) return this.cached;
+        pool.write(this.dataDir, { ...current, client: { ...current.client, modelIds } });
+      }
       const recovered = this.cached?.connection && this.cached.connection !== 'online';
       this.error = ''; this.cached = { ...snapshot, connection: 'online', revoked: false };
+      if (modelsChanged) this.onCatalogChanged?.();
       if (recovered) this.onNotice({ text: '共享主机已恢复连接，新建会话可以继续使用共享号池。', persistent: false });
       this.onChanged(); return this.cached;
     }).catch(error => {
@@ -67,14 +76,19 @@ class LanPoolService {
     }).finally(() => { if (this.pending === task) { this.fetchedAt = Date.now(); this.pending = null; } });
     this.pending = task; return task;
   }
-  async connect(request, { previous } = {}) {
+  async connect(request, { previous, saveRoutes } = {}) {
     if (pool.read(this.dataDir).host?.enabled) throw new Error('请先关闭本机共享，再连接其他主机');
     const parsed = pool.parseInvite(request.address, request.key);
     const key = parsed.key; if (!/^[a-f0-9]{48}$/.test(key)) throw new Error('共享口令应为主机生成的 48 位口令');
     const client = { address: pool.address(parsed.address), key, enabled: true };
     const snapshot = await pool.fetchSnapshot(client); if (!snapshot.ready) throw new Error('主机已在线，但它的模型服务还没就绪；请稍等 1 分钟再连接，本机配置未改动');
+    client.modelIds = pool.catalogIds(snapshot.models);
+    if (!client.modelIds.length) throw new Error('共享主机未提供可用模型，请检查主机的模型列表。本机配置未改动');
     // previous is written together with the client so a crash can never leave a connection without its restore point.
     const current = pool.read(this.dataDir); pool.write(this.dataDir, { ...current, client: { ...client, previous: current.client?.previous || previous || null } });
+    // Resolve launch defaults against the new host, before announcing a connection.
+    try { saveRoutes?.(client.modelIds); }
+    catch (error) { pool.write(this.dataDir, current); throw error; }
     this.revision++; this.pending = null;
     this.cached = { ...snapshot, connection: 'online', revoked: false }; this.fetchedAt = Date.now(); this.error = ''; this.syncWatchdog(); this.onChanged();
     return this.settings();

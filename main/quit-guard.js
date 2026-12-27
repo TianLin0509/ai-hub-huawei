@@ -62,7 +62,7 @@ function backgroundJobs(status) {
     .map(e => ({ title: `后台：${BACKGROUND_LABELS[e.purpose]}`, background: true }));
 }
 
-// 确认框（Electron dialog.showMessageBoxSync，按钮下标即返回值）。allowTray：关窗口时多一个「最小化到托盘」。
+// 确认框（按钮下标即返回值）。allowTray：关窗口时多一个「最小化到托盘」。
 // 文字按动作写成整句（经 main/i18n-main.js 按词典翻译，不拼动词）。
 const TEXT = {
   quit: { title: '退出 AI Hub', wait: '等它们答完再退出（推荐）', now: '仍然退出',

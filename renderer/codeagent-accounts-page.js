@@ -300,7 +300,7 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
     }
     if (action === 'rules') { const error = await ipcRenderer.invoke('open-path', pool?.quotaRules?.file); if (error) throw new Error(String(error)); return; }
     if (state.busy) return;
-    if (action === 'remove' && !window.confirm('把这个号移出号池？会删除本机这份登录凭证，不会退出账号，账号主人不受影响。')) return;
+    if (action === 'remove' && !await require('./ui-feedback').confirmHubAction('将删除本机这份登录凭证。账号不会退出，账号主人不受影响。', { title: '移出号池？', acceptLabel: '移出号池', danger: true })) return;
     state.busy = true; state.menu = ''; state.message = ''; state.note = page.querySelector('#ca-note')?.value || state.note; render();
     try {
       ++revision; // Any older list request cannot overwrite this mutation.

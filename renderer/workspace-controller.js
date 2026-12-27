@@ -3268,6 +3268,15 @@
     setRuntimeModelOptions(kind, models, { keepEmpty: true });
     // 本次打开里没点过卡：默认选保存的来源和模型（也就是上次选的）。点过就保留点选，不被重新读配置冲掉。
     if (!companyPick[kind]) companyPick[kind] = companyDefaultPick(kind, codeagentInstalled);
+    else {
+      const pick = modelCards.refreshedSharedPick(companyPick[kind], provider, companyProxyStatus);
+      if (pick !== companyPick[kind]) {
+        companyPick[kind] = pick;
+        if (selectedKind === kind && menuEl && menuEl.style.display !== 'none') {
+          setError('共享主机已更新模型列表，原模型已下线。请确认当前选择后再创建会话。', { quiet: true });
+        }
+      }
+    }
     if (selectedKind === kind) selectedModel = companyPickModel(kind);
     // 账号下拉（公司模型）：和 CodeAgent 同一份号池状态。读不到不挡建会话，自动挑号照常可用。
     await ipcRenderer.invoke('codeagent-pool:list').then(status => {

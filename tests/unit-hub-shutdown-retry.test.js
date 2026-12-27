@@ -58,7 +58,7 @@ function setup(t, { veto = false, drainSafe = true, overlays = false } = {}) {
     setTimeout, clearTimeout,
     process: { __hubShutdownCleanupClean: false },
     app, BrowserWindow: { getAllWindows: () => windows.filter(w => !w.isDestroyed()) },
-    mainWindow: main,
+    mainWindow: main, mainWindowCreatedOnce: true,
     shutdownDrainState: 'idle', shutdownDrainPromise: null,
     globalVoice: null, // 全桌面语音默认关（没有控制器）
     finalShutdownCleanupDone: false,

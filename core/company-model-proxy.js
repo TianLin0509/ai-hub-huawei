@@ -15,8 +15,12 @@ const crypto = require('node:crypto');
 // 启动中心、设置页、会话切模型、Codex 目录、DSH 模型表都读这同一份，CodeAgent 里新出的模型不用发版就能选。
 const modelCatalog = require('./company-proxy/model-catalog.cjs');
 const hubDataDir = () => { try { return require('./data-dir').getHubDataDir(); } catch { return ''; } };
-function companyModels(dataDir = hubDataDir()) {
-  const list = dataDir ? modelCatalog.modelsFor(dataDir) : modelCatalog.unionModels(null);
+function companyModels(dataDir = hubDataDir(), shared = require('./lan-pool').clientCatalog(dataDir)) {
+  const local = dataDir ? modelCatalog.modelsFor(dataDir) : modelCatalog.unionModels(null);
+  // Only reuse capability metadata for an exact ID. Never write host entries into
+  // the local account cache. Disconnecting restores the local catalog immediately.
+  const byId = shared?.length ? new Map(local.map(m => [m.id, m])) : null;
+  const list = byId ? shared.map(id => byId.get(id) || { id, ...modelCatalog.capabilities(id) }) : local;
   return list.map(m => Object.freeze({ id: m.id, label: m.label || m.id, contextWindow: m.contextWindow > 0 ? m.contextWindow : null,
     ...(m.routeOnly ? { routeOnly: true } : {}),
     ...(m.input ? { input: m.input } : {}), ...(m.output ? { output: m.output } : {}), thinking: !!m.thinking,
@@ -128,10 +132,16 @@ function requireEndpoint(dataDir, { gateway = false } = {}) {
 
 // 名字 → 公司模型（规则同反代，model-catalog.cjs resolveModel）：以前带 glm 的一律落到 GLM-5.2-WX，要 5.3 也给 5.2；
 // 现在目录里有就用它，要的版本没有就报错说明可选项。
-function normalizeModel(model, dataDir) {
+function normalizeModel(model, dataDir = hubDataDir()) {
   const value = String(model || '').trim();
-  const models = companyModels(dataDir);
+  const shared = require('./lan-pool').clientCatalog(dataDir);
+  const models = companyModels(dataDir, shared);
   if (!value) return modelCatalog.defaultModel(models).id;
+  if (/^deepseek[-.a-z0-9_]+-\d{4,8}$/i.test(value)) {
+    if (shared && !shared.some(id => id.toLowerCase() === value.toLowerCase())) {
+      throw Object.assign(new Error('共享主机的模型列表中没有 ' + value + '，请刷新共享状态后重新选择模型'), { code: 'SHARED_MODEL_UNAVAILABLE' });
+    }
+  }
   const hit = modelCatalog.resolveModel(value, models);
   if (hit.how === 'default') throw new Error(`公司模型只支持 ${models.map(m => m.id).join('、')}`);
   return hit.id;
@@ -141,7 +151,10 @@ function normalizeModel(model, dataDir) {
 // 网关会话：网关模型表里有就原样用，没有落到网关的默认模型（core/api-gateway.js）。
 function launchModel(model, { gateway = false, dataDir = '', gatewayId = '' } = {}) {
   if (gateway) return gatewayConfig().resolveModel(gwScope(dataDir, gatewayId), model);
-  try { return normalizeModel(model, dataDir || undefined); } catch { return companyDefaultModel(dataDir || undefined); }
+  try { return normalizeModel(model, dataDir || undefined); } catch (error) {
+    if (error.code === 'SHARED_MODEL_UNAVAILABLE') throw error;
+    return companyDefaultModel(dataDir || undefined);
+  }
 }
 // 网关模型表含手填测通的模型（R45-3 审查 P1-1）：DSH / Codex 走网关选手填模型时，模型定义里要有它，会话内也能切到它。
 function gatewayModelIds(dataDir, gatewayId = '') {

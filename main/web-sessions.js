@@ -249,6 +249,9 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
   ]);
   const normalizeSlot = s => (s === 'secondary' ? 'secondary' : 'primary');
   const primaryShownId = () => slots.get('primary').id || slots.get('secondary').id || null;
+  // 每一块圆桌都复用实际的成员网页。独立网页的两个槽位继续按原规则处理。
+  const cellsFor = slot => [...slots.values()].filter(s => s.surface === slot && s.id);
+  const cellOf = id => [...slots.values()].find(s => s.surface && s.id === id);
   const isShownAnywhere = id => [...slots.values()].some(s => s.id === id && s.visible);
   const slotOfId = id => {
     for (const [name, s] of slots) if (s.id === id) return { name, ...s };
@@ -617,10 +620,13 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
       }
       return !message;
     };
-    wc.on('did-start-loading', () => { l.phase = 'loading'; l.error = ''; emit(); });
+    wc.on('did-start-loading', () => { l.foldedPage = null; l.phase = 'loading'; l.error = ''; emit(); });
     wc.on('did-stop-loading', () => {
       if (l.phase !== 'error' && checkDestination(wc.getURL())) l.phase = 'ready';
-      if (live.get(item.id) === l) observeGate(item,l,wc);
+      if (live.get(item.id) === l && !gone(wc)) {
+        observeGate(item,l,wc);
+        if (cellOf(item.id)) applyZoom(item.id, l);
+      }
       emit();
     });
     wc.on('did-fail-load', (_e, code, description, _url, isMainFrame) => {
@@ -633,6 +639,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
       if (t && t !== item.title) { item.title = t; persist(); emit(); }
     });
     const navigated = url => {
+      l.wheel = null;
       if (!isProxyWarning(url)) l.unrelated = !sameOrigin(url,item.site) || isLoginPage(url);
       if (!checkDestination(url)) return;
       l.error = ''; l.phase = 'loading'; remember(item, url); emit();
@@ -738,7 +745,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     l.intended = targetUrl;
     if (forceHome && item.url !== base) { item.url = base; persist(); }
     emit();
-    const slotInfo = slotOfId(item.id);
+
     const p = (async () => {
       await ensureDockProfileCookies(item);
       if (disposed || live.get(item.id) !== l) throw new Error('网页已关闭');
@@ -751,9 +758,9 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
         fromHome: forceHome,
         browserKey: item.browser || '',
         browserExe: item.browserExe || '',
-        css: slotInfo?.bounds || null,
+        css: slotOfId(item.id)?.bounds || null,
         zoom: zoomOf(),
-        background: background && !isShownAnywhere(item.id),
+        background: !!cellOf(item.id) || (background && !isShownAnywhere(item.id)),
         enableCdp: isRoundtableMember(item.id),
       });
     })().then(r => {
@@ -766,12 +773,15 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
       }
       if (r.title) dockTitle(item.id, r.title, { initial: true });
       if (isShownAnywhere(item.id)) {
-        const take = hubFocused() || !!r.foreground;
+        const take = !cellOf(item.id) && (hubFocused() || !!r.foreground);
+        if (cellOf(item.id)) void openView(item.id);
         applyAllBounds({ activateId: take ? item.id : null });
         if (take) refocusDock(item.id);
+      } else if (cellOf(item.id)) {
+        dockApi().park?.(item.id);
       } else if (automated.has(item.id)) {
         dockApi().placeOffscreen?.(item.id);
-      }
+      } else dockApi().hide(item.id);
       emit();
     }, e => {
       l.opening--;
@@ -788,6 +798,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
   function dockClosed(id, { reason = 'window' } = {}) {
     const l = live.get(id);
     if (!l?.dock || l.dockState !== 'docked') return;
+    dropPage(l);
     Object.assign(l, { dockState: 'closed', phase: 'ready', popped: false, closedReason: reason });
     emit();
   }
@@ -804,6 +815,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
   }
   function dockLoaded(id) {
     const l = live.get(id), gate = l?.gate;
+    if (l?.page && cellOf(id)) { l.wheel = null; applyZoom(id, l); }
     if (!gate || gate.returned || gate.wc.isDestroyed() || gate.wc.isLoading()) return;
     if (!isProxyWarning(gate.wc.getURL())) observeGate(find(id),l,gate.wc);
   }
@@ -864,9 +876,13 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     for (const [otherId, l] of live) {
       const shown = isShownAnywhere(otherId);
       if (l.dock) {
-        if (!shown) dockApi()?.hide(otherId, { keepOffscreen: automated.has(otherId) });
+        if (!shown) {
+          if (cellOf(otherId) && dockApi()?.park) dockApi().park(otherId);
+          else dockApi()?.hide(otherId, { keepOffscreen: automated.has(otherId) });
+        }
         continue;
       }
+      if (gone(l.view.webContents)) continue;
       if (!win.contentView.children.includes(l.view)) win.contentView.addChildView(l.view);
       l.view.setVisible(shown);
     }
@@ -874,6 +890,8 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
   }
   function detachSlot(slotName = '') {
     if (!slotName || slotName === 'all') {
+      clearLayout('primary');
+      clearLayout('secondary');
       for (const s of slots.values()) s.id = null;
     } else {
       const s = slots.get(normalizeSlot(slotName));
@@ -894,8 +912,10 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
         if (l.dockState === 'docked' && !l.popped) {
           dockApi()?.place(s.id, s.bounds, { show: true, activate: activateId === s.id, nudge: nudgeId === s.id, zoom });
         }
+        if (s.surface) applyZoom(s.id, l);
         continue;
       }
+      if (gone(l.view.webContents)) continue;
       const v = s.bounds;
       const x = Math.min(width, Math.max(0, Math.round(v.x * zoom)));
       const y = Math.min(height, Math.max(0, Math.round(v.y * zoom)));
@@ -904,9 +924,174 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
         width: Math.max(0, Math.min(width - x, Math.round(v.width * zoom))),
         height: Math.max(0, Math.min(height - y, Math.round(v.height * zoom))),
       });
+      if (s.surface) applyZoom(s.id, l);
     }
   }
   const validRect = r => r && ['x', 'y', 'width', 'height'].every(k => Number.isFinite(r[k])) && r.width >= 1 && r.height >= 1;
+
+  function onAuthGate(l, id) {
+    const item = find(id), wc = l.dock ? l.page : l.view.webContents;
+    if (!wc || !item || l.verificationRequired || l.handoff || l.manualGate || (l.gate && !l.gate.returned)) return true;
+    const u = wc.getURL();
+    return !sameOrigin(u, item.site) || isLoginPage(u) || isProxyWarning(u) || warmInfo(id).warm === 'login';
+  }
+  // ── 圆桌：几个网页同屏 ──
+  // 并排时每列窄，网页按 90 / 80 / 67% 显示。内嵌页用 Electron 的网页缩放（按网站记的，离开并排必须还原成 1）；
+  function applyZoom(id, l) {
+    if (!l || live.get(id) !== l) return;
+    if (l.dock ? !l.page || l.page.isDestroyed() : gone(l.view.webContents)) return;
+    const gated = onAuthGate(l, id);
+    const cell = cellOf(id), want = gated ? 1 : (cell?.zoom || 1);
+    if (!gated && cell?.visible && isRoundtableMember(id)) {
+      const page = l.dock ? l.page : l.view.webContents;
+      const site = find(id)?.site;
+      if (page?.executeJavaScriptInIsolatedWorld && site && l.foldedPage !== page &&
+          (l.dock || (l.phase === 'ready' && page.getURL() !== 'about:blank'))) {
+        l.foldedPage = page;
+        const fold = require('../core/web-roundtable/collapse-sidebar');
+        void inWheelWorld(page, '(' + fold.toString() + ')(' + JSON.stringify(site) + ')')
+          .catch(() => { if (l.foldedPage === page) l.foldedPage = null; });
+      }
+    }
+    if (!l.dock) {
+      const wc = l.view.webContents;
+      if (gone(wc)) return;
+      const u = wc.getURL();
+      try {
+        const actual = wc.getZoomFactor();
+        if (cell && !gated) l.originalZoom ??= actual;
+        const target = !cell && !gated ? l.originalZoom ?? actual : want;
+        if (!gone(wc) && Math.abs(actual - target) > 0.005) wc.setZoomFactor(target);
+        if (!cell) delete l.originalZoom;
+      } catch { /* 网页正在关 */ }
+      if (gated) {
+        if (l.wheel) { l.wheel = null; if (!gone(wc)) void inWheelWorld(wc, WHEEL_OFF).catch(() => {}); }
+      } else if (u && u !== 'about:blank') {
+        watchWheel(id, l);
+      } else if (l.wheel) {
+        l.wheel = null;
+      }
+      return;
+    }
+    const page = l.page;
+    if (gated) {
+      if (l.wheel) { l.wheel = null; if (page && !page.isDestroyed()) void inWheelWorld(page, WHEEL_OFF).catch(() => {}); }
+    } else {
+      watchWheel(id, l);
+    }
+    if (!cell?.bounds || !page.setZoom) return;
+    const k = zoomOf(), key = want === 1 ? '1' : [want, Math.round(cell.bounds.width * k), Math.round(cell.bounds.height * k)].join('|');
+    if (l.zoomKey === key || (!l.zoomKey && key === '1')) return;
+    l.zoomKey = key;
+    void page.setZoom(want, cell.bounds.width * k, cell.bounds.height * k).catch(e => { l.zoomKey = ''; logger.warn('[web-sessions] 网页缩放没生效：', e.message); });
+  }
+  async function openView(id) {
+    const item = find(id), l = live.get(id);
+    if (!item || !isRoundtableMember(id) || !l?.dock || l.dockState !== 'docked' || !dockApi().cdpPageFor || l.page && !l.page.isDestroyed() || l.viewing) return;
+    l.viewing = true; dropPage(l);
+    try {
+      const page = await dockApi().cdpPageFor(id, { siteUrl: siteUrl(item.site, env), existingOnly: true, cancelled: () => disposed || live.get(id) !== l || !cellOf(id) });
+      if (live.get(id) !== l || !cellOf(id)) page.release(); else { l.page = page; applyZoom(id, l); }
+    } catch (e) { logger.log?.('[web-sessions] 停靠网页暂不能缩放：', e.message); }
+    finally { l.viewing = false; }
+  }
+  // 在网页上按住 Ctrl 滚滚轮：并排时拦下来交给圆桌调大小，离开并排就放开（真浏览器原本会自己缩放并记住，和并排缩放叠在一起）。
+  // 监听放在隔离世界里，网页看不到；用一次「有滚轮才返回」的调用等结果，网页刷新后自动重挂。
+  const WHEEL_WAIT = `(()=>{const s=globalThis.__hubWheel||=(()=>{const s={n:0,wake:null};addEventListener('wheel',e=>{if(!e.ctrlKey||!s.on)return;e.preventDefault();e.stopPropagation();s.n+=e.deltaY<0?1:-1;s.wake?.();},{capture:true,passive:false});return s;})();
+    s.on=true;s.wake?.();return new Promise(done=>{const give=()=>{const n=s.n;s.n=0;s.wake=null;done(n);};if(s.n)give();else s.wake=give;});})()`;
+  const WHEEL_OFF = 'if(globalThis.__hubWheel){__hubWheel.on=false;__hubWheel.wake?.();}';
+  const inWheelWorld = (page, code) => Promise.resolve().then(() => page.executeJavaScriptInIsolatedWorld(1208, [{ code }]));
+  function watchWheel(id, l) {
+    if (!l || live.get(id) !== l) return;
+    const page = l.dock ? l.page : l.view.webContents;
+    const dead = () => !page || (l.dock ? page.isDestroyed() : gone(page));
+    if (dead() || !page.executeJavaScriptInIsolatedWorld) return;
+    if (!cellOf(id)?.wheel) { if (l.wheel) { l.wheel = null; if (!dead()) void inWheelWorld(page, WHEEL_OFF).catch(() => {}); } return; }
+    if (l.wheel?.page === page || !cellOf(id).visible) return;
+    const mine = l.wheel = { page };
+    const on = () => l.wheel === mine && live.get(id) === l && !dead() && !!cellOf(id)?.wheel
+      && cellOf(id).visible && !onAuthGate(l, id);
+    void (async () => {
+      while (on()) {
+        const n = await inWheelWorld(page, WHEEL_WAIT).catch(() => 0);
+        if (Number.isFinite(n) && n && on()) emit({ zoomStep: Math.sign(n), zoomMember: id }); else await new Promise(r => setTimeout(r, 500));
+      }
+      if (l.wheel === mine) l.wheel = null;
+    })();
+  }
+  function dropPage(l) { const page = l.page; l.page = null; l.foldedPage = null; l.wheel = null; l.zoomKey = ''; page?.release(); }
+  function closeView(l) {
+    const page = l.page, wheel = l.wheel;
+    l.page = null; l.foldedPage = null; l.wheel = null; l.zoomKey = '';
+    if (!page) return;
+    const restore = [];
+    if (!page.isDestroyed()) {
+      if (page.setZoom) restore.push(page.setZoom(1));
+      if (wheel) restore.push(inWheelWorld(page, WHEEL_OFF));
+    }
+    void Promise.allSettled(restore).finally(() => page.release());
+  }
+
+  function clearLayout(slot, keep = new Set()) {
+    for (const [key, cell] of slots) {
+      if (cell.surface !== slot) continue;
+      slots.delete(key);
+      const l = live.get(cell.id);
+      if (!l || keep.has(cell.id)) continue;
+      if (l.dock) closeView(l);
+      else applyZoom(cell.id, l);
+    }
+  }
+  // 主区和右分屏单独收放。界面只给位置，成员资格仍由圆桌记录判定，不能借布局打开别的网页。
+  function setLayout({ cells = [], slot = 'primary', tableId, covered = false } = {}) {
+    const surface = normalizeSlot(slot);
+    if (disposed) return { ok: true, shownIds: [] };
+    const previous = cellsFor(surface), ids = new Set(), next = [];
+    for (const c of (Array.isArray(cells) ? cells : []).slice(0, 3)) {
+      if (!find(c?.id) || !tableId || !isRoundtableMember(c.id, tableId) || !validRect(c.bounds) || ids.has(c.id)) continue;
+      ids.add(c.id);
+      next.push({ id: c.id, surface, bounds: c.bounds, visible: !covered,
+        zoom: Math.min(1, Math.max(0.5, Number(c.zoom) || 1)), wheel: !!c.wheel });
+    }
+    if (!previous.length && !next.length) return { ok: true, shownIds: [] };
+    // 先核实共享工作库使用权。切换界面只复用网页，既不导航到首页也不重新发问。
+    if (next.length && !owned) assertOwner();
+    clearLayout(surface, ids);
+    if (next.length) slots.get(surface).id = null;
+    try {
+      for (const [index, cell] of next.entries()) {
+        const item = find(cell.id);
+        if (!item) throw new Error('这个网页会话已不存在');
+        for (const s of slots.values()) if (s.id === cell.id) s.id = null;
+        slots.set(surface + ':roundtable:' + index, cell);
+        const l = live.get(cell.id);
+        if (!l || (!l.dock && gone(l.view.webContents))) wake(item, { background: true });
+        item.lastActiveAt = now();
+        if (!covered) item.unread = false;
+      }
+    } catch (error) {
+      clearLayout(surface);
+      throw error;
+    } finally {
+      syncAttachments();
+    }
+    for (const cell of next) if (cell.visible && live.get(cell.id)?.dock) void openView(cell.id);
+    if (next.length) ensureTimer();
+    return { ok: true, shownIds: next.map(c => c.id) };
+  }
+
+  // 只给当前可见、仍属于圆桌的网页拍临时垫图。登录和验证页面不截图。
+  async function snapshot({ slot } = {}) {
+    const shots = await Promise.all(cellsFor(normalizeSlot(slot)).filter(c => c.visible && isRoundtableMember(c.id)).map(async ({ id }) => {
+      const l = live.get(id);
+      if (!l || (!l.dock && gone(l.view.webContents)) || (l.dock && (!l.page || l.page.isDestroyed())) || onAuthGate(l, id)) return { id, image: '' };
+      const shoot = l.dock ? l.page.capture?.() : l.view.webContents.capturePage().then(img =>
+        img.isEmpty() ? '' : 'data:image/jpeg;base64,' + img.toJPEG(82).toString('base64'));
+      const image = await Promise.race([Promise.resolve(shoot).catch(() => ''), new Promise(r => setTimeout(() => r(''), 700))]);
+      return { id, image: image || '' };
+    }));
+    return { ok: true, shots };
+  }
 
   function create({ site, identity = 'main', engine = '', roundtableId = '' } = {}) {
     if (!SITES[site]) throw new Error('不支持这个网站');
@@ -944,7 +1129,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
       if (live.has(id)) suspend(id, 'switch-engine');
       item.engine = on ? 'dock' : 'embed';
       persist();
-      if (prevSlot?.bounds) {
+      if (prevSlot?.bounds && !prevSlot.surface) {
         return show({ id, slot: prevSlot.name, bounds: prevSlot.bounds });
       }
       emit();
@@ -968,6 +1153,14 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     if (!item) throw new Error('这个网页会话已不存在');
     if (bounds !== undefined && !validRect(bounds)) throw new Error('网页区域尚未准备好，请重新打开');
     const slotKey = normalizeSlot(slot);
+    clearLayout(slotKey);
+    const native = cellOf(id);
+    if (native) {
+      native.id = null;
+      const old = live.get(id);
+      if (old?.dock) closeView(old);
+      else if (old) applyZoom(id, old);
+    }
     const otherKey = slotKey === 'primary' ? 'secondary' : 'primary';
     if (slots.get(otherKey).id === id) slots.get(otherKey).id = null;
     const targetSlot = slots.get(slotKey);
@@ -1014,6 +1207,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     if (!l) return state();
     for (const s of slots.values()) if (s.id === id) s.id = null;
     if (l.dock) {
+      dropPage(l);
       clearTimeout(l.noticeTimer);
       dockApi()?.close(id);
       live.delete(id);
@@ -1569,7 +1763,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
       const item = find(id);
       if (!item) { suspend(id, 'close'); continue; }
       const foreground = isShownAnywhere(id);
-      const inSlot = slots.get('primary').id === id || slots.get('secondary').id === id;
+      const inSlot = !!slotOfId(id);
       const shownId = inSlot ? id : primaryShownId();
       if (l.dock) {
         if ((foreground && focused) || l.popped || automated.has(id)) item.lastActiveAt = t;
@@ -1588,7 +1782,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
           l.challengeSince = null;
         }
         l.verificationRequired = l.challengeSince !== null && t - l.challengeSince >= VERIFICATION_WAIT_MS;
-        if (wasRequired !== l.verificationRequired) emit();
+        if (wasRequired !== l.verificationRequired) { if (cellOf(id)) applyZoom(id, l); emit(); }
         if (probe.generating) { l.runStreak++; l.stopStreak = 0; } else { l.stopStreak++; l.runStreak = 0; }
         if (probe.generating && !l.generating) l.probedAt = 0;
         if (!l.generating && l.runStreak >= 2) { l.generating = true; item.lastActiveAt = t; emit(); }
@@ -1622,21 +1816,32 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     dock?.dispose();
   }
   function list() {
+    const cells = [...slots.values()].filter(s => s.surface && s.id).map(s => {
+      const l = live.get(s.id), dock = !!l?.dock;
+      const shown = !!(s.visible && l && (dock ? l.dockState === 'docked' && !l.popped : !gone(l.view.webContents) && l.view.getVisible()));
+      return { id: s.id, slot: s.surface, shown, dock, bounds: shown && !dock ? l.view.getBounds() : s.bounds, zoom: s.zoom };
+    });
     const sid = primaryShownId();
     const l = sid && live.get(sid);
     const win = getWindow();
     reloadItems();
     const s = sid && slotOfId(sid);
-    if (l?.dock) return state({ view: { dock: true, dockState: l.dockState, popped: l.popped, bounds: s?.bounds || null } });
+    if (l?.dock) return state({ cells, view: { dock: true, dockState: l.dockState, popped: l.popped, bounds: s?.bounds || null } });
     const attached = !!(l && win && !win.isDestroyed() && win.contentView.children.includes(l.view) && l.view.getVisible());
-    return state({ view: l ? { bounds: l.view.getBounds(), attached } : null });
+    return state({ cells, view: l ? { bounds: l.view.getBounds(), attached } : null });
   }
   async function dockInfo(id) {
     const item = find(id || primaryShownId());
     if (!item || engineOf(item) !== 'dock' || !dock) return { ok: true, info: null };
     return { ok: true, info: await dock.info(item.id), logFile: dock.logFile(), profileRoot: dock.profileRoot() };
   }
-  return { list, create, setRoundtableLookup, releaseUnusedDocks, setGatePreference, retryGate, prewarm, warmInfo, cancelWarm, setDockPreference, setRoundtable, show, setBounds, setVisible, hide, suspend: id => suspend(id), close, rename, navigate, markRead, dispose, state, pageFor, observeReadPage, setAutomation, dockInfo, refreshProxy };
+  function peekRoundtablePage(id) {
+    const l = live.get(id);
+    if (!l || !isRoundtableMember(id) || onAuthGate(l,id)) return null;
+    const page = l.dock ? l.page : l.view?.webContents;
+    return page && !page.isDestroyed() ? page : null;
+  }
+  return { list, create, setLayout, snapshot, setRoundtableLookup, releaseUnusedDocks, setGatePreference, retryGate, prewarm, warmInfo, cancelWarm, setDockPreference, setRoundtable, show, setBounds, setVisible, hide, suspend: id => suspend(id), close, rename, navigate, markRead, dispose, state, pageFor, peekRoundtablePage, observeReadPage, setAutomation, dockInfo, refreshProxy };
 }
 
 function registerWebSessionsIpc(ipcMain, { web, getWindow }) {
@@ -1646,6 +1851,8 @@ function registerWebSessionsIpc(ipcMain, { web, getWindow }) {
     'web-sessions:create': r => web.create(r),
     'web-sessions:set-dock': r => web.setDockPreference(r),
     'web-sessions:show': r => web.show(r),
+    'web-sessions:layout': r => web.setLayout(r),
+    'web-sessions:snapshot': r => web.snapshot(r),
     'web-sessions:bounds': r => web.setBounds(r?.bounds, r?.slot),
     'web-sessions:visible': r => web.setVisible(r?.visible, r?.slot),
     'web-sessions:hide': r => web.hide(r?.slot),

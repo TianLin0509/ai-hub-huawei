@@ -258,7 +258,7 @@ function dialogOptions(other, { now = Date.now() } = {}) {
 async function promptIfAnotherHubRunning({
   dataDir,
   enabled = () => true,
-  showMessageBox,
+  askUser,
   quit,
   setSuppressed,
   registerSelf,
@@ -311,7 +311,7 @@ async function promptIfAnotherHubRunning({
     } finally {
       claim.release();
     }
-    const { response, checkboxChecked } = await showMessageBox(dialogOptions(other, { now }));
+    const { response, checkboxChecked } = await askUser(dialogOptions(other, { now }));
     if (checkboxChecked && typeof setSuppressed === 'function') {
       try { setSuppressed(); } catch (error) { logger.warn?.('[multi-open] 记住「不再提示」失败：' + error.message); }
     }

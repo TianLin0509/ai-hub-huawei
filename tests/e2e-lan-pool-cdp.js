@@ -87,6 +87,12 @@ async function main() {
     await click(cc, '[data-lan-connect] [type=submit]');
     await until(cc, 'document.querySelector("#lan-pool-dialog [role=status]")?.textContent.startsWith("已连接")', 'client connected');
     await until(cc, '!!document.querySelector("[data-lan-client-state=online]")', 'client online card');
+    const routing = () => {
+      const raw = JSON.parse(fs.readFileSync(path.join(clientData, 'config.json'), 'utf8'));
+      return [raw.providers?.claude, raw.providers?.codex, raw.acp?.companyApi].map(p => p?.backend || 'local');
+    };
+    const connectedRoutes = routing();
+    check('连接后当前工具设置全部指向共享号池 ' + connectedRoutes.join('/'), connectedRoutes.every(route => route === 'proxy'));
     const restorePoint = fs.readFileSync(path.join(clientData, 'lan-pool', 'settings.json'), 'utf8');
     check('共享恢复点的两组自有 Key 均以真实 DPAPI 密文落盘', ownKeys.every(key => !restorePoint.includes(key)) && restorePoint.includes('encryptedApiKey'));
     await shot(cc, '同事已连接');
@@ -100,14 +106,39 @@ async function main() {
     check('自有 API 设置正确显示共享主机状态', await cc.eval('document.getElementById("company-api-dialog").innerText.includes("共享主机已连接")'));
     check('同事端无需选择公司区域或读取本机凭据', await cc.eval('!document.querySelector("#company-api-dialog [data-proxy-zone-select]")'));
     await click(cc, '#company-api-dialog .company-api-close');
+    // Closing a provider editor returns to Connection Management. The quota
+    // panel can refresh under that modal even though New Session is blocked.
+    await until(cc, '!document.querySelector("#company-api-dialog[open]")', 'provider editor closed');
+    if (await cc.eval('!!document.querySelector("#hub-conn-dialog[open]")')) {
+      await until(cc, '!!document.querySelector("#hub-conn-dialog[open] [data-cn=back]")?.offsetWidth', 'connection management close button');
+      await click(cc, '#hub-conn-dialog[open] [data-cn=back]');
+    }
+    await until(cc, '(()=>{const b=document.getElementById("btn-new"),r=b.getBoundingClientRect();return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));})()', 'new session button unobstructed');
     await cc.eval('window.codeagentQuotaPanel.reload().then(()=>window.codeagentQuotaPanel.render())');
     const collapsed = await cc.eval('window.codeagentQuotaPanel.getState().collapsed'); if (collapsed) await click(cc, '[data-qp-action=expand]');
     await until(cc, 'document.getElementById("account-quota-panel").innerText.includes("90%")', 'quota values rendered');
     await shot(cc, '同事右侧共享额度');
     await click(cc, '#btn-new');
+    await until(cc, '!!document.getElementById("new-session-menu")?.getClientRects().length', 'launch center visible');
     await until(cc, 'document.getElementById("lan-pool-launch-summary").innerText.includes("90% 剩余")', 'launch quota summary');
     check('启动中心状态条显示共享号池可用数', await cc.eval('document.getElementById("lan-pool-launch-summary").innerText.includes("共享号池 · 5/5 可用")'));
-    check('启动摘要和启动参数跟随已选共享模型卡', await cc.eval('(() => {const card=document.querySelector("#new-session-model-cards [aria-checked=true]");const summary=document.getElementById("new-session-summary").innerText;return card?.dataset.source==="company" && document.getElementById("new-session-model").value===card.dataset.modelCard && summary.includes(card.dataset.modelCard) && summary.includes("共享号池") && !summary.includes("沿用本机");})()'));
+    // The quota header and launch model list are populated by different IPC calls.
+    const readChoice = '(' + function () {
+      const card = document.querySelector('#new-session-model-cards [aria-checked=true]');
+      const summary = document.getElementById('new-session-summary').innerText;
+      const selected = document.getElementById('new-session-model').value;
+      const id = card?.dataset.modelCard;
+      const shared = summary.includes('共享号池'), local = summary.includes('沿用本机');
+      return { ok: card?.dataset.source === 'company' && !!id && selected === id && summary.includes(id) && shared && !local,
+        count: document.querySelectorAll('#new-session-model-cards [data-model-card]').length,
+        source: card?.dataset.source, selectedMatches: selected === id, summaryMatches: !!id && summary.includes(id), shared, local };
+    }.toString() + ')()';
+    await until(cc, readChoice + '.ok', 'shared launch selection', 12000).catch(async error => {
+      const api = await cc.eval('(async()=>{const r=await ipcRenderer.invoke("company-api:get");const p=r.providers?.claude;return {backend:p?.backend,shared:!!r.proxy?.shared,profiles:p?.apiProfiles?.length,kind:document.querySelector("#new-session-model-cards")?.dataset.kind};})()');
+      error.message += ' ' + JSON.stringify({ routes: routing(), api });
+      throw new Error(error.message + ' ' + JSON.stringify(await cc.eval(readChoice)));
+    });
+    check('启动摘要和启动参数跟随已选共享模型卡', (await cc.eval(readChoice)).ok);
     await shot(cc, '同事启动中心额度');
     if (realCli) {
       const files = path.join(root, 'client/files'); fs.mkdirSync(files, { recursive: true });
@@ -145,7 +176,9 @@ async function main() {
     const after = await cc.eval('ipcRenderer.invoke("codeagent:quota-panel",{refresh:true})');
     check('手动刷新能同步主机新读数', after.rows[0].usage.models[0].day.pct === 55);
     // 账号页：主机看到同事和用量，同事看到共享号额度。
-    await cc.eval('document.getElementById("new-session-menu").style.display="none"');
+    await cc.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await cc.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await until(cc, '!document.getElementById("new-session-menu")?.getClientRects().length', 'launch center closed');
     await hc.eval('document.querySelector("#lan-pool-dialog")?.close()');
     for (const cdp of [hc, cc]) await cdp.eval('document.getElementById("btn-rail-accounts").click(); document.querySelector("[data-tk=nav][data-v=codeagent]")?.click()');
     await until(hc, '(t => t.includes("测试同事甲") && t.includes("3 次"))(document.querySelector("[data-lan-account-slot] .lp-card")?.innerText || "")', 'host account card with usage');

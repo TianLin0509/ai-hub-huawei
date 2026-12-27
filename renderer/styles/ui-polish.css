@@ -212,3 +212,15 @@ body:has(.floating-input-bar.visible) :is(.hub-notice-stack, #hub-restart-panel.
 }
 #hub-restart-panel.hub-restart-strip .hub-restart-failures button:hover { background:var(--surface-hover,#edf1f6); }
 #hub-restart-panel.hub-restart-strip .hub-restart-failures button:disabled { opacity:.55; cursor:default; }
+
+/* 确认框和其他使用 .hub-dialog 外壳的业务面板分别布局。 */
+.hub-dialog.hub-decision { box-sizing:border-box; padding:24px; width:min(440px,calc(100vw - 32px)); border-radius:18px; }
+.hub-decision-heading { display:flex; gap:12px; align-items:center; padding-right:26px; margin-bottom:14px; }
+.hub-decision .hub-dialog-icon { margin:0; flex:none; border-radius:12px; }
+.hub-decision-danger .hub-dialog-icon { color:var(--status-danger); background:color-mix(in srgb,var(--status-danger) 10%,transparent); }
+.hub-decision h2 { font-size:17px; margin:0; overflow-wrap:anywhere; }
+.hub-decision .hub-dialog-body { font-size:14px; line-height:1.7; }
+.hub-decision .hub-dialog-actions { margin-top:22px; flex-wrap:wrap; }
+.hub-decision .hub-button { min-width:74px; font-size:13px; border-radius:9px; }
+.hub-decision-dismiss { position:absolute; inset:16px 16px auto auto; font:20px/28px var(--font-sans); color:var(--fg-muted); padding:0; width:28px; border:0; background:transparent; cursor:pointer; border-radius:8px; }
+.hub-decision-dismiss:hover { color:var(--fg-strong); background:var(--surface-hover); }

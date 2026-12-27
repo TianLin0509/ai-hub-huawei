@@ -58,14 +58,14 @@ const ANSWER_KIMI = [
 const EXPECT_SNIPPETS = ['如何评估 MU-MIMO 调度的增益', '## DeepSeek', '## Kimi', '逐 TTI 对齐随机种子', '3GPP 38.901 UMa', 'CSI 时延与老化', 'Jain 公平性指数'];
 const SPY_MARKERS = ['逐 TTI 对齐随机种子', 'Jain 公平性指数'];
 
-function writeFixture(data) {
+function writeFixture(data, fixtureUrl) {
   const now = Date.now();
   const tableId = 'wrt-e2e1216mimo', ds = 'web-e2e1216ds01', km = 'web-e2e1216km01';
   const asked = now - 25 * 60000, doneAt = now - 21 * 60000;
   const item = (id, site, url) => ({ id, site, identity: 'main', roundtableId: tableId, title: '', customTitle: '', url,
     createdAt: asked - 60000, lastActiveAt: doneAt, lastCompletedAt: doneAt, unread: false, engine: 'embed' });
   fs.writeFileSync(path.join(data, 'web-sessions.json'), j({ version: 1, settings: { dockEnabled: false },
-    items: [item(ds, 'deepseek', 'https://chat.deepseek.com/'), item(km, 'kimi', 'https://www.kimi.com/')] }, null, 2));
+    items: [item(ds, 'deepseek', fixtureUrl.replace('{site}', 'deepseek')), item(km, 'kimi', fixtureUrl.replace('{site}', 'kimi'))] }, null, 2));
   const job = (member, text, url) => ({ id: 'job-' + member, requestId: 'req-' + member, member, prompt: QUESTION,
     status: 'done', phase: 'attempted', text, error: '', baseline: null, anchor: null, url, mode: '', updatedAt: doneAt });
   const round = { id: 'r-e2e1216a', kind: 'ask', prompt: QUESTION, fresh: false, createdAt: asked,
@@ -125,10 +125,20 @@ async function main() {
   for (const dir of [out, data, work, path.join(root, 'empty')]) fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(work, '.aiwork-root'), '');
   fs.writeFileSync(path.join(data, 'optional-features.json'), j({ assistant: false, forum: false }));
-  const fixture = writeFixture(data);
+  // 圆桌现在会加载原网页。给两家独立的离线站点，草稿仍来自这轮已经提取的记录。
+  const server = require('node:http').createServer((req,res) => {
+    const ds = req.headers.host?.startsWith('deepseek.');
+    res.setHeader('Content-Type','text/html; charset=utf-8');
+    res.end('<article>' + (ds ? ANSWER_DEEPSEEK : ANSWER_KIMI) + '</article>');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  server.unref();
+  const fixtureUrl = `http://{site}.localhost:${server.address().port}/`;
+  const fixture = writeFixture(data, fixtureUrl);
   const promptLog = path.join(root, 'serve-prompts.jsonl');
 
   const env = {
+    HUB_WEB_SESSIONS_FIXTURE_URL: fixtureUrl, HUB_WEB_DOCK_SITES: 'none',
     AI_HUB_WORKSPACE_ROOT: work, HUB_SESSION_SEARCH_DISABLE_NATIVE: '1', CLAUDE_HUB_ASSISTANT_TIMER: '0', CLAUDE_HUB_FORUM_TIMER: '0',
   };
   for (const provider of ['CODEX', 'CLAUDE', 'KIMI', 'GEMINI']) env[`HUB_SESSION_SEARCH_${provider}_ROOTS`] = path.join(root, 'empty');
@@ -166,7 +176,9 @@ async function main() {
   const listSessions = `(async()=>{const l=await require('electron').ipcRenderer.invoke('get-sessions');return (Array.isArray(l)?l:l.sessions||[])})()`;
 
   try {
-    hub = await launchIsolatedHub({ dataDir: data, port: await freePort(), windowMode: 'background', label: 'rt-handoff-codeagent', extraEnv: env });
+    const only = 'EXCLUDE 127.0.0.1 , EXCLUDE localhost , EXCLUDE *.localhost';
+    const extraArgs = [`--host-rules=MAP * 127.0.0.1:9 , ${only}`, `--host-resolver-rules=MAP * ~NOTFOUND , ${only}`];
+    hub = await launchIsolatedHub({ dataDir: data, port: await freePort(), windowMode: 'background', label: 'rt-handoff-codeagent', extraEnv: env, extraArgs });
     c = await connectFirstPage(hub, t => t.type === 'page' && /index\.html/.test(t.url), { waitMainMs: 60000 });
     c.ws.on('message', raw => { try { const m = JSON.parse(raw); if (m.method === 'Runtime.exceptionThrown') result.rendererErrors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text); } catch { /* 非 JSON */ } });
     await c.send('Runtime.enable');
@@ -184,7 +196,8 @@ async function main() {
     // 侧栏的网页分组默认收起：当前版式下入口是底部「网页与圆桌 · N」（.sidebar-web-head）；老版式是会话范围里的「网页」。
     const rtRow = `[data-wrt-open="${fixture.tableId}"]`;
     const visible = sel => `(()=>{const e=document.querySelector(${j(sel)});return !!e&&e.getBoundingClientRect().width>0&&!e.closest('[hidden]')})()`;
-    if (!(await c.eval(visible(rtRow)))) {
+    if (await c.eval(visible('#btn-coding-web'))) await click('#btn-coding-web', 'AI 网页');
+    else if (!(await c.eval(visible(rtRow)))) {
       const entry = await until(`['.sidebar-web-head','[data-session-days="web"]'].find(s=>${visible('__S__').replace(j('__S__'), 's')})||''`, '侧栏网页入口', 20000);
       result.sidebarEntry = entry;
       await click(entry, '侧栏网页入口 ' + entry);
@@ -192,13 +205,21 @@ async function main() {
     await until(visible(rtRow), '侧栏出现预置的圆桌', 20000);
     await click(`[data-wrt-open="${fixture.tableId}"]`, '侧栏里的圆桌');
     const btn = '[data-wrt="handoff-codeagent"]';
+    const pages = slot => `require('electron').ipcRenderer.invoke('web-sessions:list').then(x=>x.cells.filter(c=>c.slot==='${slot}'&&c.shown).length===2)`;
+    await until(pages('primary'), '两家离线网页进入主区');
+    // WebContents 可见时首次导航可能还在 about:blank。先等页面真的到站，再展开会让网页暂时隐藏的菜单。
+    const bothLocal = urls => ['deepseek', 'kimi'].every(k => urls.some(u => u.startsWith(fixtureUrl.replace('{site}', k))));
+    let webTargets;
+    for (const end = Date.now() + 45000; ; await sleep(250)) {
+      webTargets = await hubTargets(hub);
+      if (bothLocal(webTargets) || webTargets.some(u => /deepseek\.com|kimi\.com/.test(u)) || Date.now() >= end) break;
+    }
+    check('打开圆桌只加载两家本机网页', bothLocal(webTargets) && !webTargets.some(u => /deepseek\.com|kimi\.com/.test(u)), webTargets);
     await click('[data-wrt="toggle-menu"]', '圆桌右上角更多');
     await until(`(()=>{const b=document.querySelector(${j(btn)});return !!b&&b.getBoundingClientRect().width>0})()`, '本轮「交给 CodeAgent」按钮', 20000);
     const page = await c.eval(`(()=>{const q=document.querySelector('.wrt-question');const b=document.querySelector(${j(btn)});
       return {question:q?q.textContent.trim():'',button:b.textContent.trim(),meta:(document.querySelector('.wrt-bar .wrt-menu')||{}).textContent||''}})()`);
     check('圆桌页显示本轮问题与「交给 CodeAgent」按钮', page.question.includes('如何评估 MU-MIMO 调度的增益') && page.button === '交给 CodeAgent' && /复制整轮/.test(page.meta), page);
-    const webTargets = await hubTargets(hub);
-    check('打开圆桌没有去加载成员网页（不连真实网站）', !webTargets.some(u => /deepseek\.com|kimi\.com/.test(u)), webTargets);
     await shot('1-roundtable');
 
     step = '2 点「交给 CodeAgent」';
@@ -232,7 +253,8 @@ async function main() {
     result.checks.push({ name: '侧栏出现新会话', ok: true });
 
     step = '4 核对材料进了输入框、没有发出';
-    const boxExpr = `(()=>{const bar=[...document.querySelectorAll('.floating-input-bar')].find(b=>b.dataset.sessionId===${j(sid)}&&b.isConnected);const box=bar&&bar.querySelector('.floating-input-box');return box?box.innerText:''})()`;
+    const boxExpr = `(()=>{const bar=[...document.querySelectorAll('.floating-input-bar')].find(b=>b.dataset.sessionId===${j(sid)}&&b.isConnected);const box=bar&&bar.querySelector('.floating-input-box');
+      return box && !box.closest('[inert]') && box.offsetWidth && getComputedStyle(box).visibility==='visible' ? box.innerText : ''})()`;
     const draft = await until(`(()=>{const t=${boxExpr};return t.includes('如何评估 MU-MIMO 调度的增益')?t:''})()`, '新会话输入框里出现本轮材料', REAL ? 90000 : 45000);
     result.timings.draftMs = Date.now() - t1;
     const missing = EXPECT_SNIPPETS.filter(s => !draft.replace(/\s+/g, ' ').includes(s.replace(/\s+/g, ' ')));
@@ -261,10 +283,20 @@ async function main() {
     // 右分屏（2026-12-21 圆桌重做）：左边是刚建的会话，侧栏点圆桌 → 右屏挂载；窄宽下不横向溢出，全屏能进能退。
     step = '4b 右分屏里的圆桌';
     if (!process.argv.includes('--native-fullscreen')) await c.eval(`(()=>{const ipc=require('electron').ipcRenderer,prev=ipc.invoke;ipc.invoke=(ch,...a)=>ch==='preview:set-immersive'?Promise.resolve({ok:true}):prev(ch,...a);return true})()`);
-    await click('[data-session-layout="two"]', '左右二分屏');
-    if (!(await c.eval(visible(rtRow)))) await click('.sidebar-web-head', '侧栏网页入口');
-    await click(rtRow, '侧栏里的圆桌（分屏）');
+    if (await c.eval(visible('#btn-coding-web'))) {
+      await click('#btn-coding-web', 'AI 网页');
+      await click(rtRow, '回到圆桌');
+      await click('#coding-web-sidebar [data-cw="split"]', '与会话并排');
+    } else {
+      await click('#btn-toolbar-style', '顶栏样式');
+      await click('#toolbar-style-panel [data-pick="two"]', '样式里的双屏');
+      await until(`document.querySelector('#session-layout-buttons [data-session-layout="two"]')?.getAttribute('aria-pressed')==='true'`, '左右二分屏');
+      if (await c.eval(visible('#toolbar-style-panel'))) await click('#btn-toolbar-style', '收起样式');
+      if (!(await c.eval(visible(rtRow)))) await click('.sidebar-web-head', '侧栏网页入口');
+      await click(rtRow, '侧栏里的圆桌（分屏）');
+    }
     const pane = '.wrt-surface.is-split-pane';
+    await until(pages('secondary'), '原网页已跟随圆桌到右分屏');
     await until(`document.querySelector('${pane} .wrt-question')?.getBoundingClientRect().width>0`, '圆桌挂到右屏');
     const split = await c.eval(`(()=>{const p=document.querySelector('${pane}'),r=p.getBoundingClientRect(),b=s=>p.querySelector(s).getBoundingClientRect();
       const over=['.wrt-bar','.wrt-reading-scroll','.wrt-actions','.wrt-composer'].filter(s=>{const e=p.querySelector(s);return e.scrollWidth>e.clientWidth+1||b(s).right>r.right+1});
@@ -301,6 +333,7 @@ async function main() {
     if (c) { try { result.dom = (await c.eval('document.body.innerText')).slice(0, 1500); } catch { /* 页面不可用 */ } try { await shot('failure'); } catch { /* 截不到 */ } }
   } finally {
     try { await c?.close(); } catch { /* 已关 */ }
+    server.close();
     if (hub) { try { result.teardown = await gracefulQuit(hub); } catch (e) { result.teardownError = e.message; if (result.ok) { result.ok = false; result.failedStep = '退出时 Hub 没收干净'; } } }
     result.elapsedMs = Date.now() - started;
     const file = path.join(out, STAMP + 'result.json');

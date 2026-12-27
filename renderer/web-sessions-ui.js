@@ -231,8 +231,9 @@ function createWebSessionsUi({
         const entry = { tableId: table.id, jobId: job.id, member: job.member, stamp: job.updatedAt, allow:job.allowSelection };
         if (job.allowSelection && (!recoveries.has(job.member) || recoveries.get(job.member).stamp < job.updatedAt))
           recoveries.set(job.member, entry);
+        // 原网页已在圆桌中。提取失败仍留在当前视图，选中文字、手动打开独立网页的入口照常保留。
         if (currentId === table.id && rt.isOpen?.() && cards.length === 1 && cards[0].dataset.wrtJobId === job.id &&
-            previousRead.has(job.id)) {
+            previousRead.has(job.id) && !cards[0].querySelector?.('[data-wrt-native]')) {
           focus = entry;
         }
       }
@@ -591,11 +592,8 @@ function createWebSessionsUi({
       const tid = delBtn.dataset.wrtDel;
       const rtUi = getRoundtableUi?.();
       const table = rtUi?.state?.()?.tables?.find(t => t.id === tid);
-      const ownedCount = Array.isArray(table?.ownedMembers) ? table.ownedMembers.length : 0;
-      const tip = ownedCount > 0
-        ? `关闭圆桌群聊「${table?.title || '新的圆桌'}」并清理它专属创建的 ${ownedCount} 个下属网页（你原有的独立网页会保留）？`
-        : `关闭圆桌群聊「${table?.title || '新的圆桌'}」（原有的独立网页将全部保留）？`;
-      if (!window.confirm(tip)) return;
+      const current = () => getRoundtableUi?.()?.state?.()?.tables?.find(t => t.id === tid);
+      if (!await require('./roundtable-confirm').confirmClose(table, current)) return;
       try { await call('web-roundtable:remove', { tableId: tid, closeMembers: true }); } catch (e) { report(e); }
       return;
     }

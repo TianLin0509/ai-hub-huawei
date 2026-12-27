@@ -397,7 +397,11 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
   function settleSoon(profile, run = runs.get(profile), tries = 40) {
     if (disposed || !run || runs.get(profile) !== run || [...docks.values()].some(d => d.profile === profile)) return;
     if (!fs.existsSync(path.join(profile, 'lockfile'))) { settleRun(profile); return; }
-    if (tries > 0) setTimeout(() => settleSoon(profile, run, tries - 1), 250).unref?.();
+    if (tries > 0) setTimeout(() => {
+      // 重开若正在等同一把锁，先让它取走上一轮的对话地址。否则后台收尾会先读完并删掉记录。
+      // 轮到后台时仍由上面的 run 身份检查隔开新旧窗口。
+      void chain.then(() => settleSoon(profile, run, tries - 1));
+    }, 250).unref?.();
   }
 
   function onLine(line) {
@@ -687,7 +691,7 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     if (!d || d.popped || d.moving || !css) return false;
     const nudge = force || (show && !d.shown);
     if (show) {
-      d.shown = d.seen = true;
+      d.shown = d.seen = true; d.parked = false;
       noteShown(d.profile);
       activePlacements.set(id, { id, css, zoom });
     }
@@ -703,13 +707,22 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     fire('place', { key: id, x: -16000, y: 0, w: 1120, h: 780, show: true, nudge: false, activate: false });
     return true;
   }
+  // 弹层要盖在网页上时：窗口原尺寸挪到屏幕外，网页不重排、照常运行，收起弹层再挪回来。
+  function park(id) {
+    const d = docks.get(id), css = activePlacements.get(id);
+    if (d?.parked) return;
+    if (!d || !d.shown || d.popped || d.moving || !css) return hide(id);
+    d.shown = false; d.parked = true;
+    activePlacements.delete(id);
+    fire('placeCss', { key: id, cx: css.css.x - 20000, cy: css.css.y, cw: css.css.width, ch: css.css.height, scale: Number(css.css.dpr) || 0, zoom: css.zoom, show: true, nudge: false, activate: false });
+  }
   function hide(id, { keepOffscreen = false } = {}) {
     const d = docks.get(id);
     activePlacements.delete(id);
     if (!d || d.popped || d.moving) return;
     if (keepOffscreen) { placeOffscreen(id); return; }
-    if (!d.shown) return;
-    d.shown = false;
+    if (!d.shown && !d.parked) return;
+    d.shown = false; d.parked = false;
     noteHidden(d.profile);
     fire('hide', { key: id });
   }
@@ -743,7 +756,7 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     activePlacements.delete(id);
     d.moving = true;
     try { await call('release', { key: id }, 8000); } finally { d.moving = false; }
-    d.popped = true; d.shown = d.seen = true;
+    d.popped = true; d.shown = d.seen = true; d.parked = false;
     noteShown(d.profile);
     log('pop-out', { id });
     return true;
@@ -1056,9 +1069,11 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     cdpReleaseTimers.delete(profile);
     cdpLeases.set(profile, (cdpLeases.get(profile) || 0) + 1);
     let released = false;
+    let detach;
     const releaseOnce = () => {
       if (released) return;
       released = true;
+      detach?.();
       void releaseProfileCdpLease(profile);
     };
 
@@ -1106,6 +1121,8 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
       if (seen.length) log('cdp-target-wait', { id, found: !!target, ms: now() - lookFrom, tries: seen.length, pagesExactGates: [...new Set(seen)] });
       if (!target) throw new Error('未找到对应的真浏览器页面，请点开该成员网页检查');
       const { sessionId } = await cdp.send('Target.attachToTarget', { targetId: target.targetId, flatten: true });
+      // 并排、单页间来回切换时，同一浏览器还有其他成员在用，只释放本次会话。
+      detach = () => { void cdp.send('Target.detachFromTarget', { sessionId }).catch(() => {}); };
       await cdp.send('Page.enable', {}, sessionId);
       let currentUrl = target.url || d.url || siteUrl;
       if (currentUrl) { d.url = currentUrl; onUrl(id, currentUrl); }
@@ -1122,7 +1139,7 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
         return contexts.contextId;
       };
       await refreshWorld();
-      if (!wanted()) { void cdp.send('Target.detachFromTarget', { sessionId }).catch(() => {}); throw new Error('已停止'); }
+      if (!wanted()) throw new Error('已停止');
       cdpHandles.set(id, { targetId: target.targetId });
       const off = cdp.on(m => {
         if (m.sessionId !== sessionId) return;
@@ -1162,6 +1179,19 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
           const result = await cdp.send('Runtime.evaluate',
             {expression, includeCommandLineAPI:true, returnByValue:true}, sessionId);
           return result.result?.value;
+        },
+        // 并排时缩小显示：按缩放后的尺寸排版、再整体缩回格子大小（网页按电脑版布局，不是截图缩放）。clear 后回到原样。
+        async setZoom(zoom, width, height) {
+          if (zoom === 1) await cdp.send('Emulation.clearDeviceMetricsOverride', {}, sessionId);
+          else await cdp.send('Emulation.setDeviceMetricsOverride', { width: Math.max(1, Math.round(width / zoom)), height: Math.max(1, Math.round(height / zoom)), deviceScaleFactor: 0, mobile: false, scale: zoom }, sessionId);
+        },
+        async capture() {
+          // 只是临时垫底图：按 1 倍多一点的清晰度拍，大窗口高分屏上也快。
+          const m = await cdp.send('Runtime.evaluate', { expression: '[innerWidth,innerHeight,devicePixelRatio]', returnByValue: true }, sessionId).catch(() => null);
+          const [w, h, dpr] = m?.result?.value || [];
+          const clip = w && h ? { clip: { x: 0, y: 0, width: w, height: h, scale: Math.min(1, 1.25 / (dpr || 1)) } } : {};
+          const r = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 78, optimizeForSpeed: true, ...clip }, sessionId);
+          return r?.data ? 'data:image/jpeg;base64,' + r.data : '';
         },
         async executeJavaScriptInIsolatedWorld(_worldId, scripts) {
           const code = Array.isArray(scripts) ? scripts.map(s => s.code).join('\n;\n') : String(scripts || '');
@@ -1206,7 +1236,7 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
   }
   function prepare() { return helperExe().then(() => true, e => { log('helper-error', { error: e.message }); return false; }); }
   return {
-    open, place, placeOffscreen, hide, hideAll, follow, activate, appCommand, popOut, popIn, close, info, state, dispose, prepare, cdpPageFor, releaseUnused,
+    open, place, placeOffscreen, park, hide, hideAll, follow, activate, appCommand, popOut, popIn, close, info, state, dispose, prepare, cdpPageFor, releaseUnused,
     importCookiesToProfile,
     has: id => docks.has(id), browserName: () => browser?.name || '', helperCall: call, logFile: () => logFile, profileRoot: () => profileRoot,
     activeDebugPorts: () => [...profilePorts.values()].filter(Boolean),

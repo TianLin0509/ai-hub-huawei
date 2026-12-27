@@ -39,11 +39,11 @@ function translateMenuTemplate(items) {
   });
 }
 
-// 对话框的参数位置：showMessageBox([win], options)；showErrorBox(title, content)。
+// 对话框的参数位置：showOpenDialog([win], options)。
 function patchElectron(electron) {
   const { dialog, Menu, Tray, Notification } = electron;
   if (dialog && !dialog.__i18n) {
-    for (const name of ['showMessageBox', 'showMessageBoxSync', 'showOpenDialog', 'showOpenDialogSync', 'showSaveDialog', 'showSaveDialogSync']) {
+    for (const name of ['showOpenDialog', 'showOpenDialogSync', 'showSaveDialog', 'showSaveDialogSync']) {
       const original = dialog[name];
       if (typeof original !== 'function') continue;
       dialog[name] = function (...args) {
@@ -53,8 +53,6 @@ function patchElectron(electron) {
         return original.apply(this, args);
       };
     }
-    const errorBox = dialog.showErrorBox;
-    if (typeof errorBox === 'function') dialog.showErrorBox = function (title, content) { return errorBox.call(this, tr(title), tr(content)); };
     dialog.__i18n = true;
   }
   if (Menu && !Menu.__i18n) {

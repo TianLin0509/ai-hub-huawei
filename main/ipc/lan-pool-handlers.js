@@ -2,6 +2,11 @@
 function registerLanPoolIpc(ipcMain, { service, readConfig, saveConfig, clearConfig, changed, proxyService }) {
   const pool = require('../../core/lan-pool');
   const api = require('../../core/company-api-config');
+  service.onCatalogChanged = () => {
+    require('../../core/hub-config').clearConfigCache();
+    clearConfig();
+    changed();
+  };
   const handle = (name, fn) => ipcMain.handle('lan-pool:' + name, async (_event, payload = {}) => {
     try { return await fn(payload); } catch (error) { return { ok: false, error: error.message }; }
   });
@@ -11,15 +16,22 @@ function registerLanPoolIpc(ipcMain, { service, readConfig, saveConfig, clearCon
   handle('add-member', payload => service.add(payload));
   handle('revoke-member', payload => service.revoke(payload.id));
   handle('connect', async payload => {
-    const before = pool.read(service.dataDir), raw = readConfig();
-    let next = raw;
-    for (const kind of api.KINDS) next = api.withSettings(next, { kind, backend: 'proxy', model: require('../../core/company-model-proxy').launchModel(api.connection(raw, kind).model) });
+    const raw = readConfig();
     // Validate connectivity before changing any CLI route; the restore point is saved in the same write as the connection.
-    await service.connect(payload, { previous: { claude: raw.providers?.claude || null, codex: raw.providers?.codex || null, dsh: raw.acp?.companyApi || null } });
-    try {
-      saveConfig(next); clearConfig(); changed(); void proxyService.syncWithConfig();
-      return service.settings();
-    } catch (error) { pool.write(service.dataDir, before); throw error; }
+    await service.connect(payload, {
+      previous: { claude: raw.providers?.claude || null, codex: raw.providers?.codex || null, dsh: raw.acp?.companyApi || null },
+      saveRoutes(ids) {
+        let next = raw;
+        for (const kind of api.KINDS) {
+          const preferred = api.connection(raw, kind).model;
+          const model = ids.includes(preferred) ? preferred : require('../../core/company-model-proxy').companyDefaultModel(service.dataDir);
+          next = api.withSettings(next, { kind, backend: 'proxy', model });
+        }
+        saveConfig(next);
+      },
+    });
+    clearConfig(); changed(); void proxyService.syncWithConfig();
+    return service.settings();
   });
   handle('dashboard', () => service.dashboard());
   handle('refresh', async () => { await service.snapshot({ force: true }); return service.settings(); });

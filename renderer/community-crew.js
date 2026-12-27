@@ -1568,7 +1568,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
     if (act === 'setanswerdir') {
       const nextDir = b.dataset.path || '';
       const tip = `把「${nextDir}」加入我的可外答资料目录？自动代答会按已授权目录里的内容回答同事，请确认内容不含敏感信息。`;
-      if (!window.confirm(tip)) return;
+      if (!await require('./ui-feedback').confirmHubAction(tip, { title: '授权资料目录？', acceptLabel: '加入目录', danger: true })) return;
       const r = await invoke('set-settings', { addAnswerDir: nextDir });
       if (!(r && r.ok !== false)) toast((r && r.error) || '没设成功');
       await load(true); return;
@@ -1608,7 +1608,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
       await load(true); return;
     }
     if (act === 'clearfaq') {
-      if (!window.confirm('清空全部已保存的常用口径笔记？')) return;
+      if (!await require('./ui-feedback').confirmHubAction('清空全部已保存的常用口径笔记？', { title: '清空口径笔记？', acceptLabel: '全部清空', danger: true })) return;
       const r = await invoke('clear-faq');
       if (!(r && r.ok !== false)) toast((r && r.error) || '操作失败');
       await load(true); return;
@@ -1785,7 +1785,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
       if (!r || r.ok === false) return toast((r && r.error) || '没生成邀请');
       inviteOut = r; paintBody(true); return;
     }
-    if (act === 'leave') { if (!window.confirm(`离开「${c.name}」？你的信箱里这个团队的内容会删掉，其他成员那边也会把你移出名单。`)) return; await invoke('leave', { crewId: c.id }); cur = ''; await load(true); return; }
+    if (act === 'leave') { if (!await require('./ui-feedback').confirmHubAction(`离开「${c.name}」？你的信箱里这个团队的内容会删掉，其他成员那边也会把你移出名单。`, { title: '离开团队？', acceptLabel: '离开团队', danger: true })) return; await invoke('leave', { crewId: c.id }); cur = ''; await load(true); return; }
     if (act === 'pickdir') { const r = await invoke('pick-dir'); if (r && r.ok) { const s = await invoke('set-settings', { addAnswerDir: r.path }); if (s && s.ok === false) toast(s.error); await load(true); } return; }
     if (act === 'cleardir') { await invoke('set-settings', { answerDirs: [] }); await load(true); return; }
     if (act === 'redetect') { const r = await invoke('detect-share'); toast(r && r.ok ? `信箱：${r.share.name}` : (r && r.error) || '没找到'); reload(); }

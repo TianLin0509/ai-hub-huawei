@@ -12,20 +12,37 @@ const DEFAULT_PORT = 18766;
 const modelIds = () => require('./company-model-proxy').companyModelIds();
 const file = dataDir => path.join(dataDir, 'lan-pool', 'settings.json');
 const empty = () => ({ host: { enabled: false, port: DEFAULT_PORT, members: [] }, client: null });
-function read(dataDir) {
+// A shared client has its own model list. Keep just the IDs from the same authenticated
+// snapshot as the quota view. The host may be on a newer build than this client.
+function catalogIds(models) {
+  const { SAFE_ID } = require('./company-proxy/model-catalog.cjs');
+  const ids = new Map();
+  for (const id of Array.isArray(models) ? models : []) {
+    if (typeof id === 'string' && SAFE_ID.test(id) && !ids.has(id.toLowerCase())) ids.set(id.toLowerCase(), id);
+  }
+  return [...ids.values()];
+}
+function clientCatalog(dataDir) {
+  // Read-only paths (including renderer and CLI) must not migrate saved settings.
+  if (!dataDir || !fs.existsSync(file(dataDir))) return null;
+  const { client } = read(dataDir, { readOnly: true });
+  return client?.enabled ? catalogIds(client.modelIds) : null;
+}
+function read(dataDir, { readOnly = false } = {}) {
   let text;
   try { text = fs.readFileSync(file(dataDir), 'utf8'); }
   catch (e) { if (e.code === 'ENOENT') return empty(); throw new Error('共享配置读取失败：' + e.message); }
   try {
     const v = JSON.parse(text);
     if (!v || typeof v !== 'object') throw new Error('not an object');
-    if (v.client?.previous && require('./own-api-secrets').hasPlaintext(previousConfig(v.client.previous))) {
+    if (!readOnly && v.client?.previous && require('./own-api-secrets').hasPlaintext(previousConfig(v.client.previous))) {
       // 已有恢复点也按读取迁移；暂不可加密时保留原文件，不能影响现有共享连接的状态读取。
       try { return write(dataDir, v); } catch { /* 下次可加密、可写时再迁移 */ }
     }
     return v;
   }
   catch {
+    if (readOnly) return empty();
     // A damaged settings file must not block the host's own company-model sessions.
     // Keep the bytes for inspection and continue with sharing switched off.
     const backup = file(dataDir) + '.corrupt-' + Date.now();
@@ -176,4 +193,5 @@ async function fetchSnapshot(client, { timeoutMs = 5000 } = {}) {
   });
 }
 module.exports = { VERSION, DEFAULT_PORT, read, write, openPrevious, address, port, bindAddress, addMember, revoke, authenticate, publicSettings, quotaSnapshot, fetchSnapshot, isPrivateAddress, localAddresses, formatInvite, parseInvite };
+Object.assign(module.exports, { catalogIds, clientCatalog });
 Object.defineProperty(module.exports, 'MODEL_IDS', { enumerable: true, get: modelIds });

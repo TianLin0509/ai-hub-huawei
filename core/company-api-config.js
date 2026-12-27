@@ -44,6 +44,16 @@ const proxyModels = () => require('./company-model-proxy');
 const gatewayStore = () => require('./api-gateway');
 const dataDir = () => require('./data-dir').getHubDataDir();
 const upstreamOf = c => (c?.upstream === 'gateway' ? 'gateway' : 'company');
+// A saved default can disappear when the host updates. Derive the suggested model
+// for new sessions from the current list, leaving the saved selection and restore
+// point untouched. Explicit requests still go through normalizeModel.
+function suggestedModel(connection) {
+  const id = connection.model || '';
+  if (connection.backend !== 'proxy' || connection.upstream === 'gateway') return id;
+  const shared = require('./lan-pool').clientCatalog(dataDir());
+  if (!shared?.length || shared.includes(id)) return id;
+  return proxyModels().DEFAULT_MODEL;
+}
 const secrets = require('./own-api-secrets');
 // 一个自有接口可配多个模型（R45，11-24 反馈「自有接口的模型只能选一个」）：model 是默认模型，模型表（model_list）是启动中心可选的全部。
 // 老配置没有模型表时等于只有默认模型这一个，照常能用。模型名口径与网关一致，再放宽括号（公司模型名里有）。
@@ -178,7 +188,7 @@ function settings(raw = {}) {
       ...(() => { const lp = launchPickOf(raw, kind); return lp ? { launchPick: lp } : {}; })(),
       companyDefault: isCompany() && !raw.providers?.[kind]?.backend && !sessions.some(session => baseKind(session.kind) === kind) };
     if (p.backend === 'proxy') return [kind, { backend: 'proxy', upstream: p.upstream, baseURL: '', apiKeySet: false,
-      model: p.model || (p.upstream === 'gateway' ? gatewayStore().read(dataDir()).model : proxyModels().DEFAULT_MODEL),
+      model: suggestedModel(p) || (p.upstream === 'gateway' ? gatewayStore().read(dataDir()).model : proxyModels().DEFAULT_MODEL),
       models: proxyModels().MODELS.map(m => ({ ...m })), ...common, ...(kind === 'codex' ? { wireApi: 'responses' } : {}) }];
     return [kind, { backend: backendOf(p), baseURL: p.baseURL || '', apiKeySet: !!p.apiKey, model: p.model || '', ...(p.modelList?.length > 1 ? { ownModels: p.modelList } : {}), ...common,
       ...(kind === 'codex' ? { wireApi: p.wireApi || 'responses' } : {}) }];
@@ -303,7 +313,7 @@ function applyCompanyConfig(config, raw) {
     config[kind + 'ApiKey'] = p.apiKey || '';
     config[kind + 'ApiKeyNeedsInput'] = !!p.apiKeyNeedsInput;
     config[kind + 'ApiBaseUrl'] = p.baseURL || '';
-    config[kind + 'ApiModel'] = p.model || '';
+    config[kind + 'ApiModel'] = suggestedModel(p);
     // 自有接口填的多个模型（Codex 写进模型目录，卡片里可切换）。
     if (kind === 'codex') config.codexApiModels = Array.isArray(p.modelList) ? p.modelList : [];
     config[kind + 'SubscriptionProfiles'] = [];
@@ -313,7 +323,7 @@ function applyCompanyConfig(config, raw) {
   // DSH 自有接口（2026-11-20）：填了接口地址就直连（core/company-model-proxy.js dshOwnRoute），不再一律当「没配」。
   config.dshBackend = dsh.backend === 'proxy' ? 'proxy' : dsh.baseURL ? 'api' : 'local';
   config.dshUpstream = dsh.backend === 'proxy' ? dsh.upstream : '';
-  config.dshApiModel = dsh.backend === 'proxy' ? (dsh.model || (dsh.upstream === 'gateway' ? gatewayStore().PREFERRED_MODEL : proxyModels().DEFAULT_MODEL)) : dsh.model || '';
+  config.dshApiModel = dsh.backend === 'proxy' ? (suggestedModel(dsh) || (dsh.upstream === 'gateway' ? gatewayStore().PREFERRED_MODEL : proxyModels().DEFAULT_MODEL)) : dsh.model || '';
   config.dshApiBaseUrl = config.dshBackend === 'api' ? dsh.baseURL : '';
   config.dshApiKey = config.dshBackend === 'api' ? dsh.apiKey || '' : '';
   config.dshApiKeyNeedsInput = !!dsh.apiKeyNeedsInput;
@@ -365,7 +375,12 @@ function assertLaunchConfigured(kind, config, opts = {}) {
   }
   if (config[kind + 'Backend'] === 'proxy') {
     if (config[kind + 'Upstream'] === 'gateway') { gatewayReady(); return; }
-    if (config[kind + 'ApiModel']) proxyModels().normalizeModel(config[kind + 'ApiModel']);
+    const shared = require('./lan-pool').clientCatalog(dataDir());
+    // Legacy clients get the first verified list in ensureLaunchAuth, after this
+    // check. No use of a local default before that. The actual route checks again.
+    if (shared) {
+      if (shared.length && opts?.model) proxyModels().normalizeModel(opts.model);
+    } else if (config[kind + 'ApiModel']) proxyModels().normalizeModel(config[kind + 'ApiModel']);
     return;
   }
   if (config[kind + 'ApiKeyNeedsInput']) throw new Error(secrets.KEY_NEEDED);

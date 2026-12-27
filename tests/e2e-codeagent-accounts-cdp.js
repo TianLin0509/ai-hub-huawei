@@ -76,7 +76,7 @@ async function run() {
     } });
     cdp = await connectFirstPage(hub, t => /renderer[\\/]index\.html/.test(t.url));
     await wait(() => cdp.eval('!!window.__codeagentAccountsOpen && !!window.WorkspaceController'), 'renderer ready');
-    await cdp.eval("(()=>{window.__accountCalls=[];const ipc=require('electron').ipcRenderer;const invoke=ipc.invoke.bind(ipc);ipc.invoke=(...args)=>{if(args[0]==='create-session'||args[0].startsWith('codeagent-pool:'))window.__accountCalls.push(args);if(args[0]==='codeagent-pool:list'&&window.__accountListFailure)return Promise.resolve({ok:false,error:'fixture list unavailable'});return invoke(...args)};window.confirm=()=>true})()");
+    await cdp.eval("(()=>{window.__accountCalls=[];const ipc=require('electron').ipcRenderer;const invoke=ipc.invoke.bind(ipc);ipc.invoke=(...args)=>{if(args[0]==='create-session'||args[0].startsWith('codeagent-pool:'))window.__accountCalls.push(args);if(args[0]==='codeagent-pool:list'&&window.__accountListFailure)return Promise.resolve({ok:false,error:'fixture list unavailable'});return invoke(...args)}})()");
     // Token 页号池按窗口高度分页（2026-12-09）；本用例按旧版逐行断言全部账号，E2E_POOL_PAGE_SIZE 固定每页行数让全部账号同屏。
     if (process.env.E2E_POOL_PAGE_SIZE) await cdp.eval(`window.__tkPoolPageSize=${Number(process.env.E2E_POOL_PAGE_SIZE)}`);
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 960, deviceScaleFactor: 1, mobile: false });
@@ -295,6 +295,7 @@ async function run() {
     await wait(async () => (await text()).includes('模型权限已更新'), 'explicit model probe', 180000);
     ok('账号行真实获取模型权限成功（本地CodeAgent菜单夹具）');
     await click(`[data-ca=menu][data-id="${added.id}"]`); await click(`[data-ca=remove][data-id="${added.id}"]`);
+    await click('dialog.hub-dialog[open] .hub-button-primary');
     await wait(async () => !(await invoke('codeagent-pool:list')).accounts.some(a => a.id === added.id), 'remove account');
     ok('更多菜单真实移出未被会话使用的账号');
     await click('#btn-home');

@@ -1,4 +1,10 @@
 {
+ "授权资料目录？": "Allow access to this folder?",
+ "加入目录": "Add folder",
+ "清空口径笔记？": "Clear saved guidelines?",
+ "全部清空": "Clear all",
+ "离开团队？": "Leave the team?",
+ "离开团队": "Leave team",
  "官方市场组件没装上（{0}），下载超时，请检查公司网络后重试": "Market component setup failed ({0}). The download timed out. Check your work network and retry.",
  "官方市场组件没装上（{0}），连不上组件源，请检查公司网络后重试": "Market component setup failed ({0}). Can't reach the registry. Check your work network and retry.",
  "官方市场组件没装上（{0}），组件源证书校验失败，请联系技术支持确认证书后重试": "Market component setup failed ({0}). Certificate verification failed. Contact support to check the registry certificate before retrying.",

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="codex">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'">
+<link rel="stylesheet" href="styles/base.css">
+<link rel="stylesheet" href="styles/ui-polish.css">
+<style>
+  html, body { margin:0; height:auto; overflow:auto; background:var(--surface-overlay); }
+  #decision { position:relative; width:100%; max-height:none; box-shadow:none; padding:24px; border-radius:10px; }
+  .hub-decision-heading { -webkit-app-region:drag; }
+  #symbol { font:bold 20px sans-serif; }
+  #actions:has(button:nth-child(4)) { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  #actions .hub-button-danger { border-color:transparent; }
+  #actions button:focus-visible { outline-offset:2px; }
+  @media (max-width:430px) { #actions:has(button:nth-child(4)) { grid-template-columns:1fr; } }
+  #option:not([hidden]) { display:flex; align-items:center; gap:8px; font-size:14px; color:var(--fg-default); margin-top:20px; }
+  #actions { position:sticky; bottom:0; padding:10px 0; margin:10px 0 -10px; background:var(--surface-overlay); }
+  #check { accent-color:var(--brand); }
+</style>
+</head>
+<body>
+<section id="decision" class="hub-dialog hub-decision" role="dialog" aria-modal="true" aria-labelledby="title" aria-describedby="detail">
+  <div class="hub-decision-heading"><div id="symbol" class="hub-dialog-icon" aria-hidden="true"></div><h2 id="title"></h2></div>
+  <p class="hub-dialog-body" id="detail"></p>
+  <label id="option" hidden><input id="check" type="checkbox"><span id="label"></span></label>
+  <footer class="hub-dialog-actions" id="actions"></footer>
+  <button type="button" id="dismiss" class="hub-decision-dismiss">×</button>
+</section>
+</body>
+</html>

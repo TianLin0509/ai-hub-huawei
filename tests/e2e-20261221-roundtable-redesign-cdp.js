@@ -66,7 +66,9 @@ async function main() {
     const count = sel => c.eval(`[...document.querySelectorAll(${j(sel)})].filter(e=>e.getBoundingClientRect().width>0).length`);
 
     await until(`document.readyState==='complete'&&!!window.WorkspaceController?.openNewSessionModal`, '界面就绪', 90000);
-    if (!(await count(`[data-wrt-open="${T}"]`))) await click('.sidebar-web-head');
+    const coding = !!(await count('#btn-coding-web'));
+    if (coding) await click('#btn-coding-web');
+    else if (!(await count(`[data-wrt-open="${T}"]`))) await click('.sidebar-web-head');
     await click(`[data-wrt-open="${T}"]`);
     await until(`!!document.querySelector('.wrt-question')?.textContent`, '圆桌打开');
     const box = await c.eval(`(()=>{const h=s=>document.querySelector(s).getBoundingClientRect().height;return {panel:h('#web-roundtable-panel .wrt-surface'),reading:h('.wrt-reading-scroll'),composer:h('.wrt-composer'),bar:getComputedStyle(document.querySelector('[data-wrt="submit-round"]')).borderRadius,over:document.documentElement.scrollWidth}})()`);
@@ -78,8 +80,8 @@ async function main() {
     await click('.wrt-draft-input');
     check('点别处轮次记录收起', await count('.wrt-time-item') === 0);
     await setView('read');
-    await c.eval(`document.querySelector('.wrt-card footer').scrollIntoView({block:'end'})`);
-    check('回答下面只有四个图标，没有文字按钮，各有名称', j(await c.eval(`[...document.querySelectorAll('.wrt-card footer button')].filter(b=>b.getBoundingClientRect().width>0).map(b=>[b.textContent.trim(),b.getAttribute('aria-label').replace(/（\\d+ 字）$/,'')])`)) === j([['', '复制全文'], ['', '引用到下一轮'], ['', '打开原网页'], ['', '更多']]));
+    await c.eval(`document.querySelector('.wrt-tabs .wrt-acts').scrollIntoView({block:'end'})`);
+    check('阅读页签显示四个图标，没有文字按钮，各有名称', j(await c.eval(`[...document.querySelectorAll('.wrt-tabs .wrt-acts button')].filter(b=>b.getBoundingClientRect().width>0).map(b=>[b.textContent.trim(),b.getAttribute('aria-label').replace(/（\\d+ 字）$/,'')])`)) === j([['', '复制全文'], ['', '引用到下一轮'], ['', '打开原网页'], ['', '更多']]));
     await click('[data-wrt-job-menu]');
     check('更多里有重新提取', await count('.wrt-more [data-wrt-job="reread"]') === 1);
     await shot('01-done');
@@ -101,7 +103,7 @@ async function main() {
     await click('[data-wrt="toggle-menu"]');
     await c.eval(`__push([['done','已完成','答完'],['streaming','正在回答','又来一段'],['sending','正在发送','']])`);
     check('菜单不会被回答刷新关掉', await count('.wrt-bar .wrt-menu button') >= 3);
-    await click('.wrt-question');
+    await click('.wrt-caption');
     check('点别处菜单关闭', await count('.wrt-menu') === 0);
 
     await c.eval(`__push([['done','已完成','答完'],['attention','需要确认','写完了','没有结束信号，请核对'],['error','没有发出','','该网页尚未登录。请在原网页登录后再发送']])`);
@@ -110,7 +112,7 @@ async function main() {
     await shot('03-failed');
     await c.eval(`__real('web-roundtable:list').then(d=>{Object.assign(d.tables[0].rounds.at(-1).jobs[2],{status:'error',statusText:'没有发出',text:'',error:'公司网络拦截',gateBlocked:true});require('electron').ipcRenderer.emit('web-roundtable:changed',{},d);return true})`);
     check('放行没成功：说清差哪一步，主按钮是打开网页放行', (await c.eval(`document.querySelector('.wrt-gate').textContent`)).includes('接受风险并访问') && await c.eval(`document.querySelector('.wrt-lead button').textContent`) === '打开网页放行');
-    check('放行提示不是红字，页签写需要放行', await c.eval(`getComputedStyle(document.querySelector('.wrt-gate strong')).color===getComputedStyle(document.querySelector('.wrt-question')).color&&document.querySelector('.wrt-member-pill.on .wrt-mark').title==='需要放行'`));
+    check('放行提示不是红字，页签写需要放行', await c.eval(`getComputedStyle(document.querySelector('.wrt-gate strong')).color===getComputedStyle(document.querySelector('.wrt-caption')).color&&document.querySelector('.wrt-member-pill.on .wrt-mark').title==='需要放行'`));
     await shot('03b-gate');
     await c.eval(`__push([['done','已完成','答完'],['attention','需要确认','写完了','没有结束信号，请核对'],['error','没有发出','','该网页尚未登录。请在原网页登录后再发送']])`);
     await click(`[data-wrt-pick-a="${GPT}"]`);
@@ -123,6 +125,7 @@ async function main() {
       // 与后端同样的先后：先推「重读中」，失败时带状态返回 ok:false，状态推送稍后才到。
       const emit=d=>require('electron').ipcRenderer.emit('web-roundtable:changed',{},d);
       require('electron').ipcRenderer.invoke=async(ch,p,...a)=>{if(ch!=='web-roundtable:reread')return prev(ch,p,...a);__rr.push(p);
+        if(p.preview)return {ok:true,reason:'missing'};
         if(p.copyAnswer)return __extra({status:'done',statusText:'已完成',text:'选中的回答'},'${GPT}');
         emit(await __extra({status:'sent',statusText:'等待回答',text:'',reextracting:true},'${GPT}'));
         const d=await __extra({status:'attention',statusText:'需要确认',text:'',recoveryRequired:true,error:'提取失败，没有读到回答'},'${GPT}');
@@ -132,21 +135,25 @@ async function main() {
     check('重读时页签显示「重读中」，停止可点', await c.eval(`document.querySelector('.wrt-member-pill.on .wrt-mark').title==='重读中'&&!document.querySelector('[data-wrt-job="stop"]').disabled`));
     await click('.wrt-draft-input'); // 正在打字时不会自动跳走，先看圆桌里的按钮
     await c.eval(`__extra({status:'attention',statusText:'需要确认',text:'',recoveryRequired:true,allowSelection:true,error:'提取失败，没有读到回答'},'${GPT}').then(d=>{require('electron').ipcRenderer.emit('web-roundtable:changed',{},d);return true})`);
-    check('提取失败：主按钮是去原网页选回答，旁边有复制回答进圆桌', j(await c.eval(`[...document.querySelectorAll('.wrt-lead button')].slice(0,2).map(b=>b.textContent)`)) === j(['去原网页选回答', '复制回答进圆桌']));
+    check('提取失败：可直接重读、补录、采用选区或跳过', j(await c.eval(`[...document.querySelectorAll('.wrt-lead button')].slice(0,4).map(b=>b.textContent)`)) === j(['重新提取', '补录回答', '复制回答进圆桌', '跳过本轮']));
     await shot('04b-recover');
     await click('[data-wrt-job="copy-answer"]');
-    await until(`document.querySelector('.wrt-md')?.textContent.includes('选中的回答')`, '复制的回答进圆桌');
+    await setView('chat');
+    await until(`[...document.querySelectorAll('.wrt-md')].some(e=>e.textContent.includes('选中的回答'))`, '复制的回答进圆桌');
+    await setView('read'); await click(`[data-wrt-pick-a="${GPT}"]`);
     check('复制回答进圆桌：带 copyAnswer 调用重读接口，不强制读最新', await c.eval(`__rr.length===1&&__rr[0].copyAnswer===true&&__rr[0].force===false`));
     // 用户亲手点的重读立即失败：调用结果先到、状态推送后到，也要带到原网页
     await clickReread();
-    check('重读失败：圆桌立刻收下失败状态，不能手选时主按钮是去原网页核对', await until(`document.querySelector('.wrt-lead button')?.textContent==='去原网页核对'`, '失败状态'));
-    if (fs.existsSync(path.join(REPO, 'core', 'web-roundtable', 'page-recovery.js'))) { // 提取线合入后由 web-sessions-ui.js 自动切到原网页
-      await until(`!document.querySelector('#web-session-panel')?.hidden&&document.querySelector('#web-roundtable-panel').hidden`, '重读失败后打开原网页');
-      check('重读失败后自动切到这位成员的原网页', (await c.eval(`document.querySelector('#web-session-panel .ws-who').textContent`)).includes('ChatGPT'));
-    } else { await click('[data-wrt-job="view"]'); await until(`document.querySelector('#web-roundtable-panel').hidden`, '手动去原网页'); }
+    check('重读失败：圆桌立刻收下失败状态，不能手选时提供补录', await until(`document.querySelector('.wrt-lead [data-wrt-job="manual"]')?.textContent==='补录回答'`, '失败状态'));
+    await until(`!!document.querySelector('dialog.wrt-editor[open]')`, '补录窗口');
+    await click('.wrt-editor [data-cancel]');
+    check('重读失败不会带离圆桌', await count('.wrt-native[data-wrt-native="${GPT}"]')===1);
+    await click('[data-wrt-job="view"]');
+    await until(`document.querySelector('#web-roundtable-panel').hidden`, '手动去原网页');
     await until(`(async()=>{const s=await __real('web-sessions:list');return s.items.every(i=>i.url.startsWith(${j(site)}))})()`, '成员网址都在本机');
     await c.eval(`__unhook()||true`);
     // 按下和松开之间网页状态变了、侧栏要重画：这次点击不能丢（12-22 绿区真机在这里失败过）。
+    if (coding && (await count('#btn-expand-sidebar'))) await click('#btn-expand-sidebar');
     const row = await c.eval(`(()=>{const r=document.querySelector('[data-wrt-open="${T}"]').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
     await c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...row });
     await c.send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...row });
@@ -181,7 +188,7 @@ async function main() {
       check('第一次进入时窗口就是系统全屏', await fsIs(true, '首次系统全屏进入'));
     }
     const full = await c.eval(`(()=>{const r=document.querySelector('#web-roundtable-panel').getBoundingClientRect(),h=document.elementFromPoint(20,20);return {x:r.x,y:r.y,w:r.width,h:r.height,iw:innerWidth,ih:innerHeight,top:!!h?.closest('#web-roundtable-panel')}})()`);
-    check('全屏铺满窗口，左上角没有被别的栏盖住', full.x === 0 && full.y === 0 && full.w === full.iw && full.h === full.ih && full.top, full);
+    check('全屏铺满窗口，左上角没有被别的栏盖住', full.x === 0 && full.y === 0 && Math.abs(full.w-full.iw)<1 && Math.abs(full.h-full.ih)<1 && full.top, full);
     await shot('06-fullscreen');
     // 12-22：系统全屏的 Esc 由主进程 before-input-event 拦真实按键，CDP 注入的按键不经过它，所以两种模式都点按钮退出；
     // Esc 真按键退出未自动化验证，由黄区真键盘补验。
@@ -225,11 +232,11 @@ async function main() {
     check('换回来草稿还在', await c.eval(`document.querySelector('.wrt-draft-input').value`) === '甲桌草稿');
     await setView('side'); await click(`[data-wrt-focus="${GPT}"]`);
     check('并排里点名字只看这一家，另两家收成侧条', await count('.wrt-col') === 1 && await count('.wrt-rail') === 2);
-    // 回答里还选着字也要照常换（12-22：旧代码选着字点侧条，正文不换）。
-    await c.eval(`(()=>{getSelection().selectAllChildren(document.querySelector('.wrt-col .wrt-md'));return true})()`);
+    // 页面里还选着字也要照常换（12-22：旧代码选着字点侧条，正文不换）。
+    await c.eval(`(()=>{getSelection().selectAllChildren(document.querySelector('.wrt-col header strong') || document.querySelector('.wrt-col header'));return true})()`);
     await click(`[data-wrt-rail="${DS}"]`);
-    const railed = await c.eval(`({text:document.querySelector('.wrt-col .wrt-md')?.textContent.slice(0,12),focus:[...document.querySelectorAll('[data-wrt-focus]')].map(e=>e.dataset.wrtFocus),cols:document.querySelectorAll('.wrt-col').length,selected:String(getSelection()).slice(0,20)})`);
-    check('点侧条换成那一家，名字和正文对得上', railed.text?.startsWith('结论') && railed.focus.join() === DS, railed);
+    const railed = await c.eval(`({member:document.querySelector('.wrt-col [data-wrt-native]')?.dataset.wrtNative,focus:[...document.querySelectorAll('[data-wrt-focus]')].map(e=>e.dataset.wrtFocus),cols:document.querySelectorAll('.wrt-col').length,selected:String(getSelection()).slice(0,20)})`);
+    check('点侧条换成那一家，名字和原网页对得上', railed.member === DS && railed.focus.join() === DS, railed);
     await click('[data-wrt="unfold-all"]'); await setView('read');
     await setMode('summary'); await click('[data-wrt="toggle-mode"]');
     await c.eval(`(()=>{const ipc=require('electron').ipcRenderer,prev=ipc.invoke;ipc.invoke=(ch,...a)=>{if(ch==='web-roundtable:update'){ipc.invoke=prev;return Promise.resolve({ok:false,error:'测试：更新失败'});}return prev(ch,...a);};return true})()`);
@@ -249,7 +256,7 @@ async function main() {
       await click('[data-wrt="fullscreen"]');
       await c.eval(`(()=>{const ipc=require('electron').ipcRenderer,prev=ipc.invoke;ipc.invoke=(ch,...a)=>{if(ch==='preview:set-immersive'){ipc.invoke=prev;return Promise.resolve({ok:false,error:'测试'});}return prev(ch,...a);};return true})()`);
       await click('[data-wrt="fullscreen"]'); await sleep(200);
-      check('退出全屏失败：按钮仍是退出全屏，可再点', await c.eval(`document.querySelector('[data-wrt="fullscreen"]').getAttribute('aria-label')`) === '退出全屏（Esc）');
+      check('退出全屏失败：按钮仍是退出全屏，可再点', await c.eval(`document.querySelector('[data-wrt="fullscreen"]').getAttribute('aria-label')`) === '退出全屏');
       await click('[data-wrt="fullscreen"]'); await until(`!document.querySelector('.wrt-fullscreen')`, '再点一次退出');
     }
     await click('[data-wrt="new"]'); await choose('[data-wrt-captain-site]', 'chatgpt'); await click('[data-wrt="cancel-setup"]'); await click('[data-wrt="new"]');

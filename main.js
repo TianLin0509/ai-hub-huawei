@@ -75,6 +75,7 @@ const {
 const { spawn } = require('child_process');
 const { launchHubInstance } = require('./core/hub-instance-launcher.js');
 const hubInstancePrompt = require('./core/hub-instance-prompt.js');
+const { askHubDecision } = require('./main/hub-decision');
 // 统一进程启动时间戳口径（#2968）：控制文件、/api/instance-focus 与多开探测共用进程启动时刻。
 const HUB_PROCESS_STARTED_AT = hubInstancePrompt.getProcessStartedAt();
 // 多开切换提示（#2968）在 createWindow 与后台服务启动之前完成：选「切过去」即快速退出，绝不先起后台子进程或弹第二个窗口。
@@ -355,7 +356,15 @@ process.on('uncaughtException', (e) => {
   // 先写崩溃文件、弹人话对话框再退出（之前原样 rethrow，用户只看到 Hub 消失）。
   require('./core/fatal-error-report.js').reportFatal(e, {
     dataDir: require('./core/data-dir.js').getHubDataDir(),
-    showDialog: (title, content) => require('electron').dialog.showErrorBox(title, content),
+    showDialog: (title, content) => {
+      const { Notification } = require('electron');
+      const body = content.split('\n\n').slice(0, 2).join('\n');
+      console.error('[fatal]', title, body);
+      if (process.env.CLAUDE_HUB_E2E === '1' || process.env.CLAUDE_HUB_E2E_WINDOW_MODE === 'hidden') return;
+      // 即使 Electron 还未就绪，也让用户看清原因和本地诊断文件位置。绝不传递异常原文。
+      if (process.platform === 'win32' && require('./main/fatal-notice').showFatalNotice(body)) return;
+      if (app.isReady() && Notification.isSupported()) new Notification({ title, body, silent: true }).show();
+    },
     exit: code => { try { require('electron').app.exit(code); } catch { process.exit(code); } },
     version: (() => { try { return require('./package.json').version; } catch { return ''; } })(),
   });
@@ -2000,6 +2009,7 @@ function createWindow() {
       titleBarOverlay: { ...HUB_TITLE_BAR_OVERLAY_DEFAULT },
     }),
     webPreferences: {
+      disableDialogs: true, // 只限工作台本身，内嵌网站和文件选择器仍由各自处理。
       nodeIntegration: true,
       contextIsolation: false,
       sandbox: false,
@@ -3750,6 +3760,11 @@ try {
     quit: () => app.quit(),
     isEnabled: () => optionalFeatures.get('tray') && !keepIsolatedE2EWindowHidden(),
     canNotify: () => desktopNoticesAllowed(),
+    focusDecision: require('./main/hub-decision').focusHubDecision,
+    askNoTray: win => askHubDecision({
+      title: '无法最小化到托盘', message: '暂时无法创建托盘图标。要退出 AI Hub 吗？',
+      buttons: ['退出 AI Hub', '取消'], dangerId: 0, defaultId: 1, cancelId: 1,
+    }, win).then(r => r.response === 0 ? 'quit' : 'cancel'),
     // 首次点关闭时问「最小化到托盘 / 退出」（2026-11-21）。隔离测试实例默认不问（关窗口要直接走退出），
     // 专测这个选择框时设 CLAUDE_HUB_CLOSE_PROMPT=1。
     closeChoice: {
@@ -3763,7 +3778,8 @@ try {
           process.env.CLAUDE_HUB_CLOSE_PROMPT_ANSWER = answers.slice(1).join(',');
           return ['tray', 'quit', 'cancel'].includes(answers[0]) ? answers[0] : 'cancel';
         }
-        return tc.closeChoiceFromButton(dialog.showMessageBoxSync(win, tc.closeChoiceDialogOptions()));
+        return askHubDecision({ ...tc.closeChoiceDialogOptions(), dangerId: 1 }, win)
+          .then(({ response }) => tc.closeChoiceFromButton(response));
       },
       remember: tray => optionalFeatures.rememberCloseChoice(tray),
     },
@@ -3800,9 +3816,10 @@ function askBusyQuit(win, list, { action = 'quit', allowTray = false } = {}) {
     return ['tray', 'quit', 'cancel', 'wait'].includes(answers[0]) ? answers[0] : 'cancel';
   }
   const options = qg.busyQuitDialogOptions(list, { action, allowTray });
-  const index = win ? dialog.showMessageBoxSync(win, options) : dialog.showMessageBoxSync(options);
-  const choice = qg.busyQuitChoiceFromButton(index, { allowTray });
-  return choice === 'now' ? 'quit' : choice;
+  return askHubDecision({ ...options, dangerId: options.buttons.length - 2 }, win).then(({ response }) => {
+    const choice = qg.busyQuitChoiceFromButton(response, { allowTray });
+    return choice === 'now' ? 'quit' : choice;
+  });
 }
 let quitWaiter = null;
 app.on('will-quit', () => { try { quitWaiter?.dispose(); } catch { /* 没建过 */ } });
@@ -4102,7 +4119,7 @@ try {
     const outlookMailGate = require('./core/outlook-mail/gate').createOutlookMailGate({ dataDir: getHubDataDir(), serviceDeps: {
       // 首次查邮件的一次授权：用户让 AI 查邮件时才弹，默认按钮为「不允许」，允许后永久生效。
       confirm: async ({ title, detail }) => {
-        const r = await dialog.showMessageBox(mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined, { type: 'question', buttons: ['允许', '不允许'], defaultId: 1, cancelId: 1, noLink: true, title: 'AI HUB', message: title, detail });
+        const r = await askHubDecision({ type: 'question', buttons: ['允许', '不允许'], defaultId: 1, cancelId: 1, title: 'AI HUB', message: title, detail }, mainWindow);
         return r.response === 0;
       },
       // 只给隔离端到端测试：换上假 Outlook（测试环境没有真实 Outlook）；生产实例和普通启动不会走到这里。
@@ -7557,6 +7574,7 @@ app.whenReady().then(async () => {
     return earlyControlWriteInFlight;
   };
 
+  let switchFailed = false;
   // 多开提示（体验 7，#2968）：必须在 createWindow() 与后台服务启动前探测已有活实例，
   // 弹独立无父窗的前台提示框（不挂隐藏主窗、绝不先弹第二个最大化窗）；选「切过去」唤醒旧窗后直接 app.exit(0) 秒退。
   if (!isIsolatedHub() || process.env.CLAUDE_HUB_MULTI_OPEN_PROMPT === '1') {
@@ -7568,7 +7586,7 @@ app.whenReady().then(async () => {
         enabled: () => optionalFeatures.get('multiOpen'),
         setSuppressed: () => { optionalFeatures.set('multiOpen', false); sendToRenderer('optional-features:changed', optionalFeatureList()); },
         registerSelf: registerHubControlEarly,
-        showMessageBox: options => {
+        askUser: options => {
           // 隔离端到端测试：按环境变量自动作答（0=切过去，1=再开一个），只记日志；未设变量时弹真实独立前景框。
           const answer = isIsolatedHub() ? process.env.CLAUDE_HUB_MULTI_OPEN_PROMPT_ANSWER : '';
           if (answer === '0' || answer === '1') {
@@ -7576,7 +7594,7 @@ app.whenReady().then(async () => {
             return Promise.resolve({ response: Number(answer), checkboxChecked: false });
           }
           try { if (typeof app.focus === 'function') app.focus({ steal: true }); } catch (_) {}
-          return dialog.showMessageBox(options);
+          return askHubDecision(options);
         },
         quit: () => { switchedToOther = true; },
       });
@@ -7590,9 +7608,7 @@ app.whenReady().then(async () => {
       if (result.action === 'switch-failed') {
         const answer = isIsolatedHub() ? process.env.CLAUDE_HUB_MULTI_OPEN_PROMPT_ANSWER : '';
         if (answer !== '0' && answer !== '1') {
-          const options = { type: 'info', title: 'AI Hub', message: '没能切过去', detail: '已开的那个 Hub 没有响应，这个窗口照常可用。', buttons: ['知道了'], noLink: true };
-          try { if (typeof app.focus === 'function') app.focus({ steal: true }); } catch (_) {}
-          await dialog.showMessageBox(options);
+          switchFailed = true;
         }
       }
     } catch (error) {
@@ -7845,6 +7861,8 @@ app.whenReady().then(async () => {
   } catch (error) { console.warn('[window] hang-stack opt-in failed:', error && error.message); }
   traceStartup('createWindow start');
   createWindow();
+  if (switchFailed) mainWindow.webContents.once('did-finish-load', () =>
+    sendToRenderer('session-notice', { level: 'warning', message: '已开的那个 Hub 没有响应，这个窗口照常可用。' }));
   traceStartup('createWindow done');
   sendToRenderer('hook-status', { up: hookPort !== null, port: hookPort, message: fallbackMessage(hookBinding) });
 
@@ -8236,6 +8254,8 @@ app.on('before-quit', (event) => {
 });
 
 app.on('window-all-closed', () => {
+  // 多开选择框先于主窗口，点「再开一个」关掉的只是启动提示。
+  if (!mainWindowCreatedOnce) return;
   void beginGracefulHubShutdown('window-all-closed');
 });
 

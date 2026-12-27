@@ -133,6 +133,14 @@ function parseCardId(id) {
   return m ? { base: m[1], model: m[2] } : { base: String(id || ''), model: '' };
 }
 
+function refreshedSharedPick(pick, provider, status) {
+  if (!status?.shared || pick?.source !== 'company' || !pick.model) return pick;
+  const available = companyModels(provider);
+  if (!available.length || available.some(m => m.id === pick.model)) return pick;
+  const model = available.find(m => m.id === provider.model) || available[0];
+  return { source: 'company', model: model.id };
+}
+
 function companyModels(provider) {
   const list = Array.isArray(provider?.companyModels) && provider.companyModels.length ? provider.companyModels
     : Array.isArray(provider?.models) ? provider.models : [];
@@ -464,4 +472,4 @@ function renderCards(cards, escapeHtml) {
 }
 
 module.exports = { COMPANY_KINDS, ZONE_NEEDED, unavailableNote, proxyReason, proxyBadge, companyModels, gatewayModels, preferredModel, apiSources, gatewayCardId, parseGatewayCardId, sourceLaunchOpts, sourceProblem, ownModelList, profileModels, parseCardId, defaultPick, saveRequest, launchPickRequest, memberSaveRequests, cardsFor, renderCards, codeagentGatewayHint, codeagentCatalogFailure, createCatalogRetry, gatewayLaunchTarget, foldCards,
-  modelOptions, sessionRoute, sessionLine, optionsForSession };
+  modelOptions, sessionRoute, sessionLine, optionsForSession, refreshedSharedPick };

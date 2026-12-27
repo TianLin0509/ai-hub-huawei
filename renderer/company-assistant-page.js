@@ -1567,7 +1567,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     tabBody.querySelector('[data-slot="phone-bot"]').onclick = async e => {
       const btn = e.target.closest('[data-x]'), x = btn?.dataset.x;
       if (!x) return;
-      if ((x === 'bot-recreate' || x === 'bot-forget') && !confirm('解除绑定后旧助手不再接话。继续吗？')) return;
+      if ((x === 'bot-recreate' || x === 'bot-forget') && !await require('./ui-feedback').confirmHubAction('解除绑定后，旧助手将不再接收消息。', { title: x === 'bot-recreate' ? '重新创建助手？' : '解除助手绑定？', acceptLabel: x === 'bot-recreate' ? '重新创建' : '解除绑定', danger: true })) return;
       btn.disabled = true;
       try {
         if (x === 'bot-register') await call('bot-register');

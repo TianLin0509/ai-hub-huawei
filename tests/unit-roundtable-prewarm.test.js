@@ -29,7 +29,8 @@ function fixture(t, load, options={}, onRoundtableChanged) {
           {ready:true,unused:!wc.used} : true,
       });
     }
-    setBackgroundColor(){} setVisible(v){this.visible=v;} setBounds(){}
+    setBackgroundColor(){} setVisible(v){this.visible=v;} setBounds(b){this.bounds=b;}
+    getBounds(){return this.bounds;} getVisible(){return this.visible;}
   }
   const win={isDestroyed:()=>false,contentView:{children:views,removeChildView(){}}};
   const logger={warn(...args){logs.push(JSON.stringify(args));},log(...args){logs.push(JSON.stringify(args));}};
@@ -41,6 +42,44 @@ function fixture(t, load, options={}, onRoundtableChanged) {
   t.after(()=>{close();fs.rmSync(dataDir,{recursive:true,force:true});});
   return {web,rt,views,loads,logs,dataDir,close};
 }
+test('原网页布局只接受本桌成员，遮挡、右分屏和独立网页各自收放，切界面不重新加载', async t=>{
+  const {rt, web, views, loads}=fixture(t);
+  const {tables:[table]}=rt.create({sites:['deepseek','chatgpt','gemini']});
+  await tick();
+  const [a,b,c]=table.members;
+  const cell=id=>({id,bounds:{x:50,y:60,width:280,height:350},zoom:0.8});
+  const layout=(ids,opts={})=>web.setLayout({tableId:table.id,cells:ids.map(cell),...opts});
+  for (const v of views) {
+    v.webContents.getZoomFactor=()=>v.zoom??1.1;
+    v.webContents.setZoomFactor=z=>{v.zoom=z;};
+  }
+  assert.deepEqual(layout([a,b,c],{tableId:'other'}).shownIds,[]);
+  const other=web.create({site:'kimi'});
+  assert.deepEqual(layout([a,a,other.id]).shownIds,[a]);
+  assert.deepEqual(layout([a,b,c]).shownIds,[a,b,c]);
+  assert.ok(views.every(v=>v.visible && v.zoom===0.8));
+  layout([a,b,c],{covered:true});
+  assert.ok(views.every(v=>!v.visible));
+  layout([a]); layout([b],{slot:'secondary'});
+  layout([]);
+  assert.deepEqual(web.list().cells.filter(x=>x.shown).map(x=>x.id),[b]);
+  web.show({id:a,bounds:cell(a).bounds});
+  layout([],{slot:'secondary'});
+  assert.equal(web.list().shownId,a);
+  assert.ok(views.every(v=>v.zoom===1.1));
+  assert.equal(loads.length,3);
+});
+test('网页布局和临时截图只接收主窗口的请求', async ()=>{
+  const handlers={};
+  const {registerWebSessionsIpc}=require('../main/web-sessions');
+  const win={isDestroyed:()=>false,webContents:{}};
+  registerWebSessionsIpc({handle:(k,f)=>{handlers[k]=f;}},{getWindow:()=>win,
+    web:{setLayout:()=>({ok:true}),snapshot:()=>({ok:true})}});
+  for (const name of ['web-sessions:layout','web-sessions:snapshot']) {
+    assert.equal((await handlers[name]({sender:{}})).ok,false);
+    assert.equal((await handlers[name]({sender:win.webContents})).ok,true);
+  }
+});
 test('creation warms at most three, remove cancels waiting and active pages', async t=>{
   const {rt,views}=fixture(t,()=>delay(100));
   const r=rt.create({sites:SUPPORTED});

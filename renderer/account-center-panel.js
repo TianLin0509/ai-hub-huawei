@@ -35,7 +35,7 @@ function createAccountCenterPanel({ document, ipcRenderer, escapeHtml: esc, conf
 切换会关闭它（登录资料保留，未发送的草稿可能丢失）。
 
 确认切换吗？`;
-        if (!window.confirm(ask)) { notice = '已取消，原来的登录窗口保持运行'; return; }
+        if (!await require('./ui-feedback').confirmHubAction(ask, { title: '切换登录环境？', acceptLabel: '切换环境', danger: true })) { notice = '已取消，原来的登录窗口保持运行'; return; }
         r = await ipcRenderer.invoke('vps-login:' + name, { profileId, url, confirmed: true });
       }
       if (!r?.ok) throw Error(r?.error || '登录环境未响应');
@@ -76,7 +76,7 @@ function createAccountCenterPanel({ document, ipcRenderer, escapeHtml: esc, conf
     try {
       let r = await ipcRenderer.invoke('mailbox:' + name, payload);
       if (name === 'open' && r?.ok && r.data?.needsConfirmation) {
-        if (!window.confirm(`登录环境「${r.data.others.join('、')}」还开着。\n切换会关闭它（登录资料保留，未发送的草稿可能丢失）。\n\n确认切换吗？`)) { notice = '已取消，原来的登录窗口保持运行'; return; }
+        if (!await require('./ui-feedback').confirmHubAction(`登录环境「${r.data.others.join('、')}」还开着。\n切换会关闭它（登录资料保留，未发送的草稿可能丢失）。\n\n确认切换吗？`, { title: '切换登录环境？', acceptLabel: '切换环境', danger: true })) { notice = '已取消，原来的登录窗口保持运行'; return; }
         r = await ipcRenderer.invoke('mailbox:open', { ...payload, confirmed: true });
       }
       if (!r?.ok) throw Error(r?.error || '邮箱操作未完成');

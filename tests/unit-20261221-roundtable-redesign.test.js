@@ -34,19 +34,24 @@ function actionsFor(job, exists = true) {
 test('四种状态的操作：主按钮最多一个，且排在最前', () => {
   const cases = [
     [{ status: 'done', text: '答' }, null, ['copy', 'quote-next', 'view', 'reread']],
-    [{ status: 'streaming', text: '答' }, null, ['stop', 'copy', 'quote-next', 'view', 'skip']],
-    [{ status: 'error', error: '网页没有回应' }, 'resend', ['resend', 'view', 'reread', 'force', 'skip']],
-    [{ status: 'error', error: '该网页尚未登录。' }, 'view', ['view', 'resend', 'reread', 'force', 'skip']],
-    [{ status: 'attention', text: '答' }, 'accept', ['accept', 'reread', 'copy', 'quote-next', 'view', 'force', 'skip']],
-    [{ status: 'attention' }, 'reread', ['reread', 'view', 'force', 'skip']],
-    [{ status: 'attention', recoveryRequired: true }, 'view', ['view', 'reread', 'force', 'skip']],
-    [{ status: 'attention', recoveryRequired: true, allowSelection: true }, 'view', ['view', 'copy-answer', 'reread', 'force', 'skip']],
-    [{ status: 'attention', recoveryRequired: true, allowSelection: true, text: '半截' }, 'view', ['view', 'copy-answer', 'accept', 'reread', 'copy', 'quote-next', 'force', 'skip']],
-    [{ status: 'sent', reextracting: true, busy: 'reread' }, null, ['stop', 'view', 'skip']],
+    [{ status: 'streaming', text: '答' }, null, ['skip', 'stop', 'copy', 'quote-next', 'view']],
+    [{ status: 'error', error: '网页没有回应' }, 'resend', ['resend', 'skip', 'view', 'reread', 'force']],
+    [{ status: 'error', error: '该网页尚未登录。' }, 'view', ['view', 'resend', 'skip', 'reread', 'force']],
+    [{ status: 'attention', text: '答' }, 'accept', ['accept', 'reread', 'manual', 'skip', 'copy', 'quote-next', 'view', 'force']],
+    [{ status: 'attention' }, 'reread', ['reread', 'manual', 'skip', 'view', 'force']],
+    [{ status: 'attention', recoveryRequired: true }, 'reread', ['reread', 'manual', 'skip', 'view', 'force']],
+    [{ status: 'attention', recoveryRequired: true, allowSelection: true }, 'reread', ['reread', 'manual', 'copy-answer', 'skip', 'view', 'force']],
+    [{ status: 'attention', recoveryRequired: true, allowSelection: true, text: '半截' }, 'accept', ['accept', 'reread', 'manual', 'copy-answer', 'skip', 'copy', 'quote-next', 'view', 'force']],
+    [{ status: 'sent', reextracting: true, busy: 'reread' }, null, ['skip', 'stop', 'view']],
+    [{ status: 'skipped' }, null, ['manual', 'view']],
   ];
   for (const [job, primary, expected] of cases) {
     const got = actionsFor(job);
     assert.deepEqual(got.map(b => b.act), expected, JSON.stringify(job));
+    for (const b of got.filter(x => ['manual','skip'].includes(x.act))) {
+      assert.ok(!b.inMenu && !b.icon);
+      assert.match(b.attrs,/data-wrt-tip="[^"]+"/);
+    }
     const main = got.filter(b => b.cls === 'wrt-primary');
     assert.deepEqual(main.map(b => b.act), primary ? [primary] : []);
     if (primary) assert.equal(got[0].act, primary);
@@ -149,9 +154,14 @@ test('后台接手重读后其他按钮放开：等网页加载时也能停止�
   assert.ok(actionsFor({ status: 'sent', reextracting: true, busy: 'stop' }).every(b => b.attrs.includes('disabled')), '点了停止之后不能连点');
 });
 
-test('不能手选回答时不出「复制回答进圆桌」，主按钮改说「去原网页核对」', () => {
-  assert.equal(actionsFor({ status: 'attention', recoveryRequired: true })[0].label, '去原网页核对');
-  assert.equal(actionsFor({ status: 'attention', recoveryRequired: true, allowSelection: true })[0].label, '去原网页选回答');
+test('核对失败始终可以补录，只有可核对选区才直接复制回答', () => {
+  for (const allowSelection of [true,false]) {
+    const buttons=actionsFor({status:'attention',recoveryRequired:true,allowSelection});
+    assert.equal(buttons[0].label,'重新提取');
+    assert.equal(buttons[1].label,'补录回答');
+    assert.equal(buttons.some(b=>b.act==='copy-answer'),allowSelection);
+    assert.ok(buttons.some(b=>b.act==='view'));
+  }
 });
 test('重读失败带回的状态要收下；切到原网页只由 web-sessions-ui.js 判断，圆桌不重复跳', () => {
   assert.match(ui, /Object\.assign\(new Error\([^\n]+\), \{ state: result \}\)/);

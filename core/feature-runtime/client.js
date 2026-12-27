@@ -16,7 +16,12 @@ const deps = {
   ensureProxy: source => require('../feature-agent-choice').ensureProxy(source),
   log: () => {},
   // 账号模型目录是否已落盘（反代启动后刷新一次）。没落盘时 Hub 只能用内置默认模型，这个号未必有。
-  catalogReady: dataDir => { try { return !!require('../company-proxy/model-catalog.cjs').readCache(dataDir); } catch { return true; } },
+  catalogReady: dataDir => {
+    try {
+      const shared = require('../lan-pool').clientCatalog(dataDir);
+      return shared ? shared.length > 0 : !!require('../company-proxy/model-catalog.cjs').readCache(dataDir);
+    } catch { return true; }
+  },
   catalogWaitMs: 8000,
   // 单测注入了 route 时默认不等目录；要测这段时打开。
   waitCatalogWithInjectedRoute: false,

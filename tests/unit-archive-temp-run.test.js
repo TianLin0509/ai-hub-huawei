@@ -63,11 +63,11 @@ test('startup warning only fires for packaged Windows builds in an archive temp 
   const shown = [];
   let quit = 0;
   const app = { isPackaged: true, whenReady: () => Promise.resolve(), quit: () => { quit += 1; } };
-  const dialog = { showMessageBox: async options => { shown.push(options); return { response: 0 }; } };
+  const ask = async options => { shown.push(options); return { response: 0 }; };
   const exe = 'C:\\Users\\u\\AppData\\Local\\Temp\\Rar$EXa1.2.rartemp\\AI Hub Community.exe';
-  assert.strictEqual(run.warnIfRunningFromArchive({ app, dialog, execPath: 'D:\\AIHub\\AI Hub Community.exe' }), null);
-  assert.strictEqual(run.warnIfRunningFromArchive({ app, dialog, execPath: exe, isPackaged: false }), null);
-  const hit = run.warnIfRunningFromArchive({ app, dialog, execPath: exe });
+  assert.strictEqual(run.warnIfRunningFromArchive({ app, ask, execPath: 'D:\\AIHub\\AI Hub Community.exe' }), null);
+  assert.strictEqual(run.warnIfRunningFromArchive({ app, ask, execPath: exe, isPackaged: false }), null);
+  const hit = run.warnIfRunningFromArchive({ app, ask, execPath: exe });
   if (process.platform !== 'win32') { assert.strictEqual(hit, null); return; }
   assert.strictEqual(hit.tool, 'WinRAR');
   await new Promise(resolve => setImmediate(resolve));

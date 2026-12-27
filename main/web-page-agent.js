@@ -135,7 +135,7 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
   const watching = new Map();
   let timer = null, saveTimer = null, emitTimer = null, disposed = false;
   // Membership includes existing pages added by the user, regardless of ownership.
-  web.setRoundtableLookup?.(id => !disposed && tables.some(t => t.members.includes(id)));
+  web.setRoundtableLookup?.((id, tableId) => !disposed && tables.some(t => (!tableId || t.id === tableId) && t.members.includes(id)));
 
   function save() {
     clearTimeout(saveTimer);
@@ -181,7 +181,7 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
         ...r,
         kindName: KIND_NAMES[r.kind] + (r.kind === 'discuss' ? ' · ' + STYLE_NAMES[r.style || 'debate'] : ''),
         jobs: r.jobs.map(j => ({
-          id: j.id, member: j.member, status: j.status,
+          id: j.id, member: j.member, status: j.status, revision:j.requestId,
           statusText: watching.get(j.requestId)?.pendingRead?.historyUntil ? '等待网页显示历史消息…' :
             watching.get(j.requestId)?.pendingRead ? '等待放行后继续读取…' : j.reextracting ? '正在重新提取…' :
             j.status === 'preparing' && j.waitingForSite ? '公司网络拦截，等待放行…' : LABELS[j.status] || j.status,
@@ -635,8 +635,32 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
     for (const round of table.rounds) { const job = round.jobs.find(j => j.id === jobId); if (job) return { table, round, job }; }
     throw new Error('这位成员的回答记录已不存在');
   }
-  async function rereadJob({ tableId, jobId, force = false, copyAnswer = false } = {}) {
+  // Read only an already open member. A missing page must never prevent manual paste.
+  async function previewReply(job) {
+    const wc = web.peekRoundtablePage?.(job.member);
+    const provider = web.state().items.find(i => i.id === job.member)?.site;
+    if (!wc || !provider || !job.baseline || !job.url) return {ok:true,reason:'missing'};
+    const args = {provider, url:chatUrl(job.url), baseline:job.baseline, anchor:job.anchor, prompt:job.prompt};
+    try {
+      const draft = await within((async () => {
+        await ensureScript(wc);
+        return run(wc, '__hubLiteShim.previewReply(' + JSON.stringify(args) + ')');
+      })(), 2200, '读取原文超时');
+      if (disposed || wc !== web.peekRoundtablePage(job.member) || chatUrl(wc.getURL()) !== args.url)
+        return {ok:true,reason:'changed'};
+      return {ok:true,draft};
+    } catch (error) {
+      logger.warn('[web-roundtable] 网页原文暂不可用，请手动粘贴',error.name);
+      return {ok:true,reason:'missing'};
+    }
+  }
+  async function rereadJob({ tableId, jobId, force = false, copyAnswer = false, preview = false } = {}) {
     const { table, round, job } = locate(tableId, jobId);
+    if (preview) {
+      if (table.rounds.at(-1) !== round || !['attention','stopped','skipped'].includes(job.status) ||
+          memberBusy(job.member)) return {ok:true,reason:'changed'};
+      return previewReply(job);
+    }
     if (memberBusy(job.member)) throw new Error('这位成员还在进行中，请等待本轮结束。');
     const item = web.state().items.find(i => i.id === job.member);
     if (!item) throw new Error('这位成员的下属网页已关闭');
@@ -721,8 +745,17 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
     set(job, { status: 'skipped' });
     return state();
   }
-  function accept({ tableId, jobId } = {}) {
-    const { job } = locate(tableId, jobId);
+  function accept({ tableId, jobId, manualText, revision, updatedAt, status } = {}) {
+    const { table, round, job } = locate(tableId, jobId);
+    if (manualText !== undefined) {
+      if (disposed || table.rounds.at(-1) !== round || !['attention','stopped','skipped'].includes(job.status) ||
+          status !== job.status || revision !== job.requestId || updatedAt !== job.updatedAt || memberBusy(job.member))
+        throw new Error('这轮状态已变化，请回圆桌核对后再补录。');
+      if (typeof manualText !== 'string' || !manualText.trim() || manualText.length > 200000)
+        throw new Error('请粘贴 1 至 200000 个字符的回答正文。');
+      set(job, {status:'done', text:manualText.trim(), error:'', manual:true, allowSelection:false});
+      return state();
+    }
     if (!job.text) throw new Error('还没有读到回答内容，不能确认完成。');
     set(job, { status: 'done', error: '' });
     return state();

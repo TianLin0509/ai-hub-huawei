@@ -46,7 +46,7 @@ const PAGE_LIB = `(()=>{
   };
   window.__tkErr=[];const ce=console.error.bind(console);console.error=(...a)=>{window.__tkErr.push('console.error: '+a.map(String).join(' ').slice(0,200));ce(...a)};
   window.addEventListener('error',e=>window.__tkErr.push('error: '+e.message));window.addEventListener('unhandledrejection',e=>window.__tkErr.push('rejection: '+String(e.reason&&e.reason.message||e.reason)));
-  window.confirm=()=>true;return 'lib';
+  return 'lib';
 })()`;
 
 (async () => {

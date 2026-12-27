@@ -58,7 +58,11 @@ function presentNext(doc, state) {
   glyph.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${GLYPHS[content.icon]}"/></svg>`;
   const title = make('h2', '', content.title); title.id = 'hub-dialog-title';
   const body = make('p', 'hub-dialog-body', content.body); body.id = 'hub-dialog-body';
-  dialog.append(glyph, title, body);
+  dialog.classList.add('hub-decision');
+  if (options.danger) dialog.classList.add('hub-decision-danger');
+  const head = make('div', 'hub-decision-heading');
+  head.append(glyph, title);
+  dialog.append(head, body);
   if (content.detail) {
     const details = make('details', 'hub-dialog-details');
     details.append(make('summary', '', '查看技术详情'), make('pre', '', content.detail));
@@ -84,6 +88,12 @@ function presentNext(doc, state) {
   accept.type = 'button';
   accept.addEventListener('click', () => finish(true)); footer.append(accept); dialog.append(footer);
   dialog.addEventListener('cancel', event => { event.preventDefault(); finish(false); });
+  dialog.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finish(false); } });
+  const dismiss = make('button', 'hub-decision-dismiss', '×');
+  dismiss.type = 'button';
+  dismiss.setAttribute('aria-label', '关闭');
+  dismiss.addEventListener('click', () => finish(false));
+  dialog.append(dismiss);
   dialog.addEventListener('close', () => finish(false));
   doc.body.appendChild(dialog);
   try { dialog.showModal(); }

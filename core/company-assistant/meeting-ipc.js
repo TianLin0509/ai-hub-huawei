@@ -44,11 +44,15 @@ function createMeetingHandlers(service) {
       if (canceled || !filePath) return { ok: true, canceled: true };
       await require('node:fs/promises').copyFile(full.file, filePath); shell.showItemInFolder(filePath); return { ok: true, file: filePath };
     },
-    'meeting-delete-video': async r => {
-      const { dialog } = require('electron'), { title, recording } = m.load(r.id);
+    'meeting-delete-video': async (r, event) => {
+      // 绑定发起页，确认期间不能误点后面的主窗。页面已关闭时不再询问。
+      const sender = event?.sender;
+      const parent = sender && !sender.isDestroyed() && require('electron').BrowserWindow.fromWebContents(sender);
+      if (!parent) return { ok: true, canceled: true };
+      const { title, recording } = m.load(r.id);
       const size = ((recording?.bytes || 0) / 1024 ** 2).toFixed(0);
-      const { response } = await dialog.showMessageBox({ type: 'warning', buttons: ['删除录像', '取消'], defaultId: 1, cancelId: 1, title: '删除录像', message: `删除「${title}」的录像（${size} MB）？`, detail: '只删视频，纪要、转写和截图都保留。删除后不能恢复。' });
-      if (response !== 0) return { ok: true, canceled: true };
+      const { response } = await require('../../main/hub-decision').askHubDecision({ type: 'warning', dangerId: 0, buttons: ['删除录像', '取消'], defaultId: 1, cancelId: 1, title: '删除录像', message: `删除「${title}」的录像（${size} MB）？`, detail: '只删视频，纪要、转写和截图都保留。删除后不能恢复。' }, parent);
+      if (response !== 0 || sender.isDestroyed() || parent.isDestroyed()) return { ok: true, canceled: true };
       return { ok: true, ...m.recording.deleteVideo(r.id) };
     },
     // 删除整场会议：二次确认在页面里做（Hub 自己的确认框，不弹系统窗口），这里只执行。

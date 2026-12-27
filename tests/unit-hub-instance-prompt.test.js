@@ -43,7 +43,7 @@ test('没有别的 Hub：不弹窗', async () => {
   const dataDir = tmpDataDir();
   let asked = 0;
   const r = await prompt.promptIfAnotherHubRunning({ dataDir, selfPid: 1, isAlive: alive, logger: quiet,
-    showMessageBox: async () => { asked += 1; return { response: 0 }; } });
+    askUser: async () => { asked += 1; return { response: 0 }; } });
   assert.equal(r.action, 'none');
   assert.equal(asked, 0);
 });
@@ -61,7 +61,7 @@ test('别的 Hub 在运行：问「切过去？」，选切过去 → 请求它�
   writeControl(dataDir, { pid: 4242, hookPort: hub.port, token: 'tok', startedAt: 1 });
   let options = null; let quit = 0;
   const r = await prompt.promptIfAnotherHubRunning({ dataDir, selfPid: 1, isAlive: alive, logger: quiet, now: 1000 + 5 * 60000,
-    showMessageBox: async (o) => { options = o; return { response: 0, checkboxChecked: false }; }, quit: () => { quit += 1; } });
+    askUser: async (o) => { options = o; return { response: 0, checkboxChecked: false }; }, quit: () => { quit += 1; } });
   await hub.close();
   assert.equal(r.action, 'switched');
   assert.equal(quit, 1);
@@ -77,7 +77,7 @@ test('选「再开一个」：不退出、不请求切换；勾了不再提示�
   writeControl(dataDir, { pid: 4242, hookPort: hub.port, token: 'tok' });
   let quit = 0; let suppressed = 0;
   const r = await prompt.promptIfAnotherHubRunning({ dataDir, selfPid: 1, isAlive: alive, logger: quiet,
-    showMessageBox: async () => ({ response: 1, checkboxChecked: true }), quit: () => { quit += 1; }, setSuppressed: () => { suppressed += 1; } });
+    askUser: async () => ({ response: 1, checkboxChecked: true }), quit: () => { quit += 1; }, setSuppressed: () => { suppressed += 1; } });
   await hub.close();
   assert.equal(r.action, 'stay');
   assert.equal(quit, 0);
@@ -91,7 +91,7 @@ test('先开的 Hub 正在退出（更新重启、远程重启的老进程）：
   writeControl(dataDir, { pid: 4242, hookPort: hub.port, token: 'tok' });
   let asked = 0;
   const r = await prompt.promptIfAnotherHubRunning({ dataDir, selfPid: 1, isAlive: alive, logger: quiet,
-    showMessageBox: async () => { asked += 1; return { response: 0 }; } });
+    askUser: async () => { asked += 1; return { response: 0 }; } });
   await hub.close();
   assert.equal(r.action, 'none');
   assert.equal(asked, 0);
@@ -103,7 +103,7 @@ test('控制文件在、端口没人应（端口已关）：不弹窗', async ()
   const port = hub.port; await hub.close();
   writeControl(dataDir, { pid: 4242, hookPort: port, token: 'tok' });
   const r = await prompt.promptIfAnotherHubRunning({ dataDir, selfPid: 1, isAlive: alive, logger: quiet, timeoutMs: 500,
-    showMessageBox: async () => ({ response: 0 }) });
+    askUser: async () => ({ response: 0 }) });
   assert.equal(r.action, 'none');
 });
 
@@ -112,7 +112,7 @@ test('令牌对不上（端口被别的程序复用）：不弹窗', async () =>
   const hub = await fakeHub({ token: 'right' });
   writeControl(dataDir, { pid: 4242, hookPort: hub.port, token: 'wrong' });
   const r = await prompt.promptIfAnotherHubRunning({ dataDir, selfPid: 1, isAlive: alive, logger: quiet,
-    showMessageBox: async () => ({ response: 0 }) });
+    askUser: async () => ({ response: 0 }) });
   await hub.close();
   assert.equal(r.action, 'none');
 });
@@ -123,7 +123,7 @@ test('切换请求被拒：本实例不退出，返回 switch-failed', async () 
   writeControl(dataDir, { pid: 4242, hookPort: hub.port, token: 'tok' });
   let quit = 0;
   const r = await prompt.promptIfAnotherHubRunning({ dataDir, selfPid: 1, isAlive: alive, logger: quiet,
-    showMessageBox: async () => ({ response: 0 }), quit: () => { quit += 1; } });
+    askUser: async () => ({ response: 0 }), quit: () => { quit += 1; } });
   await hub.close();
   assert.equal(r.action, 'switch-failed');
   assert.equal(quit, 0);
@@ -134,7 +134,7 @@ test('关掉了「再打开 Hub 时提示」：完全不看', async () => {
   const hub = await fakeHub();
   writeControl(dataDir, { pid: 4242, hookPort: hub.port, token: 'tok' });
   const r = await prompt.promptIfAnotherHubRunning({ dataDir, selfPid: 1, isAlive: alive, logger: quiet, enabled: () => false,
-    showMessageBox: async () => ({ response: 0 }) });
+    askUser: async () => ({ response: 0 }) });
   await hub.close();
   assert.equal(r.action, 'none');
   assert.deepEqual(hub.seen, []);
