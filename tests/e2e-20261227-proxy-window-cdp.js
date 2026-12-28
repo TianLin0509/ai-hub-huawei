@@ -19,13 +19,14 @@ async function main() {
   const repo = path.resolve(__dirname, '..'), account = path.join(data, 'codeagent-pool', 'accounts', 'aaaaaa1');
   for (const dir of [account, claude, cwd, bin, path.join(home, 'AppData/Roaming'), path.join(home, 'AppData/Local')]) fs.mkdirSync(dir, { recursive: true });
   const model = 'deepseek-v4.1-flash-1017';
-  const handoff = process.argv.includes('--handoff');
+  const checkLabel = process.argv.includes('--last-answer');
+  const handoff = checkLabel || process.argv.includes('--handoff');
   // 与设置页使用同一个按工具保存的开关。能识别卡片协议的 CLI 也要单独跑一次纯终端。
   const defaultsRev = require('../core/channel/registry').STRUCTURED_DEFAULTS_REV;
   fs.writeFileSync(path.join(data, 'config.json'), j({ runtime: {
     agent: 'pty', structuredPrimaryByKind: { claude: handoff, defaultsRev }, cardRunModes: { claude: 'pty' },
   } }));
-  const noWindow = 'catalog-no-window';
+  const noWindow = checkLabel ? 'GLM-5.2-WX' : 'catalog-no-window';
   const catalog = require('../core/company-proxy/model-catalog.cjs');
   catalog.writeCache(data, { schema: 1, accounts: { aaaaaa1: {
     models: [catalog.BUILTIN.find(m => m.id === model), { id: noWindow, label: noWindow }],
@@ -66,12 +67,28 @@ async function main() {
         ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '', CLAUDE_CODE_OAUTH_TOKEN: '', OPENAI_API_KEY: '', DEEPSEEK_API_KEY: '' } });
     c = await connectFirstPage(hub, t => /renderer[\\/]index\.html/.test(t.url), { waitMainMs: 45000 });
     await until(() => c.eval(`typeof sessions!=='undefined' && typeof selectSession==='function'`), '主界面');
+    if (checkLabel) await c.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     const saved = await c.eval(`ipcRenderer.invoke('company-api:save',${j({kind:'claude',backend:'proxy',model})}).then(r=>r.ok)`);
     if (!saved) throw Error('隔离实例未切到本机测试代理');
     await until(() => fs.existsSync(path.join(data,'company-model-proxy','endpoint.json')), '代理就绪');
-    const sid = await c.eval(`ipcRenderer.invoke('create-session',${j({kind:'claude',opts:{cwd,model}})}).then(s=>s.id)`);
+    // 恢复已有回答的会话。真实点击模型菜单，下一条回答到来前观察输入框旁的说明。
+    const prior = checkLabel ? { fixedModel: model, actualModel: { id: model, launchModel: model } } : {};
+    const sid = await c.eval(`ipcRenderer.invoke('create-session',${j({kind:'claude',opts:{cwd,model,...prior}})}).then(s=>s.id)`);
     if (!sid) throw Error('未创建终端会话');
     await until(() => c.eval(`sessions.has(${j(sid)})`), '终端会话');
+    if (process.argv.includes('--check-effort')) {
+      await c.eval(`selectSession(${j(sid)});true`);
+      const selector = '#terminal-panel .composer-thinking[data-interactive="1"]';
+      await until(() => c.eval(`!!document.querySelector(${j(selector)})?.getClientRects().length`), '思考档按钮');
+      const entries = await c.eval(`(() => {
+        const button = document.querySelector(${j(selector)});
+        button.click();
+        return [...document.querySelectorAll('.effort-picker-menu [data-effort]')].map(e => e.dataset.effort);
+      })()`);
+      check('公司模型主窗口实际菜单只列可用三档', entries.length === 3 &&
+        ['low', 'medium', 'high'].every(value => entries.includes(value)), entries);
+      return;
+    }
     if (handoff) {
       await c.eval(`selectSession(${j(sid)});true`);
       const get = () => c.eval(`(async () => {
@@ -89,6 +106,65 @@ async function main() {
       await until(async () => ready(await get()), '卡片读取工具用量');
       const start = await get();
       check('代理卡片收到本地工具读数', start.on && start.route==='proxy' && start.view.used===12500, start);
+      if (checkLabel) {
+        const read = () => c.eval(`(async()=>{
+          const id=${j(sid)}, s=sessions.get(id), m=(await ipcRenderer.invoke('get-sessions')).find(x=>x.id===id);
+          const bar=document.querySelector('.floating-input-bar[data-session-id="'+id+'"]');
+          const label=bar?.querySelector('.composer-actual-model');
+          return {choice:s?.currentModel?.id, fixed:m?.fixedModel, selected:m?.currentModel?.id, answer:m?.actualModel?.id,
+            current:activeSessionId===id, chip:bar?.querySelector('.composer-model')?.innerText,
+            hover:bar?.querySelector('.composer-model')?.title,
+            label:label?.hidden?'':label?.innerText, title:label?.title, width:label?.getBoundingClientRect().width, screen:innerWidth};
+        })()`);
+        const click = async sel => {
+          // 工具栏和菜单会在查询完成后重新排版，落点连续稳定后才按下鼠标。
+          const locate = () => c.eval(`(()=>{
+            const e=[...document.querySelectorAll(${j(sel)})].find(x=>x.getClientRects().length&&!x.disabled);
+            if (!e) return null;
+            const r=e.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2;
+            return e.contains(document.elementFromPoint(x,y))?{x,y}:null;
+          })()`);
+          let point, stable = 0;
+          await until(async () => {
+            const next = await locate();
+            stable = next && next.x===point?.x && next.y===point?.y ? stable+1 : 0;
+            point = next;
+            if (point && !stable) await c.send('Input.dispatchMouseEvent',{type:'mouseMoved',...point});
+            return stable >= 3;
+          }, sel, 12000);
+          for (const type of ['mousePressed','mouseReleased']) {
+            await c.send('Input.dispatchMouseEvent',{type,button:'left',clickCount:1,...point});
+          }
+        };
+        const choose = async id => {
+          await click('#terminal-panel .composer-model');
+          await click('.model-picker-menu [data-model-id="'+id+'"]');
+          await until(async () => {
+            const s=await read();
+            return s.selected===id && s.choice===id && s.fixed===id && s.chip?.includes(id);
+          }, '切换 ' + id);
+          await wait(1300); // 等工具切换完成后再核对，不能凭短暂的乐观显示通过。
+          return read();
+        };
+        const before=await read();
+        check('模型一致不重复显示', before.current && before.answer===model && before.choice===model && before.width===0, before);
+        const changed=await choose(noWindow);
+        check('选择已生效，上次回答仍留在原记录', changed.current && changed.fixed===noWindow && changed.choice===noWindow &&
+          changed.chip?.includes(noWindow) && changed.answer===model, changed);
+        check('上次回答和当前选择分开显示', changed.screen===1440 && changed.width>0 && changed.label==='上次回答：'+model &&
+          changed.title===changed.label && changed.hover?.includes(changed.label), changed);
+        // 窄窗口按原设计隐藏旁边的标签，仍应能从模型按钮看到原来的作答记录。
+        await c.send('Emulation.setDeviceMetricsOverride', { width: 1240, height: 900, deviceScaleFactor: 1, mobile: false });
+        await until(async () => (await read()).screen===1240, '窄窗口');
+        const narrow=await read();
+        check('窄窗口仍可从模型按钮核对上次回答', narrow.width===0 && narrow.choice===noWindow &&
+          narrow.hover?.includes(noWindow) && narrow.hover.includes('上次回答：'+model), narrow);
+        await c.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+        await until(async () => (await read()).screen===1440, '恢复宽窗口');
+        const back=await choose(model);
+        check('选回原模型不留重复提示', back.current && back.fixed===model && back.choice===model && back.width===0, back);
+        return;
+      }
       await take('pty');
       await c.eval(`ipcRenderer.emit('status-event', {}, {sessionId:${j(sid)},contextMax:409600,contextUsed:40960,contextPct:10});true`);
       const term = await get();

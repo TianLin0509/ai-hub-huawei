@@ -26,6 +26,43 @@ const PROXY_ROUTE = { companyCli: true, claudeBackend: 'proxy' };
 const realGetConfig = hubConfig.getConfig;
 hubConfig.getConfig = (...args) => ({ ...realGetConfig(...args), ...PROXY_ROUTE });
 
+for (const during of [false, true]) {
+  test('退出应用时收回通用交接的原进程确认：' + (during ? '正在等待退出' : '已退出、尚未接上新工具'), async () => {
+    const sm = new SessionManager();
+    const id = 'quit-switch-' + during;
+    let kills = 0, launches = 0;
+    const handle = { pid: 0, kill() { kills++; } };
+    const entry = { info: { id, kind: 'claude', agentRuntime: 'pty' }, pty: handle };
+    sm.sessions.set(id, entry);
+    const c = sm.getChannelController();
+    c.register(id, { kind: 'claude', channel: 'pty', key: 'hub:' + id });
+    const events = [];
+    sm.onSessionClosed = () => events.push('closed');
+    sm.onSessionSuspended = () => events.push('suspended');
+    sm._channelRelauncher = async () => { launches++; return { ok: false }; };
+    const exit = () => sm._handlePtyExit(id, handle, { exitCode: 0 });
+    const handoff = during
+      ? sm._switchSessionChannel(id, 'structured').then(() => 'launched', e => e.code)
+      : sm.stopSessionForChannel(id);
+    assert.ok(entry.channelSwitch);
+    if (!during) {
+      exit();
+      assert.equal(await handoff, true);
+      assert.ok(entry.channelDetached && c.has(id), '普通移交保留登记');
+    }
+    const quitting = sm.disposeGracefully({ drainTimeoutMs: 1100, logger: { warn() {}, error() {} } });
+    if (during) exit();
+    const result = await quitting;
+    assert.equal(result.safeToQuit, true, JSON.stringify(result));
+    assert.equal(result.drainedPtyCount, 1);
+    assert.equal(kills, 1, '同一终端只请求结束一次');
+    assert.ok(!c.has(id) && !sm.sessions.has(id), '应用退出后清掉交接登记');
+    if (during) assert.equal(await handoff, 'CHANNEL_SESSION_CLOSED');
+    assert.equal(launches, 0);
+    assert.deepEqual(events, [], '退出不删除或手动休眠会话');
+  });
+}
+
 test('W2 _channelPlan：Claude 新建结构化；旧会话、非结构化家族、网页路由不受管；恢复与交接按记录与指定通道', () => {
   const sm = new SessionManager();
   const pick = p => ({ primary: p.primary, runtime: p.runtime });

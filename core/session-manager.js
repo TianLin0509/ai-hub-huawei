@@ -5137,9 +5137,10 @@ class SessionManager extends EventEmitter {
       }
       return false;
     }
-    if (entry.channelSwitch && !entry.closeRequestedAt) { this._detachForChannel(sessionId, entry, exitInfo); return false; }
+    if (!isShutdownExit && entry.channelSwitch && !entry.closeRequestedAt) { this._detachForChannel(sessionId, entry, exitInfo); return false; }
     // DSH 适配器在交接 / 强制出口 / 重连中自己 closeStrict()+kill() 结构化句柄（不经 stopSessionForChannel）：同样只是移交，不是用户关会话。
-    if (this._channelHandoffExit?.(sessionId, entry, ptyProcess)) { this._detachForChannel(sessionId, entry, exitInfo); return false; }
+    // 整个应用正在等这个句柄退出时，继续走下方的落盘和退出确认，不能把回执留给交接流程。
+    if (!isShutdownExit && this._channelHandoffExit?.(sessionId, entry, ptyProcess)) { this._detachForChannel(sessionId, entry, exitInfo); return false; }
     if (entry.attachedPty) this._endAttachedPty(sessionId, entry); // 主进程已退，挂接终端失去服务端
     entry.confirmedExit = exitInfo || {};
     // 删除收尾的退出（复核 r2 P0-1）：会话文件已删（或已收进「最近删除」），不再按 entry.info 写回，也不登记「之后禁写」——
@@ -5175,6 +5176,13 @@ class SessionManager extends EventEmitter {
     if (entry.terminalSnapshot) entry.terminalSnapshot.dispose();
     this._releaseOpenSession(sessionId);
     this.sessions.delete(sessionId);
+    if (isShutdownExit && entry.channelSwitch) {
+      // 退出确认和本次交接在等同一个进程。唤醒交接方，但不保留登记，也不再启动替代进程。
+      const pending = entry.channelSwitch;
+      delete entry.channelSwitch;
+      entry.channelDetached = true;
+      pending.resolve?.();
+    }
     this._channelForget(sessionId, entry);
     // App shutdown is process cleanup, not a user request to delete or suspend
     // a logical session. Preserve meeting membership and persisted cards; the

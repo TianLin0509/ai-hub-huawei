@@ -109,6 +109,13 @@ function actualModelStatus(session) {
   // 和模型选择框里的所选模型一致时不写（选择框已经说明了，2026-12-06 用户要求只在不一致时显示）。
   if (sameModelId(actual.id, session?.currentModel?.id)) return '';
   if (actual.offList && actual.restarted && session?.currentModel?.id) return `本次用的是 ${session.currentModel.id}，上次终端里切到的 ${actual.id} 没有沿用`;
+  // Claude、Codex 的这项读数来自上一条回答。用户已换模型时，下一条回答还没有可核对的记录。
+  if (/^(?:claude|codex)(?:-resume)?$/.test(session.kind)) {
+    if (actual.terminalSwitch && session.modelPinSource === 'cli' && session.currentModel?.id) {
+      return `上次回答：${actual.id} · 终端所选 ${session.currentModel.id}`;
+    }
+    return `上次回答：${actual.id}`;
+  }
   // 终端里换成的是所选那个，作答的可能是它分流到的别家：写所选的名字。
   const switched = session?.modelPinSource === 'cli' && session?.currentModel?.id || actual.id;
   return actual.terminalSwitch ? `实际在用：${actual.id} · 终端里已切到 ${switched}` : `实际在用：${actual.id}`;

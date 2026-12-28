@@ -11,6 +11,7 @@ const {
   getSessionRuntimeTruth,
 } = require('./session-runtime-truth.js');
 const { hasStreamDisconnectIssue } = require('./stream-disconnect.js');
+const { companyEffortLevels } = require('./api-source-route');
 const { sessionNeedsUserInput } = require('./session-attention-state.js');
 // 问题摘要的截断规则复用问题导航条的那个纯函数，不另写一份。
 // （它只导出函数，模块加载时不碰 DOM；本文件也只被渲染进程加载。）
@@ -227,11 +228,12 @@ function composerThinkingChip(session, options = {}) {
     if (!supported.length) return hidden;
     // Claude Code / Codex 走公司模型（本机代理转 chat）：代理只认 low / medium，其余一律按 high（company-proxy/adapters.mjs），
     // 只给这三档，免得 xhigh、max 看着能选、实际和 high 一样。网关直通的模型原样转发，不收窄。
-    const codexCompanyProxy = kind === 'codex' && ((session?.companyRoute === 'proxy' && session?.companyUpstream !== 'gateway')
-      || /[\\/]codex-company-proxy[\\/]sessions[\\/]?$/.test(session?.codexSessionsRoot || ''));
-    if ((kind === 'claude' && session?.companyRoute === 'proxy' && session?.companyUpstream !== 'gateway') || codexCompanyProxy) {
-      const proxied = supported.filter(value => ['low', 'medium', 'high'].includes(value));
-      return proxied.length ? { visible: true, label, interactive: true, options: proxied } : hidden;
+    const levels = companyEffortLevels(session);
+    if (levels) {
+      const proxied = supported.filter(value => levels.includes(value));
+      // 历史会话可能保存了无法下发的档位。只提示重选，不改用户配置。
+      const shown = !session.effort ? '模型默认' : proxied.includes(label) ? label : '重新选择';
+      return proxied.length ? { visible: true, label: shown, interactive: true, options: proxied } : hidden;
     }
     return { visible: true, label, interactive: true, options: supported };
   }

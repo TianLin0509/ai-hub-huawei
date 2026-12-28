@@ -1,5 +1,10 @@
 {
+  "公司模型只支持低、中、高三档思考强度，请重新选择。": "Company models support Low, Medium and High reasoning effort. Choose one of these levels.",
+  "推理 · 重新选择": "Reasoning · Choose again",
+  "推理 · 模型默认": "Reasoning · Model default",
   "实际在用：{0}": "Actually using: {0}",
+  "上次回答：{0}": "Last reply used {0}",
+  "上次回答：{0} · 终端所选 {1}": "Last reply used {0} · Terminal selection {1}",
   "实际模型已确认，但同步会话启动设置失败：{0}": "The actual model was confirmed, but updating session launch settings failed: {0}",
   "实际在用：{0} · 终端里已切到 {1}": "Actually using: {0} · Switched in terminal to {1}",
   "本次用的是 {0}，上次终端里切到的 {1} 没有沿用": "Using {0} this time; {1}, picked in the terminal last time, was not carried over",

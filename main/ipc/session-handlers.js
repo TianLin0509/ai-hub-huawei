@@ -917,7 +917,15 @@ function registerSessionIpc(ipcMain, deps) {
       else if (payload.action === 'interrupt' && payload.queuedOnly) {
         result = await native.cancelQueuedPrompt?.(payload) || { ok: false, message: '排队已结束，未取消。' };
       } else if (payload.action === 'interrupt') result = await native.interrupt();
-      else if (payload.action === 'configure') result = await native.configure(payload);
+      else if (payload.action === 'configure') {
+        const session = sessionManager.getSession?.(payload.sessionId);
+        const model = payload.model || session?.currentModel?.id;
+        if (!require('../../core/chatgpt-web-models').isChatgptWebModel(model)) {
+          const message = require('../../core/api-source-route').companyEffortError(session, payload.effort);
+          if (message) return { ok: false, message };
+        }
+        result = await native.configure(payload);
+      }
       else if (payload.action === 'collaboration-mode') result = await native.configureMode(payload.mode, payload.epoch);
       else if (payload.action === 'snapshot') result = native.runtime;
       else if (payload.action === 'review-submission') result = await Promise.resolve(native.reviewUnknownSubmission(payload.submissionId,payload.epoch));

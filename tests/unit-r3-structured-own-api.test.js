@@ -89,6 +89,49 @@ test('② DSH 结构化工厂：经注册表取到，挂上逐字流式旁路与
   } finally { session.host.stop(); }
 });
 
+for (const phase of ['handing-off', 'failed']) {
+  test('DSH 在 ' + phase + ' 时退出整个应用，已确认的退出要交给关闭流程', async () => {
+    const { SessionManager } = require('../core/session-manager');
+    const sm = new SessionManager(), id = 'r3-quit-' + phase;
+    const closed = [];
+    sm.onSessionClosed = () => closed.push('closed');
+    sm.onSessionSuspended = () => closed.push('suspended');
+    let kills = 0;
+    const handle = { pid: 0, managedByChannel: true, channelHandoffStop: phase === 'failed',
+      kill() { kills++; setImmediate(() => sm._handlePtyExit(id, handle, { exitCode: 19 })); } };
+    const entry = { info: { id, kind: 'deepseek-acp', channelPrimary: 'structured', runtimeBackend: 'acp' }, pty: handle };
+    sm.sessions.set(id, entry);
+    const c = sm.getChannelController();
+    c.register(id, { ...entry.info, channel: 'structured', key: 'hub:' + id });
+    c.states.get(id).phase = phase;
+    if (phase === 'failed') {
+      // 结束应用前，这个进程已经按移交退出过。不能再次终止同一进程。
+      assert.equal(sm._handlePtyExit(id, handle, { exitCode: 19 }), false);
+      assert.ok(entry.channelDetached && entry.confirmedExit);
+    }
+    const result = await sm.disposeGracefully({ drainTimeoutMs: 1100, logger: { error() {}, warn() {} } });
+    assert.equal(result.safeToQuit, true);
+    assert.equal(result.drainedPtyCount, 1);
+    assert.equal(kills, phase === 'failed' ? 0 : 1);
+    assert.equal(c.has(id), false);
+    assert.deepEqual(closed, [], '退出应用不等于删除或手动休眠会话');
+  });
+}
+
+test('DSH 退出确认必须来自同一进程，未收到时仍然阻止关闭', async () => {
+  const { SessionManager } = require('../core/session-manager');
+  const sm = new SessionManager(), id = 'r3-quit-missing';
+  const stale = { pid: 0, managedByChannel: true };
+  const handle = { ...stale, kill() { setImmediate(() => sm._handlePtyExit(id, stale, { exitCode: 0 })); } };
+  sm.sessions.set(id, { info: { id, kind: 'deepseek-acp', channelPrimary: 'structured', runtimeBackend: 'acp' }, pty: handle });
+  const result = await sm.disposeGracefully({ drainTimeoutMs: 250, logger: { error() {}, warn() {} } });
+  assert.equal(result.safeToQuit, false);
+  assert.equal(sm.sessions.get(id)?.pty, handle);
+  sm.onSessionSuspended = () => {};
+  await sm._handlePtyExit(id, handle, { exitCode: 0 });
+  assert.equal(sm.sessions.has(id), false);
+});
+
 test('② 交接中适配器自己 kill 结构化句柄：走移交专用退出，条目保留不当关会话；用户关会话照常删除', async () => {
   const { SessionManager } = require('../core/session-manager');
   const sm = new SessionManager();

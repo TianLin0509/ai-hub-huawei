@@ -11,6 +11,24 @@ const KINDS = new Set(['claude', 'codex', 'deepseek-acp']);
 
 function gatewayIdOf(value) { return ID.test(String(value || '')) ? String(value) : ''; }
 
+// 公司模型转发给上游的三档。只按会话自身判断，同一模型名也可能在本机、网关或自有来源上。
+const COMPANY_PROXY_EFFORTS = Object.freeze(['low', 'medium', 'high']);
+function companyEffortLevels(session) {
+  const kind = baseKind(String(session?.kind || '').trim().toLowerCase());
+  if (kind !== 'codex' && kind !== 'claude') return null;
+  if (session.cliApiProfileId || session.companyUpstream === 'gateway' || gatewayIdOf(session.companyGatewayId)) return null;
+  if (session.companyRoute) return session.companyRoute === 'proxy' ? COMPANY_PROXY_EFFORTS : null;
+  // 旧 Codex 会话没有线路字段时，沿用其实际会话目录判断。
+  return kind === 'codex' && /[\\/]codex-company-proxy[\\/]sessions[\\/]?$/.test(session.codexSessionsRoot || '')
+    ? COMPANY_PROXY_EFFORTS : null;
+}
+
+function companyEffortError(session, effort) {
+  const levels = effort && companyEffortLevels(session);
+  const level = typeof effort === 'string' ? effort.trim().toLowerCase() : effort;
+  return levels && !levels.includes(level) ? '公司模型只支持低、中、高三档思考强度，请重新选择。' : '';
+}
+
 // 这次启动是否点名了某个 API 源；是就返回 { gatewayId }，否则 null。只在公司版（COMPANY_CLI / companyCli）生效。
 function sessionSource(kind, opts = {}, companyCli = false) {
   if (!companyCli || !opts || !KINDS.has(baseKind(kind))) return null;
@@ -68,4 +86,5 @@ function carryFields(session = {}) {
   };
 }
 
-module.exports = { gatewayIdOf, sessionSource, launchValues, dshConfig, companyPinned, companyLaunchValues, companyDshConfig, sessionFields, carryFields };
+module.exports = { gatewayIdOf, sessionSource, launchValues, dshConfig, companyPinned, companyLaunchValues, companyDshConfig, sessionFields, carryFields,
+  COMPANY_PROXY_EFFORTS, companyEffortLevels, companyEffortError };

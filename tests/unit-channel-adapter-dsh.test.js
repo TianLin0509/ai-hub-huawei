@@ -189,6 +189,18 @@ test('非撞锁的启动失败不重试，原因原样交给控制器回滚', as
   assert.equal(w.tuis[0].killed, 1);
 });
 
+test('重连超时后才返回的错误不能覆盖新通道进度', async t => {
+  const ctx = makeCtx(world(t), 'hub-1', { acpSid: 'sid-A' });
+  let alive = true;
+  ctx.channelToken = () => alive;
+  ctx.relaunchStructured = async () => ({
+    async start() { alive = false; throw new Error('请求超时'); },
+    kill() {},
+  });
+  await assert.rejects(adapter.startStructured(ctx, { resumeId: 'sid-A' }), { code: 'SUPERSEDED' });
+  assert.deepEqual(ctx.steps, []);
+});
+
 test('交接被新一次操作取代：迟到的重试自己停下', async t => {
   const w = world(t, { tuiPlan: [{ outcome: 'lock' }, { outcome: 'ok' }] });
   const ctx = makeCtx(w, 'hub-1', { acpSid: 'sid-A' });
@@ -254,4 +266,33 @@ test('结构化会话工厂：每次新建都重新取结构化专用宿主池�
   assert.equal(s.managedByChannel, true);
   assert.equal(s.host.streamLog, extra.dshStreamTap);
   s.host.stop();
+});
+
+test('终端绑定前退出，回卡片不能拿空日志覆盖上一次终端记录', async t => {
+  const w = world(t, { tuiPlan: [{ outcome: 'exit' }] });
+  const ctx = makeCtx(w, 'log-test', { acpSid: 'original' });
+  ctx.info.dshTerminalLog = 'previous-bound.jsonl';
+  await assert.rejects(adapter.startPty(ctx), { code: 'DSH_EXITED' });
+  const back = await adapter.startStructured(ctx);
+  assert.equal(back.threadId, 'original');
+  assert.equal(ctx.relaunches.at(-1)?.terminalLog || ctx.info.dshTerminalLog, 'previous-bound.jsonl');
+});
+
+for (const side of ['pty', 'structured']) test('换代后才启动成功的句柄必须收回：' + side, async t => {
+  const w = world(t);
+  const ctx = makeCtx(w, 'late', { acpSid: 'original' });
+  let current = true, killed = 0, stoppedReplacement = 0;
+  ctx.stopPty = () => { stoppedReplacement++; };
+  ctx.channelToken = () => current;
+  const stale = {
+    threadId: 'original',
+    async start() { current = false; ctx.pty = { pid: 20002 }; },
+    async killAndWait() { killed++; return { exited: true }; },
+    kill() { killed++; },
+  };
+  ctx.relaunchPty = ctx.relaunchStructured = async () => stale;
+  await assert.rejects(side === 'pty' ? adapter.startPty(ctx) : adapter.startStructured(ctx), { code: 'SUPERSEDED' });
+  assert.equal(killed, 1);
+  assert.equal(stoppedReplacement, 0);
+  assert.ok(!ctx.steps.some(([name]) => name.endsWith('retry')));
 });

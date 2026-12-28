@@ -56,7 +56,7 @@ async function observe(session) {
   return actual.actualModelFields(session, last.model.trim());
 }
 
-test('自有接口：网关回报的内部名 dsv41 不写进固定模型，只记为实际在用', async () => {
+test('自有接口：网关回报的内部名 dsv41 不写进固定模型，只记为上次作答', async () => {
   writeOwnApiConfig();
   const session = ownApiSession(writeTranscript('own-api-dsv41.jsonl', 'dsv41'));
   const fields = await observe(session);
@@ -66,11 +66,33 @@ test('自有接口：网关回报的内部名 dsv41 不写进固定模型，只�
   assert.notEqual(after.modelPinSource, 'cli');
   assert.equal(after.actualModel?.id, 'dsv41');
   assert.ok(!after.actualModel?.terminalSwitch);
-  assert.equal(actual.actualModelStatus(after), '实际在用：dsv41');
+  assert.equal(actual.actualModelStatus(after), '上次回答：dsv41');
   // 下一轮再读到同一个名字：不再反复写会话信息。
   const again = await observe(after);
   assert.equal(again.fixedModel, undefined);
   assert.equal(again.actualModel, undefined);
+});
+
+test('换模型后，上一次回答不能当作新选择的实时结果；新记录到达后仍按真实记录显示', () => {
+  const i18n = require('../core/i18n'), original = i18n.getLanguage();
+  try {
+    i18n.setLanguage('en');
+    for (const kind of ['claude', 'claude-resume', 'codex', 'codex-resume']) {
+      const old = 'deepseek-v4.1-flash-1017', next = 'GLM-5.2-WX';
+      const s = { kind, modelPinSource: 'user', fixedModel: next, currentModel: { id: next },
+        actualModel: { id: old, launchModel: old } };
+      const prev = JSON.stringify(s);
+      assert.equal(actual.actualModelStatus(s), '上次回答：' + old);
+      assert.equal(i18n.translate(actual.actualModelStatus(s)), 'Last reply used ' + old);
+      assert.equal(JSON.stringify(s), prev);
+      assert.equal(actual.actualModelStatus({ ...s, ...actual.actualModelFields(s, next, next) }), '');
+      const mismatch = { ...s, ...actual.actualModelFields(s, 'other-model', '') };
+      assert.equal(actual.actualModelStatus(mismatch), '上次回答：other-model');
+      const terminal = { ...s, modelPinSource: 'cli', actualModel: { ...s.actualModel, terminalSwitch: true } };
+      assert.equal(i18n.translate(actual.actualModelStatus(terminal)), 'Last reply used ' + old + ' · Terminal selection ' + next);
+      assert.equal(actual.actualModelStatus({ ...terminal, modelPinSource: 'user' }), '上次回答：' + old);
+    }
+  } finally { i18n.setLanguage(original); }
 });
 
 test('自有接口：回报的是模型表里的另一项（终端里 /model 换了）照旧跟随固定模型', async () => {

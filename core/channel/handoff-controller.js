@@ -1112,6 +1112,14 @@ class ChannelController extends EventEmitter {
     return next;
   }
 
+  // 手点终端入口时先核对同步前提。此时还没开始交接，只需就地提示，不改原卡状态或待发内容。
+  _terminalRequestError(st) {
+    if (typeof st.adapter.checkTerminalRequest !== 'function') return null;
+    try { st.adapter.checkTerminalRequest(this.host.context?.(st.sessionId), 'pty'); }
+    catch (error) { return { ok: false, error: error.message, channel: st.channel }; }
+    return null;
+  }
+
   /**
    * @param {string} sessionId
    * @param {'pty'|'structured'} to
@@ -1120,6 +1128,10 @@ class ChannelController extends EventEmitter {
    */
   takeover(sessionId, to, { reason = null, auto = false, when = null, immediate = undefined, cols = null, rows = null, cold = false, keep = false } = {}) {
     const st = this.states.get(sessionId);
+    if (st && !auto && to === 'pty' && st.channel === 'structured' && st.phase === 'active') {
+      const denied = this._terminalRequestError(st);
+      if (denied) return Promise.resolve(denied);
+    }
     if (st && (cols || rows)) st.dims = { cols: cols || null, rows: rows || null };
     // 修订 6 K2：用户点「接管 / 交回」时回合在跑，默认等本轮结束（when='after-turn'）；immediate / when='now' 才打断。
     const now = when === 'now' || immediate === true;
@@ -1728,6 +1740,8 @@ class ChannelController extends EventEmitter {
     const st = this.states.get(sessionId);
     if (!st) return Promise.resolve({ ok: false, error: '会话不在通道控制下' });
     if (st.forcing) return st.forcing;
+    const denied = this._terminalRequestError(st);
+    if (denied) return Promise.resolve(denied);
     st.lastForce = { cols, rows };
     this._clearDeferred(st, 'forced');
     st.forcing = this._forceTerminal(st, { cols, rows }).finally(() => { st.forcing = null; });
@@ -1791,7 +1805,8 @@ class ChannelController extends EventEmitter {
     catch { return { ok: false, error: st.reason, fencePersistFailed: true, channel: null }; }
     this._step(st, 2, 3, 3, '正在强制用终端打开');
     try {
-      await withTimeout(st.adapter.startPty(ctx, { resumeId: st.adapter.nativeId(ctx.info), attach: false, cols, rows, force: true }), this.limits.forceStartMs, `终端 ${this.limits.forceStartMs / 1000} 秒内没起来`);
+      const startMs = Math.max(this.limits.forceStartMs, Number(st.adapter.forceStartTimeoutMs) || 0);
+      await withTimeout(st.adapter.startPty(ctx, { resumeId: st.adapter.nativeId(ctx.info), attach: false, cols, rows, force: true }), startMs, `终端 ${startMs / 1000} 秒内没起来`);
       if (!live()) throw Object.assign(new Error('强制打开已被取代'), { code: 'SUPERSEDED' });
       this._bindAfterStart(st);
       this._step(st, 3, 3, 0, '正在强制用终端打开');
@@ -1855,6 +1870,13 @@ class ChannelController extends EventEmitter {
       }
       check();
       this._commitFence(st, from);
+      // 终端已停，当前在接回原卡片。复用原地重连的计时，不再展示终端的最后一次进度。
+      if (from === 'structured' && st.phase === 'handing-off') {
+        st.handoffTo = from;
+        st.reconnectProgress = { epoch: st.epoch, at: this.now() };
+        this._emit(st);
+        check();
+      }
       const resumeId = st.adapter.nativeId(ctx.info);
       const limits = this._timeouts(st);
       const backMs = from === 'pty' ? limits.ptyReadyTimeoutMs : limits.structuredReadyTimeoutMs;
@@ -2743,6 +2765,7 @@ class ChannelController extends EventEmitter {
     // 适配器 forceStop 的缺省实现（只碰 killablePids；共享宿主永不结束），适配器可在自己的 forceStop 里先做 cancel 再调它。
     ctx.defaultForceStop = (o = {}) => this._defaultForceStop(st, ctx, o);
     ctx.emitStep = (step, detail) => {
+      if (ctx.channelToken?.() === false) return;
       st.stepDetail = detail == null ? null : String(detail).slice(0, 200);
       this._diag(st, 'adapter-step', { step, detail: st.stepDetail });
       this._emit(st);

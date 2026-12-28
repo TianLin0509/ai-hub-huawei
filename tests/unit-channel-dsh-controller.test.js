@@ -125,3 +125,34 @@ test('控制器驱动：强制用终端打开不结束共享宿主', async t => 
   assert.equal(neighbour.runtime.connection, 'connected', '邻居会话不受影响');
   neighbour.kill();
 });
+
+test('强制打开按 DSH 的实际启动时限等待，普通工具的短上限不截断它', async t => {
+  const { c, ctx } = await setup(t);
+  c.limits.forceStartMs = 1; // 假终端要 10ms 才会绑定，模拟 30s < DSH 实际启动时间 < 150s。
+  const r = await c.forceTerminal('s');
+  await wait(25);
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.equal(ctx.pty.threadId, ctx.info.acpSid);
+  assert.equal(c.getState('s').phase, 'active');
+});
+
+for (const force of [false, true]) test('新卡未拿会话号时保留原卡和待发内容：' + (force ? '强制打开' : '后台'), async t => {
+  const { c, ctx, w, card } = await setup(t);
+  const originalId = ctx.info.acpSid;
+  ctx.info.acpSid = null;
+  const before = c.getState('s');
+  const result = await (force ? c.forceTerminal('s') : c.takeover('s', 'pty', { immediate: true }));
+  assert.equal(result.ok, false);
+  assert.equal(w.calls.filter(([m]) => m === 'session/close').length, 0);
+  assert.equal(w.tuis.length, 0);
+  assert.equal(card.runtime.connection, 'connected');
+  assert.equal(c.getState('s').phase, 'active');
+  assert.equal(c.getState('s').channel, 'structured');
+  assert.match(result.error, /会话.*(准备|就绪|稍后)/);
+  assert.equal(c.getState('s').reason, before.reason, '准备提示不残留在原卡的状态栏');
+  assert.equal(c.getState('s').epoch, before.epoch, '不提前改变交接代次');
+  ctx.info.acpSid = originalId;
+  const next = await c.takeover('s', 'pty', { immediate: true });
+  assert.equal(next.ok, true, '就绪后手动打开正常');
+  assert.equal(ctx.pty.threadId, originalId);
+});

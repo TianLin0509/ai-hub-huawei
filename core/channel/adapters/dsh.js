@@ -56,6 +56,13 @@ const live = ctx => typeof ctx?.channelToken !== 'function' || ctx.channelToken(
 const step = (ctx, name, detail) => { try { ctx?.emitStep?.(name, detail); } catch {} };
 
 function nativeId(info) { return info?.acpSid || null; }
+// 新建卡片尚未拿到原生会话号，先保留它，不能停掉后才发现终端与回退都无从恢复。
+function precheck(ctx, to) {
+  if (to === 'pty' && !nativeId(ctx?.info)) {
+    throw Object.assign(new Error('DSH 会话正在准备，请稍后再打开终端'), { code: 'DSH_NO_SESSION_ID' });
+  }
+}
+const superseded = () => Object.assign(new Error('这次交接已被取代'), { code: 'SUPERSEDED' });
 function sessionIdOf(ctx, resumeId) { return resumeId || nativeId(ctx?.info) || null; }
 
 function structuredPids() { return []; }
@@ -77,16 +84,20 @@ async function startStructured(ctx, { resumeId } = {}) {
   const current = structuredOf(ctx);
   if (stillBound(current, id)) return current;
   // 终端里聊过的轮次从这次终端的事件日志读回卡片历史。
-  const terminalLog = lastHandles.get(ctx?.sessionId)?.pty?.log || undefined;
+  const last = lastHandles.get(ctx?.sessionId)?.pty;
+  // 新终端在启动时已创建空文件。只用确实绑定过原会话的记录，否则让宿主取原先保存的日志。
+  const terminalLog = last?.threadId === id ? last.log : undefined;
   let lastError = null;
   for (let attempt = 0; attempt <= RESUME_RETRY_DELAYS_MS.length; attempt++) {
-    if (!live(ctx)) throw Object.assign(new Error('这次交接已被取代'), { code: 'SUPERSEDED' });
+    if (!live(ctx)) throw superseded();
     // 每次都由宿主新建会话对象：工厂（structuredFactory）重新取共享宿主，不复用可能已空闲退出的旧宿主。
     const handle = await ctx.relaunchStructured({ resumeId: id, dsh: { managedByChannel: true, ...(terminalLog ? { terminalLog } : {}) } });
+    if (!live(ctx)) { safeKill(handle); throw superseded(); }
     remember(ctx, 'structured', handle);
     note(ctx, 'structured', handle);
     try {
       await handle.start();
+      if (!live(ctx)) throw superseded();
       if (handle.threadId !== id) throw Object.assign(new Error('DSH 卡片接回的不是原会话'), { code: 'DSH_SESSION_MISMATCH' });
       return handle;
     } catch (error) {
@@ -94,6 +105,8 @@ async function startStructured(ctx, { resumeId } = {}) {
       // 原会话的释放结果未知 / 别的操作在进行：不回滚重绑，直接把原因交给控制器。
       if (['DSH_CLOSE_PENDING', 'DSH_SESSION_BUSY', 'DSH_SESSION_MISMATCH'].includes(error?.code)) { safeKill(handle); throw error; }
       safeKill(handle);
+      // 启动超时后可能已经在打开终端。旧操作不能再写「卡片接回没成功，稍后重试」。
+      if (!live(ctx)) throw superseded();
       if (attempt === RESUME_RETRY_DELAYS_MS.length) break;
       step(ctx, 'dsh-resume-retry', `卡片接回没成功，${RESUME_RETRY_DELAYS_MS[attempt] / 1000} 秒后重试（${error?.message || error}）`);
       await sleep(RESUME_RETRY_DELAYS_MS[attempt]);
@@ -156,6 +169,7 @@ async function startPty(ctx, { resumeId, cols, rows, force } = {}) {
   const startedAt = Date.now();
   const deadline = startedAt + PTY_READY_TIMEOUT_MS;
   const tick = setInterval(() => {
+    if (!live(ctx)) { clearInterval(tick); return; }
     const sec = Math.round((Date.now() - startedAt) / 1000);
     step(ctx, 'dsh-terminal-wait', sec * 1000 > TERMINAL_EXPECTED_MS ? `正在接回 DSH 终端 · 已等待 ${sec} 秒（通常约 6 秒）` : `正在接回 DSH 终端 · 已等待 ${sec} 秒`);
   }, 1000);
@@ -164,15 +178,18 @@ async function startPty(ctx, { resumeId, cols, rows, force } = {}) {
     return await withDshSessionOp(id, 'launch', async () => {
       let lastError = null;
       for (let attempt = 0; attempt <= LOCK_RETRY_DELAYS_MS.length; attempt++) {
-        if (!live(ctx)) throw Object.assign(new Error('这次交接已被取代'), { code: 'SUPERSEDED' });
+        if (!live(ctx)) throw superseded();
         const handle = await withDshTuiLaunchSlot(async () => {
+          if (!live(ctx)) throw superseded();
           const h = await launch.call(ctx, { resumeId: id, attach: false, cols, rows, force, dsh: terminalSessionOptions() });
+          if (!live(ctx)) throw Object.assign(superseded(), { handle: h });
           remember(ctx, 'pty', h);
           note(ctx, 'pty', h);
           try { await h.start(); return h; }
           catch (error) { error.handle = h; throw error; }
         }).catch(error => { lastError = error; return null; });
         if (handle) {
+          if (!live(ctx)) { await endTerminal(ctx, handle); throw superseded(); }
           if (handle.threadId !== id) {
             await endTerminal(ctx, handle);
             throw Object.assign(new Error('DSH 终端接回的不是原会话'), { code: 'DSH_SESSION_MISMATCH' });
@@ -182,6 +199,7 @@ async function startPty(ctx, { resumeId, cols, rows, force } = {}) {
         // 失败的那只 TUI 先结束并确认退出，防止它迟到拿锁。
         const exited = await endTerminal(ctx, lastError?.handle);
         if (!exited) throw Object.assign(new Error('上一次打开的 DSH 终端没能确认退出，这次不再重试'), { code: 'DSH_TUI_NOT_EXITED', cause: lastError });
+        if (!live(ctx)) throw superseded();
         if (lastError?.code !== 'DSH_LOCK_BUSY' || attempt === LOCK_RETRY_DELAYS_MS.length) break;
         const delay = LOCK_RETRY_DELAYS_MS[attempt];
         if (Date.now() + delay >= deadline) break;
@@ -200,7 +218,10 @@ async function endTerminal(ctx, handle) {
   let exited = true;
   try { exited = isCliSession(handle) ? (await handle.killAndWait(TUI_EXIT_WAIT_MS)).exited : (safeKill(handle), true); }
   catch { exited = false; }
-  try { if (typeof ctx?.stopPty === 'function') await ctx.stopPty(handle, { timeoutMs: TUI_EXIT_WAIT_MS, channelSwitch: true }); } catch {}
+  // 宿主的 stopPty 按会话号清理当前进程。旧终端迟到时只能结束它自己。
+  if (ctx?.pty === handle || ctx?.handle === handle) {
+    try { await ctx.stopPty?.(handle, { timeoutMs: TUI_EXIT_WAIT_MS, channelSwitch: true }); } catch {}
+  }
   if (ctx?.pty === handle) remember(ctx, 'pty', null);
   return exited;
 }
@@ -353,6 +374,9 @@ DSH 适配器对宿主（session-channel-host / session-manager，P4）的要求
 module.exports = {
   kind: KIND, hotAttach: false, sharedHost: true, terminalWritesWhenAttached: false,
   ptyReadyTimeoutMs: PTY_READY_TIMEOUT_MS, structuredReadyTimeoutMs: STRUCTURED_READY_TIMEOUT_MS,
+  // startPty 内部已经等待 DSH 绑定和就绪。与正常冷接一样给清理留 5 秒。
+  forceStartTimeoutMs: PTY_READY_TIMEOUT_MS + 5000,
+  precheck, checkTerminalRequest: precheck,
   nativeId, structuredPids, ptyPids,
   startStructured, stopStructured, reconnectStructured, startPty, stopPty, forceStop,
   prelude, ready, transcriptCursor, transcriptTail, unsupportedInStructured,

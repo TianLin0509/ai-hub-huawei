@@ -84,7 +84,7 @@
   // 公司版群聊成员思考强度：传不到模型的线路不给下拉，在同一位置显示这一行说明（#2990）。
   const EFFORT_UNSUPPORTED_TEXT = '这条线路不支持调思考强度';
   // 公司模型反代上游只认 low / medium / high，更高档位会被收窄到 high（core/company-proxy/adapters.mjs:65,81-83,233-238）。
-  const COMPANY_PROXY_EFFORTS = new Set(['high', 'medium', 'low']);
+  const COMPANY_PROXY_EFFORTS = new Set(require('../core/api-source-route').COMPANY_PROXY_EFFORTS);
   const LAUNCH_LAYOUT_C = require('../core/distribution').featureEnabled('accounts');
   const PROJECT_LIBRARY = require('../core/distribution').featureEnabled('projectLibrary');
   // CodeAgent 不在内：它的 CLI 挡不住用户级 MCP（2026-10-15 公司真机实测 --strict-mcp-config 无效），

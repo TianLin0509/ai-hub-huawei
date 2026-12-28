@@ -254,8 +254,9 @@ function deriveChannelStatus(session, state, { now = Date.now(), runtime = null 
 
   if (phase === 'handing-off') {
     // 设计修订 6 K9：显示步骤名（core 的 stepDetail），不显示「第 3/10 步」。
-    // 「正在启动真实终端 · 已 N 秒」要整句显示（16 字会截掉秒数）
-    const step = state.stepDetail ? ` · ${shortReason(state.stepDetail, 20)}` : '';
+    // 等待时间保留到秒。通常需要多久留在悬停说明里，正文按是否超时统一显示预计时间。
+    const detail = String(state.stepDetail || '').replace(/（通常约 \d+ 秒）$/, '');
+    const step = detail ? ` · ${shortReason(detail, /已(?:等待)?\s*\d+\s*秒$/.test(detail) ? 32 : 20)}` : '';
     // 复用输入栏现有的秒钟。原地重连按同一次启动计时，收到排队更新也不从零开始。
     const elapsed = reconnecting ? Math.floor((now - state.reconnectStartedAt) / 1000) : 0;
     const timing = reconnecting

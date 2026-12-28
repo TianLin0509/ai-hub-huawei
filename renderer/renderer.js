@@ -49,6 +49,7 @@ const {
 const {
   buildComposerRailModel,
   buildComposerStatusModel,
+  composerThinkingChip,
 } = require('../core/session-status-summary.js');
 const {
   formatAbsoluteTime,
@@ -7116,6 +7117,9 @@ function composerSupportedEfforts(session) {
   if (!slug) return null;
   const webRoute = require('../core/chatgpt-web-models').chatgptWebRoute(slug);
   if (webRoute) return [webRoute.effort];
+  // 公司目录由代理生成，不能拿本机同名模型的档位。此路径不读写本机目录缓存。
+  const companyLevels = require('../core/api-source-route').companyEffortLevels(session);
+  if (companyLevels) return companyLevels;
   if (_codexEffortCache.has(slug)) return _codexEffortCache.get(slug);
   let efforts = null;
   try { efforts = describeCodexModelTuning(slug).efforts || null; }
@@ -7640,9 +7644,10 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       return;
     }
     if (thinkingChip.dataset.interactive !== '1') return;
-    const efforts = composerSupportedEfforts(sessions.get(sessionId));
-    if (!efforts || !efforts.length) return;
-    modelUi.showEffortPicker(thinkingChip, sessionId, { efforts });
+    const current = sessions.get(sessionId);
+    const chip = composerThinkingChip(current, { supportedEfforts: composerSupportedEfforts(current) });
+    if (!chip.interactive) return;
+    modelUi.showEffortPicker(thinkingChip, sessionId, { efforts: chip.options });
   });
 
   // 2026-07-19 maintainer · 方案C：ctx chip（发送前看到成本）+ 运行中红色中断钮（发 \x03=SIGINT）

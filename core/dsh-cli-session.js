@@ -64,6 +64,8 @@ class DshCliSession extends EventEmitter {
   }
   get pid() { return this.pty?.pid || null; }
   onData(fn) { this.on('data', fn); return { dispose: () => this.off('data', fn) }; }
+  // 会话管理器用同一标记识别卡片和终端的交接退出，保留原会话供控制器回退。
+  get managedByChannel() { return this.managed; }
   onExit(fn) { this.on('exit', fn); return { dispose: () => this.off('exit', fn) }; }
   resize(cols, rows) { this.cols = cols; this.rows = rows; this.pty?.resize(cols, rows); }
   write(data) { if (this.closed) throw new Error('DSH CLI 已退出'); this.pty?.write(data); }
@@ -80,10 +82,13 @@ class DshCliSession extends EventEmitter {
     return t.replace(/sk-[A-Za-z0-9_-]{12,}/g, 'sk-***');
   }
   async launch() {
-    const ready = new Promise((resolve, reject) => { this.readyResolve = resolve; this.readyReject = reject; });
-    this.tail = new JsonlTail(this.log, row => { try { this.observe(row); } catch (error) { this.fail(error); } });
-    await this.tail.start();
     if (this.closed) throw new Error('DSH CLI 已关闭');
+    this.tail = new JsonlTail(this.log, row => { try { this.observe(row); } catch (error) { this.fail(error); } });
+    try { await this.tail.start(); }
+    catch (error) { this.endBeforeSpawn(error, 1); throw error; }
+    if (this.closed) throw new Error('DSH CLI 已关闭');
+    // 日志准备时即可关闭。仅在即将启动进程时建立就绪承诺，避免此间关闭产生未处理的拒绝。
+    const ready = new Promise((resolve, reject) => { this.readyResolve = resolve; this.readyReject = reject; });
     // 同一 home 下以前几次启动留下的事件日志：后台把逐字流式帧删掉（core/dsh-event-log-compact.js），不挡启动。
     const sweep = setTimeout(() => { logCompact.sweepEventLogs(path.dirname(this.log), { skip: this.log }).catch(() => {}); }, 30000);
     sweep.unref?.();
@@ -130,7 +135,10 @@ class DshCliSession extends EventEmitter {
         this.closed = true; this.exitInfo = info; this.fail(this.launchGuarded && !this.readyDone ? this.launchFailure(info) : new Error('DSH CLI 已退出')); this.dispose(); this.emit('exit', info);
       });
       if (this.launchGuarded) this.startWatchdog();
-    } catch (error) { this.fail(error); this.dispose(); }
+    } catch (error) {
+      if (!this.pty) this.endBeforeSpawn(error, 1);
+      else { this.fail(error); this.dispose(); }
+    }
   }
   canReplaceMissingResume() {
     return this.groupTerminal && !!this.options.resumeId && !this.readyDone && !this.closed && !this.launchFailed
@@ -707,7 +715,24 @@ class DshCliSession extends EventEmitter {
       timer.unref?.();
     }
   }
-  kill() { if (this.closed) return; this.closed = true; this.fail(new Error('DSH CLI 已关闭')); this.dispose(); this.pty?.kill(); }
+  // 未创建底层进程时不会收到 onExit。已有进程仍须等它真正退出。
+  endBeforeSpawn(error, exitCode) {
+    if (this.closed || this.pty) return;
+    this.closed = true;
+    const info = this.exitInfo = { exitCode, signal: 0 };
+    this.fail(error);
+    this.dispose();
+    queueMicrotask(() => this.emit('exit', info));
+  }
+  kill() {
+    if (this.closed) return;
+    const error = new Error('DSH CLI 已关闭');
+    if (!this.pty) return this.endBeforeSpawn(error, 0);
+    this.closed = true;
+    this.fail(error);
+    this.dispose();
+    this.pty.kill();
+  }
 }
 function readDshCliRecords(file) {
   const view = Object.create(DshCliSession.prototype);

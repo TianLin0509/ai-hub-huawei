@@ -1,7 +1,8 @@
 'use strict';
 
-// #3214 让真实 DSH 会话断开再接回，只有 ACP 子进程是本地替身。
+// #3214 在隔离的 HUB-H 中让 DSH 会话断开再接回。卡片服务和终端都使用本地替身。
 // 第 5、10 秒看用户能读到的输入栏文字，避免只测内部状态而漏掉界面不刷新。
+// --quit-during、--quit-failed 分别在交接中、接回失败后退出应用，重启后必须仍能打开原卡片。
 const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
@@ -35,6 +36,14 @@ function fixture(root) {
   const fs = require('node:fs');
   const pathOf = n => require('node:path').join(root, n);
   const trace = msg => fs.appendFileSync(pathOf('trace.txt'), msg + '\n');
+  if (process.env.AI_HUB_DSH_EVENT_LOG && fs.existsSync(pathOf('terminal-fault'))) {
+    // 终端在画出输入框前退出。卡片服务始终能用，排除网络故障、进程抢占等干扰。
+    exports.runCli = () => new Promise(() => {
+      trace('terminal-start');
+      setTimeout(() => { trace('terminal-exit'); process.exit(19); }, 9200);
+    });
+    return;
+  }
   const slow = fs.existsSync(pathOf('slow'));
   trace(slow ? 'open-again' : 'open-initial');
   if (!slow) {
@@ -52,11 +61,18 @@ function fixture(root) {
     if (req.id == null || !req.method) return;
     const method = req.method;
     trace(method);
+    if (method === 'session/load' && fs.existsSync(pathOf('reject-load')) && !fs.existsSync(pathOf('reopen'))) {
+      trace('load-rejected');
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, error: { code: -32603, message: 'restore unavailable' } }) + '\n');
+      return;
+    }
     let result = { configOptions: [] };
     if (method === 'initialize') {
       result = { protocolVersion: 1, agentCapabilities: { loadSession: true }, authMethods: [] };
     } else if (method === 'session/new' || method === 'session/load') {
       result.sessionId = req.params?.sessionId || '00000000-0000-4000-8000-000000000321';
+      if (method === 'session/load') trace(req.params?.sessionId === '00000000-0000-4000-8000-000000000321'
+        ? 'original-thread' : 'other-thread');
     } else if (method === 'session/prompt') {
       result = { stopReason: 'end_turn' };
     }
@@ -76,8 +92,48 @@ function readScreen(sid) {
   return {
     hidden: document.hidden, current: activeSessionId === sid, kind: s?.kind,
     phase: ch?.phase, channel: ch?.channel, dir: ch?.handoffTo, epoch: ch?.epoch,
-    bar, count: sessions.size,
+    bar, count: sessions.size, status: s?.status, view: currentView,
   };
+}
+
+async function openTerminal(c, events) {
+  const point = await c.eval(`(() => {
+    const el = document.getElementById('btn-backstage'), r = el?.getBoundingClientRect();
+    if (!r || !r.width || !r.height) return null;
+    const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    return el.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+  })()`);
+  if (!point) throw Error('后台不可点击');
+  for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+    await c.send('Input.dispatchMouseEvent', { type, ...point, button: type === 'mouseMoved' ? 'none' : 'left',
+      clickCount: type === 'mouseMoved' ? 0 : 1 });
+  }
+  await until(() => events().includes('terminal-start'), 'terminal did not start', 26000);
+}
+
+// 真实入口「后台」→ 终端准备期间异常退出 → 回到原卡片。用 --terminal-exit 单独运行。
+async function checkTerminalExit(c, sid, read, events, start) {
+  await openTerminal(c, events);
+  await wait(7520);
+  const busy = await read();
+  console.log('OBS terminal', j(busy));
+  await until(() => events().includes('terminal-exit'), 'terminal did not exit', 8000);
+  const main = () => c.eval("ipcRenderer.invoke('channel:get-state',{sessionId:" + j(sid) + "})");
+  await until(async () => {
+    const s = await read();
+    return s.status === 'dormant' || s.phase === 'failed' ||
+      (s.phase === 'active' && s.channel === 'structured' && events().includes('ok-session/load'));
+  }, 'rollback after early exit', 32000);
+  await wait(1550);
+  const end = await read(), state = await main(), trace = events();
+  console.log('OBS result', j(end), 'main', state?.phase || 'missing', state?.channel || '-');
+  function check(name, ok) { console.log(ok ? 'PASS' : 'FAIL', name); if (!ok) process.exitCode = 1; }
+  check('elapsed readable', busy.phase === 'handing-off' && /已等待\s*\d+\s*秒/.test(busy.bar) && !/约\s*6\s*秒/.test(busy.bar));
+  check('main and renderer agree', state?.phase === 'active' && state.channel === 'structured' &&
+    end.channel === state.channel && end.phase === state.phase && end.epoch === state.epoch && end.status !== 'dormant');
+  check('original session recovered', end.current && end.view === 'card' && end.count === start.count && trace.includes('original-thread') &&
+    trace.includes('ok-session/load') && !trace.includes('other-thread') && !/正在交接|已等待/.test(end.bar));
+  check('no unexpected prompt or new session', trace.filter(x => x === 'session/new').length === 1 && !trace.includes('session/prompt'));
 }
 
 async function main() {
@@ -115,7 +171,7 @@ async function main() {
     const system = path.join(process.env.SystemRoot || 'C:/Windows', 'System32');
     const envPath = Object.keys(process.env).find(k => k.toLowerCase() === 'path') || 'Path';
     const repo = path.resolve(__dirname, '..');
-    hub = await launchIsolatedHub({
+    const launch = async () => launchIsolatedHub({
       entryPath: repo, cwd: repo, dataDir: data, port: await freePort(), windowMode: 'hidden', label: '3214',
       extraEnv: {
         HOME: home, USERPROFILE: home, APPDATA: roaming, LOCALAPPDATA: local,
@@ -129,10 +185,14 @@ async function main() {
         ANTHROPIC_AUTH_TOKEN: '', CLAUDE_CODE_OAUTH_TOKEN: '', OPENAI_API_KEY: '', DEEPSEEK_API_KEY: '',
       },
     });
-    c = await connectFirstPage(hub, t => /renderer[\\/]index\.html/.test(t.url), { waitMainMs: 55000 });
-    await c.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-    await c.send('Emulation.setFocusEmulationEnabled', { enabled: true });
-    await until(() => c.eval("typeof sessions!=='undefined' && typeof selectSession==='function'"), 'renderer');
+    async function openApp() {
+      hub = await launch();
+      c = await connectFirstPage(hub, t => /renderer[\\/]index\.html/.test(t.url), { waitMainMs: 55000 });
+      await c.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+      await c.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+      await until(() => c.eval("typeof sessions!=='undefined' && typeof selectSession==='function'"), 'renderer');
+    }
+    await openApp();
     const create = { kind: 'deepseek-acp', opts: { cwd, model, channelPrimary: 'structured' } };
     const sid = await c.eval("ipcRenderer.invoke('create-session'," + j(create) + ").then(r => r.id)");
     if (!sid) throw Error('create-session');
@@ -145,6 +205,48 @@ async function main() {
       return !s.hidden && s.current && s.channel === 'structured' && s.phase === 'active' && /已就绪/.test(s.bar);
     }, 'first paint');
     const start = await read();
+    const failLoad = process.argv.includes('--quit-failed');
+    if (failLoad || process.argv.includes('--quit-during')) {
+      put('terminal-fault', 'exit before ready');
+      if (failLoad) put('reject-load', 'reject until restart');
+      await wait(5000);
+      await openTerminal(c, events);
+      if (failLoad) await until(async () => (await read()).phase === 'failed' && events().includes('load-rejected'), 'rollback failed', 52000);
+      await wait(failLoad ? 1200 : 1850);
+      const before = await read();
+      console.log('OBS before', j(before));
+      if (before.phase !== (failLoad ? 'failed' : 'handing-off') || !before.current ||
+          before.count !== start.count || events().includes('terminal-exit') !== failLoad) throw Error('wrong case before quit');
+      const quitAt = Date.now(), first = hub;
+      c.close(); c = null; hub = null;
+      await gracefulQuit(first);
+      console.log('PASS shutdown', Date.now() - quitAt);
+      const saved = JSON.parse(fs.readFileSync(path.join(data, 'sessions', sid + '.json'), 'utf8'));
+      if (saved.hubId !== sid || saved.acpSid !== '00000000-0000-4000-8000-000000000321') throw Error('original thread not persisted');
+      console.log('PASS saved original ids');
+      const seen = events().length;
+      put('reopen', 'restore available');
+      await openApp();
+      await until(() => c.eval('sessions.has(' + j(sid) + ')'), 'original card after restart');
+      await c.eval('selectSession(' + j(sid) + ');true');
+      await until(async () => {
+        const s = await read();
+        return s.current && s.view === 'card' && s.count === start.count && s.status !== 'dormant' &&
+          s.phase === 'active' && s.channel === 'structured' && /已就绪/.test(s.bar);
+      }, 'original card ready after restart', 38000);
+      console.log('OBS after', j(await read()));
+      const trace = events(), after = trace.slice(seen);
+      if (!after.includes('original-thread') || !after.includes('ok-session/load') || trace.includes('other-thread') ||
+          trace.filter(x => x === 'session/new').length !== 1 || trace.includes('session/prompt')) throw Error('wrong thread or unexpected prompt');
+      console.log('PASS original card ready');
+      console.log('PASS no unexpected prompt or new session');
+      return;
+    }
+    if (process.argv.includes('--terminal-exit')) {
+      put('terminal-fault', 'exit before ready');
+      await checkTerminalExit(c, sid, read, events, start);
+      return;
+    }
     put('slow', 'controlled restart');
     await until(async () => {
       const s = await read();

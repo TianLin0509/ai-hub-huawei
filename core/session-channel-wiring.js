@@ -494,7 +494,9 @@ const methods = {
     }
     if (!current.channelDetached) await this.stopSessionForChannel(sessionId);
     if (stale()) throw superseded();
-    if (this.sessions.get(sessionId)?.closeRequestedAt) throw Object.assign(new Error('会话已关闭，不再切换通道'), { code: 'CHANNEL_SESSION_CLOSED' });
+    if (this._isShuttingDown || this.sessions.get(sessionId) !== current || current.closeRequestedAt) {
+      throw Object.assign(new Error('会话已关闭，不再切换通道'), { code: 'CHANNEL_SESSION_CLOSED' });
+    }
     const meta = this._channelResumeMeta?.get(sessionId)
       || require('./session-capabilities').buildSessionResumeMeta(require('./session-store').loadSessionFile(sessionId) || { id: sessionId });
     if (!meta) throw new Error('找不到会话记录，无法交接');

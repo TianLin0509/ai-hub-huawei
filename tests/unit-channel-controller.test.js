@@ -138,6 +138,9 @@ process.on('exit', code => { if (code === 0 && !allPassed) { console.error('测�
     r = await x.c.takeover('s', 'pty');
     assert.ok(!r.ok); assert.strictEqual(x.c.getState('s').channel, 'structured'); assert.strictEqual(x.c.getState('s').phase, 'active');
     assert.deepStrictEqual(x.w.starts, [['structured', 'native-1']]);
+    assert.ok(x.events.some(e => e.phase === 'handing-off' && e.channel === 'structured' &&
+      e.handoffTo === 'structured' && e.reconnectStartedAt > 0), '回滚时立即结束终端等待，开始计算接回原卡片的时间');
+    assert.equal(x.c.getState('s').reconnectStartedAt, undefined, '回到卡片后清除计时');
     assert.ok(x.lease.check('claude:h:native-1', 'structured', x.c.getState('s').fence), '回滚后写权回到来源');
     // 目标与来源都起不来 → failed；输入进待发箱
     x = world({ fail: { startPty: 1, startStructured: 1 } });

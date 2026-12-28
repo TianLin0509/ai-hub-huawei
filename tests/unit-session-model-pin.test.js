@@ -199,6 +199,33 @@ test('native Codex configure records the user-selected model as its new pin', as
   assert.equal(current.fixedModel, 'gpt-5.4');
 });
 
+test('Codex 首轮前也要按这次会话的线路校验推理档，不能把旧菜单的极高档存进公司会话', async () => {
+  const current = { id:'effort', kind:'codex-resume', companyRoute:'proxy', effort:'low',
+    currentModel:{ id:'deepseek-v4.1-flash-1214' } };
+  const calls = [];
+  const manager = {
+    getSession: () => current,
+    getNativeSession: () => ({ configure: async p => {
+      calls.push(p.effort);
+      return { modelId:current.currentModel.id, effort:p.effort };
+    } }),
+    updateSessionMeta: (_id, fields) => Object.assign(current, fields),
+  };
+  const handlers = new Map();
+  require('../main/ipc/session-handlers').registerSessionIpc({ handle: (name, fn) => handlers.set(name, fn), on() {} },
+    { sessionManager: manager, sendToRenderer() {} });
+  const pick = effort => handlers.get('codex:native-action')(null, { sessionId:current.id, action:'configure', effort });
+  const invalid = await pick('xhigh');
+  assert.equal(invalid.ok, false);
+  assert.match(invalid.message, /低.*中.*高/);
+  assert.deepEqual(calls, []);
+  assert.equal(current.effort, 'low');
+  for (const level of ['low', 'medium', 'high']) assert.ok((await pick(level)).ok);
+  current.companyRoute = 'local';
+  assert.ok((await pick('xhigh')).ok, '同名本机模型仍可选自己的档位');
+  assert.deepEqual(calls, ['low', 'medium', 'high', 'xhigh']);
+});
+
 test('starting another session does not delete an old but still active model settings file', t => {
   const f = fixture(t);
   f.launch('long-lived', { fixedModel: OLD });

@@ -131,6 +131,19 @@ test('正在交接 · 约 N 秒（没有步骤名时）', () => {
   assert.equal(r.takeoverTo, 'force');
 });
 
+test('DSH 终端接管保留完整秒数，超过通常用时不再显示预计时间', () => {
+  const session = { kind: 'deepseek-acp', channelPrimary: 'structured' };
+  for (const n of [1, 8, 27, 149]) {
+    const detail = `正在接回 DSH 终端 · 已等待 ${n} 秒`;
+    const stepDetail = n > 6 ? detail + '（通常约 6 秒）' : detail;
+    const s = deriveChannelStatus(session, { phase: 'handing-off', channel: 'pty', handoffTo: 'pty', stepDetail, outboxPending: 2 });
+    assert.ok(s.text.includes(detail), s.text);
+    assert.equal(s.text.includes('约 6 秒'), n <= 6);
+    assert.match(s.text, /待发 2 条/);
+    assert.ok(s.title.includes(stepDetail));
+  }
+});
+
 test('DSH 原地重连显示实际等待，刷新或新消息不重置，也不让用户重复连接', () => {
   const store = createChannelStateStore(), s = { ...S, kind: 'deepseek-acp' };
   const event = { sessionId: 's', phase: 'handing-off', channel: 'structured', handoffTo: 'structured',

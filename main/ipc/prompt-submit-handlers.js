@@ -64,6 +64,7 @@ function syncNativeEffortFromCommand({ session, text, result, sessionManager, se
   // 先认发送成功（ok===true），再认引擎确认句（剥 ANSI、行首锚定两种句式），拒绝文案里引用到这句话不算。
   if (!m || result?.ok !== true) return null;
   const level = m[1].toLowerCase();
+  if (require('../../core/api-source-route').companyEffortError(session, level)) return null;
   if (!require('../../core/claude-effort-confirm').effortConfirmed(result?.commandOutput, level)) return null;
   try {
     native.noteEffort?.(level);
@@ -150,6 +151,8 @@ function registerPromptSubmitIpc(ipcMain, deps) {
     const native = sessionManager.getNativeClaude?.(request.sessionId);
     if (!native) return { ok: false, error: 'Claude 原生连接不存在' };
     try {
+      const error = require('../../core/api-source-route').companyEffortError(sessionManager.getSession?.(request.sessionId), request.effort);
+      if (error) return { ok: false, error };
       const result = await native.setEffort(request.effort);
       const updated = sessionManager.updateSessionMeta(request.sessionId, { effort: result.effort });
       if (!updated) throw new Error('思考档已切换，但 Hub 元数据保存失败');
@@ -645,9 +648,17 @@ function registerPromptSubmitIpc(ipcMain, deps) {
     notify();
     let result;
     try {
-      result = await sendPrompt(event, { ...request, clientSubmissionId: id });
-      // 结构化 Claude 里打 `/effort <档>`：引擎确认后把界面思考档和重连参数跟上（见 syncNativeEffortFromCommand）。
-      syncNativeEffortFromCommand({ session, text: request.text, result, sessionManager, sendToRenderer, logger });
+      // 手输 /effort 也按当前会话的线路检查。无参选择器与原样发送不在这里改档。
+      const cmd = /^claude(?:-resume)?$/.test(session.kind) && require('../../core/slash-command-route').parse(request.text);
+      const denied = cmd?.name === 'effort' && cmd.args && sessionManager.getNativeClaude?.(session.id) &&
+        require('../../core/api-source-route').companyEffortError(session, cmd.args.toLowerCase());
+      if (denied) {
+        result = { ok: false, notSent: true, error: 'unsupported-effort', message: denied };
+      } else {
+        result = await sendPrompt(event, { ...request, clientSubmissionId: id });
+        // 引擎确认后才同步界面和重连参数。
+        syncNativeEffortFromCommand({ session, text: request.text, result, sessionManager, sendToRenderer, logger });
+      }
     }
     catch (error) { result = { ok: false, error: 'command-failed', message: error.message }; }
     try {
@@ -765,6 +776,8 @@ function registerPromptSubmitIpc(ipcMain, deps) {
         || !require('../../core/agent-runtime-mode').isPtyAgentSession(session)) {
       return { ok: false, message: '只有终端运行的 Claude 会话走这条切换' };
     }
+    const message = require('../../core/api-source-route').companyEffortError(session, request.effort);
+    if (message) return { ok: false, message };
     if (session.status === 'running') return { ok: false, message: '当前回答仍在运行，请结束后再切换推理档' };
     const configDir = session.claudeConfigDir || require('path').join(require('os').homedir(), '.claude');
     // 还没发过消息时 hook 尚未上报路径：按 --session-id 与 cwd 推算 Claude 必写的那份记录。

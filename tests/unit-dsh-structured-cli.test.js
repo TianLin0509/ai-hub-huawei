@@ -49,6 +49,28 @@ function harness(t, extra = {}) {
 }
 
 // 同步返回 start() 的 promise（先挂空 catch 防未处理拒绝）；测试里 await wait(10) 之后假 PTY 已经起好。
+test('交接期间终端退出保留会话，用户关闭、休眠、普通终端和交接成功后的退出不留', t => {
+  const { _channelHandoffExit } = require('../core/session-channel-wiring').methods;
+  const { terminalSessionOptions } = require('../core/channel/adapters/dsh');
+  const { session } = harness(t, terminalSessionOptions());
+  const state = { phase: 'handing-off' };
+  const manager = { _channelController: { has: id => id === 's', getState: () => state } };
+  const keep = (entry, handle = session, id = 's') => _channelHandoffExit.call(manager, id, entry, handle);
+  assert.equal(keep({}), true);
+  assert.equal(keep({ closeRequestedAt: 1 }), false);
+  assert.equal(keep({ suspendRequestedAt: 1 }), false);
+  assert.equal(keep({}, session, 'other'), false);
+  state.phase = 'active';
+  assert.equal(keep({}), false);
+});
+
+test('普通群聊终端保留自己的退出处理', t => {
+  const { _channelHandoffExit } = require('../core/session-channel-wiring').methods;
+  const { session } = harness(t, { managedByChannel: false, groupTerminal: true });
+  const manager = { _channelController: { has: () => true, getState: () => ({ phase: 'handing-off' }) } };
+  assert.equal(_channelHandoffExit.call(manager, 's', {}, session), false);
+});
+
 function started(session) {
   const ready = session.start();
   ready.catch(() => {});
@@ -201,4 +223,31 @@ test('撞锁字样识别：常见中英文写法都认，普通输出不误认',
   assert.ok(dshLockBusyText(REAL_LOCK_TEXT));
   assert.equal(dshLockBusyText('说点什么 ❯ 探索代码之境'), '');
   assert.equal(dshLockBusyText('Loading 120 plugins… done'), '');
+});
+
+test('底层终端启动抛错，发一次退出信号，重复关闭不再发', async t => {
+  const { session } = harness(t);
+  const exits = [];
+  session.on('exit', info => exits.push(info));
+  ptyHost.spawnPty = () => { throw new Error('无法启动底层终端'); };
+  await assert.rejects(session.start(), /无法启动底层终端/);
+  session.kill();
+  await Promise.resolve();
+  assert.equal(exits.length, 1);
+  assert.equal(exits[0].exitCode, 1);
+  assert.ok(session.closed);
+});
+
+test('日志还在准备时关闭不遗留启动进程，不挡住关窗', async t => {
+  const { session, pty } = harness(t);
+  const exits = [];
+  session.on('exit', info => exits.push(info));
+  const pending = session.start();
+  session.kill();
+  await assert.rejects(pending, /关闭/);
+  session.kill();
+  await wait(10);
+  assert.equal(exits.length, 1);
+  assert.equal(pty.killed, 0);
+  assert.ok(!session.pty);
 });
