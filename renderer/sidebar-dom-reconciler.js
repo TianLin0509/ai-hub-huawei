@@ -10,7 +10,23 @@ function syncAttributes(target, source) {
     if (target.getAttribute(attr.name) !== attr.value) target.setAttribute(attr.name, attr.value);
   }
 }
-function reconcileSidebarDom(parent, fresh) {
+// A new row template can be compared without parsing a second subtree. Keep
+// both the source and the browser's serialization (e.g. normalized attributes)
+// so a changed live row is still repaired even when its template did not change.
+const lastMarkup = new WeakMap();
+function paintRow(node, html) {
+  const previous = lastMarkup.get(node);
+  if (previous?.source === html && previous.actual === node.innerHTML) return;
+  node.innerHTML = html;
+  lastMarkup.set(node, { source: html, actual: node.innerHTML });
+}
+
+function reconcileSidebarDom(parent, fresh, rows) {
+  reconcileChildren(parent, fresh, rows);
+  // Includes rows under a newly inserted folder, which wasn't walked above.
+  if (rows) for (const [node, html] of rows) paintRow(node, html);
+}
+function reconcileChildren(parent, fresh, rows) {
   if (!parent.children || !parent.insertBefore) {
     parent.replaceChildren(fresh);
     return;
@@ -26,8 +42,11 @@ function reconcileSidebarDom(parent, fresh) {
     if (old && old.tagName === next.tagName) {
       node = old;
       syncAttributes(old, next);
-      if (next.dataset.sidebarRenderTree === 'true') reconcileSidebarDom(old, next);
-      else if (old.innerHTML !== next.innerHTML) old.innerHTML = next.innerHTML;
+      if (next.dataset.sidebarRenderTree === 'true') reconcileChildren(old, next, rows);
+      else if (rows?.has(next)) {
+        paintRow(old, rows.get(next));
+        rows.delete(next);
+      } else if (old.innerHTML !== next.innerHTML) old.innerHTML = next.innerHTML;
     }
     keep.add(node);
     if (node !== cursor) parent.insertBefore(node, cursor);

@@ -268,3 +268,62 @@ test('10. P1-1 回归：400/403 老用户（含清爽界面）首启迁移后导
   assert.notEqual(savedGroups.classic, true, 'rail-categories save() 不应把推导出的 classic:true 写入原本没有 classic 的旧键');
   assert.equal(savedGroups.last?.office, 'btn-company-ppt', 'last 记录照常保存');
 });
+
+test('11. 性能回归：applyMoreBadge 单次汇总（含规则组与组内入口）只开关 1 次 data-hub-probe', async () => {
+  const store = makeStore({ [railMode.COMPACT_KEY]: JSON.stringify({ enabled: true, pins: ['btn-company-assistant'] }) });
+  const attrs = new Set();
+  let probeAdds = 0, probeRemoves = 0;
+  const mkNav = (id, cls = 'btn-shell-nav', unread = '') => {
+    const badge = unread ? { className: 'tmx-unread', textContent: unread, hidden: false, classList: { contains: c => c === 'tmx-unread' }, getAttribute: () => null } : null;
+    return {
+      id, className: cls, style: {}, hidden: false, disabled: false, isConnected: true, children: [], dataset: {},
+      classList: { contains: c => cls.split(/\s+/).includes(c), add() {}, remove() {}, toggle() {} },
+      getAttribute: () => null, setAttribute() {}, toggleAttribute() {}, addEventListener() {},
+      querySelector: sel => (sel === '.hub-more-n' ? moreBadge : null),
+      querySelectorAll: sel => (badge && sel.includes('tmx-unread') ? [badge] : []),
+    };
+  };
+  const moreBadge = { className: 'hub-more-n', textContent: '' };
+  const moreBtn = mkNav('btn-hub-more', 'btn-shell-nav hub-more-btn');
+  const ruleSub = mkNav('btn-rules', 'btn-shell-nav', '2');
+  const rulesGroup = {
+    ...mkNav('rail-group-rules', 'rail-group'),
+    querySelectorAll: sel => (sel.includes('.rail-group-menu') ? [ruleSub] : []),
+  };
+  const navList = { children: [mkNav('btn-home'), mkNav('btn-teammates', 'btn-shell-nav', '1'), moreBtn], append() {}, querySelectorAll: () => [] };
+  const byId = { 'onboarding-style': {}, 'btn-hub-more': moreBtn, 'rail-group-rules': rulesGroup };
+  const doc = {
+    documentElement: {
+      dataset: {},
+      hasAttribute: k => attrs.has(k),
+      setAttribute: (k) => { if (k === 'data-hub-probe') probeAdds += 1; attrs.add(k); },
+      removeAttribute: (k) => { if (k === 'data-hub-probe') probeRemoves += 1; attrs.delete(k); },
+      toggleAttribute: (k, on) => { if (on) attrs.add(k); else attrs.delete(k); },
+    },
+    head: { append() {} },
+    createElement: () => moreBtn,
+    getElementById: id => byId[id] || null,
+    querySelector: sel => (sel === '#scene-rail .rail-navigation' ? navList : null),
+    querySelectorAll: () => [],
+    addEventListener() {}, dispatchEvent() {},
+    defaultView: {
+      localStorage: store,
+      getComputedStyle: () => ({ display: 'flex' }),
+      setTimeout() {}, clearTimeout() {}, addEventListener() {},
+    },
+  };
+  const api = layoutUi.mount({
+    document: doc,
+    distribution: { target: 'company' },
+    ipcRenderer: { on() {}, invoke: async () => null },
+    isOldUser: async () => false,
+    notice() {},
+  });
+  await new Promise(r => setImmediate(r));
+  probeAdds = 0; probeRemoves = 0;
+  api.setRailMode('compact', { persist: false, notify: false });
+  assert.equal(probeAdds, 1, '单次角标汇总只加 1 次 data-hub-probe');
+  assert.equal(probeRemoves, 1, '单次角标汇总对称移除 1 次 data-hub-probe');
+  assert.equal(attrs.has('data-hub-probe'), false);
+  assert.equal(moreBadge.textContent, '3', '未固定入口与规则组子入口未读数正确合并');
+});

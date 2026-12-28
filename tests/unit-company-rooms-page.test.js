@@ -223,3 +223,39 @@ test('「抢不到换下一间」说明写已备候选的实测速度，不再�
   assert.doesNotMatch(source, /20–30 秒/);
   assert.match(source, /抢不到换下一间', '首选被抢走时，自动换下一间（已提前备好的候选不到 1 秒就提交，没备好的约 15 秒）/);
 });
+
+test('已关闭状态下重复调用 close() 产生 0 条属性变更记录', () => {
+  const { createCompanyRoomsPage } = require('../renderer/company-rooms-page');
+  let mutations = 0;
+  const mkClassList = () => {
+    const set = new Set();
+    return {
+      add(c) { if (!set.has(c)) { set.add(c); mutations += 1; } },
+      // 模拟浏览器真实 DOM 行为：classList.remove 即使类不存在也会触发 class 属性写回记录
+      remove(c) { set.delete(c); mutations += 1; },
+      toggle(c, force) {
+        const want = force === undefined ? !set.has(c) : Boolean(force);
+        if (want === set.has(c)) return want;
+        if (want) set.add(c); else set.delete(c);
+        mutations += 1;
+        return want;
+      },
+      contains: c => set.has(c),
+    };
+  };
+  const nav = {
+    classList: mkClassList(), setAttribute() {}, addEventListener() {},
+  };
+  const document = {
+    body: { classList: mkClassList(), append() {} },
+    createElement: () => nav,
+    getElementById: () => ({ after() {} }),
+    addEventListener() {},
+  };
+  const window = { addEventListener() {}, removeEventListener() {} };
+  const page = createCompanyRoomsPage({ document, window, ipcRenderer: { invoke: async () => ({ ok: true }) } });
+  mutations = 0;
+  page.close();
+  page.close();
+  assert.equal(mutations, 0, '已关闭状态下重复 close() 不应产生 class/hidden 属性变更');
+});

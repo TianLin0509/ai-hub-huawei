@@ -16,8 +16,29 @@ const RETRY_MS = 60 * 60 * 1000;
 const FIRST_DELAY_MS = 45 * 1000;
 const TICK_MS = 10 * 60 * 1000;
 const LOG_KEEP = 30;
-const CARD_API = /queryCardRecord/;
+const CARD_API = /(?:^|\/)query(?:Card|Clock)Record(?:[/?#]|$)/i;
 const HOLIDAY_API = /queryHolidayCalendarDetails/;
+const KEEP_API = /attendanceCompanion|attendanceDocument/;
+
+function extractCardRecords(json) {
+  if (json && typeof json === 'object' && !Array.isArray(json)) {
+    const st = json.status !== '' && json.status != null ? Number(json.status) : NaN;
+    if (json.ok === false || (Number.isFinite(st) && st >= 400)) return null;
+  }
+  return Array.isArray(json) ? json : (Array.isArray(json?.data) ? json.data : null);
+}
+
+function looksLikeCardRecords(arr) {
+  if (!Array.isArray(arr) || !arr.length) return false;
+  let hasClockField = false;
+  for (const x of arr) {
+    if (!x || typeof x !== 'object' || Array.isArray(x)) return false;
+    if (typeof x.attendanceDate !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(x.attendanceDate)) return false;
+    if ('holidayDate' in x) return false;
+    if ('earlyClockInTime' in x || 'lateClockInTime' in x) hasClockField = true;
+  }
+  return hasClockField;
+}
 const { transientEdgeError } = require('../company-xgate');
 const extras = require('./extras');
 const reminders = require('./reminders');
@@ -369,18 +390,25 @@ class CompanyAttendance {
     const tries = [];
     const od = page === 'servicetime';
     const pick = (r) => (r ? (Array.isArray(r.json) ? r.json : r.json?.data) : null);
+    const pickCard = (r) => {
+      if (!r) return null;
+      const httpStatus = r.status !== '' && r.status != null ? Number(r.status) : NaN;
+      if (Number.isFinite(httpStatus) && httpStatus >= 400) return null;
+      return extractCardRecords(r.json);
+    };
     const fromCap = (cap, via) => {
-      const card = (cap.json || []).find((r) => CARD_API.test(String(r.url)) && (Array.isArray(r.json) || Array.isArray(r.json?.data)));
+      const card = (cap.json || []).find((r) => CARD_API.test(String(r.url)) && pickCard(r) !== null)
+        || (!od ? (cap.json || []).find((r) => KEEP_API.test(String(r.url)) && !HOLIDAY_API.test(String(r.url)) && looksLikeCardRecords(pickCard(r))) : null);
       const hol = (cap.json || []).find((r) => HOLIDAY_API.test(String(r.url)));
       const more = () => { const acc = { shift: null, forms: [], stats: [] }; for (const r of cap.json || []) { try { extras.collect(acc, r.url, r.json, r.post); } catch { /* 认不出就跳过 */ } } return acc.shift || acc.forms.length || acc.stats.length ? acc : null; };
-      if (card) return { ok: true, via, records: pick(card), holidays: pick(hol), extras: more() };
+      if (card) return { ok: true, via, records: pickCard(card), holidays: pick(hol), extras: more() };
       const guessed = od && !cap.needsLogin ? guessRecords(cap.json) : null;
       if (guessed) return { ok: true, via, records: guessed, holidays: pick(hol), extras: more() };
       const seen = od && !cap.needsLogin ? apiPaths(cap.json) : [];
       tries.push({ via, needsLogin: !!cap.needsLogin, error: cap.needsLogin ? `需要登录${hostOf(cap.finalUrl)}` : '没截到打卡记录' + (seen.length ? `（页面接口：${seen.join('、')}）` : '') });
       return null;
     };
-    const browserOpts = { url, clickText: '打卡记录', clickUnless: CARD_API, api: od ? null : /attendanceCompanion|attendanceDocument/, maxMs: 30000, loginGraceMs: 25000 };
+    const browserOpts = { url, clickText: '打卡记录', clickUnless: CARD_API, api: od ? null : KEEP_API, maxMs: 30000, loginGraceMs: 25000 };
     if (this.deps.edgeCapture && !od) {
       let r;
       // alsoHicampus：HR 读成功后在同一个 Edge 里顺路查园区门禁（不另起 Edge），需要时才带。
@@ -689,4 +717,4 @@ class CompanyAttendance {
   changed() { try { this.deps.onChanged?.(); } catch { /* 界面没开 */ } }
 }
 
-module.exports = { CompanyAttendance, attendanceUrl, holidaysFrom, guessRecords, pagesToTry, apiPaths, maskPath, scrubError, netFailMessage, shiftModeOf };
+module.exports = { CompanyAttendance, CARD_API, extractCardRecords, looksLikeCardRecords, attendanceUrl, holidaysFrom, guessRecords, pagesToTry, apiPaths, maskPath, scrubError, netFailMessage, shiftModeOf };

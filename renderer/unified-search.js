@@ -41,7 +41,8 @@ function normGroup(g) {
 function paletteHits(entries, q, prefix) {
   return (entries || []).map((e, i) => {
     const title = String(e.label || '');
-    return { id: `${prefix}-${i}`, title, snippet: String(e.sub || ''), highlights: F.localRanges(e.sub, q), titleRanges: F.localRanges(title, q), meta: e.title || '', ts: 0, action: { type: 'run-feature', payload: null }, run: e.run, local: true };
+    const searchTarget = e.searchTarget && prefix + ':' + e.searchTarget;
+    return { id: `${prefix}-${i}`, title, snippet: String(e.sub || ''), highlights: F.localRanges(e.sub, q), titleRanges: F.localRanges(title, q), meta: e.title || '', ts: 0, action: { type: 'run-feature', payload: null }, run: e.run, local: true, searchTarget };
   });
 }
 
@@ -77,7 +78,27 @@ function createUnifiedSearch({
     if (after && after.parentElement === toolbar) after.after(bar); else toolbar.append(bar);
     input = bar.querySelector('input');
     input.addEventListener('focus', () => { openDrop(); });
-    input.addEventListener('input', () => { if (!dd.open) { dd.open = true; drop.hidden = false; input.setAttribute('aria-expanded', 'true'); bar.classList.add('is-open'); placeDrop(); } clearTimeout(quickTimer); quickTimer = setTimeout(() => void runQuick(input.value), 90); renderDrop(); });
+    const scheduleQuick = () => {
+      if (!dd.open) {
+        if (document.activeElement !== input) return;
+        dd.open = true; drop.hidden = false; input.setAttribute('aria-expanded', 'true'); bar.classList.add('is-open'); placeDrop();
+      }
+      clearTimeout(quickTimer);
+      quickTimer = setTimeout(() => void runQuick(input.value), 90);
+      renderDrop();
+    };
+    // The final input can precede or follow compositionend. Both paths share
+    // one timer. A committed edit may reopen suggestions only while focused.
+    input.addEventListener('compositionstart', () => clearTimeout(quickTimer));
+    input.addEventListener('compositionend', e => { if (dd.open || e.data) scheduleQuick(); });
+    input.addEventListener('input', e => {
+      if (e.isComposing) {
+        clearTimeout(quickTimer);
+        if (dd.open) drop.classList.add('is-typing');
+        return;
+      }
+      scheduleQuick();
+    });
     input.addEventListener('keydown', onBarKey);
     drop = document.createElement('div');
     drop.className = 'unisearch-drop fl-shell'; drop.id = 'unisearch-drop'; drop.hidden = true; drop.setAttribute('role', 'listbox'); drop.setAttribute('aria-label', '搜索建议');
@@ -110,6 +131,15 @@ function createUnifiedSearch({
   }
   function closeDrop() {
     if (!drop) return;
+    clearTimeout(quickTimer);
+    dd.sel = -1;
+    if (dd.pending) {
+      // A late result must not populate a closed dropdown or suppress a fresh lookup on reopen.
+      dd.seq++;
+      dd.pending = false;
+      dd.groups = [];
+      dd.flat = [];
+    }
     dd.open = false; drop.hidden = true; input?.setAttribute('aria-expanded', 'false'); bar?.classList.remove('is-open');
   }
 
@@ -173,6 +203,8 @@ function createUnifiedSearch({
     const q = String(raw || '').trim();
     const seq = ++dd.seq;
     dd.q = raw;
+    dd.service = null;
+    dd.pending = false;
     if (!q) {
       const { groups, liveSessions } = localGroups('', { fallback: false });
       dd.groups = [{ ...groups[0], items: groups[0].items.slice(0, 4) }, { source: 'sessions', status: 'done', items: liveSessions.slice(0, 4), total: liveSessions.length }].filter(g => g.items.length);
@@ -191,7 +223,19 @@ function createUnifiedSearch({
       dd.service = null;
       dd.groups = mergeGroups(first.groups, Array.isArray(r.groups) ? r.groups : [], first);
     }
-    renderDrop();
+    renderDrop({ revealSelection: true });
+  }
+
+  function sameTarget(picked, hit, source) {
+    if (!picked || picked.source !== source) return false;
+    if (hit === picked.hit) return true;
+    // A fallback rebuilds local suggestions. A preview and a system open are
+    // different actions even when they refer to the same file.
+    if (!hit.local || !picked.hit.local) return false;
+    if (source === 'feature') return !!hit.searchTarget && hit.searchTarget === picked.hit.searchTarget;
+    if (source === 'files') return !!fileKey(hit) && fileKey(hit) === fileKey(picked.hit);
+    if (source === 'sessions') return !!hit.hubSessionId && hit.hubSessionId === picked.hit.hubSessionId;
+    return false;
   }
 
   // 来源图标：文件用扩展名小字（X / MD / Py…，与文件库一致），其余用来源图标。
@@ -206,11 +250,14 @@ function createUnifiedSearch({
       <div class="us-hit-main"><div class="us-hit-t" data-i18n-skip>${F.markHtml(h.title, titleRanges)}</div>${h.snippet ? `<div class="us-hit-s" data-i18n-skip>${F.markHtml(h.snippet, h.highlights)}</div>` : ''}</div>
       <span class="us-hit-r">${h.ts ? esc(F.timeText(h.ts, now())) : src === 'feature' ? '<kbd>↵</kbd>' : ''}</span></div>`;
   }
-  function renderDrop() {
+  function renderDrop({ revealSelection = false } = {}) {
     if (!drop || !dd.open) return;
     const q = String(input.value || '').trim();
     if (q !== String(dd.q || '').trim()) { drop.classList.add('is-typing'); return; }
     drop.classList.remove('is-typing');
+    // Arriving results can move the selected file, or push a title out of view.
+    const picked = dd.flat[dd.sel];
+    dd.sel = -1;
     dd.flat = [];
     const info = F.indexInfo(index);
     const parts = [];
@@ -220,7 +267,13 @@ function createUnifiedSearch({
       const shown = g.items.slice(0, limit);
       if (!shown.length && g.status === 'done') continue;
       const label = !q && g.source === 'feature' ? '常用操作' : !q && g.source === 'sessions' ? '打开中的会话' : F.sourceLabel(g.source);
-      parts.push(`<div class="us-group"><div class="us-group-h"><span>${label}${g.widened && g.items.some(h => !h.local) ? ' · 近 7 天无结果，已查全部时间' : ''}</span><span>${g.status === 'done' ? (q ? `${F.countText(g.total)} 条` : '') : esc(F.groupStatusText(g))}</span></div>${shown.map(h => { const i = dd.flat.length; dd.flat.push({ hit: h, source: g.source }); return hitRow(h, i, g.source, q); }).join('')}</div>`);
+      const rows = shown.map(hit => {
+        const i = dd.flat.length;
+        dd.flat.push({ hit, source: g.source });
+        if (dd.sel < 0 && sameTarget(picked, hit, g.source)) dd.sel = i;
+        return hitRow(hit, i, g.source, q);
+      }).join('');
+      parts.push(`<div class="us-group"><div class="us-group-h"><span>${label}${g.widened && g.items.some(h => !h.local) ? ' · 近 7 天无结果，已查全部时间' : ''}</span><span>${g.status === 'done' ? (q ? `${F.countText(g.total)} 条` : '') : esc(F.groupStatusText(g))}</span></div>${rows}</div>`);
     }
     if (q && dd.pending && dd.flat.length <= (dd.groups[0]?.items.length || 0)) parts.push('<div class="us-pending"><span class="fl-spin"></span>正在搜会话、文件和备忘…</div>');
     if (q && !dd.pending && !dd.flat.length) parts.push(`<div class="us-none"><b>没找到“${esc(q)}”</b><span>回车在全部来源里再找一遍（含邮件、会议纪要、PPT）</span></div>`);
@@ -228,6 +281,8 @@ function createUnifiedSearch({
     const total = dd.groups.reduce((n, g) => n + (Number(g.total) || 0), 0);
     parts.push(`<div class="us-foot">${q ? `<button type="button" class="us-all" data-us="all">↵ 查看全部${total ? ` ${F.countText(total)} 条` : ''}结果</button>` : '<span class="us-tip">输入关键词，回车在全部来源里找</span>'}<span class="us-keys"><kbd>↑</kbd><kbd>↓</kbd>选择<kbd>Esc</kbd>关闭</span><span class="us-ded">专用搜索：<button type="button" data-us="dedicated" data-src="sessions">会话筛选</button>·<button type="button" data-us="dedicated" data-src="outlook">Outlook</button>·<button type="button" data-us="dedicated" data-src="ppt">PPT</button></span></div>`);
     drop.innerHTML = parts.join('');
+    // Only a new result set can move the target. Index progress must not undo manual scrolling.
+    if (revealSelection && dd.sel >= 0) drop.querySelector('.us-hit.is-sel')?.scrollIntoView?.({ block: 'nearest' });
   }
   function paintDropSel() {
     drop.querySelectorAll('.us-hit').forEach(el => { const on = Number(el.dataset.i) === dd.sel; el.classList.toggle('is-sel', on); el.setAttribute('aria-selected', String(on)); if (on) el.scrollIntoView({ block: 'nearest' }); });
@@ -326,6 +381,7 @@ function createUnifiedSearch({
     for (const el of page.querySelectorAll('[data-slot]')) slots[el.dataset.slot] = el;
     pageInput = page.querySelector('[data-us-q]');
     pageInput.addEventListener('keydown', e => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter') { e.preventDefault(); if (pageInput.value.trim()) openResults(pageInput.value); }
       else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); moveSel(e.key === 'ArrowDown' ? 1 : -1); }
     });

@@ -80,6 +80,13 @@
 :root[data-sidebar-v3] #session-list .sidebar-folder-action { display: none; padding: 0 4px; border: 0; background: transparent; color: var(--hw-text-3); font: 400 12px/22px var(--hw-font); cursor: pointer; }
 :root[data-sidebar-v3] #session-list .sidebar-folder-header:is(:hover, :focus-within) .sidebar-folder-action { display: inline-block; }
 :root[data-sidebar-v3] #session-list .sidebar-folder-action:hover { color: var(--hw-text-1); }
+/* 旧布局的目录标题可用宽度只有 200px，悬停时四个动作曾把中点换成「休眠」。
+   文字动作各占至多 13%，加号占 10%，窄栏仍留一半给目录名和折叠。 */
+:root[data-sidebar-v3]:not([data-sidebar-s2]) #session-list .sidebar-folder-header { gap: 0; }
+:root[data-sidebar-v3]:not([data-sidebar-s2]) #session-list .sidebar-folder-action {
+  flex: 0 0 clamp(26px, 13%, 36px); min-width: max-content; height: 26px; padding: 0;
+}
+:root[data-sidebar-v3]:not([data-sidebar-s2]) #session-list .sidebar-folder-new { flex-basis: clamp(20px, 10%, 24px); }
 :root[data-sidebar-v3] #session-list .sidebar-v3-empty { padding: 14px 8px; font-size: 12px; line-height: 1.8; color: var(--hw-text-3); }
 
 /* ---------- 网页会话分组（原「网页」页签的列表） ---------- */
@@ -160,6 +167,19 @@
 
 /* ---------- 目录 / 时间 二选一（2026-12-08） ---------- */
 :root[data-sidebar-v3] #session-list .sidebar-group-mode { display: inline-flex; padding: 2px; gap: 2px; border-radius: 7px; background: var(--hw-surface-3); }
+/* 只有拖动已归类会话且没有原落点时，才显示未分类。不新增行，避免拖动中列表移位。 */
+#session-list [data-folder-return] { display: none; }
+#session-list.folder-return-empty .sidebar-group-mode { position: relative; }
+#session-list.folder-return-empty .sidebar-group-mode [data-folder-return] { position: absolute; inset: 0; }
+#session-list.folder-return-empty [data-folder-return] {
+  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 58px;
+  box-sizing: border-box; min-height: 22px; white-space: nowrap; font-size: 12px;
+  background: var(--hw-surface); border: 1px dashed var(--hw-brand); border-radius: 7px; color: var(--hw-brand);
+}
+#session-list.folder-return-empty [data-folder-return].drop-target { background: var(--hw-brand-soft); border-style: solid; }
+:root[data-sidebar-s2] body #session-sidebar #session-list.folder-return-empty .s2-tools-moved .sidebar-folder-tools-r { flex-wrap: nowrap; align-items: stretch; }
+:root[data-sidebar-s2] #session-list.folder-return-empty .s2-tools-moved [data-folder-create] { flex: 1; min-width: 0; width: auto; }
+:root[data-sidebar-s2] #session-list.folder-return-empty .s2-tools-moved [data-folder-create] span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 :root[data-sidebar-v3] #session-list .sidebar-group-mode button { height: 20px; padding: 0 8px; border: 0; border-radius: 5px; background: transparent; color: var(--hw-text-3); font: 400 12px/20px var(--hw-font); cursor: pointer; }
 :root[data-sidebar-v3] #session-list .sidebar-group-mode button:hover { color: var(--hw-text-1); }
 :root[data-sidebar-v3] #session-list .sidebar-group-mode button[aria-pressed="true"] { background: var(--hw-surface); color: var(--hw-text-1); font-weight: 600; box-shadow: var(--hw-e1); }

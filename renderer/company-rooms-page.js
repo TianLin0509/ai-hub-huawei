@@ -720,7 +720,16 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
     await refresh();
     if (!state.connected && state.available && !state.preparing && !state.error && !busy) await act('connect');
   }
-  function close() { generation++; if (host) host.hidden = true; nav.classList.remove('active'); document.body.classList.remove('company-rooms-page-open'); clearInterval(timer); clearInterval(clockTimer); window.removeEventListener('resize', place); }
+  function close() {
+    generation++;
+    // 选择普通会话也会调用 close。入口已经收起时避免写回相同的 class，
+    // 否则左栏会把它当作未读状态变化，重新检查所有入口。
+    if (host && !host.hidden) host.hidden = true;
+    nav.classList.toggle('active', false);
+    document.body.classList.toggle('company-rooms-page-open', false);
+    clearInterval(timer); clearInterval(clockTimer);
+    window.removeEventListener('resize', place);
+  }
   nav.addEventListener('click', () => { void open().catch(e => showMessage?.(e.message)); });
   document.addEventListener('click', e => { if (e.target.closest('#scene-rail button:not(#btn-company-rooms)')) close(); });
   return { open, close };

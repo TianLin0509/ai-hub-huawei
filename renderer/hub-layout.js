@@ -61,16 +61,23 @@ function hiddenEntries(doc, layout, { compact = false } = {}) {
   return availableEntries(doc, candidates);
 }
 
-// 只绕过导航布局本身的折叠；发行版、可选功能、入口自身的隐藏规则仍然生效。
-function availableEntries(doc, candidates) {
+// 同一次角标汇总要读左栏、规则组和组内入口。只在最外层解除一次布局折叠，
+// 避免每读一组都让整页样式失效。读取必须同步完成。
+function withRailProbe(doc, read) {
   const view = doc.defaultView, root = doc.documentElement;
   const probing = !!(view?.getComputedStyle && root && !root.hasAttribute('data-hub-probe'));
   if (probing) root.setAttribute('data-hub-probe', '');
-  try {
+  try { return read(view); }
+  finally { if (probing) root.removeAttribute('data-hub-probe'); }
+}
+
+// 只绕过导航布局本身的折叠；发行版、可选功能、入口自身的隐藏规则仍然生效。
+function availableEntries(doc, candidates) {
+  return withRailProbe(doc, view => {
     return candidates.filter(el => el && el.isConnected !== false && !el.hidden && !el.disabled && el.style.display !== 'none'
       && el.getAttribute('aria-hidden') !== 'true' && el.getAttribute('aria-disabled') !== 'true'
       && (!view?.getComputedStyle || view.getComputedStyle(el).display !== 'none'));
-  } finally { if (probing) root.removeAttribute('data-hub-probe'); }
+  });
 }
 
 function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultView, distribution = require('../core/distribution'),
@@ -111,7 +118,7 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
     const badge = button?.querySelector?.('.hub-more-n');
     if (!badge) return;
     if (compact.enabled) {
-      const info = badgeOf(unpinnedBadgeTargets(), { allowLive: false });
+      const info = badgeOf(withRailProbe(doc, unpinnedBadgeTargets), { allowLive: false });
       const text = info.on ? info.text : '';
       const cls = 'hub-more-n' + (info.on ? ' is-unread' + (info.tone ? ' ' + info.tone : '') + (text ? ' is-num' : ' is-dot') : '');
       if (badge.className !== cls) badge.className = cls;

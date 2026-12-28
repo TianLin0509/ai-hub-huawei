@@ -233,6 +233,7 @@ function installSidebarS2({ document: doc = globalThis.document, listEl, getInfo
   const win = doc.defaultView || globalThis;
   const multi = new Set();
   let peek = null, timer = null, hoverId = null, hoverRow = null, quietRow = null, hoverTop = 0;
+  let peekMarkup = '';
   const tipCard = () => doc.__hubTooltip?.element || doc.getElementById?.('hub-tip') || null;
   const inTip = node => { const card = tipCard(); return !!(card && node && card.contains?.(node)); };
 
@@ -278,10 +279,10 @@ function installSidebarS2({ document: doc = globalThis.document, listEl, getInfo
   function hidePeek(reason = '') {
     if (peek && !peek.hidden) peek.dataset.lastHide = typeof reason === 'string' ? reason : reason?.type || '';
     if (timer) { win.clearTimeout(timer); timer = null; }
-    hoverId = null; hoverRow = null; quiet(null);
+    hoverId = null; hoverRow = null; peekMarkup = ''; quiet(null);
     if (peek) { peek.hidden = true; peek.classList.remove('show'); delete peek.dataset.id; }
   }
-  function showPeek(row) {
+  function showPeek(row, refresh = false) {
     const id = rowId(row);
     if (!id || !row.isConnected) return;
     const info = getInfo(id);
@@ -291,7 +292,10 @@ function installSidebarS2({ document: doc = globalThis.document, listEl, getInfo
     const titleEl = row.querySelector('.sl-title');
     const full = info.title && titleEl && titleEl.scrollWidth > titleEl.clientWidth + 1 ? `<div class="s2-peek-title" data-i18n-skip>${defaultEsc(info.title)}</div>` : '';
     const urgent = info.state === 'decide' || info.state === 'stuck';
-    p.innerHTML = full + detailLineHtml(info, { actionsHtml: `<span class="s2-sp"></span><button type="button" class="s2-act${urgent ? ' primary' : ''}" data-s2-act="open">${urgent ? '去处理' : '打开'}</button><button type="button" class="s2-act" data-s2-act="menu" aria-label="更多操作（同右键菜单）">⋯</button>` });
+    const markup = full + detailLineHtml(info, { actionsHtml: `<span class="s2-sp"></span><button type="button" class="s2-act${urgent ? ' primary' : ''}" data-s2-act="open">${urgent ? '去处理' : '打开'}</button><button type="button" class="s2-act" data-s2-act="menu" aria-label="更多操作（同右键菜单）">⋯</button>` });
+    if (refresh && markup === peekMarkup) return;
+    p.innerHTML = markup;
+    peekMarkup = markup;
     p.dataset.id = id;
     // 这一行和浮层上不再弹全局悬停卡（浮层已经给了全文和原因），已经弹出来的收掉。
     quiet(row);
@@ -476,6 +480,9 @@ function installSidebarS2({ document: doc = globalThis.document, listEl, getInfo
       if (Math.abs(r.left - parseFloat(peek.style.left)) > 1 || Math.abs(r.top - Number(peek.dataset.rowTop)) > 1) { hidePeek('render-moved'); return; }
       // 侧栏对账（sidebar-dom-reconciler）会把行上动态加的 data-no-hub-tip 洗掉，浮层还开着就重新压住全局悬停卡。
       hoverRow = row; quiet(row);
+      // 树状态可能在浮层出现以后才到。只刷新已经打开的这一张，
+      // 不要在按键按下到松开之间或键盘聚焦时替换正在操作的按钮。
+      if (!peek.matches?.(':active, :focus-within')) showPeek(row, true);
     },
   };
 }

@@ -5,7 +5,7 @@ const { attachSidebarFolderDrag, DRAG_TYPE } = require('../renderer/sidebar-fold
 function classes() { const set = new Set(); return { add: n => set.add(n), remove: n => set.delete(n), has: n => set.has(n) }; }
 // 假节点：closest 只认本测试用到的三种选择器。
 function node(kind, dataset = {}) {
-  return { dataset, classList: classes(), closest: selector => ({ '.session-item': 'row', '.sidebar-folder': 'folder', '[data-folder-create]': 'create' })[selector] === kind ? self(kind, dataset) : null };
+  return { dataset, classList: classes(), closest: selector => ({ '.session-item': 'row', '.sidebar-folder': 'folder', '[data-folder-create]': 'create', '[data-folder-return]': 'back' })[selector] === kind ? self(kind, dataset) : null };
   function self() { return cache.get(dataset) || (cache.set(dataset, { dataset, classList: classes() }), cache.get(dataset)); }
 }
 const cache = new Map();
@@ -27,6 +27,23 @@ function setup({ assignments = {}, error = '', created = null } = {}) {
   return { fire, calls, notices, listEl, state };
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('drag out of the last occupied folder, without a permanent empty heading', async () => {
+  const { fire, calls, listEl } = setup({ assignments: { 'session:s1': 'folder-a' } });
+  listEl.querySelector = () => null;
+  fire('dragstart', node('row', { sessionId: 's1' }));
+  assert.ok(listEl.classList.has('folder-return-empty'));
+  fire('dragend', node('row', { sessionId: 's1' }));
+  assert.ok(!listEl.classList.has('folder-return-empty'));
+  assert.deepEqual(calls, []);
+  fire('dragstart', node('row', { sessionId: 's1' }));
+  fire('drop', node('back')); await settle();
+  assert.deepEqual(calls, [['assign', 'session:s1', null]]);
+  assert.ok(!listEl.classList.has('folder-return-empty'));
+  listEl.querySelector = () => node('folder', { sidebarFolder: 'auto' });
+  fire('dragstart', node('row', { sessionId: 's1' }));
+  assert.ok(!listEl.classList.has('folder-return-empty'));
+});
 
 test('dragging a session row onto another folder moves it there, same path as the context menu', async () => {
   const { fire, calls, listEl } = setup({ assignments: { 'session:s1': 'folder-a' } });

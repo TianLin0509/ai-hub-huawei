@@ -221,6 +221,28 @@ test('悬停浮层：贴在行下方、不盖住行；「⋯」菜单落在按�
   ui.hidePeek();
 });
 
+test('鼠标不动时，团队状态晚到刷新浮层；重复通知不重建按钮', () => {
+  const { doc, listEl, row, flush } = fakeDom();
+  let info = { state: 'wait', tree: { state: '等待', detail: '等下级' } };
+  const ui = s2.installSidebarS2({ document: doc, listEl, getInfo: () => info });
+  listEl.fire('mouseover', {target: row}); flush();
+  const peek = doc.body.children.find(c => c.id === 'sidebar-s2-peek');
+  assert.match(peek.innerHTML, /等下级/);
+  info = { state: 'decide', tree: { state: '决策', detail: '等你响应' } };
+  ui.afterRender();
+  assert.match(peek.innerHTML, /等你响应/);
+  assert.doesNotMatch(peek.innerHTML, /等下级/);
+  assert.match(peek.innerHTML, /去处理/);
+  let writes = 0;
+  Object.defineProperty(peek,'innerHTML',{get:()=>peek._html,set:v=>{peek._html=v; writes++;}});
+  info = { ...info };
+  ui.afterRender();
+  assert.equal(writes,0);
+  ui.hidePeek();
+  ui.afterRender();
+  assert.equal(peek.hidden,true);
+});
+
 test('悬停浮层（复审 r2）：移到目录头 / 留白就收起、扫过不幽灵弹出；只认看得见的行；重绘后仍压住悬停卡', () => {
   const { doc, listEl, row, flush } = fakeDom();
   // 「助理」页签里的同 id 隐藏副本排在前面（0×0）
@@ -384,4 +406,89 @@ test('悬停浮层：等你原因与「在等」同一句时只写一次（复�
   assert.equal(html.split('是否今晚发版').length - 1, 1);
   const two = detailLineHtml({ state: 'decide', title: 'x', line: '进展一句话', ask: '是否今晚发版' });
   assert.ok(two.includes('是否今晚发版') && two.includes('进展一句话'));
+});
+
+test('侧栏对账：行模板未变时跳过重复解析，外部篡改行 DOM 后自动修复', () => {
+  const { reconcileSidebarDom } = require('../renderer/sidebar-dom-reconciler');
+  const mkNode = (key, tag = 'DIV') => {
+    const attrs = new Map();
+    const node = {
+      tagName: tag, dataset: key ? { sidebarRenderKey: key } : {}, children: [], _html: '', writes: 0,
+      get childNodes() { return this.children; },
+      get firstElementChild() { return this.children[0] || null; },
+      get nextElementSibling() { const list = this.parentNode?.children || []; return list[list.indexOf(this) + 1] || null; },
+      get attributes() { return [...attrs.entries()].map(([name, value]) => ({ name, value })); },
+      hasAttribute: n => attrs.has(n), getAttribute: n => attrs.get(n) ?? null,
+      setAttribute: (n, v) => attrs.set(n, String(v)), removeAttribute: n => attrs.delete(n),
+      insertBefore(child, before) {
+        if (child.parentNode) child.remove();
+        child.parentNode = this;
+        const idx = before ? this.children.indexOf(before) : -1;
+        if (idx >= 0) this.children.splice(idx, 0, child); else this.children.push(child);
+      },
+      remove() { const list = this.parentNode?.children; if (!list) return; const i = list.indexOf(this); if (i >= 0) list.splice(i, 1); this.parentNode = null; },
+      get innerHTML() { return this._html; },
+      set innerHTML(v) { this.writes += 1; this._html = String(v); },
+    };
+    return node;
+  };
+  const parent = mkNode(''), tpl = '<span class="sl-title">会话 A</span>';
+  const renderOnce = () => {
+    const fresh = mkNode(''), row = mkNode('row:a');
+    fresh.children.push(row);
+    reconcileSidebarDom(parent, fresh, new Map([[row, tpl]]));
+  };
+  renderOnce();
+  const live = parent.children[0];
+  assert.equal(live.writes, 1);
+  renderOnce();
+  assert.equal(live.writes, 1, '同模板不重复写入 innerHTML');
+  live._html = '<span class="tampered">被改坏</span>';
+  renderOnce();
+  assert.equal(live.writes, 2, '外部篡改后自动重写修复');
+  assert.equal(live.innerHTML, tpl);
+});
+
+test('未改动列表跳过整表 innerHTML 序列化，同步或外部篡改时自动回退校验', () => {
+  let htmlReads = 0, observerCb = null, pendingRecords = [];
+  class FakeMutationObserver {
+    constructor(cb) { observerCb = cb; }
+    observe() {}
+    disconnect() {}
+    takeRecords() { return pendingRecords.splice(0); }
+  }
+  const listEl = {
+    nodeType: 1, children: [], _attrs: {}, style: { setProperty() {} }, dataset: {}, _html: '',
+    setAttribute(n, v) { this._attrs[n] = String(v); },
+    classList: { add() {}, remove() {}, toggle() {} }, addEventListener() {},
+    appendChild(c) { this.children.push(c); this._html += c.innerHTML || ''; },
+    getBoundingClientRect() { return { left: 0, top: 0, width: 0, height: 0 }; },
+    get innerHTML() { htmlReads += 1; return this._html; },
+    set innerHTML(v) { this._html = String(v); this.children = []; },
+    set scrollTop(v) { this._st = v; }, get scrollTop() { return this._st || 0; },
+  };
+  const sessions = new Map([['s1', { id: 's1', kind: 'codeagent', title: '示例', status: 'idle', lastMessageTime: Date.now() }]]);
+  const r = createSessionListRenderer({
+    sidebarS2: true, sessionListEl: listEl,
+    document: { defaultView: { MutationObserver: FakeMutationObserver }, createElement: () => el(), getElementById: () => null, head: el(), documentElement: el() },
+    localStorage: { getItem: () => '[]', setItem() {} },
+    getSessions: () => sessions, getMeetings: () => ({}), getActiveSessionId: () => null, getActiveMeetingId: () => null,
+    isAiKind: () => true, modelShort: () => '', modelClass: () => '', escapeHtml: s => String(s ?? ''),
+    formatTime: () => '00:00', pctClass: () => 'ok', selectSession() {}, selectMeeting() {}, openContextMenu() {},
+  });
+  r.renderSessionList();
+  const initialReads = htmlReads;
+  r.renderSessionList();
+  assert.equal(htmlReads, initialReads, '未改动且无记录时不读取 sessionListEl.innerHTML');
+  pendingRecords = [{ type: 'childList' }];
+  listEl._html = '<div class="corrupted"></div>';
+  r.renderSessionList();
+  assert.ok(htmlReads > initialReads, '同轮同步篡改经 takeRecords 回退完整校验');
+  assert.ok(listEl._html.includes('示例'), '同步篡改后自动重绘修复');
+  const readsBeforeAsync = htmlReads;
+  observerCb();
+  listEl._html = '<div class="corrupted-async"></div>';
+  r.renderSessionList();
+  assert.ok(htmlReads > readsBeforeAsync, '外部变更回调触发后回退完整校验');
+  assert.ok(listEl._html.includes('示例'), '外部变更后自动重绘修复');
 });

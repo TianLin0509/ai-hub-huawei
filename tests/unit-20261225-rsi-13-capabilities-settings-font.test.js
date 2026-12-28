@@ -162,3 +162,45 @@ test('R2-2c：卡片正文字号单源化（--card-content-font-size 与 --displ
   const stylePanelSrc = read('renderer/toolbar-style-panel.js');
   assert.match(stylePanelSrc, /正文字号/, '顶栏样式面板提供同源正文字号快速切换');
 });
+
+test('工具栏同值刷新不替换样式菜单，真实布局变化仍更新可用操作', () => {
+  const { installToolbarStylePanel } = require('../renderer/toolbar-style-panel');
+  let observer, paints = 0;
+  const watched = [];
+  class Observer {
+    constructor(cb) { observer = cb; }
+    observe(target, opts) { watched.push([target, opts]); }
+  }
+  const make = () => ({
+    dataset: {}, attrs: {}, style: {}, hidden: false,
+    classList: { add() {}, remove() {} }, closest: () => null, contains: () => false,
+    getAttribute(name) { return this.attrs[name] ?? null; },
+    setAttribute(name, value) { this.attrs[name] = value; },
+    getBoundingClientRect: () => ({ right: 408, bottom: 38, width: 230 }),
+    addEventListener() {}, append() {}, remove() {}, replaceChildren() { paints++; },
+  });
+  const bar = make(), width = make(), one = make(), two = make();
+  const ids = { 'app-toolbar': bar, 'card-width-switch': width };
+  const document = {
+    body: make(), createElement: make, getElementById: id => ids[id] || null,
+    addEventListener() {}, querySelector: s => s.includes('data-session-layout=') ? (s.includes('"two"') ? two : one) : null,
+  };
+  const window = { addEventListener() {}, innerWidth: 1440, MutationObserver: Observer };
+  one.setAttribute('aria-pressed', 'true');
+  two.setAttribute('aria-pressed', 'false');
+  const ui = installToolbarStylePanel({ document, window });
+  ui.open();
+  assert.equal(paints, 1);
+  const record = (t, n, old) => ({ type: 'attributes', target: t, attributeName: n, oldValue: old });
+  observer([record(one,'aria-pressed','true'), record(two,'aria-pressed','false'), record(bar,'hidden',null)]);
+  assert.equal(paints, 1, '同值写入保留按下的控件');
+  two.setAttribute('aria-pressed','true');
+  observer([record(bar,'hidden',null),record(two,'aria-pressed','false')]);
+  assert.equal(paints, 2, '批次内只要有真实变化就重画');
+  width.setAttribute('aria-pressed','true');
+  observer([record(width,'aria-pressed',null)]);
+  assert.equal(paints, 3);
+  assert.equal(watched.length, 2);
+  assert.ok(watched.every(([,opts])=>opts.attributeOldValue));
+  ui.close();
+});

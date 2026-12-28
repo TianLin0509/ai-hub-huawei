@@ -19,7 +19,8 @@
 
 .app-toolbar {
   position: relative;
-  z-index: 120;
+  --toolbar-base-z: 120;
+  z-index: var(--toolbar-base-z);
   flex: 0 0 auto;
   display: flex;
   align-items: center;
@@ -50,8 +51,12 @@ dialog {
    这些面板是 body 下 position:fixed、z-index:880 的一层，工具栏只有 120，菜单跟着工具栏排在它们下面。
    只在工具栏自己的弹出层打开时把整条工具栏抬到面板之上（仍低于 1000 起的对话框），平时层级不变。 */
 /* 旧的恢复会话等 .modal-overlay 只有 200：它开着时不抬，免得菜单越过遮罩（Codex 审查）。 */
-:root:not(:has(.modal-overlay:not([hidden]):not(.hidden):not([style*="display:none"]):not([style*="display: none"]))) .app-toolbar:has(#toolbar-more-menu:not([hidden]), #display-preset-settings:not([hidden]), #backstage-menu:not([hidden]), .touch-tools-toast:not([hidden])) {
-  z-index: 990;
+/* 全页条件只算在根上。让工具栏继承结果，避免普通会话的节点变化也触发整页后代样式重算。 */
+:root:not(:has(.modal-overlay:not([hidden]):not(.hidden):not([style*="display:none"]):not([style*="display: none"]))) {
+  --toolbar-popover-z: 990;
+}
+.app-toolbar:has(#toolbar-more-menu:not([hidden]), #display-preset-settings:not([hidden]), #backstage-menu:not([hidden]), .touch-tools-toast:not([hidden])) {
+  z-index: var(--toolbar-popover-z, var(--toolbar-base-z));
 }
 
 .app-toolbar button,

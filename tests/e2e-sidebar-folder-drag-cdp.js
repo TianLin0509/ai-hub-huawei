@@ -38,6 +38,47 @@ async function main() {
     await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...point });
     await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...point });
   }
+  // Hover can reveal inline actions and change the width of the heading.
+  // Observe both hit tests, then click the actual leading chevron.
+  async function clickFolder(selector) {
+    const p = await center(selector);
+    const hit = () => cdp.eval(`(() => {
+      const button=document.querySelector(${JSON.stringify(selector)}), r=button.getBoundingClientRect();
+      const el=document.elementFromPoint(${p.x},${p.y});
+      return [Math.round(r.width),['toggle','archive','new-session','rename','remove'].indexOf(el?.closest('[data-folder-action]')?.dataset.folderAction)];
+    })()`);
+    const prior = await hit();
+    await cdp.send('Input.dispatchMouseEvent',{type:'mouseMoved',buttons:0,...p});
+    await cdp.eval('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))');
+    const current = await hit();
+    if (process.argv.includes('--header-center')) {
+      const metrics=await cdp.eval(`(() => {
+        const b=document.querySelector(${JSON.stringify(selector)}), h=b.parentElement;
+        const label=b.querySelector('.sidebar-folder-name');
+        const buttons=[...h.querySelectorAll('.sidebar-folder-action')];
+        const measures=buttons.map(e=>{
+          const r=e.getBoundingClientRect();
+          return [Math.round(r.width),Math.round(r.height),e.scrollWidth-e.clientWidth,
+            document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)?.closest('button')===e];
+        });
+        return [label.scrollWidth-label.clientWidth,h.scrollWidth-h.clientWidth,measures];
+      })()`);
+      console.log('DRAG_CENTER',JSON.stringify([...prior,...current,...metrics]));
+      check('移到目录标题中点后点到的是展开或折叠',prior[1]===0&&current[1]===0);
+      check('目录名完整，四个操作都可命中',metrics[0]<=1&&metrics[1]<=1&&metrics[2].length===4&&
+        metrics[2].every(([w,h,spill,ok])=>w>=20&&h>=20&&spill<=1&&ok));
+      await cdp.send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',buttons:1,clickCount:1,...p});
+      await cdp.send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',buttons:0,clickCount:1,...p});
+      return;
+    }
+    const arrow = selector+' .sidebar-folder-chev';
+    const q = await center(arrow);
+    await cdp.send('Input.dispatchMouseEvent',{type:'mouseMoved',buttons:0,...q});
+    const inside = await cdp.eval(`document.elementFromPoint(${q.x},${q.y})?.closest('button')===document.querySelector(${JSON.stringify(selector)})`);
+    console.log('DRAG_HEADER',JSON.stringify([...prior,...current,inside]));
+    check('鼠标实际命中折叠箭头所在的按钮',inside);
+    await click(arrow);
+  }
   // 按住一行拖到目标上方并停住（还没松手），返回松手用的函数。
   async function dragOver(fromSelector, toSelector) {
     const from = await center(fromSelector);
@@ -75,11 +116,25 @@ async function main() {
   const row = id => `#session-list [data-session-id="${id}"], #session-list [data-meeting-id="${id}"]`;
   const folder = name => cdp.eval(`[...document.querySelectorAll('#session-list .sidebar-folder')].find(f => f.querySelector('.sidebar-folder-name')?.textContent === ${JSON.stringify(name)})?.dataset.sidebarFolder || ''`);
   const stored = () => { try { return JSON.parse(fs.readFileSync(path.join(data, 'sidebar-folders.json'), 'utf8')); } catch { return { folders: [], assignments: {} }; } };
+  const locationOf = id => cdp.eval(`(() => {
+    const row = [...document.querySelectorAll('#session-list [data-session-id="${id}"]')].find(el=>el.getClientRects().length);
+    const f = row?.closest('.sidebar-folder');
+    const key = f?.dataset.sidebarFolder;
+    const zone = !row ? 'missing' : !f ? 'bare' : ['unclassified','auto','grouped'].includes(key) ? key : 'custom';
+    return { zone, source: f?.dataset.autoGroup || '', top: !!f?.classList.contains('is-unclassified') };
+  })()`);
   try {
     hub = await launchIsolatedHub({ dataDir: data, port: await freePort(), label: 'folder-drag', extraEnv: env });
     cdp = await connectFirstPage(hub, target => /renderer[\\/]index\.html/.test(target.url));
     cdp.ws.on('message', raw => { try { const msg = JSON.parse(raw.toString()); if (msg.method === 'Input.dragIntercepted') intercepted = msg.params.data; } catch { /* not a drag event */ } });
     await until(`!!document.querySelector('#session-list [data-folder-create]')`, 'sidebar ready');
+    const classic = process.argv.includes('--s2-off');
+    if (classic) {
+      await cdp.eval(`(()=>{window.__dragReload=1;localStorage.setItem('hubSidebarS2','off');setTimeout(()=>location.reload(),60);return 1})()`);
+      await until(`!window.__dragReload && !!document.querySelector('#session-list [data-folder-create]')`, 'classic sidebar');
+    }
+    check('侧栏布局符合本轮选择', await cdp.eval(`document.documentElement.hasAttribute('data-sidebar-s2')`) === !classic);
+    const returnVisible = () => cdp.eval(`!!document.querySelector('#session-list [data-folder-return]')?.getClientRects().length`);
     // S2 Opus B（2026-12-10）：新建目录在页签行「⋯」菜单里；列表里的「新建目录」只在拖动时浮出当落点。
     const openCreate = async () => {
       if (await cdp.eval(`(() => { const e = document.querySelector('#session-list [data-folder-create]'); const r = e && e.getBoundingClientRect(); return !!(r && r.width && r.height && getComputedStyle(e).visibility !== 'hidden'); })()`)) return click('#session-list [data-folder-create]');
@@ -100,11 +155,16 @@ async function main() {
     await nameDialog('接口项目');
     await until(`[...document.querySelectorAll('#session-list .sidebar-folder-name')].some(n => n.textContent === '接口项目')`, 'folder created');
     const project = await folder('接口项目');
+    const before = await locationOf(ids.b);
+    console.log('DRAG_ZONE', before.zone);
+    check('会话起初未手动指定目录 · ' + before.zone, (before.zone === 'unclassified' && before.top ||
+      before.zone === 'auto' && !!before.source) && !('session:' + ids.b in stored().assignments));
     check('会话和群聊这一行可以拖', await cdp.eval(`['${ids.a}','${ids.b}','${ids.g}'].every(id => document.querySelector('#session-list [data-session-id="' + id + '"], #session-list [data-meeting-id="' + id + '"]').draggable)`));
     await shot('20261113-folder-drag-01-before-1440');
 
     // 1. 把会话拖到目录上：拖过去时目录高亮，松手后会话进了这个目录，并写进了数据文件。
     const release = await dragOver(row(ids.a), `#session-list .sidebar-folder[data-sidebar-folder="${project}"]`);
+    check('从未分类拖出时没有重复的未分类区域', !(await returnVisible()));
     check('拖到目录上方时，这个目录高亮', await cdp.eval(`document.querySelector('#session-list .sidebar-folder[data-sidebar-folder="${project}"]').classList.contains('drop-target') && document.getElementById('session-list').classList.contains('folder-dragging')`));
     await shot('20261113-folder-drag-02-hover-1440');
     await release();
@@ -112,7 +172,11 @@ async function main() {
     check('松手后会话进了「接口项目」', await folderOf(ids.a) === '接口项目');
     check('松手后高亮消失', await cdp.eval(`!document.querySelector('#session-list .drop-target') && !document.getElementById('session-list').classList.contains('folder-dragging')`));
     check('归属写进了数据文件', stored().assignments['session:' + ids.a] === project);
-    check('没拖的会话还在「未分类」', await folderOf(ids.b) === '未分类');
+    // 未分类不再渲染标题，打开自动归组时会显示在相应工作目录中。
+    const untouched = await locationOf(ids.b);
+    check('没拖的会话还在原位置 · ' + before.zone + ' → ' + untouched.zone,
+      untouched.zone === before.zone && untouched.source === before.source && untouched.top === before.top
+      && !('session:' + ids.b in stored().assignments));
 
     // 2. 群聊整行同样能拖。
     await drag(row(ids.g), `#session-list .sidebar-folder[data-sidebar-folder="${project}"]`);
@@ -121,18 +185,33 @@ async function main() {
     await shot('20261113-folder-drag-03-moved-1440');
 
     // 3. 目录折叠着也能放：拖到目录标题上。
-    await click(`#session-list .sidebar-folder[data-sidebar-folder="${project}"] .sidebar-folder-toggle`);
+    await clickFolder(`#session-list .sidebar-folder[data-sidebar-folder="${project}"] .sidebar-folder-toggle`);
     await until(`!document.querySelector('#session-list .sidebar-folder[data-sidebar-folder="${project}"] .sidebar-folder-body')`, 'folder collapsed');
     await drag(row(ids.b), `#session-list .sidebar-folder[data-sidebar-folder="${project}"] .sidebar-folder-toggle`);
     await until(`(() => { const f = document.querySelector('#session-list .sidebar-folder[data-sidebar-folder="${project}"]'); return f?.querySelector('.sidebar-folder-count')?.textContent === '3' || f?.querySelector('.s2-fnote')?.textContent === '共 3 个'; })()`, 'collapsed folder count');
     check('拖到折叠的目录标题上也能放进去（数量变成 3）', stored().assignments['session:' + ids.b] === project);
-    await click(`#session-list .sidebar-folder[data-sidebar-folder="${project}"] .sidebar-folder-toggle`);
+    await clickFolder(`#session-list .sidebar-folder[data-sidebar-folder="${project}"] .sidebar-folder-toggle`);
     await until(`!!document.querySelector('#session-list [data-session-id="${ids.b}"]')`, 'folder expanded');
 
     // 4. 拖回「未分类」。这时「未分类」是空的、排在被拖那一行的上方：拖动开始时页面不能有任何挪位，否则浏览器会取消拖拽。
-    await drag(row(ids.b), '#session-list .sidebar-folder[data-sidebar-folder="unclassified"]');
-    await until(`document.querySelector('#session-list [data-session-id="${ids.b}"]')?.closest('.sidebar-folder')?.dataset.sidebarFolder === 'unclassified'`, 'back to unclassified');
+    const loose = '#session-list [data-folder-return]';
+    check('未分类为空时不占行', !(await returnVisible()) && await cdp.eval(`!document.querySelector('#session-list .sidebar-folder:is([data-sidebar-folder="unclassified"],[data-sidebar-folder="auto"])')`));
+    const top = await center(row(ids.b));
+    const dropBack = await dragOver(row(ids.b), loose);
+    const during = await center(row(ids.b));
+    const dims = await cdp.eval(`(()=>{
+      const t=document.querySelector('${loose}'), r=t.getBoundingClientRect(), zone=t.closest('.sidebar-folder-tools'),
+        create=zone.querySelector('[data-folder-create]'), a=create.getBoundingClientRect(), list=document.getElementById('session-list');
+      return [t.classList.contains('drop-target'),r.width,r.height,Math.max(0,Math.min(a.right,r.right)-Math.max(a.left,r.left))*Math.max(0,Math.min(a.bottom,r.bottom)-Math.max(a.top,r.top)),list.scrollWidth-list.clientWidth,t.scrollWidth-t.clientWidth,create.scrollWidth-create.clientWidth];
+    })()`);
+    console.log('DRAG_GEOMETRY',JSON.stringify([top.y-during.y,...dims]));
+    check('原会话不挪位、未分类可放且高亮、新建目录不重叠或溢出', Math.abs(top.y-during.y)<=1 && dims[0] && dims[1]>=36 && dims[2]>=20 && dims.slice(3).every(x=>x<=1));
+    await dropBack();
+    check('松开立即收回空位', !(await returnVisible()));
+    await until(`document.querySelector('#session-list [data-session-id="${ids.b}"]')?.closest('.sidebar-folder')?.dataset.sidebarFolder === '${before.zone}'`, 'back to unassigned');
+    assert.deepEqual(await locationOf(ids.b), before, '拖回后出现在原区域');
     check('拖回「未分类」后归属清掉', !('session:' + ids.b in stored().assignments));
+    check('同目录的其他会话和群聊仍在', stored().assignments['session:' + ids.a] === project && stored().assignments['meeting:' + ids.g] === project);
 
     // 5. 拖到「＋ 新建目录」上：弹出起名框，保存后新目录里就是这个会话。
     await drag(row(ids.b), '#session-list [data-folder-create]');

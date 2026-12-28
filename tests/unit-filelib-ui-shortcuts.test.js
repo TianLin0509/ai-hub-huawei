@@ -64,6 +64,10 @@ test('paletteItems：功能、常用命令、打开中的会话、最近文件�
   const all = h.sc.paletteItems('');
   assert.deepEqual(Object.keys(all).sort(), ['actions', 'features', 'files', 'sessions']);
   assert.ok(all.actions.length > 0, '空输入时有常用命令');
+  const targets = all.actions.map(a => a.searchTarget);
+  assert.ok(targets.every(Boolean));
+  assert.equal(new Set(targets).size, targets.length);
+  assert.deepEqual(h.sc.paletteItems('').actions.map(a => a.searchTarget), targets);
   assert.deepEqual(all.sessions.map(s => s.label), ['SRS 对齐线', '周报']);
   assert.deepEqual(all.sessions.map(s => s.hubSessionId), ['A', 'B']);
   assert.equal(all.files[0].title, 'D:\\a.md');

@@ -108,10 +108,14 @@ function installToolbarStylePanel({ document, window }) {
   document.addEventListener('keydown', e => { if (panel && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); btn.focus(); } }, true);
   window.addEventListener('resize', close);
   window.addEventListener('hub:card-font-size', paint);
-  const mo = new window.MutationObserver(paint);
-  mo.observe(bar, { subtree: true, attributes: true, attributeFilter: ['aria-pressed', 'aria-selected', 'hidden'] });
+  // 会话刷新会把相同的布局状态写回工具栏。按下和松开之间重建菜单，
+  // 鼠标就落在两个不同的按钮上，浏览器不会发出原按钮的点击事件。
+  const mo = new window.MutationObserver(changes => {
+    if (!panel || changes.some(m => m.target.getAttribute(m.attributeName) !== m.oldValue)) paint();
+  });
+  mo.observe(bar, { subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ['aria-pressed', 'aria-selected', 'hidden'] });
   const width = document.getElementById('card-width-switch');
-  if (width) mo.observe(width, { subtree: true, attributes: true, attributeFilter: ['aria-pressed'] });
+  if (width) mo.observe(width, { subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ['aria-pressed'] });
   paint();
   return { open: () => panel || open(), close, isOpen: () => !!panel, paint };
 }

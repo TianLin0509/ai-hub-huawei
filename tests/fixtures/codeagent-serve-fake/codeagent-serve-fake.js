@@ -240,8 +240,11 @@ function scriptedSessions(opts = {}) {
       later(sid, 4900, () => emit(sid, 'message.part.delta', { messageID: ids[3], partID: ids[3] + '_r', field: 'thinking', delta: 'Validation loss dropping sharply to 1.49.' }));
       later(sid, 4900 + hold, () => { reply(sid, ids[3], '📌 **全部完成**：第一轮训练结束，结果已归档。'); idle(sid); });
     } else if (receipt || (process.env.SERVE_FAKE_REPLY_FILE && text.includes('长回答验收'))) {
-      const answer = receipt ? (text.includes('现在只做准备') ? '已就绪' : fs.readFileSync(process.env.SERVE_FAKE_MEETING_FILE, 'utf8')) + '\n' + receipt
+      const template = receipt ? (text.includes('现在只做准备') ? '已就绪' : fs.readFileSync(process.env.SERVE_FAKE_MEETING_FILE, 'utf8')) + '\n' + receipt
         : fs.readFileSync(process.env.SERVE_FAKE_REPLY_FILE, 'utf8');
+      // Only the concurrent replay fixture opts into a unique, checkable suffix per request.
+      const owner = !receipt && process.env.SERVE_FAKE_IDENTIFY_REPLY === '1' && /第(\d+)组·第(\d+)次长回答验收/.exec(text);
+      const answer = owner ? template + '·第' + owner[1] + '组完毕' : template;
       const chunks = answer.match(/[\s\S]{1,120}/g) || [];
       later(sid, 200, () => part(sid, { id: m + '_t', messageID: m, type: 'text', text: '' }));
       chunks.forEach((delta, i) => later(sid, 300 + i * 120, () => emit(sid, 'message.part.delta', { messageID: m, partID: m + '_t', field: 'text', delta })));

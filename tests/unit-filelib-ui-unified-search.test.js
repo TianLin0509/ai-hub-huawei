@@ -99,6 +99,232 @@ function setupRecent(files = [], history = [], filesStatus = 'done') {
 }
 const getGroup = (h, where, key) => h.api.state()[where].groups.find(g => g.source === key);
 
+function inputQueries() {
+  const ipc = createMockIpc(), calls = [];
+  const h = setup({ ipc: { ...ipc, invoke: async (ch, p) => {
+    if (ch !== 'unisearch:query') return ipc.invoke(ch, p);
+    calls.push([p.scope, p.q]);
+    return { ok: true, requestId: p.requestId, groups: [] };
+  } } });
+  h.api.open('');
+  return { ...h, calls };
+}
+
+test('顶栏中文选词期间没有半截查询，确认后只用最终文字查一次', async () => {
+  const h = inputQueries();
+  try {
+    h.input.value = '周报';
+    h.input.fire('input');
+    h.input.fire('compositionstart');
+    h.input.value = '周报qing';
+    h.input.fire('input', { isComposing: true });
+    await sleep(155);
+    assert.deepEqual(h.calls, []);
+    h.input.value = '周报清单';
+    h.input.fire('input', { isComposing: true });
+    h.input.fire('compositionend');
+    // Chromium can also emit a last input after compositionend.
+    h.input.fire('input', { isComposing: false });
+    await until(() => h.calls.length > 0);
+    await sleep(115);
+    assert.deepEqual(h.calls, [['quick', '周报清单']]);
+  } finally { h.done(); }
+});
+
+test('建议框已收起但搜索仍有焦点时，新一轮中文组词只在确认后重新查询', async () => {
+  const h = inputQueries();
+  try {
+    h.api.close();
+    assert.equal(h.document.activeElement, h.input);
+    h.input.fire('compositionstart');
+    h.input.value = 'qingdan';
+    h.input.fire('input', { isComposing: true });
+    await sleep(150);
+    assert.deepEqual(h.calls, []);
+    h.input.value = '清单';
+    h.input.fire('compositionend', { data: '清单' });
+    await sleep(150);
+    assert.equal(h.api.isDropOpen(), true);
+    assert.deepEqual(h.calls, [['quick', '清单']]);
+  } finally { h.done(); }
+});
+
+test('索引进度通知保留选中行，不会把正在浏览的下拉列表拉回去', () => {
+  const h = setup();
+  try {
+    h.api.open('');
+    h.input.fire('keydown', { key: 'ArrowDown' });
+    assert.equal(h.api.state().dropdown.sel, 0);
+    let scrolled = 0;
+    const drop = h.byId('unisearch-drop');
+    // Replacing the contents of the dropdown creates new rows. Observe the
+    // selected row looked up after the repaint, not the detached old row.
+    const find = drop.querySelector.bind(drop);
+    drop.querySelector = selector => {
+      const row = find(selector);
+      if (row && selector === '.us-hit.is-sel') row.scrollIntoView = () => { scrolled++; };
+      return row;
+    };
+    h.ipc.pushIndex({ state: 'building', done: 40, total: 100 });
+    assert.match(drop.innerHTML, /索引建立中 40%/);
+    assert.equal(h.api.state().dropdown.sel, 0);
+    assert.equal(scrolled, 0);
+  } finally { h.done(); }
+});
+
+test('组词结束没有额外 input 也查，失焦迟到的结束事件不会重开下拉框', async () => {
+  const h = inputQueries();
+  try {
+    h.input.fire('compositionstart');
+    h.input.value = 'qingdan';
+    h.input.fire('input', { isComposing: true });
+    h.input.value = '清单';
+    h.input.fire('compositionend');
+    await until(() => h.calls.length > 0);
+    h.input.fire('compositionstart');
+    h.input.value = '清单bei';
+    h.input.fire('input', { isComposing: true });
+    h.api.close();
+    h.input.blur();
+    h.input.fire('compositionend', { data: '备' });
+    await sleep(155);
+    assert.equal(h.api.isDropOpen(), false);
+    assert.deepEqual(h.calls, [['quick', '清单']]);
+  } finally { h.done(); }
+});
+
+test('结果页给输入法保留候选上下键和确认键，普通回车仍可搜索', async () => {
+  const h = inputQueries();
+  try {
+    h.api.openResults('清单');
+    const field = h.page().querySelector('[data-us-q]');
+    field.value = 'huiyi';
+    for (const key of ['Enter','ArrowUp','ArrowDown']) {
+      assert.equal(field.fire('keydown', { key, isComposing: true }).defaultPrevented, false, key);
+      assert.equal(field.fire('keydown', { key, keyCode: 229 }).defaultPrevented, false, key);
+    }
+    field.value = '会议';
+    assert.equal(field.fire('keydown', { key: 'Enter' }).defaultPrevented, true);
+    assert.deepEqual(h.calls, [['full', '清单'], ['full', '会议']]);
+  } finally { h.done(); }
+});
+
+test('快速搜索：索引补入同名文件后，回车仍打开刚才用方向键选中的完整路径', async () => {
+  const indexed = { id: 'archive', title: '交付清单.txt', action: { type: 'open-file', payload: { path: 'D:\\归档\\交付清单.txt' } } };
+  const h = setupRecent([indexed]);
+  try {
+    h.api.open('交付清单');
+    // Three live titles precede the two recent files, before the async reply.
+    for (let n = 0; n < 4; n++) h.input.fire('keydown', { key: 'ArrowDown' });
+    assert.equal(h.api.state().dropdown.sel, 3);
+    await until(() => getGroup(h, 'dropdown', 'memos'));
+    assert.equal(h.api.state().dropdown.sel, 4);
+    h.input.fire('keydown', { key: 'Enter' });
+    assert.deepEqual(h.launched, [recent[0]]);
+  } finally { h.done(); }
+});
+
+test('快速搜索：服务中断重建功能组后，保留原功能，不能按同名或行号猜', async () => {
+  for (const changed of [false, true]) {
+    let lookups = 0;
+    const calls = [];
+    const h = setup({ ipc: createMockIpc({ scenario:'missing' }), palette: () => {
+      const id = ++lookups > 1 && changed ? 'new' : 'original';
+      return { features: [{ label:'考勤', searchTarget:id, run:()=>calls.push(id) }] };
+    } });
+    try {
+      h.api.open('考勤');
+      h.input.fire('keydown', { key: 'ArrowDown' });
+      assert.equal(h.api.state().dropdown.sel, 0);
+      await until(() => h.api.state().dropdown.service);
+      assert.equal(h.api.state().dropdown.sel, changed ? -1 : 0);
+      h.input.fire('keydown', { key: 'Enter' });
+      assert.deepEqual(calls, changed ? [] : ['original']);
+    } finally { h.done(); }
+  }
+});
+
+test('快速搜索：原会话被挤出前三条时取消选中，不套用同一个行号', async () => {
+  const history = { id: 'archived', title: '交付清单 · 历史', action: { type: 'open-session', payload: { sessionKey: 'old' } } };
+  const h = setupRecent([], [history]);
+  try {
+    h.api.open('交付清单');
+    for (let n = 0; n < 3; n++) h.input.fire('keydown', { key: 'ArrowDown' });
+    assert.equal(h.api.state().dropdown.sel, 2);
+    await until(() => getGroup(h, 'dropdown', 'memos'));
+    assert.equal(h.api.state().dropdown.sel, -1);
+    h.input.fire('keydown', { key: 'Enter' });
+    assert.deepEqual(h.ran, []);
+    assert.deepEqual(h.launched, []);
+    assert.ok(h.api.isPageOpen());
+  } finally { h.done(); }
+});
+
+test('快速搜索：同一路径从内部预览变成系统打开时不能沿用回车动作', async () => {
+  const h = setupRecent([{ id: 'same', title: '交付清单.txt', action: { type: 'open-file', payload: { path: recent[0] } } }]);
+  try {
+    h.api.open('交付清单');
+    for (let n = 0; n < 4; n++) h.input.fire('keydown', { key: 'ArrowDown' });
+    assert.equal(h.api.state().dropdown.sel, 3);
+    await until(() => getGroup(h, 'dropdown', 'memos'));
+    assert.equal(h.api.state().dropdown.sel, -1);
+  } finally { h.done(); }
+});
+
+test('快速搜索：闭合后重开同一关键词，前一次晚到的答复不覆盖新结果', async () => {
+  const base = createMockIpc(), replies = [];
+  const h = setup({ ipc: { ...base, invoke(ch, p) {
+    if (ch !== 'unisearch:query') return base.invoke(ch, p);
+    return new Promise(resolve => replies.push(title => resolve({
+      ok: true, groups: [{ source: 'memos', items: [{ id: title, title }] }],
+    })));
+  } } });
+  try {
+    h.api.open('SRS');
+    assert.equal(replies.length, 1);
+    h.input.fire('keydown', { key: 'Escape' });
+    h.api.open('SRS');
+    assert.equal(replies.length, 2);
+    replies[1]('新结果');
+    await until(() => getGroup(h, 'dropdown', 'memos'));
+    replies[0]('旧结果');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(getGroup(h, 'dropdown', 'memos').items[0].title, '新结果');
+  } finally { replies.forEach(reply => reply('清理')); h.done(); }
+});
+
+test('快速搜索：清空文字后不再显示上一次请求的错误', async () => {
+  const h = setup({ ipc: createMockIpc({ scenario: 'missing' }) });
+  try {
+    h.api.open('交付清单');
+    await until(() => h.api.state().dropdown.service);
+    h.input.value = '';
+    h.input.fire('input');
+    await until(() => h.api.state().dropdown.q === '');
+    assert.equal(h.api.state().dropdown.service, null);
+    assert.doesNotMatch(h.byId('unisearch-drop').innerHTML, /us-service/);
+  } finally { h.done(); }
+});
+
+test('快速搜索：关闭后取消还没发出的检索，重开时只查最后一次输入', async () => {
+  const base = createMockIpc(), queries = [];
+  const h = setup({ ipc: { ...base, invoke(ch, p) {
+    if (ch === 'unisearch:query') queries.push(p.q);
+    return base.invoke(ch, p);
+  } } });
+  try {
+    h.api.open('');
+    h.input.value = '周报';
+    h.input.fire('input');
+    h.input.fire('keydown', { key: 'Escape' });
+    await sleep(150);
+    assert.deepEqual(queries, []);
+    h.api.open('周报');
+    await until(() => getGroup(h, 'dropdown', 'memos'));
+    assert.deepEqual(queries, ['周报']);
+  } finally { h.done(); }
+});
+
 test('索引正常但还没有命中：下拉和全部结果都可找到第三个打开的会话和两份同名预览', async () => {
   const h = setupRecent();
   try {

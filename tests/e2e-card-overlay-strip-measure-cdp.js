@@ -10,6 +10,17 @@ const freePort = () => new Promise(r => { const s = net.createServer(); s.listen
 const j = JSON.stringify;
 const FI = `document.getElementById('terminal-panel').style.getPropertyValue('--fi-bar-h')`;
 const BAR = `document.querySelector('#terminal-panel > .floating-input-bar')`;
+// --fi-bar-h can be a calc() expression. Check what the user actually sees:
+// the card layer moves up and stays clear of the visible resend controls.
+function measureEdges() {
+  const panel = document.getElementById('terminal-panel');
+  const card = panel.querySelector('.msg-overlay');
+  const strip = panel.querySelector('.floating-input-bar .composer-resend-strip');
+  if (!card?.getClientRects().length) throw Error('card overlay must be visible');
+  const bottom = card.getBoundingClientRect().bottom;
+  const stripTop = strip?.getClientRects().length ? strip.getBoundingClientRect().top : null;
+  return { bottom, stripTop, reserved: panel.getBoundingClientRect().bottom - bottom };
+}
 
 (async () => {
   fs.mkdirSync(out, { recursive: true });
@@ -34,6 +45,8 @@ const BAR = `document.querySelector('#terminal-panel > .floating-input-bar')`;
     await c.eval(`selectSession(${j(created.id)})`); await _waitMs(2500);
     await c.eval(`applyViewMode('card')`); await _waitMs(1500);
     const base = await c.eval(FI), m0 = await c.eval(`measureFloatingBarVisualHeight(${BAR})`);
+    const edges = () => c.eval('(' + measureEdges + ')()');
+    const initial = await edges();
     // 1 唤醒进度写在输入框状态行（2026-12-07 起不再另浮唤醒条）：唤醒中卡片层底边不动
     await c.eval(`(()=>{wakeSurface.begin(${j(created.id)},'starting');return 1;})()`);
     await _waitMs(600);
@@ -48,9 +61,15 @@ const BAR = `document.querySelector('#terminal-panel > .floating-input-bar')`;
     // 3 重发条照旧计入：显示时变高，收起后恢复
     await c.eval(`${BAR}._resendStrip.show({text:'测试原文',reason:'测试原因'})`); await _waitMs(600);
     const fiResend = await c.eval(FI);
+    const shown = await edges();
     await c.eval(`${BAR}._resendStrip.clear()`); await _waitMs(600);
     const fiResendDone = await c.eval(FI);
-    check('resend-strip-counted-and-restores', parseInt(fiResend) > parseInt(base) && fiResendDone === base, { base, fiResend, fiResendDone });
+    const restored = await edges();
+    check('resend-strip-counted-and-restores',
+      fiResend !== base && fiResendDone === base && initial.stripTop === null &&
+      shown.stripTop !== null && shown.bottom <= shown.stripTop + 1 && shown.reserved > initial.reserved &&
+      restored.stripTop === null && Math.abs(restored.reserved - initial.reserved) <= 1,
+      { base, fiResend, fiResendDone, initial, shown, restored });
   } catch (e) { error = e.message; console.log('ERROR', e.message); }
   finally {
     if (hub) await gracefulQuit(hub).catch(() => {});

@@ -86,12 +86,11 @@
   color: var(--accent-orange); border: 1px solid currentColor; vertical-align: 1px; }
 /* 自动续跑倒计时：聊天中占输入栏上面的一行，其他页面沿用右下角小提示的位置。 */
 .rs-auto-badge { color: var(--brand-text, var(--brand)); }
-.auto-resume-bar { position: fixed; right: 18px; bottom: calc(var(--hub-footer-height, 36px) + 10px); z-index: 9000;
+.auto-resume-bar { position: fixed; right: 18px; bottom: var(--hub-corner-lift, calc(var(--hub-footer-height, 36px) + 10px)); z-index: 9000;
   width: min(420px, calc(100vw - 36px)); max-height: 40vh; overflow-y: auto; box-sizing: border-box;
   display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: var(--radius-md, 8px);
   background: var(--surface-overlay, var(--surface-card, #fff)); color: var(--fg-strong, var(--fg-default, #303b4b));
   border: 1px solid var(--border-subtle, #e5e9ee); box-shadow: var(--shadow-sm, 0 1px 2px rgba(20, 20, 20, .06)); font: 12px/1.6 var(--font-sans, "Microsoft YaHei", sans-serif); }
-body:has(.floating-input-bar.visible) .auto-resume-bar { bottom: var(--hub-input-lift, 176px); }
 .terminal-panel > .auto-resume-bar, .meeting-room-panel > .auto-resume-bar {
   position: static; z-index: auto; flex: none; align-self: center;
   width: min(100%, 760px); max-height: min(36vh, 260px); padding: 5px 10px;

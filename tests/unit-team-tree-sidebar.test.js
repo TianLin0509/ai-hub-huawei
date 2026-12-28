@@ -15,6 +15,12 @@ function makeEl() {
     addEventListener() {}, appendChild(child) { this.children.push(child); },
     getBoundingClientRect() { return { left: 0, top: 0, width: 0, height: 0 }; },
     set innerHTML(v) { this._html = v; this.children = []; }, get innerHTML() { return this._html || ''; },
+    querySelector(sel) {
+      if (sel === '.sidebar-folder-toggle' && (this._html || '').includes('sidebar-folder-toggle')) {
+        return { insertAdjacentHTML: (_pos, h) => { this._html = (this._html || '') + h; } };
+      }
+      return null;
+    },
     set scrollTop(v) { this._scrollTop = v; }, get scrollTop() { return this._scrollTop || 0; },
   };
   return el;
@@ -357,6 +363,23 @@ test('S2 会话栏：三级缩进、树上会话的图形用后端五态、折�
   assert.match(folded.innerHTML, /tree-rollup[^]*决策 1[^]*data-slot="decide"/, '收起后带「决策」角标，行尾写待定');
 });
 
+test('成员明确等用户确认时显示决策图形，负责人等下级保持普通等待', async t => {
+  const h = threeLevel(t, { extra: { sidebarS2: true } });
+  Object.assign(h.sessions.get('leaf-C'), {
+    agentRuntime: 'pty', cliRuntime: { state: 'waiting', connection: 'connected' },
+    pendingQuestion: { text: '两种口径以哪个为准？' },
+  });
+  await h.flushTimers();
+  h.renderSessionList();
+  const leaf = row(h.sessionListEl, 'leaf-C');
+  assert.equal(leaf.dataset.state5, 'decision');
+  assert.match(leaf.innerHTML, /data-slot="wait"[^]*等你/);
+  assert.equal(leaf.dataset.s2State, 'decide');
+  const lead = row(h.sessionListEl, 'lead-A');
+  assert.equal(lead.dataset.state5, 'wait');
+  assert.equal(lead.dataset.s2State, 'wait');
+});
+
 test('S2 悬停浮层：树上的会话带一行「五态 · 细分 · 一句话」，一句话不翻译', () => {
   const s2 = require('../renderer/sidebar-s2');
   const html = s2.detailLineHtml({ state: 'decide', title: 'x', tree: { state: '决策', detail: '等你响应', note: '', line: '问选哪个方案' } });
@@ -369,4 +392,62 @@ test('S2 标签：中层负责人行带上级队编号，顶层负责人不带',
   await h.flushTimers();
   assert.match(h.teamUi.rowTagParts('mid-B', h.sessions, h.meetings).tags, />m1</);
   assert.equal(h.teamUi.rowTagParts('lead-A', h.sessions, h.meetings).tags, '');
+});
+
+test('S2 目录头汇总同步结构化会话等你/出错状态（P1-1 回归）', async t => {
+  let note = { tone: 'wait', label: '待确认', message: '请确认提交' };
+  const folder = { id: 'f-ch', name: '项目目录' };
+  const sidebarFolders = {
+    error: () => null,
+    folders: () => [{ id: null, name: '未分类' }, folder],
+    isCollapsed: id => id === 'f-ch',
+    folderOf: item => (item.id === 'ch-1' ? 'f-ch' : null),
+    signature: () => `f-ch:collapsed:${note.tone}`,
+  };
+  const h = setup(t, { extra: { sidebarS2: true, layoutV3: true, sidebarFolders, channelSidebar: s => (s.id === 'ch-1' ? note : null) } });
+  h.sessions.set('ch-1', S('ch-1', '结构化会话'));
+  await h.flushTimers();
+  h.renderSessionList();
+  const folderNode = () => findNode(h.sessionListEl, n => n.dataset?.sidebarFolder === 'f-ch');
+  const headerHtml = () => findNode(folderNode(), n => n.className === 'sidebar-folder-header')?.innerHTML || '';
+  assert.match(headerHtml(), /class="s2-fnote" data-k="wait">1 个等你<\/span>/, '收起目录内结构化会话待确认时，目录头显示 1 个等你');
+
+  note = { tone: 'error', label: '通道异常', message: '写权保存失败' };
+  h.renderSessionList();
+  assert.match(headerHtml(), /class="s2-fnote" data-k="err">1 个出错<\/span>/, '收起目录内结构化会话出错时，目录头显示 1 个出错');
+});
+
+test('S2 目录头与折叠负责人子树汇总同步团队成员本地等你状态（P1-1 回归）', async t => {
+  const folder = { id: 'f-team', name: '团队目录' };
+  const sidebarFolders = {
+    error: () => null,
+    folders: () => [{ id: null, name: '未分类' }, folder],
+    isCollapsed: id => id === 'f-team',
+    folderOf: item => (item.id === 'lead-A' ? 'f-team' : null),
+    signature: () => 'f-team:collapsed',
+  };
+  const h = threeLevel(t, { cState: 'wait', bState: 'wait', extra: { sidebarS2: true, layoutV3: true, sidebarFolders } });
+  Object.assign(h.sessions.get('leaf-C'), {
+    agentRuntime: 'pty', cliRuntime: { state: 'waiting', connection: 'connected' },
+    pendingQuestion: { text: '方案选 A 还是 B？' },
+  });
+  await h.flushTimers();
+  h.renderSessionList();
+  const header = findNode(findNode(h.sessionListEl, n => n.dataset?.sidebarFolder === 'f-team'), n => n.className === 'sidebar-folder-header');
+  assert.match(header?.innerHTML || '', /class="s2-fnote" data-k="wait">1 个等你<\/span>/, '成员 RUNTIME_WAITING 且 t5.own 为 wait 时，目录头显示 1 个等你');
+
+  // 折叠负责人子树：当负责人自身空闲且尚未收到 treeNode、成员已有 treeNode(state5='wait') + RUNTIME_WAITING 时，agg.worst 须为 decide 并驱动行尾待定槽位
+  const h2 = threeLevel(t, { cState: 'wait', bState: 'wait', extra: { sidebarS2: true } });
+  h2.sessions.set('mid-B', S('mid-B', '中层负责人'));
+  Object.assign(h2.sessions.get('leaf-C'), {
+    agentRuntime: 'pty', cliRuntime: { state: 'waiting', connection: 'connected' },
+    pendingQuestion: { text: '方案选 A 还是 B？' },
+  });
+  await h2.flushTimers();
+  const origTreeNode = h2.teamUi.treeNode;
+  h2.teamUi.treeNode = id => (id === 'mid-B' ? null : origTreeNode.call(h2.teamUi, id));
+  h2.teamUi.setCollapsed('mid-B', true);
+  h2.renderSessionList();
+  const foldedMid = row(h2.sessionListEl, 'mid-B');
+  assert.match(foldedMid?.innerHTML || '', /data-slot="decide"/, '折叠负责人子树 agg.worst 应为 decide');
 });

@@ -89,6 +89,14 @@ let hub, c;
   ok('会话栏模式：' + MODE);
   // 侧栏里同一会话可能还有藏着的副本（助理页签的后台分组），一律取看得见的那一行。
   await c.eval(`window.__q=sel=>[...document.querySelectorAll(sel)].find(e=>e.getClientRects().length)||null;1`);
+  // 两种布局现在共用多选和菜单，单行右键仍用 #context-menu。
+  const createFromPair = async () => {
+    const items = await until(`(()=>{const m=__q('#sidebar-s2-menu');return m&&[...m.querySelectorAll('.s2-menu-item')].filter(b=>b.getClientRects().length).map(b=>[b.textContent,[...m.children].indexOf(b)+1])})()`, 'multi menu', 5000);
+    const labels = items.map(([text]) => text);
+    assert.ok(labels.includes('新建负责人统筹所选（2）') && labels.includes('挂到负责人下面…（2）') && !labels.includes('移到顶层'), '多选菜单：' + j(labels));
+    const [, index] = items.find(([text]) => text === '新建负责人统筹所选（2）');
+    await click(`#sidebar-s2-menu .s2-menu-item:nth-child(${index})`);
+  };
   if (!REAL) await c.eval(STUB);
   if (REAL) {
     // —— 真实后端：不注入接口桩。会话用隔离实例里的 PowerShell（后端 CLAUDE_HUB_E2E=1 放行，不登录 AI、不花 token）。——
@@ -135,20 +143,21 @@ let hub, c;
 
     // 二、PowerShell 当负责人（只在隔离实例放行）：Ctrl 多选 2 个 → 新建负责人 → 两级
     await c.eval(`window.__hubE2E.treeParentKind='powershell';1`);
-    // 真实会话的运行状态会让行在两次点击之间换位：多选与右键各核对一次，不对就清掉重来。
+    // 真实会话在两次点击间可能换位。读取看得见的选中行，不能再读旧的树操作内部集合。
+    const selectedRows = `[...document.querySelectorAll('#session-list .session-item.s2-multi')].filter(e=>e.getClientRects().length).map(e=>e.dataset.sessionId).sort().join(',')`;
     for (let tries = 0; ; tries++) {
-      await c.eval(`(()=>{window.__sidebarTree.ops.clear();window.__sidebarTree.paint();return 1})()`);
-      await click(S('ps-a1'), { modifiers: 2 }); await click(S('ps-a2'), { modifiers: 2 });
-      const picked = await c.eval(`window.__sidebarTree.picked().sort().join(',')`);
-      if (picked === 'ps-a1,ps-a2') {
-        await click(S('ps-a2'), { button: 'right' });
-        const label = await c.eval(`document.querySelector('#context-menu [data-action="tree-new-parent"]').textContent`);
-        if (label === '新建负责人统筹所选（2 个）') break;
-        await c.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+      if (tries) {
+        for (const type of ['keyDown', 'keyUp']) await c.send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+        await until(`(${selectedRows})===''`, '清除错位的多选', 3000);
       }
+      await click(S('ps-a1'), { modifiers: 2 }); await click(S('ps-a2'), { modifiers: 2 });
+      const picked = await c.eval(selectedRows);
+      if (picked === 'ps-a1,ps-a2') break;
       if (tries >= 3) throw Error('多选两行没成功：' + picked);
     }
-    await click('#context-menu [data-action="tree-new-parent"]');
+    await click(S('ps-a2'), { button: 'right' });
+    assert.equal(await c.eval(selectedRows), 'ps-a1,ps-a2', '右键后仍选中原来两行');
+    await createFromPair();
     await newParent('接口联调总负责', '三条接口今晚联调通过');
     const P1 = await groupWith('ps-a1');
     await until(`!document.querySelector('.tree-new-parent')`, 'form closed');
@@ -252,16 +261,7 @@ let hub, c;
   ok('Ctrl 点击两行多选（不打开会话），默认壳下浅蓝底 + 左蓝条看得见');
   await shot('0-多选高亮');
   await click(S('fx-a2'), { button: 'right' });
-  if (S2ON) {
-    // S2：多选后右键是 S2 的多选小菜单，里面接的是同一套树操作（就地填标题与目标）。
-    const items = await until(`(()=>{const m=document.getElementById('sidebar-s2-menu');return m?[...m.querySelectorAll('.s2-menu-item')].map(b=>b.textContent):null})()`, 's2 multi menu', 5000);
-    assert.ok(items.includes('新建负责人统筹所选（2）') && items.includes('挂到负责人下面…（2）') && !items.includes('移到顶层'), 'S2 多选菜单：' + j(items));
-    await c.eval(`[...document.querySelectorAll('#sidebar-s2-menu .s2-menu-item')].find(b=>b.textContent==='新建负责人统筹所选（2）').click()`);
-  } else {
-    assert.equal(await c.eval(`document.querySelector('#context-menu [data-action="tree-new-parent"]').textContent`), '新建负责人统筹所选（2 个）');
-    assert.equal(await c.eval(`getComputedStyle(document.querySelector('#context-menu [data-action="tree-detach"]')).display`), 'none', '都在顶层时不出「移到顶层」');
-    await click('#context-menu [data-action="tree-new-parent"]');
-  }
+  await createFromPair();
   await until(`!!document.querySelector('.tree-new-parent [name=title]')`, 'title input focused'); await click('.tree-new-parent [name=title]');
   await click('.tree-new-parent button[type=submit]');
   assert.match(await c.eval(`document.querySelector('.tree-new-parent .tree-pop-error').textContent`), /先写个标题/, '空标题就地提示');
@@ -345,6 +345,99 @@ let hub, c;
   assert.match(f.rows.find(r => r.id === 'fx-a3').tip, /决策 · 等你响应 · 测试桩一句话/, '悬停：五态 · 细分 · 一句话');
   ok('中层「计费子线负责」挂到「接口联调总负责」下：三级，第 3 层「接口联调-计费」等你回答 = 决策（橙圈）');
   await shot('3-三级展开');
+  // Observe the interval between a local pending question and the existing tree update.
+  // The first six use the driver's unmodified tree response. The last three deliberately
+  // return the previous status until an explicit refresh. None of the log text is exported.
+  if (S2ON && process.argv.includes('--timing')) {
+    const timings = [], controls = [];
+    const expr = j(S(P2));
+    const onLead = async () => {
+      const h = await center(S(P2));
+      await mouse('mouseMoved', { x: h.x + 16, y: h.y });
+    };
+    const away = async () => { await mouse('mouseMoved', {x:1300,y:860});await sleep(350); };
+    const snap = `(() => {
+      const e=__q(${expr}), t=e.querySelector('.s2-slot'), chip=e.querySelector('[data-state5]');
+      const tip=t?.title||t?.getAttribute('data-hub-tip')||'';
+      const peek=document.getElementById('sidebar-s2-peek');
+      const loaded=!!peek&&!peek.hidden&&peek.dataset.id===e.dataset.sessionId;
+      const line=loaded&&peek.querySelector('.s2-tree')?.textContent;
+      return [Math.round(performance.now()-(window.__timingAt||0)),e.dataset.s2State==='decide',
+        t?.textContent?.includes('等你')||false,chip?.dataset.state5==='decision',tip.startsWith('等待'),
+        tip.startsWith('决策'),loaded,!!line&&line.startsWith('等待'),!!line&&line.startsWith('决策'),
+        window.__treeStubCalls.filter(x=>x==='team:tree').length];
+    })()`;
+    await away();
+    const id=j(P2);
+    const original=await c.eval(`(()=>{const s=sessions.get(${id}); const keys=['agentRuntime','cliRuntime','pendingQuestion'];
+      const keep=keys.map(k=>[k,Object.hasOwn(s,k),s[k]]);
+      window.__timingSaved=()=>{for(const [k,exists,v] of keep){if(exists)s[k]=v;else delete s[k]}};
+      return [!!s.pendingQuestion, __q(${expr}).querySelector('[data-state5]')?.dataset.state5==='wait']})()`);
+    console.log('ORIGIN '+j(original));
+    for (let i=0;i<9;i++) {
+      const delayed = i>=6;
+      await away();
+      await c.eval(`(()=>{window.__treeStubState=${delayed?' {['+id+']:"wait"} ':'{}'};
+        window.__timingAt=performance.now();
+        Object.assign(sessions.get(${id}),${wait});
+        renderSessionList(); return true;})()`);
+      const marks=[await c.eval(snap)];
+      await onLead();
+      for (const at of [105,320,500,1000]) {
+        const elapsed = await c.eval('performance.now()-window.__timingAt');
+        if (elapsed<at) await sleep(at-elapsed);
+        marks.push(await c.eval(snap));
+      }
+      if(delayed){
+        await c.eval(`(()=>{window.__treeStubState={};window.__teamUi.refreshTree();return true;})()`);
+        await sleep(420);
+      }
+      marks.push(await c.eval(snap));
+      timings.push(marks);
+      if (i===0 || i===6) {
+        await sleep(3050 - Math.min(3050, marks.at(-1)[0]));
+        const still = await c.eval(snap);
+        await away(); await onLead(); await sleep(550);
+        const again = await c.eval(snap);
+        controls.push([still[0],still[6],still[7],still[8],again[6],again[7],again[8]]);
+      }
+      await c.eval(`(()=>{window.__timingSaved();renderSessionList();return true;})()`);
+      await sleep(500);
+      await c.eval('window.__teamUi.refreshTree().then(()=>true)');
+      await sleep(210);
+    }
+    await away();
+    const summary=timings.map(s=>{
+      const score=s.map(([ms,...flags])=>flags.slice(0,-1).reduce((mask,v,k)=>mask+(v?(1<<k):0),0));
+      return [s.map(v=>v[0]),score,s.at(-1).at(-1)-s[0].at(-1)];
+    });
+    console.log('TIMINGS '+j(summary));
+    console.log('CONTROLS '+j(controls));
+    // A status update during a real menu press must preserve the pressed element.
+    await onLead();
+    const selector='#sidebar-s2-peek:not([hidden]) [data-s2-act="menu"]';
+    const button=await center(selector);
+    await mouse('mouseMoved',button);
+    await mouse('mousePressed',button,{button:'left',buttons:1,clickCount:1});
+    await c.eval(`(()=>{window.__pressedMenu=__q(${j(selector)});
+      Object.assign(sessions.get(${id}),${wait});renderSessionList(); return true;})()`);
+    await sleep(740);
+    const held=await c.eval(`[!!window.__pressedMenu,window.__pressedMenu===__q(${j(selector)}),
+       __q(${expr}).dataset.s2State==='decide',__q(${expr}).querySelector('[data-state5]').dataset.state5==='decision']`);
+    await mouse('mouseReleased',button,{button:'left',buttons:0,clickCount:1});
+    await sleep(230);
+    const opened=await c.eval(`!!document.querySelector('#context-menu [data-action]')?.getClientRects().length`);
+    console.log('HELD '+j([...held,opened]));
+    await c.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    await c.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    await c.eval(`(()=>{window.__timingSaved();renderSessionList();return true;})()`);
+    await sleep(520);await away();
+    assert.ok(held.every(Boolean)&&opened,'menu press survives a decision transition');
+    assert.ok(controls.every(c=>c[1]&&!c[2]&&c[3]&&c[4]&&!c[5]&&c[6]), 'stationary and re-opened views agree');
+    assert.ok(timings.every(s=>s.at(-1)[6]&&s.at(-1)[8]), 'visible details updated in place');
+    assert.ok(timings.every(s=>s.some(r=>r[1]&&r[2])), 'local pending marker checked');
+    assert.ok(timings.every(s=>s.at(-1)[3]), 'tree recovered on all samples');
+  }
   await shot(`20261210-m2-${MODE}-侧栏树`);
   await click(`[data-team-toggle="${P2}"]`);
   await until(`!__q(${j(S('fx-a3'))})`, 'P2 collapsed');

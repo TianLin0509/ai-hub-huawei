@@ -107,9 +107,39 @@ test('右下角提示避让：没有看得见的输入栏时归位、折叠时�
   const collapsed = make(rect(780, 0)); collapsed.parts = [make(rect(700, 46))];
   ctx.bars = [collapsed]; ctx.sync();
   assert.equal(props['--hub-input-lift'], '110px', '折叠（高 0）按看得见的提示带算');
-  assert.match(src, /preserved\.forEach\(el => terminalPanelEl\.appendChild\(el\)\);\r?\n  syncHubInputLift\(\);/, '清空面板后重算');
-  assert.match(src, /bar\.parentNode\.removeChild\(bar\);\r?\n      syncHubInputLift\(\);/, '拆掉输入栏后重算');
+  assert.match(src, /preserved\.forEach\(el => terminalPanelEl\.appendChild\(el\)\);\r?\n  scheduleDetachedInputLift\(\);/, '清空面板后安排重算');
+  assert.match(src, /bar\.parentNode\.removeChild\(bar\);\r?\n      scheduleDetachedInputLift\(\);/, '拆掉输入栏后安排重算');
   assert.match(read('renderer/styles/ui-polish.css'), /max-height:calc\(100vh - var\(--hub-input-lift, 46px\) - 64px\)/, '提示本身不越过窗口上沿');
+});
+
+test('同次切换不写入临时默认值，真正移除时在下一帧前按剩余输入栏归位', async () => {
+  const src = read('renderer/renderer.js');
+  const start = src.indexOf('const HUB_LIFT_DEFAULT'), end = src.indexOf('window.__syncHubInputLift');
+  const writes = [];
+  let reads = 0, bars = [];
+  const make = (top, right = 1400) => ({ getClientRects: () => [1],
+    getBoundingClientRect: () => ({ top, height: 800 - top, width: 620, right }) });
+  const ctx = { document: { documentElement: { style: { setProperty: (_, value) => writes.push(value) } },
+      querySelectorAll: () => { reads++; return bars; } },
+    window: { innerHeight: 800, innerWidth: 1440 }, getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+    queueMicrotask, floatingBarChromeParts: () => [] };
+  vm.runInNewContext(src.slice(start, end) + ';this.sync=syncHubInputLift;this.clear=scheduleDetachedInputLift;', ctx);
+  ctx.clear(); ctx.clear();
+  assert.equal(reads, 0);
+  bars = [make(610)];
+  ctx.sync();
+  assert.deepEqual(writes, ['200px'], '新输入栏的实测值立即生效');
+  await Promise.resolve();
+  assert.equal(reads, 1, '没有迟到的拆除回调覆盖新栏');
+  ctx.clear(); ctx.clear();
+  bars = [make(410, 700), make(550)];
+  await Promise.resolve();
+  assert.deepEqual(writes, ['200px', '260px'], '只量保留的右侧输入栏');
+  bars = [];
+  ctx.clear(); ctx.clear();
+  await Promise.resolve();
+  assert.equal(reads, 3, '每次实际拆除合并为一次测量');
+  assert.match(writes.at(-1), /^calc\(var\(--hub-footer-height/, '没有输入栏时恢复默认');
 });
 
 test('唤醒失败后：计时停下；走秒时文字不变就不通知重画', () => {
@@ -147,4 +177,19 @@ test('「没确认收到」卡有 ×：只在本窗口收起待处理记录，�
   assert.match(dismiss, /close\.addEventListener\('click'[\s\S]*foldDecisions\(sessionId\);/);
   assert.match(dismiss, /for \(const card of cards\) hiddenCards\.add\(hiddenKey\(sessionId, card\)\);[\s\S]*paintDecisions\(sessionId\);/);
   assert.doesNotMatch(dismiss, /onDecision|resolveOutbox|ipcRenderer\.invoke/, '× 不走决策（不重发、不算不发）');
+});
+
+test('性能回归：顶栏层级与角落避让高度通过根/body 自定义变量继承，避免全页后代 :has() 失效', () => {
+  const toolbar = read('renderer/styles/toolbar.css');
+  const polish = read('renderer/styles/ui-polish.css');
+  const running = read('renderer/running-overview.css');
+  assert.match(toolbar, /:root:not\(:has\(\.modal-overlay[^{]*\)\)\s*\{\s*--toolbar-popover-z:\s*990;\s*\}/);
+  assert.doesNotMatch(toolbar, /:root:not\(:has\(\.modal-overlay[^{]*\)\)\s+\.app-toolbar/);
+  assert.match(toolbar, /\.app-toolbar:has\([^{]*\)\s*\{\s*z-index:\s*var\(--toolbar-popover-z,\s*var\(--toolbar-base-z\)\);\s*\}/);
+  assert.match(polish, /body:has\(\.floating-input-bar\.visible\)\s*\{\s*--hub-corner-lift:\s*var\(--hub-input-lift,\s*176px\);\s*\}/);
+  assert.doesNotMatch(polish, /body:has\(\.floating-input-bar\.visible\)\s+:is\(/);
+  assert.match(polish, /\.hub-notice-stack\s*\{[^}]*bottom:var\(--hub-corner-lift,/);
+  assert.match(polish, /#hub-restart-panel\.hub-restart-strip\s*\{[^}]*bottom:var\(--hub-corner-lift,/);
+  assert.match(running, /\.auto-resume-bar\s*\{[^}]*bottom:\s*var\(--hub-corner-lift,/);
+  assert.doesNotMatch(running, /body:has\(\.floating-input-bar\.visible\)\s+\.auto-resume-bar/);
 });

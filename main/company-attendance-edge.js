@@ -1,14 +1,14 @@
 'use strict';
 // 把本机 Edge 默认用户的登录状态（Local State + Cookies + Preferences）复制到一个临时目录，用无头 Edge 打开考勤页，
-// 点「打卡记录」，经调试协议截下 queryCardRecord 的 JSON 响应（最近 8 天，一天一条）。
+// 点「打卡记录」，经调试协议截下打卡记录接口（queryClockRecord / queryCardRecord）的 JSON 响应（最近 8 天，一天一条）。
 //   - 不改用户自己的 Edge 资料，不弹窗（--headless=new + windowsHide），结束即删临时目录；
 //   - 打卡明细接口的请求体是加密串，所以不自己拼请求，只让页面自己取、旁路接住。
 const fs = require('fs');
 const path = require('path');
 const { launchHeadlessEdge, connectCdp, findEdge, markOwner, OWNER_FILE } = require('./edge-headless');
+const { CARD_API, extractCardRecords, looksLikeCardRecords } = require('../core/company-attendance/service');
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
-const CARD_API = /queryCardRecord/;
 const HOLIDAY_API = /queryHolidayCalendarDetails/;
 const KEEP_API = /attendanceCompanion|attendanceDocument/;
 const extras = require('../core/company-attendance/extras');
@@ -136,9 +136,13 @@ async function captureWithEdge({ url, timeoutMs = 90000, loginGraceMs = LOGIN_GR
           const text = b.result.base64Encoded ? Buffer.from(b.result.body, 'base64').toString('utf8') : b.result.body;
           const json = JSON.parse(text);
           if (CARD_API.test(u)) {
-            result.records = Array.isArray(json) ? json : (Array.isArray(json?.data) ? json.data : null);
-            // 接口回了业务错误（没有逐日数组）：记下状态码，失败原因里能看出是考勤系统那边出错。
-            if (!result.records) addBad(`${shortApi(u)} 返回无数据${/^\d{3}$/.test(String(json?.status)) ? '（' + json.status + '）' : ''}`);
+            const recs = extractCardRecords(json);
+            if (recs) result.records = recs;
+            // 接口回了业务错误（没有逐日数组或明确业务失败包）：记下状态码，失败原因里能看出是考勤系统那边出错。
+            else addBad(`${shortApi(u)} 返回无数据${/^\d{3}$/.test(String(json?.status)) ? '（' + json.status + '）' : ''}`);
+          } else if (!result.records && !HOLIDAY_API.test(u)) {
+            const cand = extractCardRecords(json);
+            if (looksLikeCardRecords(cand)) result.records = cand;
           }
           if (HOLIDAY_API.test(u)) result.holidays = Array.isArray(json) ? json : (Array.isArray(json?.data) ? json.data : null);
           try { extras.collect(extra, u, json, post); } catch { /* 补充数据认不出不影响打卡记录 */ }

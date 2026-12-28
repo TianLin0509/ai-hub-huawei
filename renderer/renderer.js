@@ -1068,7 +1068,7 @@ function preserveAndClearTerminalPanel() {
   terminalPanelEl.style.setProperty('--fi-bar-h', '0px');
   terminalPanelEl.style.setProperty('--term-header-h', '0px');
   preserved.forEach(el => terminalPanelEl.appendChild(el));
-  syncHubInputLift();
+  scheduleDetachedInputLift();
 }
 const btnNew = document.getElementById('btn-new');
 const menuEl = document.getElementById('new-session-menu');
@@ -6497,7 +6497,16 @@ window.__hubPrefillDraft = (sessionId, text) => {
 // - 输入栏折叠时高度是 0，按仍看得见的部分（提示带、展开按钮）算；
 // - 抬高有上限：至少给提示留 200px，不顶出窗口上沿。
 const HUB_LIFT_DEFAULT = 'calc(var(--hub-footer-height, 36px) + 10px)';
+// 同一次切换里，清空面板、拆掉旧输入栏和测量新栏在同一段同步代码里。
+// 等本段结束再处理拆除。新栏已实测时沿用结果，真正移除时在绘制前归位。
+let detachedLiftPending = false;
+function scheduleDetachedInputLift() {
+  if (detachedLiftPending) return;
+  detachedLiftPending = true;
+  queueMicrotask(() => { if (detachedLiftPending) syncHubInputLift(); });
+}
 function syncHubInputLift() {
+  detachedLiftPending = false;
   if (typeof document === 'undefined' || typeof window === 'undefined') return;
   const root = document.documentElement;
   const shown = el => { if (!el || !el.getClientRects?.().length) return false; const st = getComputedStyle(el); return st.display !== 'none' && st.visibility !== 'hidden'; };
@@ -8952,7 +8961,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       // 输入栏拆掉后变量必须归零，否则卡片层会一直给一条不存在的栏留空白。
       if (panel && bar.parentNode === panel) panel.style.setProperty('--fi-bar-h', '0px');
       if (bar.parentNode) bar.parentNode.removeChild(bar);
-      syncHubInputLift();
+      scheduleDetachedInputLift();
     },
   };
 }

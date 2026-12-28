@@ -13,7 +13,12 @@ function attachSidebarFolderDrag({ listEl, sidebarFolders, folderEntityKey, noti
     marked = node || null;
     if (marked) marked.classList.add('drop-target');
   };
-  const finish = () => { mark(null); listEl.classList.remove('folder-dragging'); dragging = null; };
+  const finish = () => {
+    mark(null);
+    listEl.classList.remove('folder-dragging');
+    listEl.classList.remove('folder-return-empty');
+    dragging = null;
+  };
   function targetOf(event) {
     const row = sessionDrop ? event.target?.closest?.('.session-item[data-session-id]') : null;
     // 只有能挂成员的会话（CodeAgent 负责人）才截下来；其余会话行照旧落到它所在的目录（S2 审查 P0-3）。
@@ -22,6 +27,8 @@ function attachSidebarFolderDrag({ listEl, sidebarFolders, folderEntityKey, noti
     }
     const create = event.target?.closest?.('[data-folder-create]');
     if (create) return { node: create, create: true };
+    const back = dragging.from && event.target?.closest?.('[data-folder-return]');
+    if (back) return { node: back, folderId: null };
     const folder = event.target?.closest?.('.sidebar-folder');
     if (!folder || folder.dataset.sidebarFolder === 'grouped') return null; // 自动分组不是用户目录，不接收拖放
     // 按工作目录自动归拢的组（2026-12-18）：拖到这里 = 回未分类，之后按工作目录自动归组
@@ -47,6 +54,10 @@ function attachSidebarFolderDrag({ listEl, sidebarFolders, folderEntityKey, noti
     dragging = { key, id: row?.dataset.sessionId || '', from: sidebarFolders.getState().folders.some(folder => folder.id === assigned) ? assigned : null };
     event.dataTransfer.setData(DRAG_TYPE, key);
     event.dataTransfer.effectAllowed = 'move';
+    // 所有行已归类时，空的未分类组不会渲染。只在从手建目录拖出时恢复原落点。
+    if (dragging.from && !listEl.querySelector?.('.sidebar-folder[data-sidebar-folder="unclassified"], .sidebar-folder[data-sidebar-folder="auto"]')) {
+      listEl.classList.add('folder-return-empty');
+    } else listEl.classList.remove('folder-return-empty');
     listEl.classList.add('folder-dragging');
   });
   // 拖动时贴近列表上下边缘就自动滚动（Issue #61：拖不到屏幕外的目录）。dragover 在拖动期间本来就持续触发，

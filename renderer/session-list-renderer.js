@@ -613,6 +613,31 @@ function createSessionListRenderer(options = {}) {
     renderSessionList();
   });
   const sessionListEl = options.sessionListEl;
+  // Reading innerHTML serializes every visible row. Watch only the interval
+  // between commits, not the renderer's own writes. On the first external edit
+  // go back to the complete comparison (including the clock exception).
+  const ListObserver = doc.defaultView?.MutationObserver;
+  const listEdits = sessionListEl?.nodeType === 1 && typeof ListObserver === 'function'
+    ? new ListObserver(stopWatchingList) : null;
+  let watchingList = false;
+  function stopWatchingList() {
+    if (!watchingList) return;
+    listEdits.disconnect();
+    watchingList = false;
+  }
+  function watchList() {
+    if (!listEdits?.takeRecords) return;
+    listEdits.observe(sessionListEl, { childList: true, subtree: true, attributes: true, characterData: true });
+    watchingList = true;
+  }
+  function matchesListHtml(html) {
+    // A synchronous render can precede the observer callback in the same turn.
+    if (watchingList && !listEdits.takeRecords().length) return true;
+    stopWatchingList();
+    if (html !== sidebarTimeSlot.stripSidebarClocks(sessionListEl.innerHTML)) return false;
+    watchList();
+    return true;
+  }
   const getSessions = typeof options.getSessions === 'function' ? options.getSessions : () => new Map();
   const getMeetings = typeof options.getMeetings === 'function' ? options.getMeetings : () => ({});
   const getActiveSessionId = typeof options.getActiveSessionId === 'function' ? options.getActiveSessionId : () => null;
@@ -1641,7 +1666,7 @@ sessionListEl.addEventListener('keydown', event => {
     });
     presentation = { sections, context, rows };
     presentationUnchanged = previous && previous.sections === sections && previous.context === context && rows.length === previous.rows.length
-        && rows.every((row, i) => row === previous.rows[i]) && previous.html === sidebarTimeSlot.stripSidebarClocks(sessionListEl.innerHTML)
+        && rows.every((row, i) => row === previous.rows[i]) && matchesListHtml(previous.html)
         // A 版的归档入口画在列表外；还没画上（侧栏外框装得比第一次渲染晚）就走完整渲染。
         && (!layoutV3 || !!options.getArchiveHost?.()?.firstChild);
   } catch { /* Custom metadata/badges keep the full renderer path. */ }
@@ -1654,6 +1679,7 @@ sessionListEl.addEventListener('keydown', event => {
     recordRenderCost();
     return;
   }
+  stopWatchingList();
   // Preserve scroll position across rebuilds — without this, any re-render
   // (every status-event, silence-timer, or session-updated) snaps the list
   // back to the top, which feels like the sidebar is "fighting" the user.
@@ -1670,6 +1696,7 @@ sessionListEl.addEventListener('keydown', event => {
     ? doc.createDocumentFragment()
     : null;
   const renderTarget = fragment || sessionListEl;
+  const rowMarkup = s2 && fragment && typeof sessionListEl.replaceChildren === 'function' ? new Map() : null;
   if (!fragment) sessionListEl.innerHTML = '';
 
   // 多级负责人树的五态（2026-12-10）：只算 team:tree 里有的会话，每轮渲染每个会话只算一次。
@@ -1713,7 +1740,9 @@ sessionListEl.addEventListener('keydown', event => {
   const S2_OF_5 = { stuck: 'stuck', decision: 'decide', work: 'work', wait: 'wait', done: 'done' };
   function s2StateFor(x, child) {
     const truth = getSessionRuntimeTruth(x, { now: renderNow });
-    const issue = sessionRuntimeIssue(x, truth, { now: renderNow });
+    const channelNote = typeof options.channelSidebar === 'function' ? options.channelSidebar(x) : null;
+    const issue = sessionRuntimeIssue(x, truth, { now: renderNow }) || (channelNote?.tone === 'error' ? { label: channelNote.label, message: channelNote.message } : null);
+    const showWaiting = truth.state === RUNTIME_WAITING || channelNote?.tone === 'wait';
     const cls = child
       ? sidebarItemClassification(x, { now: renderNow, sessionMap, groupMemberIds: new Set([x.id]) })
       : classify(x);
@@ -1722,14 +1751,14 @@ sessionListEl.addEventListener('keydown', event => {
     const pg = typeof window !== 'undefined' && typeof window.__progressBadgeFor === 'function' ? window.__progressBadgeFor(x.id) : null;
     const t5 = treeStateOf(x.id);
     if (t5) {
-      // 负责人树上：真故障仍卡住，负责人「等你定」/ 树决策 / 进展卡待定优先，等后台/等额度保持各自状态不误翻红。
+      // 负责人树上：真故障仍卡住，负责人「等你定」/ 等输入 / 树决策 / 进展卡待定优先，等后台/等额度保持各自状态不误翻红。
       if (issue) return 'stuck';
-      if (isDecide || t5.own === 'decision' || pg?.cls === 'decide') return 'decide';
+      if (showWaiting || isDecide || t5.own === 'decision' || pg?.cls === 'decide') return 'decide';
       if (cls.state === 'bg' || cls.state === 'quota') return cls.state;
       return S2_OF_5[t5.own] || 'work';
     }
     const dot = issue ? 'error' : x._resumePending ? 'start' : (cls.state || sections.states.get(x.id) || 'idle');
-    return s2.stateOf({ dot, progress: pg?.cls || '', dormant: truth.state === RUNTIME_DORMANT && !x._resumePending && !issue, replyLevel: cls.unread && !isTeamMember ? cls.replyLevel : null });
+    return s2.stateOf({ dot: showWaiting && dot !== 'error' ? 'wait' : dot, progress: pg?.cls || '', dormant: truth.state === RUNTIME_DORMANT && !x._resumePending && !issue, replyLevel: cls.unread && !isTeamMember ? cls.replyLevel : null });
   }
   // 负责人子树（最多 3 级）里的会话：折叠时行尾报「+N 人 + 最要紧状态」。
   function s2Subtree(id, _teamUi, depth = 0) {
@@ -2004,14 +2033,14 @@ sessionListEl.addEventListener('keydown', event => {
       const treeOwnQuotaOnly = !!tree && shown5 === 'stuck' && cls.state === 'quota' && !(folderCollapsed && tree.roll?.stuck > 0);
       const s2State = tree
         ? (issue ? 'stuck'
-          : showWaiting ? 'wait'
-          : isDecideReply ? 'decide'
-          : (shown5 === 'decision' || progress?.cls === 'decide') ? 'decide'
+          : (showWaiting || isDecideReply || shown5 === 'decision' || progress?.cls === 'decide') ? 'decide'
           : treeOwnQuotaOnly ? 'quota'
           : (!folderCollapsed && (cls.state === 'bg' || cls.state === 'quota')) ? cls.state
           : (S2_OF_5[shown5] || 'work'))
         : s2.stateOf({ dot: showWaiting && dotCls !== 'error' ? 'wait' : dotCls, progress: progress?.cls || '', dormant: isDormant && !isResumePending && !issue, membersBusy: !!agg?.busy, replyLevel: isDecideReply ? 'decide' : null });
-      const stateTip = (tree && !treeOwnQuotaOnly && !isDecideReply && !(s2State === 'bg' || s2State === 'quota')) ? tip5 : issue ? [issue.label, issue.message].filter(Boolean).join('：')
+      // 本地问题可能先于树更新到达，右侧已经写「等你」时，提示不能仍解释为等下级。
+      const awaitingTree = showWaiting && shown5 === 'wait' && !folderCollapsed;
+      const stateTip = (tree && !treeOwnQuotaOnly && !isDecideReply && !awaitingTree && !(s2State === 'bg' || s2State === 'quota')) ? tip5 : issue ? [issue.label, issue.message].filter(Boolean).join('：')
         : showWaiting ? ((channelNote?.tone === 'wait' ? channelNote.message : s.waitingText) || '等你回应')
         : isDecideReply ? (s.replyReadyText || s.lastOutputPreview || '回复里有待你拍板的内容')
         : activity ? activity.label
@@ -2082,10 +2111,12 @@ sessionListEl.addEventListener('keydown', event => {
       if (child) div.className += ' child';
       if (layoutV3 && s.pinned && !child) div.className += ' is-pinned';
       if (detailsEnabled) { div.className += ' has-details'; detailSessionIds.add(s.id); }
-      div.innerHTML = (pgB || detailsEnabled ? '<div class="sl-line1">' + line1 + '</div>' : line1)
+      const html = (pgB || detailsEnabled ? '<div class="sl-line1">' + line1 + '</div>' : line1)
         + pgB
         + (detailsEnabled ? detailsHtml(s, { escapeHtml, modelShort, showUsage: detailsUsage })
           + (bridge ? `<div class="bt-badge-sub" data-state="${escapeHtml(bridge.state)}">⇄ ${escapeHtml(bridge.sub)}${bridge.pin ? ' · ' + escapeHtml(bridge.pin) : ''}</div>` : '') : '');
+      if (rowMarkup) rowMarkup.set(div, html);
+      else div.innerHTML = html;
     } else {
     div.innerHTML = logoHtml
       // 悬停标题显示全名（2026-10-24 用户：会话栏宽度有限，长名字被省略号截断）。
@@ -2473,28 +2504,30 @@ sessionListEl.addEventListener('keydown', event => {
     const waiting = listed.filter(item => laneWaitIds.has(item.id));
     // S2：「等你处理」并进顶部计数条的「等你」格（点一下只看这一类，Ctrl+J 逐个跳），会话照常留在自己的目录里。
     const waitIds = s2 ? new Set() : laneWaitIds;
-    const need = doc.createElement('div');
-    need.className = 'sidebar-need' + (waiting.length ? '' : ' is-empty');
-    need.dataset.sidebarRenderKey = 'need'; need.dataset.sidebarRenderTree = 'true';
     const subTaskCount = lanes.running.filter(item => item.subTask).length;
     const runTitle = '在跑一览：在等你、卡住嫌疑、运行中、刚完成的会话' + (subTaskCount ? `\n运行中含 ${subTaskCount} 个子任务（组队成员等不在侧栏列出的会话）` : '');
-    const run = '<button type="button" class="sidebar-need-run" data-need-action="running" title="' + runTitle + '">'
-      + (runningCount ? '<i class="sidebar-need-dot run"></i>' : '') + '运行中 ' + runningCount + ' ›</button>';
-    const cap = doc.createElement('div'); cap.className = 'sidebar-need-cap'; cap.dataset.sidebarRenderKey = 'need-cap';
-    cap.innerHTML = waiting.length ? '<i class="sidebar-need-dot wait"></i><b>' + `等你处理 ${waiting.length}` + '</b>' + run : '<span>没有等你处理的事</span>' + run;
-    need.appendChild(cap);
-    const NEED_ROWS = 4;
-    for (const item of waiting.slice(0, NEED_ROWS)) appendItem(item, false, need);
-    if (waiting.length > NEED_ROWS) {
-      const more = doc.createElement('button'); more.type = 'button'; more.className = 'sidebar-need-more'; more.dataset.needAction = 'running';
-      more.dataset.sidebarRenderKey = 'need-more'; more.textContent = `还有 ${waiting.length - NEED_ROWS} 个 · Ctrl+J 逐个跳`; need.appendChild(more);
+    if (!s2) {
+      const need = doc.createElement('div');
+      need.className = 'sidebar-need' + (waiting.length ? '' : ' is-empty');
+      need.dataset.sidebarRenderKey = 'need'; need.dataset.sidebarRenderTree = 'true';
+      const run = '<button type="button" class="sidebar-need-run" data-need-action="running" title="' + runTitle + '">'
+        + (runningCount ? '<i class="sidebar-need-dot run"></i>' : '') + '运行中 ' + runningCount + ' ›</button>';
+      const cap = doc.createElement('div'); cap.className = 'sidebar-need-cap'; cap.dataset.sidebarRenderKey = 'need-cap';
+      cap.innerHTML = waiting.length ? '<i class="sidebar-need-dot wait"></i><b>' + `等你处理 ${waiting.length}` + '</b>' + run : '<span>没有等你处理的事</span>' + run;
+      need.appendChild(cap);
+      const NEED_ROWS = 4;
+      for (const item of waiting.slice(0, NEED_ROWS)) appendItem(item, false, need);
+      if (waiting.length > NEED_ROWS) {
+        const more = doc.createElement('button'); more.type = 'button'; more.className = 'sidebar-need-more'; more.dataset.needAction = 'running';
+        more.dataset.sidebarRenderKey = 'need-more'; more.textContent = `还有 ${waiting.length - NEED_ROWS} 个 · Ctrl+J 逐个跳`; need.appendChild(more);
+      }
+      need.addEventListener('click', event => {
+        if (!event.target?.closest?.('[data-need-action="running"]')) return;
+        event.preventDefault(); event.stopPropagation();
+        doc.getElementById?.('btn-running-overview')?.click();
+      });
+      renderTarget.appendChild(need);
     }
-    need.addEventListener('click', event => {
-      if (!event.target?.closest?.('[data-need-action="running"]')) return;
-      event.preventDefault(); event.stopPropagation();
-      doc.getElementById?.('btn-running-overview')?.click();
-    });
-    if (!s2) renderTarget.appendChild(need);
     // 「助理」页签（2026-12-06 改版）：第一行公司助理，下面列各功能走卡片或终端时开的会话，行样式同普通会话、点开就是那个会话。
     // 外面包一层 .sidebar-bg-section，由 sidebar-v3.css 只在助理页签显示；助理页签没开时，后台任务照旧显示在会话页。
     const bgLabel = background.running.length ? `后台任务 · ${background.running.length} 个运行中` : '后台任务';
@@ -2541,16 +2574,18 @@ sessionListEl.addEventListener('keydown', event => {
       // Opus B：页签行在就把「目录｜时间」和「⋯」画到页签行右侧（每轮渲染开头已同步）；列表里只留拖动时才浮出的「新建目录」落点。
       const segHost = s2 ? paintS2SegTools(groupMode) : null;
       if (segHost) controls.className += ' s2-tools-moved';
-      controls.innerHTML = segHost ? '<span class="sidebar-folder-tools-r">'
+      // 空未分类不占行；复用原拖放区，拖回时不挪动任何会话。
+      const returnSlot = byTime ? '' : '<span data-folder-return>未分类</span>';
+      controls.innerHTML = segHost ? '<span class="sidebar-folder-tools-r">' + returnSlot
         + (byTime ? '' : '<button type="button" class="sidebar-icon-btn" data-folder-create aria-label="' + NEW_FOLDER_LABEL + '" title="' + NEW_FOLDER_TIP + '"' + (sidebarFolders.error() ? ' disabled' : '') + '><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h4l1.2 1.3H14V12.5H2zM8 7.5v3M6.5 9h3"/></svg><span>拖到这里新建目录</span></button>')
         + '</span>'
-        : s2 ? '<span class="sidebar-folder-tools-r">'
+        : s2 ? returnSlot + '<span class="sidebar-folder-tools-r">'
         + (runningCount ? '<button type="button" class="s2-link" data-s2-tool="board" data-sidebar-control="s2-board" title="' + escapeHtml(runTitle) + '">' + '一览' + ' <b>' + runningCount + '</b></button>' : '')
         + (byTime ? '' : '<button type="button" class="sidebar-icon-btn" data-folder-create aria-label="' + NEW_FOLDER_LABEL + '" title="' + NEW_FOLDER_TIP + '"' + (sidebarFolders.error() ? ' disabled' : '') + '><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h4l1.2 1.3H14V12.5H2zM8 7.5v3M6.5 9h3"/></svg></button>')
         + '<button type="button" class="sidebar-icon-btn s2-more" data-s2-tool="more" data-sidebar-control="s2-more" aria-haspopup="menu" aria-label="更多" title="排列方式、图标显示、详细信息、在跑一览、全部已读、置顶管理、一键归档、图例"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg></button>'
         + '</span>'
         : '<span class="sidebar-group-mode" role="group" aria-label="会话排列方式">'
-        + modeBtn('folder', '目录', '按目录分组排列会话') + modeBtn('time', '时间', SEG_TIME_TIP) + '</span>'
+        + modeBtn('folder', '目录', '按目录分组排列会话') + modeBtn('time', '时间', SEG_TIME_TIP) + returnSlot + '</span>'
         + '<span class="sidebar-folder-tools-r">'
         + '<button type="button" class="sidebar-icon-btn" data-sidebar-control="details" aria-pressed="' + detailsEnabled + '" aria-label="' + DETAILS_LABEL + '" title="' + DETAILS_TIP + '"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h6"/></svg></button>'
         + (byTime ? '' : '<button type="button" class="sidebar-icon-btn" data-folder-create aria-label="' + NEW_FOLDER_LABEL + '" title="' + NEW_FOLDER_TIP + '"' + (sidebarFolders.error() ? ' disabled' : '') + '><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h4l1.2 1.3H14V12.5H2zM8 7.5v3M6.5 9h3"/></svg></button>')
@@ -2847,7 +2882,7 @@ sessionListEl.addEventListener('keydown', event => {
   }
 
   if (fragment) {
-    if (typeof sessionListEl.replaceChildren === 'function') reconcileSidebarDom(sessionListEl,fragment);
+    if (typeof sessionListEl.replaceChildren === 'function') reconcileSidebarDom(sessionListEl, fragment, rowMarkup);
     else {
       sessionListEl.innerHTML = '';
       sessionListEl.appendChild(fragment);
@@ -2862,6 +2897,7 @@ sessionListEl.addEventListener('keydown', event => {
   if (detailsEnabled && options.requestSessionUsage) options.requestSessionUsage([...detailSessionIds]);
 
   previousPresentation = presentation ? { ...presentation, html: sidebarTimeSlot.stripSidebarClocks(sessionListEl.innerHTML), detailSessionIds: [...detailSessionIds] } : null;
+  if (previousPresentation) watchList();
 
   sessionListEl.scrollTop = savedScrollTop;
   // Whole-list updates must preserve a stationary pointer's expanded group.

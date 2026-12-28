@@ -366,10 +366,10 @@ function createKeyboardShortcuts({
   function _cmdkActions() {
     const actions = [
       ...(typeof openPreviewQuickOpen === 'function'
-        ? [{ label: '预览文件或路径', sub: 'Ctrl+O', run: () => openPreviewQuickOpen() }]
+        ? [{ label: '预览文件或路径', sub: 'Ctrl+O', searchTarget: 'preview', run: () => openPreviewQuickOpen() }]
         : []),
-      { label: '创建当前会话分支', sub: 'Ctrl+Shift+B', run: () => { void forkActiveSession(); } },
-      ...(document.hubNavigation ? [{ label: '显示 / 隐藏功能导航', sub: 'Ctrl+Shift+M', run: () => document.hubNavigation.toggle() }] : []),
+      { label: '创建当前会话分支', sub: 'Ctrl+Shift+B', searchTarget: 'fork', run: () => { void forkActiveSession(); } },
+      ...(document.hubNavigation ? [{ label: '显示 / 隐藏功能导航', sub: 'Ctrl+Shift+M', searchTarget: 'navigation', run: () => document.hubNavigation.toggle() }] : []),
       { label: '新建 Claude 会话', sub: 'new', kind: 'claude', run: () => createSession('claude') },
       { label: '新建 Antigravity 会话', sub: 'new', kind: 'gemini', run: () => createSession('gemini') },
       { label: '新建 Codex 会话', sub: 'new', kind: 'codex', run: () => createSession('codex') },
@@ -378,8 +378,8 @@ function createKeyboardShortcuts({
       { label: '新建 PowerShell 终端', sub: 'new', kind: 'powershell', run: () => createSession('powershell') },
       // 只保留部分 AI 的发行版（公司纯净版只留 CodeAgent）补上它自己的入口；不允许的入口在下面滤掉。
       ...(require('../core/distribution').allowedKinds ? [{ label: '新建 CodeAgent 会话', sub: 'new', kind: 'codeagent', run: () => createSession('codeagent') }] : []),
-      { label: '切换侧栏', sub: 'cmd', run: () => toggleSidebar() },
-      { label: '回到主界面', sub: 'cmd', run: () => escapeToHome() },
+      { label: '切换侧栏', sub: 'cmd', searchTarget: 'sidebar', run: () => toggleSidebar() },
+      { label: '回到主界面', sub: 'cmd', searchTarget: 'home', run: () => escapeToHome() },
     ];
     return actions.filter(action => !action.kind || require('../core/distribution').kindAllowed(action.kind));
   }
@@ -401,6 +401,7 @@ function createKeyboardShortcuts({
     return featureSearch.availableResults(document, win, featureSearch.searchFeatures(q, undefined, { limit: 6 }))
       .map(({ item, mode }) => ({
         label: item.name,
+        searchTarget: item.id && `${item.id}:${mode}`,
         sub: mode === 'enable' ? item.where + ' · 未开启' : item.where,
         run: () => { void featureSearch.runFeature(item, { document, window: win, showMessage: notify }); },
       }));
@@ -427,7 +428,8 @@ function createKeyboardShortcuts({
       .filter(it => _cmdkFuzzy(q, it.label) || _cmdkFuzzy(q, it.sub));
     return {
       features: _cmdkFeatureItems(q),
-      actions: _cmdkActions().filter(it => _cmdkFuzzy(q, it.label) || _cmdkFuzzy(q, it.sub)),
+      actions: _cmdkActions().filter(it => _cmdkFuzzy(q, it.label) || _cmdkFuzzy(q, it.sub))
+        .map(it => it.kind ? { ...it, searchTarget: 'new:' + it.kind } : it),
       sessions: sessionsList,
       files: _cmdkFileItems(q),
     };
