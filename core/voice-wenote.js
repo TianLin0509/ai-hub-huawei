@@ -28,7 +28,8 @@ const DOC_TITLE = 'AI HUB 语音输入';
 const META_FILE = 'voice-wenote-meta.json';
 
 const MESSAGES = Object.freeze({
-  login: '尚未登录公司 W3 网络，请先在右上角登录 W3 或开启 xGate 免密',
+  login: '语音服务未能确认登录，请检查右上角的 W3 登录状态或 xGate 免密设置',
+  session: '语音服务未能建立会话，请稍后重试',
   network: '连不上公司内网语音服务，请确认电脑已接入公司网络后重试',
   service: '内网语音服务暂时不可用，请稍后重试',
   connect: '内网语音连接失败，请稍后重试',
@@ -309,7 +310,9 @@ class WenoteSession {
     await this.landSession();
     state = await this.checkCsrf();
     if (state === 'ok') return;
-    throw failure(state === 'network' ? 'network' : 'login');
+    // 单点登录已返回，语音服务仍未确认自己的会话。保留原错误码，不推断 W3 已退出。
+    if (state === 'network') throw failure('network');
+    throw failure('login', { message: MESSAGES.session });
   }
   // S3：固定容器文档（标题「AI HUB 语音输入」），首次创建后复用；失效自动重建。
   async ensureDoc() {

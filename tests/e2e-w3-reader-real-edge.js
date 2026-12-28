@@ -25,8 +25,18 @@ const record = (name, pass, ms, evidence) => { const r = { case: name, pass: !!p
 
 (async () => {
   const hard = setTimeout(() => { console.log(JSON.stringify({ summary: 'TIMEOUT', results })); process.exit(2); }, 240000);
-  const fake = await startFakeW3();
+  // 选择系统分配的空闲端口，测试时即使本机已有登录服务也只访问测试替身。
+  const fake = await startFakeW3({ xgatePort: 0 });
+  if (!fake.state.xgateBound) {
+    await fake.close();
+    clearTimeout(hard);
+    console.error('本地测试登录服务未启动');
+    process.exitCode = 2;
+    return;
+  }
   const center = createW3LoginCenter({ dataDir: process.env.CLAUDE_HUB_DATA_DIR, portalUrl: () => fake.url, logger: quiet,
+    useAccount: false, probeXgate: async () => 'running',
+    launchBrowser: opts => require('../main/w3-edge-pipe').launchPipeEdge({ ...opts, visible: false }),
     testHooks: true, env: { ...process.env, AI_HUB_W3_TEST_LOGIN_HEADLESS: '1' } });
   const reader = new W3Reader({ dataDir: process.env.CLAUDE_HUB_DATA_DIR, center: () => center, domain: () => 'localhost', runInEdge, logger: quiet, allowInsecureTestOrigin: true });
   try {
@@ -58,6 +68,9 @@ const record = (name, pass, ms, evidence) => { const r = { case: name, pass: !!p
     try { await center.stop?.(); } catch { /* 已停 */ }
     await fake.close();
     clearTimeout(hard);
+    const hits = fake.hits();
+    record('local test login redirects', hits.xgate > 0 && hits.sso > 0, 0,
+      { login: hits.login, ticket: hits.xgate, sso: hits.sso, confirmed: hits.accountOk });
     const pass = results.every(r => r.pass);
     console.log(JSON.stringify({ summary: pass ? 'PASS' : 'FAIL', passed: results.filter(r => r.pass).length, total: results.length }));
     setTimeout(() => { try { fs.rmSync(ROOT, { recursive: true, force: true }); } catch { /* Edge 刚退，下次清 */ } process.exit(pass ? 0 : 1); }, 2500);

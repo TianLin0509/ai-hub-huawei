@@ -168,8 +168,12 @@ function readSkill(rootIndex, root, entryName, seenIds = null) {
   const description = String(fm.description || meta.description_zh || meta.description || '').trim();
   const displayName = String(meta.display_name || meta.displayName || fm.name || entryName);
   const use = rules.useTier({ names: [normalized, sourceName, entryName, path.basename(skillRoot)], deps });
+  // 官方包有时给清单名追加数字（目录名不变）。只补检索别名，保存、回读与移除继续按原始编号。
+  const dirName = path.basename(skillRoot).toLowerCase();
+  const alias = /^[a-z0-9][a-z0-9._-]{1,79}$/.test(dirName)
+    && normalized.replace(/-\d{1,4}$/, '') === dirName && normalized !== dirName ? dirName : '';
   return {
-    id: ID_PREFIX + normalized, source: 'weclaw', name: normalized, displayName, description,
+    id: ID_PREFIX + normalized, source: 'weclaw', name: normalized, displayName, description, ...(alias ? { directoryAlias: alias } : {}),
     category: rules.classifyCategory(`${sourceName} ${displayName} ${entryName}`, description),
     use, companyOnly: Object.keys(sensitive).length > 0, sensitive,
     deps: deps.map(({ key, label, why, files }) => ({ key, label, why, files })),

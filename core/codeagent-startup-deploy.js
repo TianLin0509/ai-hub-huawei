@@ -26,7 +26,7 @@ function startupDeployDir(cfg, env = process.env) {
 }
 
 function deployCodeAgentStartup({ cfg, env = process.env, dataDir, sourceScriptsDir, logger = console, fsModule = fs,
-  syncSkills = require('./codeagent-bundled-skills').syncCompanyTeamSkills,
+  syncSkills = require('./codeagent-bundled-skills').syncCompanySkills,
   ensureHooks = require('./claude-hook-integration').ensureClaudeHookIntegration,
   choiceGateMatcher = () => require('./auto-dispatch-rules').gateMatcher() } = {}) {
   const dir = startupDeployDir(cfg, env);

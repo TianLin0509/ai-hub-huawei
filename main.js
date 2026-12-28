@@ -1356,6 +1356,7 @@ transcriptTap.on('turn-started', (ev) => {
   if (!ev || !ev.hubSessionId) return;
   codexAccountSwitch.onPrompt(codexAccountTurnEvent(ev));
   completionNotifier.noteTurnStarted(ev);
+  try { resumeCandidates?.noteTurnStarted(ev.hubSessionId, ev.signalSource === 'claude-stream-json' ? ev.submittedAt : ev.startedAt); } catch { /* 只影响自动续跑 */ }
   const session = sessionManager.getSession(ev.hubSessionId);
   try {
     if (session?.runtimeBackend !== 'claude-stream-json') sessionManager.noteAgentTurnStarted(ev.hubSessionId, {
@@ -1493,10 +1494,16 @@ transcriptTap.on('turn-pending', (ev) => { try { stopPendingSettle.onPending(ev)
 transcriptTap.on('turn-aborted', (ev) => {
   if (!ev || !ev.hubSessionId) return;
   // 原生会话的中断只带 status + completedAt：补上 abortedAt，免得被记成「正常答完」（巡检判停据此认答完）。
-  sessionManager.noteAgentTurnFinished(ev.hubSessionId, { ...ev, abortedAt: ev.abortedAt != null ? ev.abortedAt : (ev.completedAt != null ? ev.completedAt : Date.now()) });
+  const abortedAt = ev.abortedAt ?? ev.completedAt ?? Date.now();
+  const ended = { ...ev, abortedAt };
+  const accepted = sessionManager.noteAgentTurnFinished(ev.hubSessionId, ended);
   completionNotifier.noteTurnAborted(ev);
-  // 自动续跑（W5 审查 r1 P1-2）：用户按停止 / 本轮中止——清掉旧失败、撤掉这个会话的倒计时。
-  try { resumeCandidates?.noteTurnAborted(ev.hubSessionId); } catch { /* 只影响自动续跑 */ }
+  // 同 turn-error 校验回合归属。CLI 收尾只撤销本轮倒计时，手动停止以操作入口为准。
+  if (ev.signalSource !== 'task_complete_without_answer' &&
+      (accepted || sessionManager.isCurrentAgentTurnEvent(ev.hubSessionId, ended))) {
+    const refAt = Number(ev.startedAt || ev.submittedAt || abortedAt);
+    try { resumeCandidates?.noteTurnAborted(ev.hubSessionId, refAt, { observed: true }); } catch { /* 只影响自动续跑 */ }
+  }
   const session = sessionManager.getSession(ev.hubSessionId);
   try {
     sendToRenderer('turn-aborted-event', {
@@ -1565,6 +1572,7 @@ transcriptTap.on('prompt-submitted', (ev) => {
   try { turnOutcome().submitted(hubSessionId); } catch { /* 计数失败不影响发送 */ }
   if (!hubSessionId) return;
   const session = sessionManager.getSession(hubSessionId);
+  try { resumeCandidates?.noteTurnStarted(hubSessionId, submittedAt); } catch { /* 只影响自动续跑 */ }
   maybeAutoTitleSessionFromPrompt({ ...ev, text: require('./core/memory-index-envelope').splitMemoryIndex(text).userText });
   try {
     sendToRenderer('prompt-submitted-event', {
@@ -4927,6 +4935,7 @@ try {
   global.__hubCli = require('./core/hub-cli/service').createHubCliService({ dataDir: getHubDataDir(), getConfig: getHubConfig, logger: console, deps: {
     getSession: id => sessionManager.getSession(id),
     getSessionMetadata: hubCliMeta,
+    skillPlaza: () => skillPlazaService,
     checkJobCommand: request => global.__memberGuard?.check(request),
     showJobNote: (sessionId, message) => sendToRenderer('session-notice', { sessionId, message, level: 'info', persistent: true }),
     getAllSessions: () => sessionManager.getAllSessions(),
@@ -8238,7 +8247,11 @@ function beginGracefulHubShutdown(reason, { beforeQuit } = {}) {
 }
 
 // 系统关机、注销或升级重启：不弹「会话正在回答」确认、不藏托盘，直接走正常收尾，别挡住 Windows 关机（Issue #24 审查）。
-function markSystemShutdown() { try { trayController?.markQuitting(); } catch { /* 只影响关窗时是否再问一次 */ } }
+function markSystemShutdown() {
+  // Windows 注销时不一定有 before-quit；先保存仍在运行的会话，再让命令行收尾。
+  try { resumeCandidates?.beforeQuit(); } catch { /* 只影响下次启动 */ }
+  try { trayController?.markQuitting(); } catch { /* 只影响关窗时是否再问一次 */ }
+}
 app.on('session-end', markSystemShutdown);
 if (typeof app.whenReady === 'function') app.whenReady().then(() => { try { powerMonitor.on('shutdown', markSystemShutdown); } catch { /* 个别平台没有该事件 */ } });
 

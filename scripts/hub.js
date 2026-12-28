@@ -70,7 +70,14 @@ const HELP = `hub —— Hub 会话命令（CodeAgent 会话可用；PowerShell 
   hub tree new-parent --title 标题 --goal-file 目标.md（或 --goal "…"）--sessions a,b [--parent 上级]
       新建一个 CodeAgent 负责人统筹所选会话（号池推荐账号）。不写 --parent 时它挂在你下面，成为你的中层。
   Hub 小工具按需调用（会话没挂 w3、OneBox、邮件、桌宠工具时用；Claude Code、CodeAgent 和终端里的 Codex 会话能用，DSH 与原生 Codex 会话暂不能用、请在新建会话的「MCP 工具」里勾选；结果是 JSON，跑完就退）：
+  hub skill find --query "要办的事" [--target codeagent|claude|codex|dsh] [--source weclaw|cloud|inner|agentcenter|local]
+      在公司技能市场按用途查找。默认目标为当前工具，查询只读，返回来源、适用范围和安装编号。
+      列本机已装用 --query "本机已装" --source local，续查加 --offset 上次返回的nextOffset。
+  hub skill install --ticket 本次查找返回的编号
+      用户明确要求安装后使用。只操作编号绑定的目标，在新会话里试用。卡片会话需要时加 --hub-session 本会话号。
   hub w3 read <链接> [--max-chars N] [--offset N]          读 w3 页面正文（只读）。
+      PowerShell 传链接请用管道，避免 & 截断。示例  ([uri]'https://站点/路径?a=1&b=2').AbsoluteUri | hub w3 read -
+      OneBox 用同样写法。Git Bash 可用单引号包住完整网址。
   hub w3 search "<关键词>" [--scope 范围] [--limit N]        搜 w3 内容。
   hub onebox read <链接> [--sheet 工作表] [--range A1:D20]   读 OneBox 文档或表格。
   hub onebox list [--query 关键词] [--path 目录] [--limit N] 列出或搜索 OneBox 云空间文件。
@@ -94,6 +101,21 @@ function buildRequest(argv) {
   const opt = teamCli.parse(argv, ['watch', 'all', 'help', 'note', 'force', 'yes', 'dry-run', 'json']), [a, b] = opt._;
   const key = typeof opt.key === 'string' ? opt.key : crypto.randomUUID();
   if (!a || a === 'help' || opt.help) return { help: true };
+  if (a === 'skill') {
+    cmdGuard.rejectStrayArgs(opt._.slice(2));
+    const search = b === 'find' || b === 'search';
+    const valid = search ? ['query', 'target', 'source', 'offset'] : ['ticket'];
+    if ((!search && b !== 'install') || Object.keys(opt).some(k => k !== '_' && !valid.includes(k))
+      || typeof opt[valid[0]] !== 'string' || !opt[valid[0]].trim())
+      throw Error('用法：hub skill find --query "用途" [--target 工具] [--source 来源] 或 hub skill install --ticket 安装编号');
+    const args = Object.fromEntries(valid.filter(k => opt[k] !== undefined).map(k => [k, opt[k]]));
+    if (args.offset !== undefined) {
+      if (typeof args.offset !== 'string' || !/^\d+$/.test(args.offset) || !Number.isSafeInteger(Number(args.offset)))
+        throw Error('本机清单的起始位置必须是非负整数');
+      args.offset = Number(args.offset);
+    }
+    return { action: search ? 'skill-find' : 'skill-install', args, timeoutMs: search ? 240000 : 300000 };
+  }
   if (a === 'job' || a === 'wake-me') {
     cmdGuard.rejectStrayArgs(opt._.slice(2));
     if (a === 'job' && b === 'run') {
@@ -198,10 +220,37 @@ function hubToolRequest(group, sub, opt) {
   throw Error({ w3: '用法：hub w3 read|search …', onebox: '用法：hub onebox read|list …', mail: '用法：hub mail search|read …', pet: '用法：hub pet remind --title "…"' }[group] + '；hub help 看参数');
 }
 
-async function main(argv, { env = process.env, out = s => process.stdout.write(s), err = s => process.stderr.write(s), post = teamCli.post } = {}) {
+// PowerShell 将网址传给批处理时，& 等字符可能先被 cmd 解释。管道内容直接传给工具，
+// 绝不重新解析为命令或参数。只接收一行，避免误读多条请求。
+async function pipedValue(input) {
+  const hint = '请从管道传入一行网址或检索词';
+  if (!input || input.isTTY) throw Error(hint);
+  const chunks = [];
+  let size = 0;
+  const alarm = setTimeout(() => input.destroy(Error('等待读取管道超时')), 10000);
+  try {
+    for await (const chunk of input) {
+      const buf = Buffer.from(chunk);
+      size += buf.length;
+      if (size > 16384) throw Error('管道输入过长，请使用简短的分享链接或关键词');
+      chunks.push(buf);
+    }
+  } finally { clearTimeout(alarm); }
+  const value = Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, '').replace(/\r?\n$/, '');
+  if (!value.trim() || /[\r\n\0\uFFFD]/.test(value)) throw Error(hint);
+  return value.trim();
+}
+
+async function main(argv, { env = process.env, stdin = process.stdin, out = s => process.stdout.write(s), err = s => process.stderr.write(s), post = teamCli.post } = {}) {
   // 结构化会话（共享 serve）没有身份变量：按 --hub-session 会话号补齐（scripts/hub-identity.js）。
   ({ argv, env } = require('./hub-identity').resolveEnv(argv, env));
   const req = buildRequest(argv);
+  if (req.action === 'hub-tool') {
+    const { tool, arguments: args } = req.args;
+    if (['w3_read_page', 'onebox_read'].includes(tool) && args.url === '-') args.url = await pipedValue(stdin);
+    if (tool === 'w3_search' && args.query === '-') args.query = await pipedValue(stdin);
+  }
+  if (req.action === 'skill-find' && req.args.query === '-') req.args.query = await pipedValue(stdin);
   if (req.help) { out(HELP + '\n'); return; }
   if (req.team?.help) { out(teamCli.HELP + '\n'); return; }
   let result;

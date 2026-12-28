@@ -439,6 +439,14 @@ class HubMemoryService {
     if(retry){if(retry.identity!==contextIdentity(s))throw new Error('同一提交编号的原生会话已变化，请重新提交');if(retry.userFingerprint!==hash(prompt))throw new Error('同一提交编号的规则消息已变化');return this.submitIndex(sid,withEnvelope(retry,prompt),options,retry,receiptFile,send);}
     let rules=null;
     try{rules=this.hubRules.injection();}catch(error){this.logger.error('[hub-rules] 读取规则失败：',error);}
+    // 没有启动提示文件的普通 CLI 也能在第一句话找到安装入口。
+    // 与已有规则共用送达记录，切档、重试和压缩后按同一版本处理。
+    const guide = require('./skill-plaza/guide').messageSkillGuide(s);
+    if (guide) {
+      const content = [rules?.content, guide.text].filter(Boolean).join('\n\n');
+      const label = [rules?.label, guide.label].filter(Boolean).join(' + ');
+      rules = { content, label, version: hash(JSON.stringify([rules?.version, guide.version, content])) };
+    }
     const identity=contextIdentity(s);
     const delivered=history.find(r=>r.status==='sent'&&r.identity===identity);
     const context=checkCompaction(delivered?.peakContext,s.contextUsed);

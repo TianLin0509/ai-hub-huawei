@@ -35,12 +35,12 @@ function atomicWrite(file, content, fsModule) {
   }
 }
 
-function installDirectory(directory, content, marker, fsModule) {
+function installDirectory(directory, content, marker, fsModule, skill) {
   const parent = path.dirname(directory);
   fsModule.mkdirSync(parent, { recursive: true });
   // Hidden staging directories are not returned by the skill catalog. Publish
   // the complete pair once; a failed write must not claim the user's skill path.
-  const temporary = fsModule.mkdtempSync(path.join(parent, `.${TEAM_SKILL}-`));
+  const temporary = fsModule.mkdtempSync(path.join(parent, `.${skill}-`));
   try {
     fsModule.writeFileSync(path.join(temporary, 'SKILL.md'), content, { flag: 'wx' });
     fsModule.writeFileSync(path.join(temporary, MARKER_FILE), marker, { flag: 'wx' });
@@ -56,22 +56,22 @@ function installDirectory(directory, content, marker, fsModule) {
 }
 
 const validRevision = value => value && typeof value.version === 'string' && /^[a-f0-9]{64}$/.test(value.sha256 || '');
-const validMarker = value => value?.owner === 'ai-hub' && value.skill === TEAM_SKILL && value.schema === 1
+const validMarker = (value, skill = TEAM_SKILL) => value?.owner === 'ai-hub' && value.skill === skill && value.schema === 1
   && validRevision(value) && (value.pending === undefined || validRevision(value.pending));
-const markerText = (version, sha256, pending) => JSON.stringify({
-  schema: 1, owner: 'ai-hub', skill: TEAM_SKILL, version, sha256, ...(pending ? { pending } : {}),
+const markerText = (skill, version, sha256, pending) => JSON.stringify({
+  schema: 1, owner: 'ai-hub', skill, version, sha256, ...(pending ? { pending } : {}),
 }, null, 2) + '\n';
 
-function personalSkillContent(configDir, fsModule) {
+function personalSkillContent(configDir, fsModule, skill) {
   if (!configDir) return null;
-  const directory = path.join(configDir, 'skills', TEAM_SKILL), file = path.join(directory, 'SKILL.md');
+  const directory = path.join(configDir, 'skills', skill), file = path.join(directory, 'SKILL.md');
   const dirStat = stat(directory, fsModule), fileStat = stat(file, fsModule);
   if (!dirStat || !fileStat) return null;
   if (!dirStat.isDirectory() || dirStat.isSymbolicLink() || !fileStat.isFile() || fileStat.isSymbolicLink()) {
     throw Object.assign(new Error('Personal skill is not a regular file'), { code: 'UNSAFE_SKILL_SOURCE' });
   }
   const content = fsModule.readFileSync(file), sha256 = hash(content);
-  if (LEGACY_V02_HASHES.has(sha256)) return null;
+  if (skill === TEAM_SKILL && LEGACY_V02_HASHES.has(sha256)) return null;
   const markerFile = path.join(directory, MARKER_FILE), markerStat = stat(markerFile, fsModule);
   let marker;
   if (markerStat?.isFile() && !markerStat.isSymbolicLink()) {
@@ -79,29 +79,39 @@ function personalSkillContent(configDir, fsModule) {
     catch (error) { if (!(error instanceof SyntaxError)) throw error; }
   }
   // An unfinished Hub update is still managed, not a personal customization.
-  return validMarker(marker) && (sha256 === marker.sha256 || sha256 === marker.pending?.sha256) ? null : content;
+  return validMarker(marker, skill) && (sha256 === marker.sha256 || sha256 === marker.pending?.sha256) ? null : content;
 }
 
 // An unmanaged directory or a changed/deleted managed file belongs to the user.
 // Failures are local to this account and must not prevent Hub/account startup.
-function syncCompanyTeamSkill(configDir, {
+function syncManagedSkill(skill, configDir, {
   distribution = require('./distribution'), fsModule = fs, logger = console,
   bundleFile = BUNDLE_FILE, version = TEAM_SKILL_VERSION,
   personalDir = null, allowLegacy = false,
 } = {}) {
-  if (!enabled(distribution)) return { status: 'disabled' };
+  if (skill === TEAM_SKILL ? !enabled(distribution) : distribution.target !== 'company') return { status: 'disabled' };
   if (!configDir) return { status: 'not-configured' };
-  const directory = path.join(configDir, 'skills', TEAM_SKILL);
+  const directory = path.join(configDir, 'skills', skill);
   const finish = (status, reason) => {
     const result = { status, directory, ...(reason ? { reason } : {}) };
     if (status === 'preserved' || status === 'error') {
-      try { logger?.warn?.(`[codeagent-skills] ${TEAM_SKILL}: ${reason}; ${directory}`); } catch { /* logging only */ }
+      try { logger?.warn?.(`[codeagent-skills] ${skill}: ${reason}; ${directory}`); } catch { /* logging only */ }
     }
     return result;
   };
   try {
     if (personalDir && require('./codeagent-config').dirsOverlap(personalDir, configDir, { fsModule })) {
       return finish('preserved', 'overlapping-personal-directory');
+    }
+    if (skill === FIND_SKILL || skill === INTRANET_SKILL) {
+      const directories = [directory];
+      if (personalDir) directories.push(path.join(personalDir, 'skills', skill));
+      for (const base of directories) {
+        for (let p = path.resolve(base); p !== path.dirname(p); p = path.dirname(p)) {
+          const node = stat(p, fsModule);
+          if (node && (!node.isDirectory() || node.isSymbolicLink())) return finish('preserved', 'linked-or-invalid-directory');
+        }
+      }
     }
     const dirStat = stat(directory, fsModule);
     if (dirStat && (!dirStat.isDirectory() || dirStat.isSymbolicLink())) return finish('preserved', 'linked-or-invalid-directory');
@@ -118,7 +128,7 @@ function syncCompanyTeamSkill(configDir, {
       } else {
         if (!markerStat.isFile() || markerStat.isSymbolicLink()) return finish('preserved', 'unmanaged');
         try { previous = JSON.parse(fsModule.readFileSync(markerFile, 'utf8')); } catch { return finish('preserved', 'invalid-marker'); }
-        if (!validMarker(previous)) return finish('preserved', 'invalid-marker');
+        if (!validMarker(previous, skill)) return finish('preserved', 'invalid-marker');
       }
       if (!fileStat || !fileStat.isFile() || fileStat.isSymbolicLink()) return finish('preserved', 'changed-or-missing-skill');
       const currentHash = hash(fsModule.readFileSync(file));
@@ -128,20 +138,20 @@ function syncCompanyTeamSkill(configDir, {
         previous = { ...previous, ...previous.pending };
       }
     }
-    const personalContent = personalSkillContent(personalDir, fsModule);
+    const personalContent = personalSkillContent(personalDir, fsModule, skill);
     const content = personalContent || fsModule.readFileSync(bundleFile), sha256 = hash(content);
     const targetVersion = personalContent ? 'personal' : version;
     if (previous?.sha256 === sha256 && previous.version === targetVersion && !previous.pending && !legacyAdoption) return finish('current');
-    const marker = markerText(targetVersion, sha256);
+    const marker = markerText(skill, targetVersion, sha256);
     if (!dirStat) {
-      installDirectory(directory, content, marker, fsModule);
+      installDirectory(directory, content, marker, fsModule, skill);
     } else {
       if (previous.sha256 !== sha256) {
         // Persist both known Hub revisions before replacing the file. Any
         // interruption can retry, even after the bundle changes again; edits
         // matching neither revision remain user-owned. Adoption is restricted
         // to the explicit legacy pool allowlist above.
-        atomicWrite(markerFile, markerText(previous.version, previous.sha256, { version: targetVersion, sha256 }), fsModule);
+        atomicWrite(markerFile, markerText(skill, previous.version, previous.sha256, { version: targetVersion, sha256 }), fsModule);
         atomicWrite(file, content, fsModule);
       }
       atomicWrite(markerFile, marker, fsModule);
@@ -150,22 +160,58 @@ function syncCompanyTeamSkill(configDir, {
   } catch (error) { return finish('error', error.code || 'sync-failed'); }
 }
 
-function syncCompanyTeamSkills({ dataDir, personalDir, ...options }) {
-  if (!enabled(options.distribution)) return [];
+const FIND_SKILL = 'find-skill';
+const INTRANET_SKILL = 'read-intranet';
+function managesSkill(name, distribution = require('./distribution')) {
+  if (name === INTRANET_SKILL) return distribution.target === 'company'
+    && typeof distribution.featureEnabled === 'function'
+    && require('./w3-reader/gate').w3ReaderEnabled(process.env, distribution);
+  return name === FIND_SKILL ? distribution.target === 'company' : name === TEAM_SKILL && enabled(distribution);
+}
+
+function syncBuiltin(skill, configDir, options) {
+  if (!managesSkill(skill, options.distribution)) return { status: 'disabled' };
+  return syncManagedSkill(skill, configDir, {
+    ...options, allowLegacy: false, version: '1.0.0',
+    bundleFile: path.join(__dirname, 'codeagent-skills', skill, 'SKILL.md'),
+  });
+}
+
+function syncFindSkill(configDir, options = {}) {
+  return syncBuiltin(FIND_SKILL, configDir, options);
+}
+
+function syncCompanyTeamSkill(configDir, options = {}) {
+  return syncManagedSkill(TEAM_SKILL, configDir, options);
+}
+
+function syncAccountSkills(configDir, options = {}) {
+  const result = syncCompanyTeamSkill(configDir, options);
+  const find = syncFindSkill(configDir, options);
+  syncBuiltin(INTRANET_SKILL, configDir, options);
+  return result.status === 'disabled' ? find : result;
+}
+
+// 旧的组队专用入口仍遵循原开关。查找技能和内网阅读按各自开关部署。
+function syncCompanyTeamSkills(options) {
+  return enabled(options.distribution) ? syncCompanySkills(options) : [];
+}
+function syncCompanySkills({ dataDir, personalDir, ...options }) {
+  if (!managesSkill(FIND_SKILL, options.distribution)) return [];
   const pool = require('./codeagent-pool');
   const results = [], seen = new Set();
   const key = dir => process.platform === 'win32' ? path.resolve(dir).toLowerCase() : path.resolve(dir);
   if (personalDir) {
     seen.add(key(personalDir));
-    results.push(syncCompanyTeamSkill(personalDir, { ...options, personalDir: null, allowLegacy: false }));
+    results.push(syncAccountSkills(personalDir, { ...options, personalDir: null, allowLegacy: false }));
   }
   for (const account of pool.readRegistry(dataDir).accounts) {
     const dir = pool.accountDir(dataDir, account.id);
     if (seen.has(key(dir))) continue;
     seen.add(key(dir));
-    results.push(syncCompanyTeamSkill(dir, { ...options, personalDir, allowLegacy: true }));
+    results.push(syncAccountSkills(dir, { ...options, personalDir, allowLegacy: true }));
   }
   return results;
 }
 
-module.exports = { TEAM_SKILL, TEAM_SKILL_VERSION, BUNDLE_FILE, MARKER_FILE, enabled, syncCompanyTeamSkill, syncCompanyTeamSkills };
+module.exports = { TEAM_SKILL, TEAM_SKILL_VERSION, BUNDLE_FILE, MARKER_FILE, enabled, managesSkill, syncCompanySkills, FIND_SKILL, INTRANET_SKILL, syncFindSkill, syncAccountSkills, syncCompanyTeamSkill, syncCompanyTeamSkills };

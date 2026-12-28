@@ -202,9 +202,17 @@ function registerPromptSubmitIpc(ipcMain, deps) {
       const native = sessionManager.getNativeClaude?.(request.sessionId);
       if (!native) return { ok: false, error: 'Claude 原生连接不存在' };
       try {
+        // 拒绝授权后不代发“继续”。附有替代做法的反馈仍是用户给出的新指令。
+        const decision = request.decision;
+        const declined = action === 'respond' && (['decline', 'cancel'].includes(decision?.action) ||
+          (decision?.behavior === 'deny' && (!decision.message || decision.message === '用户拒绝')));
+        const requestedAt = action === 'interrupt' || declined ? Date.now() : 0;
         const result = action === 'respond' ? await native.respond(request.requestId, request.decision,
           { epoch: request.epoch, submissionId: request.submissionId })
           : await native.interrupt({ userStop: true }); // 用户点停止：排着的本人原话撤回并放回输入框
+        if (requestedAt && result?.interrupted !== false && result?.ok !== false) {
+          try { global.__resumeCandidates?.noteTurnAborted(request.sessionId, requestedAt); } catch { /* 只影响自动续跑 */ }
+        }
         return { ok: true, result };
       } catch (error) { return { ok: false, error: error.message }; }
     });
@@ -678,7 +686,8 @@ function registerPromptSubmitIpc(ipcMain, deps) {
   ipcMain.handle('session:send-prompt', async (event, request) => {
     const session = sessionManager.getSession(request?.sessionId);
     // 用户从输入框亲手发：自动续跑据此认「用户在操作」并撤掉这个会话的倒计时（W5 审查 r1 P0-4；卡片 / 原生会话没有终端输入时刻）。
-    if (request?.fromComposer === true) { try { global.__resumeCandidates?.noteUserInput(request.sessionId); } catch { /* 只影响自动续跑 */ } }
+    const manualAt = request?.fromComposer === true ? Date.now() : 0;
+    if (manualAt) { try { global.__resumeCandidates?.noteUserInput(request.sessionId, { pending: true }); } catch { /* 只影响自动续跑 */ } }
     // 续跑类发送（错误提示「重启并重发」等，2-2 统一认领）：带 resumeLease 的先取会话短租约，
     const claims = request?.resumeLease ? require('../../core/auto-resume/claims') : null;
     const unlockKey = request?.fromComposer === true && !request.resumeLease && request.clientSubmissionId
@@ -698,6 +707,11 @@ function registerPromptSubmitIpc(ipcMain, deps) {
       : await submitPrompt(event, { ...request, waitForModelConfirmation: false });
     if (lease?.ok && result?.notSent) claims.releaseSession(require('../../core/data-dir').getHubDataDir(), request.sessionId, lease.token);
     if (result?.ok) {
+      // 没有转写事件的终端也要在送达后解除上轮停止。排队和结果未知等真正开工的回执。
+      if (manualAt && !result.queued && !result.queuedWhileBusy && !result.unconfirmed && !result.notSent &&
+          !result.stopped && (!result.sendStatus || result.sendStatus === 'ok') && !/^\s*\//.test(request.text || '')) {
+        try { global.__resumeCandidates?.noteTurnStarted(request.sessionId, manualAt); } catch { /* 只影响自动续跑 */ }
+      }
       try { if (require('../../core/first-steps').notePromptSent(require('../../core/data-dir').getHubDataDir())) event?.sender?.send?.('first-steps:changed', {}); }
       catch { /* 只影响首页引导的打勾 */ }
       // 新用户引导②（renderer/newbie-hints.js）：默认的 CodeAgent 终端会话发送时不走转写事件，这里补一条「这一句真的发出去了」。
@@ -756,9 +770,16 @@ function registerPromptSubmitIpc(ipcMain, deps) {
   });
   for (const action of ['stop', 'inspect', 'clear']) {
     ipcMain.handle('codeagent:input-' + action, async (_event, request = {}) => {
-      try { return await groupChatWatcher.codeAgentInputAction(request.sessionId, action, {
-        token: request.token, branch: request.branch, rendererState: request.rendererState,
-      }); }
+      try {
+        const requestedAt = action === 'stop' ? Date.now() : 0;
+        const result = await groupChatWatcher.codeAgentInputAction(request.sessionId, action, {
+          token: request.token, branch: request.branch, rendererState: request.rendererState,
+        });
+        if (requestedAt && result?.ok && !result.notSent) {
+          try { global.__resumeCandidates?.noteTurnAborted(request.sessionId, requestedAt); } catch { /* 只影响自动续跑 */ }
+        }
+        return result;
+      }
       catch { return { ok: false, message: '无法操作 CodeAgent 终端输入，请到终端确认' }; }
     });
   }

@@ -39,7 +39,7 @@ function registerSkillPlazaIpc(ipcMain, getService) {
     preview: (service, request) => service.preview({ id: request.id }),
     attachments: (service, request) => require('../../core/skill-plaza/attachments').attachments(service, request),
     import: (service, request, task) => service.import({ id: request.id, targets: request.targets, acknowledgeRewrite: request.acknowledgeRewrite === true }, task),
-    remove: (service, request) => service.remove({ id: request.id }),
+    remove: (service, request) => service.remove({ id: request.id, ...(request.archivePool === true ? { archivePool: true } : {}), ...(request.targets !== undefined ? { targets: request.targets } : {}) }),
     delegate: (service, request) => service.delegate({ id: request.id }),
     'open-manage': service => service.openManage(),
     // 超级广场第三层（2026-12-09）：全公司官方市场目录与官方命令行安装

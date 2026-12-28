@@ -1,7 +1,7 @@
 'use strict';
 const { getSessionRuntimeTruth } = require('./session-runtime-truth');
 const { hasStreamDisconnectIssue } = require('./stream-disconnect');
-const { NO_ACCESS_SRC } = require('./codeagent-model-revoked');
+const { NO_ACCESS_SRC, modelFailureEvidence, classifyModelRevocation, SERVICE_BUSY_RE, RATE_LIMIT_RE } = require('./codeagent-model-revoked');
 
 // 侧栏「出错」投影（不写运行状态）：把报错分为「真故障（需要用户动手，亮红）」与「会自愈（不亮红，只进悬停/等额度/AI 侧）」。
 // 校准口径（HUB-H：CodeAgent、DSH、公司模型网关、Claude、Codex）：
@@ -42,7 +42,7 @@ const SAFETY_RE = /safeguards? (?:have )?flagged|usage polic|policy violation|vi
 const CONTEXT_RE = /(?:status|HTTP|Error:?)\s*413(?!\d)|payload\s*too\s*large|request[\s_]*(?:entity[\s_]*)?too[\s_]*large|prompt\s+is\s+too\s+long|maximum\s+context\s+length|context[_\s-]*(?:length|window|limit)[_\s-]*exceeded|too\s+many\s+(?:input\s+)?tokens|max_model_len|请求太大|上下文[^\n]{0,20}(?:超|过长|太长|满)/i;
 const BILLING_RE = /past due|payment (?:is )?(?:required|failed|overdue)|billing|credit balance|insufficient_quota|欠费|付款逾期|余额不足|余额用完/i;
 const GATEWAY_QUOTA_RE = /API 网关：[^\n]{0,40}额度|AccessDenied\.Unpurchased|Access to model denied\. Please make sure you are eligible/i;
-const MODEL_RE = /API 网关：[^\n]*?(?:不对你的[^\n]*?分组开放|没有[^\n]*?使用权限|网关上已经没有)|未提供该模型|不支持(?:该|此|这个)?模型|模型(?!上游|服务|反代|通道|网关)[^\n]{0,50}(?:不存在|不可用|配置有误|已下线|已停用|已移除|无权|无权限|没有[^\n]{0,20}权限|权限不足|权限已被调整|收回)|CodeAgent 认为没有可用的模型|CodeAgent 账号读不到任何可用模型|MODEL_NOT_ALLOWED|MODEL_UNVERIFIED|MODEL_MAPPING|model_not_found|unknown model|invalid model|no such model|model[^\n]{0,40}(?:not (?:found|supported|available)|does not exist|is not supported)|no available channel|无可用渠道|没有可用(?:的)?渠道|SessionRequestError(?:_\d+)?/i;
+const MODEL_RE = /API 网关：[^\n]*?(?:不对你的[^\n]*?分组开放|没有[^\n]*?使用权限|网关上已经没有)|未提供该模型|不支持(?:该|此|这个)?模型|模型(?!上游|服务|反代|通道|网关)[^\n]{0,50}(?:不存在|不可用|配置有误|已下线|已停用|已移除|无权|无权限|没有[^\n]{0,20}权限|权限不足|权限已被调整|收回)|CodeAgent 认为没有可用的模型|CodeAgent 账号读不到任何可用模型|MODEL_NOT_ALLOWED|MODEL_UNVERIFIED|MODEL_MAPPING|model_not_found|unknown model|invalid model|no such model|model[^\n]{0,40}(?:not (?:found|supported|available)|does not exist|is not supported)|no available channel|无可用渠道|没有可用(?:的)?渠道/i;
 // 本地系统/磁盘/权限/可执行文件缺失：即使外层包了 HTTP 500 也必须优先按真故障报红。
 const SYSTEM_LOCAL_FAULT_RE = /\bENOSPC\b|no space left on device|磁盘(?:空间)?(?:已满|不足)|\bEACCES\b|\bEPERM\b|permission denied|spawn\s+[^\n]{1,60}\bENOENT\b|\bENOENT\b|command denied|命令被拒|executable[^\n]{0,30}not found/i;
 const ENV_CONFIG_RE = /API 网关：key 无效|A valid local proxy key is required|本地模型通道没拿到钥匙|网关地址不对|(?:HTTP|status)\s*405\b|Method Not Allowed|连不上网关：|ECONNREFUSED|connection\s*refused|证书校验失败|UNABLE_TO_VERIFY_LEAF_SIGNATURE|SELF_SIGNED_CERT_IN_CHAIN|CERT_HAS_EXPIRED|self[- ]signed certificate|未找到\s*(?:CodeAgent|Claude Code|Codex|Gemini CLI|Kimi Code)\s*CLI|CodeAgent\s*未安装|CodeAgent\s*版本(?:较旧|过旧|太旧)|没有找到\s*(?:Qwen Code|Kimi Code|ZCode)|DSH\s*CLI\s*终端运行环境(?:不完整|[^\n]*请先安装)|请先安装\s*DSH\s*CLI\s*终端运行环境|桌面版不是终端版|DSH\s*需要本机的\s*Node\.js\s*22|缺少原生 ZCode 后端路径|Git Bash was not found|首次签名初始化没完成|请求签名（CodeAgent 签名模块）|SIGNER|公司模型反代(?:没能启动|反复退出|启动失败)|CodeAgent 未收到签名初始化所需的测试输入|终端输入框未能清空|终端输入行已有内容|EADDRINUSE|端口\s*\d*\s*(?:已)?被(?:其他程序)?占用|整理请求（请求里有公司接口不支持的内容）|invalid_request_error|(?:HTTP|status)\s*400\b|接口地址不对|(?:HTTP|status)\s*404\b/i;
@@ -82,9 +82,12 @@ function faultOf(text) {
   const s = String(text || '');
   if (!s.trim()) return null;
   for (const f of FAULT_KINDS) {
-    if (f.re.test(s)) return { kind: f.kind, title: f.title, hint: f.hint, action: f.action };
+    const matches = f.kind === 'model'
+      ? f.re.test(modelFailureEvidence(s)) || !!classifyModelRevocation(s)
+      : f.re.test(s);
+    if (matches) return { kind: f.kind, title: f.title, hint: f.hint, action: f.action };
   }
-  if (HARD_AUTH_RE.test(s) || (!QUOTA_RE.test(s) && SOFT_AUTH_RE.test(s))) {
+  if (HARD_AUTH_RE.test(s) || (!QUOTA_RE.test(s) && !RATE_LIMIT_RE.test(s) && SOFT_AUTH_RE.test(s))) {
     return { kind: 'auth', title: '登录或鉴权失效', hint: '账号登录已过期或凭证无效，重新登录后即可继续', action: 'login' };
   }
   return null;
@@ -94,8 +97,8 @@ function selfHealOf(text) {
   const s = String(text || '');
   if (!s.trim()) return null;
   if (faultOf(s) || CRASH_RE.test(s)) return null;
-  if (QUOTA_RE.test(s)) {
-    const rateOnly = /429|rate[ _-]?limit|too many requests|限流|请求(?:太频繁|过于频繁)/i.test(s)
+  if (QUOTA_RE.test(s) || RATE_LIMIT_RE.test(s)) {
+    const rateOnly = RATE_LIMIT_RE.test(s)
       && !/hit your|reached your|limit · resets|resets \d|token\s*消耗\s*过快|已\s*达\s*到/i.test(s);
     return {
       why: rateOnly ? '请求过于频繁被限流，稍后会自动重试或可换模型' : '额度受限，会自动换号或等重置后继续',
@@ -103,7 +106,7 @@ function selfHealOf(text) {
       rateLimited: rateOnly,
     };
   }
-  if (NETWORK_RE.test(s)) {
+  if (NETWORK_RE.test(s) || SERVICE_BUSY_RE.test(s)) {
     return { why: '网络或服务端临时波动，会自动重试或续跑', transient: true };
   }
   return null;

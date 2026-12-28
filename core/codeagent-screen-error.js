@@ -10,7 +10,7 @@
 // 账号没有 CodeAgent 模型权限（2026-12-11 WeLink 反馈「每次都提示申请 CodeAgent 权限」）：同样只在错误标题下认；
 // 公司版提示改成一行人话 + 就地「改用免费模型」，申请权限降为补充说明（状态行按钮见 core/known-issues.js codeagent-session-no-access）。
 const { isCodeAgentKind } = require('./ai-kinds.js');
-const { classifyCodeAgentError, NO_ACCESS_SRC } = require('./codeagent-model-revoked.js');
+const { classifyCodeAgentError, NO_ACCESS_SRC, EXTERNAL_MODEL_POLICY_RE: POLICY_RE } = require('./codeagent-model-revoked.js');
 
 // 独立错误行（✗ … / Error: …）能单独成立的种类：目录限制、账号没有 CodeAgent 权限。
 const STANDALONE_KINDS = new Set(['trusted-repo-required', 'codeagent-no-access']);
@@ -26,7 +26,6 @@ const CHECK_MS = 10_000;
 // 复审 P1-1：无权限关键词复用分类规则的同一份写法（NO_ACCESS_SRC），粗筛与判定不再各写一套。
 const HEAD_WORDS = new RegExp(/SessionRequestError|RiskControl|可信(?:仓|目录)|(?:不受|未受|未被)信任|风控|trusted\s+(?:repo|director)|(?:not|n't)\s+trusted/.source + '|' + NO_ACCESS_SRC, 'i');
 // 部门管控外部模型：不裸认「内部模型」四个字（复审 P1-1，「内部模型服务繁忙」不算）。
-const POLICY_RE = /外部模型管控|不允许使用外部模型|(?:关闭管控|切换|换成|申请开通)[^。.!?\n]{0,12}内部模型/;
 // 只扫新增输出时往回多看的字符：关键词或 ANSI 序列可能正好被上一次读屏切在中间
 const OVERLAP_CHARS = 64;
 const stripAnsi = text => String(text).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');

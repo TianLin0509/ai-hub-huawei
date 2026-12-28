@@ -73,6 +73,29 @@ function companyOrigin(url, site, { insecureTest = false } = {}) {
   return { ok: true, host };
 }
 
+// 只有下列两个已知的只读详情页用片段承载文档编号。对外只保留这些固定字段。
+// 普通锚点不回传，无法识别的应用路由不能直接当父页面读取。
+function articleRoute(url, site) {
+  const hash = url.hash;
+  if (!/^#!?\//.test(hash) || /^#!?\/$/.test(hash)) return '';
+  const key = /^[A-Za-z0-9_-]{1,128}$/;
+  const host = lowerHost(url.hostname);
+  if (host === 'xinsheng.' + site && url.pathname === '/next/detail/') {
+    const id = /^#\/index\?uuid=([\w-]+)(?:&uniqueType=homeRanking)?$/.exec(hash)?.[1];
+    if (id && key.test(id)) return hash;
+  }
+  if (host === '3ms.' + site && url.pathname === '/terminology/'
+    && /^#\/main\/termDetail\?id=[a-zA-Z0-9_-]{1,128}$/.test(hash)) return hash;
+  return null;
+}
+
+function checkedPage(url, site, origin) {
+  const route = articleRoute(url, site);
+  if (route === null) return { ok: false, reason: 'unsupported-route', message: '无法确认这个站内链接指向哪篇正文。请按标题搜索，或使用网页的分享链接' };
+  url.hash = route;
+  return { ok: true, url: url.toString(), host: origin.host };
+}
+
 // Agent 给的地址：形态合格、不是登录站、不带票据参数、不是鉴权回调或操作链接。
 function checkUrl(raw, domain) {
   const site = lowerHost(domain);
@@ -83,8 +106,7 @@ function checkUrl(raw, domain) {
   if (!origin.ok) return origin;
   if (isAuthUrl(url)) return { ok: false, reason: 'auth-path', message: '这是登录站、鉴权回调或带票据 / 令牌参数的地址，按规则不读' };
   if (isActionUrl(url)) return { ok: false, reason: 'action-link', message: '这个地址看起来是登出、审批、删除、提交一类的操作链接；本工具只读查看类页面' };
-  url.hash = '';
-  return { ok: true, url: url.toString(), host: origin.host };
+  return checkedPage(url, site, origin);
 }
 
 // 读完后核对最终落脚页仍是公司站点（形态规则同请求地址）。
@@ -120,7 +142,7 @@ function companyLinks(links, domain, n = 30) {
 // 员工助手回的渲染后 HTML → 分行正文（块级标签换行、去脚本样式、解实体）。
 function htmlToText(html) {
   return String(html || '')
-    .replace(/<(script|style|noscript|template)\b[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<(head|title|script|style|noscript|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|div|li|tr|h[1-6]|section|article|header|footer|table|ul|ol|dd|dt)>/gi, '\n')
     .replace(/<[^>]*>/g, ' ')
@@ -218,8 +240,7 @@ function cleanSearchUrl(raw, domain, { insecureTest = false } = {}) {
     if (!origin.ok) return origin;
     if (isAuthUrl(parsed)) return { ok: false, reason: 'auth-path' };
     if (isActionUrl(parsed)) return { ok: false, reason: 'action-link' };
-    parsed.hash = '';
-    return { ok: true, url: parsed.toString(), host: origin.host };
+    return checkedPage(parsed, site, origin);
   }
   return checkUrl(parsed.toString(), site);
 }

@@ -10,6 +10,7 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;
 
 // 2026-12-09 超级广场：分类改成用户视角 6 大场景（core/skill-plaza/scenes.js），技术来源只作右侧小灰标与高级筛选。
 const scenes = require('../core/skill-plaza/scenes');
+const discovery = require('../core/skill-plaza/discovery');
 const skillCatalog = require('./skill-catalog');
 const { plazaHeadline, superCardBadges, planNewcomerPack, packCaveat } = require('./community-skill-corner');
 const CATEGORIES = [['all', '全部'], ...scenes.SCENES.map(s => [s.id === 'installed' ? 'mine' : s.id, `${s.icon} ${s.label}`])];
@@ -18,7 +19,15 @@ const SOURCE_TAG = { weclaw: '员工助手', local: '本机', agentcenter: 'Code
 // 可以从本页移除的来源（装进本机台账的）：员工助手导入、社区精选、内源精选
 const REMOVABLE = new Set(['weclaw', 'community', 'remote']);
 // 官方市场技能：只有 Hub 记录装过的才给「移除」（列表里带 cloudRemovableId，#3053）。
-const canRemove = item => REMOVABLE.has(item.source) || (['local', 'cloud'].includes(item.source) && !!item.cloudRemovableId);
+const canRemove = item => !item.sameNameInstalled && (REMOVABLE.has(item.source) || (['local', 'cloud'].includes(item.source) && !!item.cloudRemovableId));
+function removalTargets(item, chosen) {
+  if (!canRemove(item)) return [];
+  // 同名来源可能装在不同位置，移除只看按钮对应的那份，不能用合并卡的并集。
+  const row = item.variants?.find(x => x.id === item.id && x.source === item.source) || item;
+  const installed = row.installedIn || [];
+  const owned = row.removableIn || (REMOVABLE.has(row.source) ? installed : []);
+  return [...new Set(owned.filter(id => (!chosen || chosen === id) && (!installed.length || installed.includes(id))))];
+}
 const USE = { ok: ['g', '直接用'], fix: ['g', '自动转换'], delegate: ['b', '交员工助手执行'], installed: ['n', '已装'], unavailable: ['n', '需员工助手'] };
 // 别的整页面板：body 上的类名，以及只改自己显隐的面板节点。
 const OTHER_OPEN = /-page-open$|^(rules|hub-workspace|accounts|capabilities|web-session|web-roundtable)-open$/;
@@ -48,9 +57,15 @@ function sourceHint(key, sources = {}) {
   return s && s.present && !s.count && !s.error && s.reason ? s.reason : '';
 }
 
+const needsEmployeeSync = it => it.source === 'curated' && it.use === 'unavailable';
 /** 卡片上那颗按钮：随档位与来源变（纯函数，单测用）。 */
 function cardAction(item) {
+  if (needsEmployeeSync(item)) return { op: 'detail', label: '如何获取' };
   if (item.use === 'installed') return canRemove(item) ? { op: 'remove', label: '移除' } : item.source === 'codeagent-expert' ? { op: 'detail', label: '详情' } : { op: 'manage', label: '管理' };
+  if (item.source === 'inner') {
+    if (item.use !== 'ok') return { op: 'detail', label: '查看要求' };
+    return { op: 'import', label: item.packageCheck === 'pending' ? '检查并安装' : '一键安装', primary: true };
+  }
   if (item.use === 'ok') return { op: 'import', label: item.source === 'cloud' ? '一键安装' : '导入', primary: true };
   // 需要转换格式的员工助手技能（12-21 起）：和普通技能一样直接导入，格式转换在导入时自动做完，不再预览、不要确认。
   if (item.use === 'fix') return { op: 'import', label: '导入', primary: true };
@@ -71,7 +86,7 @@ function cardBadge(item) {
 }
 /** 搜全公司的结果并到本地结果后面：同 id、同名不重复（纯函数，单测用）。 */
 function withCloudResults(list, cloudItems, all = []) {
-  const keyOf = it => itemKind(it) + ':' + scenes.nameKey(it.name);
+  const keyOf = it => itemKind(it) + ':' + scenes.itemNameKey(it);
   const have = new Set((list || []).map(it => it.id));
   const names = new Set((list || []).map(keyOf));
   // 刚装好的：全量清单里同名已装，就按已装显示（官方市场搜索结果不会自己刷新）
@@ -80,25 +95,20 @@ function withCloudResults(list, cloudItems, all = []) {
   // 本机卡的技能名和目录名可能不同：按官方移除标记（= 官方编号）也认成同一个（#3053 复核）
   for (const it of installedList) if (it.cloudRemovableId) installed.set('id:' + it.cloudRemovableId, it);
   // 同名已装那张卡带着官方技能的移除标记（#3053）：搜索结果卡也带上，才会出现「移除」
-  const mark = (it, local) => (local?.cloudRemovableId && !it.cloudRemovableId ? { cloudRemovableId: local.cloudRemovableId } : {});
+  const mark = (it, local) => (local?.cloudRemovableId && !it.cloudRemovableId ? { cloudRemovableId: local.cloudRemovableId, removableIn: local.removableIn, installedIn: local.installedIn } : {});
   return [...(list || []), ...(cloudItems || []).filter(it => it && !have.has(it.id) && !names.has(keyOf(it)))
     .map(it => { const local = installed.get(keyOf(it)) || installed.get('id:' + it.id); return local && it.use !== 'installed' ? { ...it, use: 'installed', ...mark(it, local) } : local ? { ...it, ...mark(it, local) } : it; })];
 }
 
 /** 按分类、来源勾选、搜索词筛（纯函数，单测用）。 */
 function filterItems(items, { category = 'all', sources = null, query = '' } = {}) {
-  const q = String(query || '').trim().toLowerCase();
-  return (items || []).filter(it => (!sources || sources.has(it.source))
-    && (category === 'all' || (category === 'mine' ? it.use === 'installed' : category === 'newcomer' ? !!it.newcomer : (it.scene === category || it.category === category)))
-    && (!q || (it.searchText ? it.searchText.includes(q) : searchText(it).includes(q))));
+  return discovery.search(items || [], query, it => (!sources || sources.has(it.source))
+    && (category === 'all' || (category === 'mine' ? it.use === 'installed' : category === 'newcomer' ? !!it.newcomer : (it.scene === category || it.category === category))));
 }
 
-function searchText(it) {
-  return [it.friendlyTitle, it.displayName, it.name, it.plainLine, it.description, it.author,
-    SOURCES[it.source], it.repoName, ...(it.mergedSources || [])].join('\n').toLowerCase();
-}
+const searchText = discovery.textOf;
 
-const types = { all: '全部', skill: '技能', mcp: 'MCP 连接器', extension: '扩展', cli: '命令行' };
+const types = { all: '全部', skill: '技能', mcp: 'MCP 连接器', extension: '扩展', cli: '命令行', 'dsh-plugin': 'DSH 插件' };
 // [短名, 全名, 图标]：卡片上画各家 Agent 的真实图标（12-21 起，替代 CA / CC / D / CX 字母），悬停显示「可用于 全名」。
 // DSH 是 DeepSeek 命令行 Agent，和启动中心一样用 DeepSeek 图标；Codex / pi 这一档用 Codex 图标。
 const tools = { codeagent: ['CA', 'CodeAgent', 'codeagent'], claude: ['CC', 'Claude Code', 'claude'], dsh: ['D', 'DSH', 'deepseek'], agents: ['CX', 'Codex / pi', 'codex'] };
@@ -109,6 +119,7 @@ function toolBadge(k, ready = true) {
 }
 const itemKind = scenes.assetKind;
 function compatible(it, targets) {
+  if (discovery.isDshPlugin(it)) return ['dsh'];
   if (it.use === 'unavailable' || it.use === 'delegate') return [];
   if (it.use === 'installed' && it.installedIn?.length) return Object.keys(tools).filter(k => it.installedIn.includes(k));
   if (it.source === 'agentcenter') return ['codeagent'];
@@ -116,18 +127,73 @@ function compatible(it, targets) {
   if (itemKind(it) !== 'skill') return [];
   return Object.keys(tools);
 }
+
+// 同名合并保留原来的各条来源。切换工具时，已装在别处的技能仍可补到当前工具。
+// 只对支持定向安装的来源开放补装；本机条目不作为可复制的安装包。
+function projectCard(item, enabled, target, installedOnly = false) {
+  if (!installedOnly && !item.variants && !target) return !enabled || enabled.has(item.source) ? item : null;
+  const rows = item.variants || [item];
+  const choices = [];
+  for (const row of rows) {
+    if (enabled && !enabled.has(row.source)) continue;
+    if (installedOnly) {
+      if (!discovery.matchesSource(row, 'local') || (target && !row.installedIn.includes(target))) continue;
+      choices.push(row.use === 'installed' ? row : { ...row, use: 'installed' });
+      continue;
+    }
+    if (!target) { choices.push(row); continue; }
+    if (row.installedIn?.includes(target)) {
+      choices.push(row.use === 'installed' ? row : { ...row, use: 'installed' });
+      continue;
+    }
+    if (row.source === 'local' && row.installedIn?.length) continue;
+    if (row.source === 'agentcenter' && target !== 'codeagent') continue;
+    if (row.source === 'cloud' && itemKind(row) !== 'skill' && !['codeagent', 'claude'].includes(target)) continue;
+    if (row.use === 'installed' && ['weclaw', 'cloud', 'remote'].includes(row.source))
+      choices.push({ ...row, use: row.resumeUse || 'ok' });
+    else choices.push(row);
+  }
+  if (!choices.length) return null;
+  if (rows.length === 1 && choices[0] === item) return item;
+  const result = rows.length === 1 ? choices[0] : scenes.mergeByName(choices)[0];
+  if (item.use === 'installed' && (!target || item.installedIn?.includes(target)) && result.use !== 'installed')
+    return { ...result, use: 'installed', installedIn: item.installedIn, sameNameInstalled: true };
+  return result;
+}
+function choicesFor(item, targets, target) {
+  const compatibleIds = compatible(item);
+  return skillCatalog.defaultTargets(targets, item)
+    .filter(id => (!target || id === target) && (item.source !== 'cloud' || compatibleIds.includes(id)));
+}
+function canInstall(item, targets, target) {
+  return (item.use === 'ok' || item.use === 'fix') && item.packageCheck !== 'pending'
+    && choicesFor(item, targets, target).some(id => !item.installedIn?.includes(id));
+}
 function installScope(item, installed) {
   const written = new Set(installed.map(x => x.target));
   const allowed = compatible(item);
   const clients = ['codeagent', 'claude', 'dsh'];
-  if (written.has('agents')) clients.push('agents');
-  return clients.map(k => tools[k][1] + ' ' + (written.has(k) ? '未验证' : allowed.includes(k) ? '本次未装' : '不支持')).join('　');
+  if (written.has('agents') || item.installedIn?.includes('agents')) clients.push('agents');
+  return clients.map(k => tools[k][1] + ' ' + (written.has(k) ? '未验证' : item.installedIn?.includes(k) ? '已装' : allowed.includes(k) ? '本次未装' : '不支持')).join('　');
+}
+function installedSummary(item, installed) {
+  const written = new Set(installed.map(x => x.target));
+  const name = k => tools[k]?.[1] || k;
+  const earlier = [...new Set(item.installedIn || [])].filter(k => !written.has(k));
+  const other = earlier.length ? earlier.map(name).join('、') + ' 已有同名技能。' : '';
+  const alias = installed.find(x => x.target === 'dsh')?.dshName;
+  return '已装到 ' + [...written].map(name).join('、') + '。' + other + (alias ? 'DSH 名称已适配为 ' + alias + '。' : '') + '请在新会话验证。';
 }
 function marketCount(cloud, shown) {
-  if (cloud.complete) return (cloud.stale ? '上次同步 · ' : '') + '共 ' + shown.toLocaleString('zh-CN') + ' 项';
+  const list = '当前列表 ' + shown.toLocaleString('zh-CN') + ' 项';
+  // 目录读取成功也可能只有空缓存。列表还含本机、内置和其他来源，不能当成官方总量。
+  if (cloud.complete) {
+    if (cloud.loaded && !cloud.loading && cloud.items?.length === 0) return '未读到官方条目 · ' + list;
+    return (cloud.stale ? '上次同步 · ' : '') + list;
+  }
   const total = Number(cloud.stats?.assetCount);
   const where = cloud.stale || cloud.error || cloud.needsLogin ? '上次官方统计' : '官方市场';
-  return (Number.isSafeInteger(total) && total > 0 ? where + ' ' + total.toLocaleString('zh-CN') + ' 项　·　' : '') + '当前列表 ' + shown + ' 项';
+  return (Number.isSafeInteger(total) && total > 0 ? where + ' ' + total.toLocaleString('zh-CN') + ' 项　·　' : '') + list;
 }
 function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = false, closeOtherPanels = () => {}, showMessage = () => {} }) {
   let page = null, data = null, loading = false, loadError = '', busy = '';
@@ -148,8 +214,16 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
   let active = null;
   let scanFinished = Promise.resolve();
   let openSeq = 0; // 第几次打开：登录等结果时关过再开，就不接着旧的搜索
-  let modern = companyMarket, type = 'all', tool = '', sourcesOpen = false;
+  let modern = companyMarket, type = 'all', tool = '', sourcesOpen = false, readyOnly = false;
+  let querySource = '';
   const outcomes = new Map();
+  // 同一页在同步目录、调整窗口时会反复重画。按钮没变就留在原处，避免鼠标按下后丢失点击和键盘焦点。
+  const rendered = new WeakMap();
+  function updateContent(node, html) {
+    if (rendered.get(node) === html) return;
+    node.innerHTML = html;
+    rendered.set(node, html);
+  }
   if (companyMarket) {
     try { modern = window.localStorage.getItem('hubSkillMarket') !== 'legacy'; } catch {}
     if (modern) category = 'all';
@@ -163,8 +237,8 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
         modern = preference.checked;
         try { window.localStorage.setItem('hubSkillMarket', modern ? 'new' : 'legacy'); }
         catch { showMessage('已切换，本次无法保留设置'); }
-        tool = ''; type = 'all'; pageNo = 0; cloudSearch = null;
-        if (page) { $('.spz-tools').value = ''; renderAll(); }
+        tool = ''; querySource = modern ? discovery.parseQuery(query).source : ''; type = 'all'; readyOnly = false; pageNo = 0; cloudSearch = null;
+        if (page) { $('.spz-tools').value = ''; project(); renderAll(); }
       });
     };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bindPreference, { once: true });
@@ -177,12 +251,14 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
     if (!r || r.ok === false) throw new Error(r?.error || '没有成功');
     return r.data;
   };
-  const nameKey = it => itemKind(it) + ':' + scenes.nameKey(it.name);
+  const nameKey = it => itemKind(it) + ':' + scenes.itemNameKey(it);
   function outcomeFor(item) {
     const direct = outcomes.get(item.id) || item.mergedIds?.map(k => outcomes.get(k)).find(Boolean);
+    if (direct && tool && direct.targets?.length && !direct.targets.includes(tool)) return null;
     if (direct || item.source !== 'local') return direct;
     // 搜索结果不在首页清单里，重扫后本机条目没有 mergedIds 可循。
-    return Array.from(outcomes.values()).reverse().find(r => r.item.source === 'cloud' && nameKey(r.item) === nameKey(item));
+    return Array.from(outcomes.values()).reverse().find(r => ['cloud', 'inner'].includes(r.item.source)
+      && (!tool || !r.targets?.length || r.targets.includes(tool)) && nameKey(r.item) === nameKey(item));
   }
   // 搜全公司的结果卡：刚装好时全量清单里已有同名已装，详情里也按已装显示
   const itemById = id => {
@@ -191,25 +267,40 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
     const origin = outcomes.get(id)?.item;
     if (origin?.source === 'cloud') {
       const local = data?.items?.find(it => it.mergedIds?.includes(id) || (it.source === 'local' && nameKey(it) === nameKey(origin)));
-      if (local) return { ...origin, use: local.use, installedIn: local.installedIn, ...(local.cloudRemovableId ? { cloudRemovableId: local.cloudRemovableId } : {}) };
+      if (local) return { ...origin, use: local.use, installedIn: local.installedIn, ...(local.cloudRemovableId ? { cloudRemovableId: local.cloudRemovableId, removableIn: local.removableIn } : {}) };
     }
     const cs = cloudSearch?.items?.find(it => it.id === id);
     if (!cs) return null;
     const same = data?.items?.find(it => it.use === 'installed' && (nameKey(it) === nameKey(cs) || it.cloudRemovableId === cs.id));
     if (!same) return cs;
-    return { ...cs, use: 'installed', ...(same.cloudRemovableId ? { cloudRemovableId: same.cloudRemovableId } : {}) };
+    return { ...cs, use: 'installed', installedIn: same.installedIn, removableIn: same.removableIn, ...(same.cloudRemovableId ? { cloudRemovableId: same.cloudRemovableId } : {}) };
   };
   // inner：内源仓库索引；weclawTools：员工助手本机插件与 MCP（12-21 m111 第三源，只展示名称）
   let inner = [], weclawTools = [], generation = 0, scanId = 0;
+  function project() {
+    if (!data?.allItems) return;
+    const items = [];
+    const installedOnly = querySource === 'local';
+    const allowed = querySource && !installedOnly && enabled ? new Set([...enabled].filter(source => discovery.matchesSource({ source }, querySource))) : enabled;
+    for (const original of data.allItems) {
+      const item = projectCard(original, allowed, modern ? tool : '', installedOnly);
+      if (!item) continue;
+      if (item !== original) item.searchText = searchText(item);
+      items.push(item);
+    }
+    data.items = items;
+  }
   const rebuild = () => {
     if (!data) return;
-    const items = skillCatalog.buildItems({ ...raw, cloudItems: cloud.items.concat(inner, weclawTools) });
+    const allItems = skillCatalog.buildItems({ ...raw, cloudItems: cloud.items.concat(inner, weclawTools) });
     const counts = {};
-    for (const it of items) {
-      counts[it.source] = (counts[it.source] || 0) + 1;
+    for (const it of allItems) {
+      const sources = it.variants ? new Set(it.variants.map(v => v.source)) : [it.source];
+      for (const source of sources) counts[source] = (counts[source] || 0) + 1;
       it.searchText = searchText(it);
     }
-    data = { ...data, items, counts };
+    data = { ...data, items: allItems, allItems, counts };
+    if (tool || querySource || (enabled && enabled.size < Object.keys(SOURCES).length)) project(); else data.items = allItems;
   };
 
   async function load(refresh = false, reloadMarket = false) {
@@ -340,9 +431,13 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
     cloud = { ...cloud, loading: false, loaded: true, stats: d.stats || cloud.stats, items: d.items.length || !d.error ? d.items : cloud.items, needsLogin: d.needsLogin, stale: d.stale, error: d.error };
     rebuild(); renderAll();
   }
+  function canSearchCloud() {
+    const parsed = discovery.parseQuery(query);
+    return !modern || (enabled?.has('cloud') && type !== 'dsh-plugin' && !(tool === 'dsh' && parsed.kind === 'extension') && (!parsed.source || parsed.source === 'cloud'));
+  }
   async function runCloudSearch(retry = false, append = false) {
     const q = query.trim();
-    if ((!q && !modern) || !cloud.enabled || cloudSearch?.loading) return;
+    if ((!q && !modern) || !canSearchCloud() || !cloud.enabled || cloudSearch?.loading) return;
     if (modern && ['newcomer', 'mine'].includes(category)) { category = 'all'; pageNo = 0; renderAll(); }
     if (!retry && !append && cloudSearch?.query === q && cloudSearch.items) return;
     const before = append && cloudSearch?.query === q ? cloudSearch : null;
@@ -353,9 +448,11 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
       // 连接器只支持本地过滤。一次明确搜索至多读三页，已有匹配、切换页面或出错就停。
       for (let attempt = 0; attempt < 3; attempt++) {
         const num = request.last + 1, scope = request.nextScope || 'all';
-        const d = await skillCatalog.searchCloud(ipcRenderer, q, { page: num, scope, browse: !q });
+        const parsed = modern ? discovery.parseQuery(q) : null;
+        const d = await skillCatalog.searchCloud(ipcRenderer, parsed ? parsed.remote : q, { page: num, scope, browse: !q });
         if (cloudSearch !== request) return;
-        const items = [...new Map([...(request.items || []), ...d.items].map(it => [it.id, it])).values()];
+        const candidates = parsed?.kind ? d.items.filter(it => itemKind(it) === parsed.kind) : d.items;
+        const items = [...new Map([...(request.items || []), ...candidates].map(it => [it.id, it])).values()];
         const added = items.length - (request.items?.length || 0);
         Object.assign(request, d, { items, last: d.error ? num - 1 : num, pages: Math.max(request.pages || 0, d.pages || 0),
           nextScope: d.error ? scope : d.nextScope });
@@ -420,6 +517,7 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
     el.innerHTML = note ? '<span>' + esc(note.text) + '</span>'
       + (note.launch ? btn('try-session', '打开启动中心', !!busy) : '')
       + (note.login ? btn('market-login', '去登录', !!busy) : '')
+      + (note.innerLogin ? btn('w3-login', '登录公司内源', !!busy) : '')
       + (note.retry ? btn('retry', '重试', !!busy) : '')
       + (note.guide ? btn('reason', '查看原文') + btn('guide', '手动安装指引') : '')
       + btn('dismiss', '关闭') : '';
@@ -436,6 +534,7 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
   function guideFor(item) {
     if (item.source === 'cloud') return '在官方市场搜索「' + (item.cloudId || item.name) + '」，打开详情并按安装说明选择目标工具。需要登录时先完成官方登录。已有配置请先备份，再确认更新。安装后新开会话验证。';
     if (item.source === 'agentcenter') return '在 CodeAgent 的技能管理中搜索「' + item.name + '」，按提示添加后新建会话。';
+    if (item.source === 'inner') return '在详情里点「查看内源仓库」，核对登录权限、附件和安装要求。若目录有变化，重新扫描再试。';
     return '打开「' + skillCatalog.skillTitle(item) + '」详情，检查来源、使用限制和目标工具。到原始来源核对安装说明，保留同名文件并检查写入权限，然后重新扫描。';
   }
   // 本机扫描没完成时，市场卡先给看不给装：不知道哪些已装、能装到哪，会重复装或漏装（重审 P1）
@@ -457,20 +556,30 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
     else return false;
     return true;
   }
+  function packPlan() {
+    if (!modern) return planNewcomerPack(data.items);
+    return planNewcomerPack(data.items.filter(it => enabled.has(it.source) && matchesMarket(it)
+      && (!tool || it.use === 'installed' || choicesFor(it, data.targets, tool).length)));
+  }
   async function installPack() {
     if (busy || pack || !data) return;
     await afterScan();
     if (busy || pack || scanPending(false, true)) return;
-    const plan = planNewcomerPack(data.items);
+    const plan = packPlan();
+    const selected = modern ? tool : '';
+    const packItems = new Map(plan.toInstall.map(id => [id, itemById(id)]));
     if (!plan.toInstall.length) { setNote({ ok: true, text: plan.already.length ? '新人必装已经装齐了' : '这台电脑暂时没有能一键装的新人必装技能' }, false); return; }
     pack = { total: plan.toInstall.length, done: 0, current: '', at: Date.now() };
     busy = 'pack'; busyAt = Date.now(); armTicker(); note = null; renderAll();
     let ok = 0; const failed = [], done = [];
-    const installNext = skillCatalog.createPackInstaller((item, options) =>
-      trackedInstall(item, { ...options, targets: skillCatalog.defaultTargets(data.targets, item) }));
+    const installNext = skillCatalog.createPackInstaller((item, options) => {
+      const targets = choicesFor(item, data.targets, selected);
+      if (selected && !targets.length) throw Error('安装位置变化，请重新扫描');
+      return trackedInstall(item, { ...options, targets });
+    });
     try {
       for (const id of plan.toInstall) {
-        const it = itemById(id);
+        const it = packItems.get(id);
         pack.current = it ? (it.friendlyTitle || it.displayName || it.name) : id; renderGrid();
         if (it && it.use !== 'installed') {
           try {
@@ -501,7 +610,7 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
   async function loadPreview(id, keep = false) {
     const item = itemById(id); if (!item) return;
     if (!keep || !detail || detail.id !== id) {
-      const chosen = skillCatalog.defaultTargets(data.targets, item);
+      const chosen = choicesFor(item, data.targets, modern ? tool : '');
       detail = { id, error: '', targets: new Set(chosen), note: null };
     }
     const source = attachmentSource(item);
@@ -570,7 +679,7 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
     if (r?.pending) return { ok: true, text: r.text || r.message || '仍在后台进行，完成后页面会自动刷新' };
     if (op === 'import') {
       if (item.source === 'cloud' || r?.kind) return { ok: !!r?.ok && !r.skipped?.length, text: r?.text || '没装上' };
-      const done = (r?.installed || []).map(x => targetLabel(x.target));
+      const done = (r?.installed || []).map(x => targetLabel(x.target) + (x.dshName ? '（适配为 ' + x.dshName + '）' : ''));
       const skipped = (r?.skipped || []).map(x => `${targetLabel(x.target)}（${x.reason}）`);
       // 跳过了 node_modules 这类依赖目录（#133）：导入完成时说一句，免得以为直接能跑。
       const depsNote = done.length ? importDepsNote(r?.skippedDirs) : '';
@@ -582,12 +691,36 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
   };
   const targetLabel = id => (data?.targets || []).find(t => t.id === id)?.label || id;
 
+  function confirmRemoval(item, targets) {
+    return new Promise(resolve => {
+      const dialog = document.createElement('dialog');
+      dialog.className = 'spz-info spz-remove';
+      dialog.setAttribute('aria-label', '确认移除技能');
+      const body = document.createElement('p');
+      body.textContent = '从 ' + targets.map(targetLabel).join('、') + ' 移除「' + skillCatalog.skillTitle(item)
+        + '」？\n将删除这些位置的技能目录及其中的修改。';
+      if (targets.includes('codeagent')) body.textContent += '\n号池中完全相同的副本将移到备份区，改过的副本保留。';
+      const actions = document.createElement('div');
+      actions.className = 'spz-remove-actions';
+      const cancel = document.createElement('button'), remove = document.createElement('button');
+      cancel.className = remove.className = 'spz-btn';
+      cancel.type = remove.type = 'button';
+      cancel.textContent = '取消'; remove.textContent = '确认移除';
+      cancel.autofocus = true; remove.dataset.confirmRemove = '1';
+      cancel.onclick = () => dialog.close();
+      remove.onclick = () => dialog.close('remove');
+      dialog.onclose = () => { dialog.remove(); resolve(dialog.returnValue === 'remove'); };
+      actions.append(cancel, remove); dialog.append(body, actions); page.append(dialog); dialog.showModal();
+    });
+  }
+
   async function act(op, id, fromDrawer = false, retry = false) {
     const previous = retry && op === 'import' ? outcomes.get(id) : null;
     const item = previous?.item || itemById(id); if (!item || busy) return;
     if (op === 'detail') { void loadPreview(id); return; }
     if (op === 'manage') { try { await call('open-manage'); } catch (e) { setNote({ ok: false, text: e.message }, fromDrawer); } return; }
     // 用户点的那一刻抽屉里勾的工具：等扫描期间关了详情或关页再开，也只装这几家（快核 P1）
+    const chosenTool = modern ? tool : '';
     const picked = op === 'import' && fromDrawer && detail?.id === id ? [...detail.targets] : null;
     const waited = op === 'import' && loading;
     if (op === 'import' && !(await afterScan(fromDrawer) && !busy && !scanPending(fromDrawer))) return;
@@ -595,13 +728,24 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
     if (waited && !previous && data?.items?.some(it => it.use === 'installed' && (it.id === id || it.mergedIds?.includes(id) || nameKey(it) === nameKey(item)))) { setNote({ ok: true, text: skillCatalog.skillTitle(item) + ' 已经装好了' }, fromDrawer); return; }
     // 安装与移除和社区 Skill 角走同一套（renderer/skill-catalog.js）：官方市场 → 官方命令行（连官方组件一起装，首次约 1 分钟，后台不弹窗）；
     // 内源精选 → 社区安装器；其余 → 技能广场导入。
-    let targets = previous?.targets || null, acknowledgeRewrite = false;
+    let targets = previous?.targets || picked || (op === 'import' && chosenTool ? [chosenTool] : null), acknowledgeRewrite = false;
+    if (op === 'remove') {
+      targets = removalTargets(item, chosenTool);
+      if (!targets.length) {
+        setNote({ ok: false, text: '没有找到该位置的安装记录，请重新扫描后再移除' }, fromDrawer);
+        return;
+      }
+      if (!(await confirmRemoval(item, targets)) || busy || !isOpen()) return;
+    }
     if (previous?.installed.length && previous.skipped.length) {
       targets = [...new Set(previous.skipped.map(x => x.target).filter(t => t && (!targets || targets.includes(t))))];
       if (!targets.length) { setNote({ ok: false, text: '没有可重试的安装位置，请重新扫描' }, false); return; }
     }
-    if (op === 'import' && item.source !== 'cloud') {
-      targets ||= picked || (fromDrawer && detail?.id === id ? [...detail.targets] : skillCatalog.defaultTargets(data.targets, item));
+    if (op === 'import' && (item.source !== 'cloud' || targets)) {
+      targets ||= choicesFor(item, data.targets, chosenTool);
+      if (!previous && chosenTool && !picked && !choicesFor(item, data.targets, chosenTool).length) {
+        setNote({ ok: false, text: '请先在启动中心打开 ' + tools[chosenTool][1] + '，再重新扫描' }, fromDrawer); return;
+      }
       if (waited) targets = targets.filter(t => (data.targets || []).some(x => x.id === t && x.present));
       if (!targets.length) {
         const text = item.source === 'agentcenter' ? '没有可装的位置：AgentCenter 的技能只能装进 CodeAgent，这台电脑上没找到 CodeAgent' : '没有可装的位置：Claude、CodeAgent、Codex 这几家这台电脑上都没找到';
@@ -615,7 +759,7 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
     busy = opKey; busyAt = Date.now(); armTicker(); renderAll();
     try {
       const r = op === 'import' ? await trackedInstall(item, { targets, setupAgc: true, acknowledgeRewrite })
-        : op === 'remove' ? await skillCatalog.removeSkill(ipcRenderer, item)
+        : op === 'remove' ? await skillCatalog.removeSkill(ipcRenderer, item, targets)
           : op === 'delegate' ? await skillCatalog.delegateSkill(ipcRenderer, item)
             : await call(op, { id });
       if (previous?.installed.length && r && !r.pending) {
@@ -639,7 +783,11 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
           line.login = item.source === 'cloud' && r?.skipped?.some(x => x.reason?.includes('官方市场要先登录'));
         }
         if (!line.ok && r?.installed?.length && !r.pending) line.retry = { op, id, fromDrawer };
-        if (!r.pending) outcomes.set(id, { item, line, targets, acknowledgeRewrite, installed: r.installed || [], skipped: r.skipped || [] });
+        if (!r.pending) {
+          // “全部工具”交由官方组件决定实际目标，后续切换时只展示涉及该工具的结果。
+          const recorded = targets?.length ? targets : [...new Set([...(r.installed || []), ...(r.skipped || [])].map(x => x.target).filter(Boolean))];
+          outcomes.set(id, { item, line, targets: recorded, acknowledgeRewrite, installed: r.installed || [], skipped: r.skipped || [] });
+        }
         note = line;
         if (!isOpen()) showMessage(line.text);
         renderAll();
@@ -658,6 +806,7 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
       const cancelled = e.message === '已取消安装';
       setNote({ ok: cancelled, text: (op === 'import' ? skillCatalog.skillTitle(item) + ' · ' : '') + (cancelled ? '' : op === 'import' ? '没装上：' : op === 'remove' ? '没移除：' : '') + e.message,
         launch: op === 'import' && e.message.includes('请在启动中心先打开一次'),
+        innerLogin: op === 'import' && item.source === 'inner' && e.message.includes('登录'),
         ...(!cancelled ? { retry: { op, id, fromDrawer }, guide: op === 'import' ? guideFor(item) : '' } : {}) }, op !== 'import' && fromDrawer);
       if (op === 'import' && !isOpen()) showMessage(note.text);
       if (op === 'import' && !cancelled) outcomes.set(id, { item, line: note, targets, acknowledgeRewrite, installed: previous?.installed || [], skipped: previous?.skipped || [] });
@@ -682,7 +831,7 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
         <p>按你今天要干的活分 6 大场景：员工助手、官方市场、本机各家 AI 的技能一处找、一处装</p>
         <input type="search" class="spz-search" placeholder="搜技能名、用途…" aria-label="搜索技能">
         <button type="button" class="spz-btn" data-spz="share" hidden title="把自己的技能脱敏体检后分享到内源精选（在社区 Skill 角完成）">分享技能</button>
-        <select class="spz-tools spz-modern" aria-label="适用工具"><option value="">全部工具</option>${Object.entries(tools).map(([k,v]) => '<option value="' + k + '">' + v[1] + '</option>').join('')}</select>
+        <select class="spz-tools spz-modern" aria-label="适用工具" title="只安装到所选工具，点卡片可多选"><option value="">全部工具</option>${Object.entries(tools).map(([k,v]) => '<option value="' + k + '">' + v[1] + '</option>').join('')}</select>
         <button type="button" class="spz-btn spz-modern" data-spz="help">安装说明</button>
         <button type="button" class="spz-btn" data-spz="rescan">重新扫描</button></header>
       <div class="spz-tip" hidden></div>
@@ -690,7 +839,22 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
         <div class="spz-main"><div class="spz-note" hidden></div><div class="spz-types spz-modern"></div><div class="spz-bar" hidden></div><div class="spz-grid" role="list"></div><div class="spz-pager"></div></div></div>
       <aside class="spz-drawer" hidden aria-label="技能详情"></aside></div>`;
     document.body.append(page);
-    $('.spz-search').addEventListener('input', event => { query = event.target.value; pageNo = 0; note = null; if (cloudSearch && cloudSearch.query !== query.trim()) cloudSearch = null; renderAll(); });
+    $('.spz-search').addEventListener('input', event => {
+      query = event.target.value; pageNo = 0; note = null;
+      const parsed = discovery.parseQuery(query);
+      const source = modern ? parsed.source : '';
+      const requested = parsed.target === 'codex' ? 'agents' : parsed.target;
+      if (modern && !parsed.conflict && requested && requested !== tool) {
+        tool = requested; $('.spz-tools').value = tool;
+        if (tool !== 'dsh' && type === 'dsh-plugin') type = 'all';
+        querySource = source; detail = null; project();
+      } else if (source !== querySource) {
+        querySource = source; detail = null; project();
+      }
+      if (parsed.conflict) note = { ok: false, text: '两个安装目标不同，请指定一个工具再搜索' };
+      if (cloudSearch && cloudSearch.query !== query.trim()) cloudSearch = null;
+      renderAll();
+    });
     // 回车：本地没有就搜全公司官方市场
     $('.spz-search').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); void runCloudSearch(); } });
     page.addEventListener('click', event => {
@@ -699,10 +863,19 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
         if (b.disabled) return;
         const op = b.dataset.spz, id = b.dataset.id;
         event.stopPropagation();
-        if (op === 'repository') {
+        if (op === 'select-plugin-name') { b.select(); return; }
+        if (op === 'repository' || op === 'entry-page') {
           const it = itemById(id);
-          if (it?.source === 'inner' && it.repoUrl) void ipcRenderer.invoke('open-external-url', it.repoUrl)
-            .catch(() => showMessage('未能打开内源仓库，请检查公司网络'));
+          if (it?.source !== 'inner' || !it.repoUrl) return;
+          try {
+            const repo = new URL(it.repoUrl);
+            const dest = op === 'repository' ? repo : new URL(it.entryUrl);
+            if (dest.protocol !== 'https:' || dest.origin !== repo.origin || dest.username || dest.password
+                || !dest.pathname.startsWith('/innersource/')) throw Error('位置无效');
+            void ipcRenderer.invoke('open-external-url', dest.href)
+              .then(r => { if (r === false || r?.ok === false) showMessage('未能打开内源仓库，请检查公司网络'); })
+              .catch(() => showMessage('未能打开内源仓库，请检查公司网络'));
+          } catch { showMessage('内源地址不可用，请重新扫描'); }
         }
         else if (op.startsWith('file-') && detail?.attachments) {
           const a = detail.attachments;
@@ -730,8 +903,13 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
           });
         }
         else if (op === 'background') close();
-        else if (op === 'type') { type = b.dataset.kind; pageNo = 0; renderAll(); }
-        else if (op === 'help') showInstallInfo('点击卡片查看来源和安装位置。安装会写入本机支持的工具，已有同名文件请先核对。已装表示已写入，使用前请新建会话验证。DSH 仅接入技能，支持启动中心提供的配套版本和 0.3.0 及以上版本。Gemini、OpenCode 和 ZCode 未验证。');
+        else if (op === 'type') {
+          type = b.dataset.kind;
+          if (type === 'dsh-plugin') { readyOnly = false; category = 'all'; }
+          pageNo = 0; renderAll();
+        }
+        else if (op === 'ready') { readyOnly = !readyOnly; if (readyOnly && type === 'dsh-plugin') type = 'all'; pageNo = 0; renderAll(); }
+        else if (op === 'help') showInstallInfo('在 CodeAgent、Claude Code 或支持技能工具的 Codex 新对话里试试“帮我装员工助手的会议纪要技能”。需要确认时在对话里核对来源和目标。只想比较时说“查一下工时填报，先不安装”。\n\n如果显示“委托”，需在员工助手内使用。\n\n在本页选定工具后只装到该工具，点卡片可以多选。选择全部工具会装进本机支持的工具。已有同名文件请先核对。已装表示已写入，使用前请新建会话验证。\n\nDSH 支持通用技能，需启动中心提供的配套版本或 0.3.0 及以上版本。DSH 专用插件请在原市场安装。Gemini、OpenCode 和 ZCode 未验证。');
         else if (op === 'try-session') {
           const launcher = document.getElementById('btn-new');
           if (!launcher || launcher.disabled) showInstallInfo('启动中心暂时不可用。请稍后新建会话，再输入 / 查看技能或打开连接器列表。');
@@ -793,9 +971,9 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
       if (card) void loadPreview(card.dataset.id);
     });
     page.addEventListener('change', event => {
-      if (event.target.matches('.spz-tools')) { tool = event.target.value; pageNo = 0; renderAll(); return; }
+      if (event.target.matches('.spz-tools')) { tool = event.target.value; if (tool && tool !== 'dsh' && type === 'dsh-plugin') type = 'all'; detail = null; pageNo = 0; note = null; project(); renderAll(); return; }
       const src = event.target.closest('[data-spz-source]');
-      if (src) { src.checked ? enabled.add(src.dataset.spzSource) : enabled.delete(src.dataset.spzSource); pageNo = 0; note = null; renderAll(); return; }
+      if (src) { src.checked ? enabled.add(src.dataset.spzSource) : enabled.delete(src.dataset.spzSource); pageNo = 0; note = null; project(); renderAll(); return; }
     });
     page.addEventListener('keydown', event => {
       if (event.key === 'Escape' && detail) { detail = null; renderDrawer(); event.stopPropagation(); }
@@ -836,7 +1014,7 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
     if (!page) return;
     page.classList.toggle('spz-market', modern);
     $('.spz-head h1').textContent = modern ? '技能与 MCP 市场' : '技能';
-    $('.spz-search').placeholder = modern ? '搜索名称、用途或来源' : '搜技能名、用途…';
+    $('.spz-search').placeholder = modern ? '按名称、用途或来源搜索' : '搜技能名、用途…';
     const share = $('[data-spz="share"]');
     if (share) { share.hidden = typeof window.__communityOpenSkillShare !== 'function'; share.textContent = '分享技能'; }
     const b = $('[data-spz="rescan"]');
@@ -871,10 +1049,11 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
     const side = $('.spz-side');
     if (!data) { side.innerHTML = ''; return; }
     const shown = new Set(visibleSources().filter(k => enabled.has(k)));
-    let base = filterItems(data.items, { sources: shown, query });
+    const hits = filterItems(data.items, { sources: shown, query });
+    let base = hits;
     if (modern) {
       const remote = (cloudSearch?.query === query.trim() && cloudSearch.items) || [];
-      if (remote.length) base = withCloudResults(base, filterItems(remote, { sources: enabled }), data.items);
+      if (remote.length && canSearchCloud()) base = withCloudResults(base, filterItems(remote, { sources: enabled }), data.items);
       base = base.filter(matchesMarket);
     }
     const cats = CATEGORIES.map(([key, name]) => {
@@ -890,6 +1069,7 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
     side.innerHTML = modern ? '<div class="spz-sh">浏览市场</div><div class="spz-cats">' + cats + '</div><details' + (sourcesOpen ? ' open' : '') + '><summary>筛选来源</summary><div class="spz-srcs">' + srcs + '</div></details>'
       : `<div class="spz-cats">${cats}</div><div class="spz-sh">来源</div><div class="spz-srcs">${srcs}</div>`;
     if (modern) side.querySelector('details').ontoggle = e => { if (e.target.isConnected) sourcesOpen = e.target.open; };
+    return hits;
   }
   function pageSize() {
     const grid = $('.spz-grid');
@@ -918,9 +1098,12 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
       const ready = k !== 'dsh' || data.targets?.some(t => t.id === k && t.present);
       return toolBadge(k, ready);
     }).join('');
-    const summary = it.plainLine || it.description || it.name;
+    const summary = it.source === 'inner' && it.use === 'unavailable' && !discovery.isDshPlugin(it) ? it.unavailableReason : it.plainLine || it.description || it.name;
     const viewOnly = useLabel(it) === '仅供查阅' ? '<span class="spz-use n">仅供查阅</span>' : '';
-    let desc = esc(summary), footer = labels + viewOnly + '<small>' + esc(types[kind] || '其他') + '</small><i></i>' + button(action.op, action.label, action.primary);
+    const origin = discovery.isDshPlugin(it) ? ['DSH', ...(it.zones || [])].join(' · ') : it.repoName || SOURCE_TAG[it.source] || it.source;
+    const where = tool && action.op === 'import' ? '装到 ' + tools[tool][1] : '';
+    const titleHint = origin + (where ? ' · ' + where : '');
+    let desc = esc(summary), footer = labels + viewOnly + '<small title="' + esc(titleHint) + '">' + esc(origin) + ' · ' + esc(types[kind] || '其他') + '</small><i></i>' + button(action.op, action.label, action.primary);
     if (running) {
       desc = esc(active.stopping ? '取消中，正在等待本步结束' : active.step + ' · 预计约 ' + active.estimate + ' 秒') + '<progress aria-label="安装中"></progress>';
       footer = '安装中<i></i>' + button('background', '放后台', false, false) + button('cancel', '取消', false, !!active.stopping); // 不能传 undefined：会落到默认值「忙时禁用」，安装中永远点不动
@@ -929,18 +1112,19 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
       const first = result.skipped[0];
       const failure = first?.reason ? (tools[first.target]?.[1] || first.target || '安装') + ' 未完成 · ' + first.reason : result.line.text;
       const retryHint = result.line.loginCompleted ? '登录命令已完成，请重试未装的工具' : failure;
-      desc = esc(result.line.ok && done.length ? installScope(result.item, done) : retryHint);
+      desc = esc(result.line.ok && done.length ? installedSummary(it, done) : retryHint);
       const canRetry = !result.line.ok && result.line.retry && outcomes.has(result.line.retry.id);
       // 装到一半的也能当场移除，不用点进详情找（#3053）。
-      const removable = partial && it.use === 'installed' && canRemove(it) ? button('remove', '移除') : '';
+      const removable = (partial || result.line.ok) && it.use === 'installed' && canRemove(it) ? button('remove', '移除') : '';
       footer = label + '<i></i>' + removable + (canRetry && result.line.login ? button('market-login', '去登录', true, !!busy, result.line.retry.id)
+        : canRetry && result.line.innerLogin ? button('w3-login', '登录内源', true, !!busy, result.line.retry.id) + button('card-retry', '重试', false, !!busy, result.line.retry.id)
         : canRetry ? button('card-retry', '重试', true, !!busy, result.line.retry.id)
         : result.line.ok ? button('try-session', '在会话里试用', true) : button('detail', '查看详情'));
     }
     const symbol = ({ skill: '✦', mcp: '⇄', extension: '◇', cli: '>_' })[kind] || '▤';
     return '<div class="spz-card ' + state + '" role="listitem" tabindex="0" data-id="' + id + '" data-use="' + esc(it.use) + '" data-source="' + esc(it.source) + '">'
       + '<div class="spz-ct"><span class="spz-logo">' + symbol + '</span><div class="spz-cn"><b title="' + esc(title) + '">' + esc(title) + '</b></div></div>'
-      + '<p class="spz-cd" title="' + esc(result?.line?.text || summary) + '">' + desc + '</p><div class="spz-cf">' + footer + '</div></div>';
+      + '<p class="spz-cd" title="' + esc(result?.line?.ok && done.length ? result.line.text + ' · ' + installScope({ ...result.item, installedIn: it.installedIn }, done) : result?.line?.text || summary) + '">' + desc + '</p><div class="spz-cf">' + footer + '</div></div>';
   }
   function cardHtml(it) {
     if (modern) return marketCard(it);
@@ -961,26 +1145,30 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
       + `<div class="spz-cf"><span class="spz-tag s-${esc(it.source)}" title="${esc(merged)}">${esc(needsHelper ? useLabel(it) : it.source === 'local' ? '本机已装' : merged)}</span>${alsoShowUse && !needsHelper ? `<span class="spz-use ${tone}">${esc(useLabel(it))}</span>` : ''}${it.companyOnly ? '<span class="spz-co" title="技能里用到公司内网地址、工号或公司邮箱，离开公司网络可能用不了">仅公司</span>' : ''}<i></i>${btn}</div></div>`;
   }
   function matchesMarket(it) {
-    return (type === 'all' || itemKind(it) === type) && (!tool || compatible(it, data.targets).includes(tool));
+    if (type === 'dsh-plugin' ? !discovery.isDshPlugin(it) : type !== 'all' && itemKind(it) !== type) return false;
+    if (readyOnly && !canInstall(it, data.targets, tool)) return false;
+    // 搜索时保留员工助手的获取提示，不为尚未同步的条目声明工具兼容性。
+    return !tool || compatible(it, data.targets).includes(tool) || (needsEmployeeSync(it) && !!query.trim());
   }
-  function renderGrid() {
+  function renderGrid(hits) {
     const grid = $('.spz-grid'), pager = $('.spz-pager');
     renderNote();
     if (!data || (data.provisional && loadError && !data.items.length)) {
       renderBar();
-      grid.innerHTML = `<div class="spz-empty">${loadError ? `${esc('读不到技能清单：' + loadError)}<br><button type="button" class="spz-btn" data-spz="rescan">重试</button>` : '正在扫描本机技能…'}</div>`;
+      updateContent(grid, `<div class="spz-empty">${loadError ? `${esc('读不到技能清单：' + loadError)}<br><button type="button" class="spz-btn" data-spz="rescan">重试</button>` : '正在扫描本机技能…'}</div>`);
       pager.innerHTML = ''; return;
     }
     const shown = new Set(visibleSources().filter(k => enabled.has(k)));
-    const local = filterItems(data.items, { category, sources: shown, query });
-    const remote = (modern || query.trim()) && cloudSearch?.query === query.trim() && cloudSearch.items;
+    const local = hits ? (category === 'all' ? hits : filterItems(hits, { category })) : filterItems(data.items, { category, sources: shown, query });
+    const remote = canSearchCloud() && (modern || query.trim()) && cloudSearch?.query === query.trim() && cloudSearch.items;
     const more = modern && remote ? filterItems(remote, { category, sources: enabled }) : remote;
     let list = more ? withCloudResults(local, more, data.items) : local;
     if (modern) {
       list = list.filter(matchesMarket);
       if (category === 'mine') list = list.filter(it => it.use === 'installed');
-      $('.spz-types').innerHTML = Object.entries(types).map(([k, v]) => '<button type="button" data-spz="type" data-kind="' + k + '" aria-pressed="' + (type === k) + '">' + v + '</button>').join('')
-        + '<small>' + esc(marketCount(cloud, list.length)) + '</small>';
+      updateContent($('.spz-types'), Object.entries(types).filter(([k]) => k !== 'dsh-plugin' || !tool || tool === 'dsh').map(([k, v]) => '<button type="button" data-spz="type" data-kind="' + k + '" aria-pressed="' + (type === k) + '">' + v + '</button>').join('')
+        + '<button type="button" data-spz="ready" class="spz-ready" aria-pressed="' + readyOnly + '" title="只看当前工具支持、可从这里安装的项目">可直接装</button>'
+        + '<small>' + esc(marketCount(cloud, list.length)) + '</small>');
     }
     renderBar(list.length - (modern ? local.filter(matchesMarket).length : local.length));
     const { cols, size } = pageSize();
@@ -988,8 +1176,8 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
     const pages = Math.max(1, Math.ceil(list.length / size));
     pageNo = Math.min(Math.max(0, pageNo), pages - 1);
     const slice = list.slice(pageNo * size, pageNo * size + size);
-    grid.innerHTML = slice.length ? slice.map(cardHtml).join('')
-      : `<div class="spz-empty">${query ? `本机和精选里没有找到和「${esc(query)}」有关的技能${cloud.enabled ? '，可以点上方「搜全公司官方市场」' : ''}` : '这一类还没有技能'}</div>`;
+    updateContent(grid, slice.length ? slice.map(cardHtml).join('')
+      : `<div class="spz-empty">${type === 'dsh-plugin' ? (cloud.loading ? '正在读取内源插件目录…' : '没有匹配的 DSH 插件，请检查筛选条件或重新扫描') : query ? `本机和精选里没有找到和「${esc(query)}」有关的技能${canSearchCloud() && cloud.enabled ? '，可以点上方「搜全公司官方市场」' : ''}` : '这一类还没有技能'}</div>`);
     pager.innerHTML = pages > 1 ? `<button type="button" class="spz-btn s" data-spz="page" data-step="-1"${pageNo === 0 ? ' disabled' : ''} aria-label="上一页">‹</button><span>第 ${pageNo + 1} / ${pages} 页 · 共 ${list.length} 个</span><button type="button" class="spz-btn s" data-spz="page" data-step="1"${pageNo >= pages - 1 ? ' disabled' : ''} aria-label="下一页">›</button>`
       : `<span>共 ${list.length} 个</span>`;
     if (modern) {
@@ -1009,9 +1197,15 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
     if (item.use === 'installed') return canRemove(item) ? btn('remove', '移除', 'd') : item.source === 'codeagent-expert' ? '<span class="spz-dd">CodeAgent 自带，打开 CodeAgent 就能用</span>' : btn('manage', '在「资源 → 工具」里管理');
     if (result?.line.ok && result.installed.length && item.source === 'cloud') return btn('try-session', '在会话里试用', 'p');
     if (item.use === 'delegate') return btn('delegate', '委托给员工助手', 'p');
-    if (item.source === 'inner') return btn('repository', '查看内源仓库', 'p');
+    if (item.source === 'inner') {
+      const primary = item.use === 'ok';
+      return (result?.line.innerLogin ? btn('w3-login', '登录内源') : '')
+        + (primary ? btn('import', cardAction(item).label, 'p', !detail.targets.size) : '')
+        + (item.entryUrl ? btn('entry-page', item.dshPlugin ? '查看插件项目' : '查看技能目录', primary ? '' : 'p') : '')
+        + btn('repository', '查看内源仓库', primary || item.entryUrl ? '' : 'p');
+    }
     if (item.use === 'unavailable') return `<span class="spz-dd">${esc(item.unavailableReason || '这台电脑暂时装不了')}</span>`;
-    if (item.source === 'cloud') return btn('import', '一键安装（首次会先在后台装官方市场组件）', 'p');
+    if (item.source === 'cloud') return btn('import', '一键安装（首次会先在后台装官方市场组件）', 'p', !detail.targets.size);
     const none = !detail.targets.size;
     return btn('import', '导入', 'p', none);
   }
@@ -1033,12 +1227,18 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
       badge?.text, Number(item.downloads) > 0 ? `${popText(item.downloads)} 下载${item.statDate ? ' · ' + item.statDate : ''}` : ''].filter(Boolean).join(' · ');
     let body = `<p class="spz-dd">${esc(item.description || item.plainLine || '没有描述')}</p>`;
     body += fileSection(detail.attachments);
-    if (modern) {
+    if (modern && !needsEmployeeSync(item)) {
       const match = compatible(item, data.targets).map(k => tools[k][1]);
       const result = outcomeFor(item);
       body += '<p class="spz-dd">' + esc(match.length ? '适用工具　' + match.join('、') : '按来源说明使用') + '</p>';
       if (result) body += '<p class="spz-dd">' + esc(result.line.text) + '</p>';
-      if (!match.includes('DSH')) body += '<p class="spz-dd">DSH　' + (itemKind(item) === 'skill' ? '未检测到兼容版本或当前来源不支持' : '暂未接入此类型') + '</p>';
+      if (discovery.isDshPlugin(item)) {
+        const fields = [...(item.zones || []), item.requiresDsh ? '要求 DSH ' + item.requiresDsh : ''].filter(Boolean);
+        if (fields.length) body += '<p class="spz-dd">' + esc(fields.join(' · ')) + '</p>';
+        body += '<h3>插件全名</h3><input aria-label="插件全名" data-spz="select-plugin-name" class="spz-plugin-name" readonly value="' + esc(item.name) + '">'
+          + '<p class="spz-muted">单击全选，按 Ctrl+C 复制。DSH 网页和 HUB-H 使用不同配置，网页装好的插件不会自动出现在本会话。</p>';
+      }
+      else if (!match.includes('DSH')) body += '<p class="spz-dd">DSH　' + (itemKind(item) === 'skill' ? '未检测到兼容版本或当前来源不支持' : '暂未接入此类型') + '</p>';
       else if (!data.targets?.some(t => t.id === 'dsh' && t.present)) body += '<p class="spz-dd">DSH 可装此技能。本机未检测到兼容版本，本次不会写入 DSH。请先在启动中心安装或修复 DSH，再重新扫描。</p>';
     }
     if (item.use === 'delegate') {
@@ -1062,14 +1262,16 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
       if ((item.skills || []).length) body += `<h3>会一起带上的内置技能</h3><p class="spz-dd">${esc(item.skills.join('、'))}</p>`;
       if ((item.installedIn || []).length > 1) body += `<h3>已装到</h3><p class="spz-dd">${esc(item.installedIn.map(targetLabel).join('、'))}</p>`;
     } else if (item.source === 'inner') {
-      body += '<p class="spz-muted">' + esc(item.repoName) + ' · 仅展示索引，请按仓库说明安装。</p>';
+      body += '<p class="spz-muted">' + esc(item.repoName) + ' · ' + esc(item.use === 'ok'
+        ? '安装前核对完整目录和文件内容。需要运行脚本、附件不全或已有同名文件时会保留原状。'
+        : item.unavailableReason || '请按仓库说明安装') + '</p>';
     } else if (item.source === 'weclaw-tools') {
       body += '<p class="spz-muted">员工助手里装着的' + (item.kind === 'mcp' ? ' MCP 连接器' : '插件') + '，这里只展示名称，请在员工助手中使用。</p>';
     } else if (item.source === 'cloud' && item.use === 'unavailable') {
       body += '<p class="spz-muted">仅展示官方目录信息。</p>';
     } else if (item.source === 'cloud') {
-      body += `<p class="spz-muted">点「一键安装」会用官方命令行装进本机各家 AI，首次会先在后台装官方组件（约 1 分钟）。</p>`;
-    } else {
+      body += '<p class="spz-muted">按下方所选位置安装。首次会先在后台安装官方组件（约 1 分钟）。</p>';
+    } else if (!needsEmployeeSync(item)) {
       body += '<p class="spz-muted">来自 AgentCenter 插件市场，装给 CodeAgent 用。</p>';
     }
     if (item.use === 'installed' && item.source !== 'local' && item.source !== 'codeagent-expert') {
@@ -1079,7 +1281,7 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
     if (item.companyOnly) body += `<p class="spz-muted">标了「仅公司」：技能里用到公司内网地址、工号或公司邮箱，离开公司网络可能用不了${item.use === 'ok' || item.use === 'fix' ? '，不影响导入' : ''}。</p>`;
     const lastInstall = outcomeFor(item);
     if ((item.use === 'ok' || item.use === 'fix') && !(lastInstall?.installed.length && lastInstall.skipped.length)) {
-      const chips = item.source === 'cloud' ? '' : (data.targets || []).filter(t => (item.source !== 'agentcenter' || t.id === 'codeagent') && (item.source !== 'codeagent-expert' || t.id !== 'codeagent')).map(t => `<button type="button" class="spz-chip${detail.targets.has(t.id) ? ' on' : ''}" data-spz="target" data-target="${esc(t.id)}" aria-pressed="${detail.targets.has(t.id)}"${t.present ? '' : ` disabled title="这台电脑上没找到 ${esc(t.label)}"`}>${esc(t.label)}</button>`).join('');
+      const chips = (data.targets || []).filter(t => (item.source !== 'cloud' || compatible(item).includes(t.id)) && (item.source !== 'agentcenter' || t.id === 'codeagent') && (item.source !== 'codeagent-expert' || t.id !== 'codeagent')).map(t => `<button type="button" class="spz-chip${detail.targets.has(t.id) ? ' on' : ''}" data-spz="target" data-target="${esc(t.id)}" aria-pressed="${detail.targets.has(t.id)}"${t.present ? '' : ` disabled title="这台电脑上没找到 ${esc(t.label)}"`}>${esc(t.label)}</button>`).join('');
       if (chips) body += `<h3>装到</h3><div class="spz-chips">${chips}</div>`;
     }
     const line = detail.note ? `<div class="spz-line${detail.note.ok ? ' ok' : ' bad'}" title="${esc(detail.note.text)}"><span>${esc(detail.note.text)}</span>${detail.note.retry ? `<button type="button" class="spz-btn s" data-spz="retry"${busy ? ' disabled' : ''}>重试</button>` : ''}</div>` : '';
@@ -1096,12 +1298,15 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
     const bar = $('.spz-bar');
     let html = '';
     const q = query.trim();
+    const retryCatalog = () => '<span class="bad" title="' + esc(cloud.error) + '">' + esc(cloud.error) + '</span>' + (cloud.needsLogin ? '<button class="spz-btn s" data-spz="w3-login">登录 w3</button>' : '<button class="spz-btn s" data-spz="rescan">重试</button>');
     if (pack) html = `<span class="spz-spin" aria-hidden="true"></span><span>正在装新人必装 ${Math.min(pack.done + 1, pack.total)}/${pack.total}：${esc(pack.current)}… 已用 <b data-spz-secs="${pack.at}">${secs(pack.at)} 秒</b></span>`;
-    else if (category === 'newcomer' && !q && data && planNewcomerPack(data.items).toInstall.length && !data.provisional) {
+    else if (category === 'newcomer' && !q && data && packPlan().toInstall.length && !data.provisional) {
       // 目录同步中、某一路出错、浏览过官方目录时都不遮住新人包入口（审查 P1）：状态条让位给「一键装齐」
-      const plan = planNewcomerPack(data.items);
-      html = `<button type="button" class="spz-btn s p" data-spz="pack"${busy ? ' disabled' : ''}>一键装齐新人必装（${plan.toInstall.length} 款）</button><span>装进本机已有的全部 AI，已装的自动跳过</span>`;
-    } else if (modern && cloud.enabled && cloudSearch?.query === q) {
+      const plan = packPlan();
+      html = `<button type="button" class="spz-btn s p" data-spz="pack"${busy ? ' disabled' : ''}>一键装齐新人必装（${plan.toInstall.length} 款）</button><span>${modern && tool ? '只装到 ' + tools[tool][1] : '装进本机已有的全部 AI'}，已装的自动跳过</span>`;
+      // 新人包和市场故障可能同时出现。保留安装按钮，也让用户当场重试或登录。
+      if (companyMarket && !cloud.loading && cloud.error) html += retryCatalog();
+    } else if (modern && canSearchCloud() && cloud.enabled && cloudSearch?.query === q) {
       const cs = cloudSearch;
       const progress = '官方目录已查 ' + cs.last + (cs.pages ? ' / ' + cs.pages : '') + ' 页';
       if (cs.loading) html = '<span>' + (cs.last ? progress : '正在加载官方目录') + ' · 每页通常 2–10 秒，已用 <b data-spz-secs="' + cs.at + '">' + secs(cs.at) + ' 秒</b></span>';
@@ -1110,11 +1315,11 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
         + (cs.nextScope ? '<button class="spz-btn s" data-spz="cloud-search" data-more="1">' + (cs.error ? '重试' : '加载更多') + '</button>' : '');
     } else if (cloud.loading && companyMarket) {
       html = '<span>' + (cloud.progress === '正在读取内源仓库' ? cloud.progress : '正在同步市场目录' + (cloud.progress ? ' · ' + cloud.progress : '')) + '</span>';
-    } else if (cloud.error && companyMarket && !q) {
-      html = '<span>' + esc(cloud.error) + '</span>' + (cloud.needsLogin ? '<button class="spz-btn s" data-spz="w3-login">登录 w3</button>' : '<button class="spz-btn s" data-spz="rescan">重试</button>');
-    } else if (q && cloud.enabled) {
+    } else if (cloud.error && companyMarket && (!q || !canSearchCloud())) {
+      html = retryCatalog();
+    } else if (q && canSearchCloud() && cloud.enabled) {
       const cs = cloudSearch && cloudSearch.query === q ? cloudSearch : null;
-      if (!cs) html = `<span>本机和精选里没有想要的？</span><button type="button" class="spz-btn s p" data-spz="cloud-search">搜全公司官方市场「${esc(q)}」</button><em>回车也能搜</em>`;
+      if (!cs) html = `<button type="button" class="spz-btn s p" data-spz="cloud-search">搜全公司官方市场「${esc(modern ? discovery.parseQuery(q).remote || q : q)}」</button><em>回车也能搜</em>`;
       else if (cs.loading) html = `<span class="spz-spin" aria-hidden="true"></span><span>正在搜全公司官方市场「${esc(q)}」… 已用 <b data-spz-secs="${cs.at}">${secs(cs.at)} 秒</b>，通常 2–10 秒</span>`;
       else if (cs.needsLogin) html = `<span>搜全公司官方市场要先登录 w3</span><button type="button" class="spz-btn s p" data-spz="w3-login">登录 w3</button><button type="button" class="spz-btn s" data-spz="w3-manual">手动登录</button>`;
       else if (cs.error && !(cs.items || []).length) html = `<span class="bad">全公司官方市场这次没搜到：${esc(cs.error)}</span><button type="button" class="spz-btn s" data-spz="cloud-search" data-retry="1">重试</button>`;
@@ -1126,7 +1331,7 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
   function renderAll() {
     if (!page) return;
     page.classList.toggle('spz-has-detail', !!(detail && itemById(detail.id))); // 先定卡片区宽度，再按宽度分页
-    renderHead(); renderSide(); renderGrid(); renderDrawer();
+    renderHead(); const hits = renderSide(); renderGrid(hits); renderDrawer();
   }
 
   function open() {
@@ -1144,6 +1349,8 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
   }
   function close() {
     if (!page || page.hidden) return;
+    const removal = page.querySelector('dialog.spz-remove[open]');
+    if (removal?.open) removal.close('cancel');
     panelWatch?.disconnect(); page.hidden = true; detail = null; document.body.classList.remove('skill-plaza-page-open');
     if (companyMarket) {
       generation++;
@@ -1179,4 +1386,4 @@ function importDepsNote(skippedDirs) {
   return names.length ? `；没有带上 ${names.join('、')} 这类依赖目录，用之前在技能目录里按说明安装一次依赖` : '';
 }
 
-module.exports = { createSkillPlazaPage, cardAction, toolBadge, filterItems, sourceNotices, sourceHint, importDepsNote, cardBadge, withCloudResults, compatible, marketCount, installScope };
+module.exports = { createSkillPlazaPage, cardAction, projectCard, removalTargets, choicesFor, canInstall, toolBadge, filterItems, sourceNotices, sourceHint, importDepsNote, cardBadge, withCloudResults, compatible, marketCount, installedSummary, installScope };

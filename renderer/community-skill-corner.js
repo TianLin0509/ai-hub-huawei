@@ -111,6 +111,7 @@ function mergeCompanySkills({ plazaList = null, communityCatalog = null } = {}) 
       description: String(it.summary || ''),
       category: it.category === 'writing' ? 'office' : (it.category === 'review' || it.category === 'debug' ? 'dev' : 'other'),
       use: isInstalled ? 'installed' : 'ok',
+      installedIn: Array.isArray(installedMap[it.id]?.targets) ? installedMap[it.id].targets : [],
       featured: true,
       author: it.authorNick || '',
       downloads: Number(it.downloads) || 0,

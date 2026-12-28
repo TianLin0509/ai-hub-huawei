@@ -4507,7 +4507,16 @@ class SessionManager extends EventEmitter {
     });
 
     if (isNativeCodex || isAcp) {
-      if (isNativeCodex) Object.assign(ptyProcess.options, buildNativeCodexOptions(info, opts, sessionEnv));
+      if (isNativeCodex) {
+        Object.assign(ptyProcess.options, buildNativeCodexOptions(info, opts, sessionEnv));
+        if (require('./distribution').target === 'company') {
+          // 只传本卡片的活会话引用，重建或切换写入方后旧实例立即失效。
+          ptyProcess.options.skillContext = {
+            current: () => this.sessions.get(id)?.pty === ptyProcess ? this.getSession(id) : null,
+            service: () => global.__hubCli,
+          };
+        }
+      }
       if (followsGlobalAccount) ptyProcess.options.accountOptions = (_target,env) => {
         const context = require('./agent-user-context').syncNativeUserContext({kind:'codex',nativeHome:env.CODEX_HOME,env,dataDir:getHubDataDir()});
         info.userContextWarning = context?.warning || null;
@@ -6759,6 +6768,7 @@ ${treeKill}
     const extra = require('./team-guide').joinExtras([require('./auto-dispatch-rules').autoRuleFor(purpose),
       require('./team-guide').teamGuideFor({ kind, purpose, hubTeamMember: opts.hubTeamMember, meetingId: opts.meetingId }),
       require('./powerpoint-guard').promptSection(),
+      require('./skill-plaza/guide').skillGuideFor({ ...opts, kind, purpose }),
       // 没挂的 Hub 小工具：一行命令行用法（包2 第二版）。
       require('./hub-tools-mcp/selection').onDemandRule(opts.hubToolsOnDemand, { kind, runtimeBackend: opts.runtimeBackend, nativeCodex: opts.nativeCodex })]);
     let rules = null;
@@ -6777,7 +6787,14 @@ ${treeKill}
   }
   // 原地重拉时判断要不要带组队指路的几项（core/team-guide.js）。Fields deciding the team guide on relaunch.
   static teamGuideOpts(info) {
+    // 原地重拉和恢复也保留与技能安装权限、执行方式有关的标记。
+    const flags = {};
+    for (const key of ['memberGuard', 'memberReadOnly', 'readOnly', 'workspaceGuard', 'permissionMode', 'codexSandbox',
+      'codeagentRemote', 'visitorAccess', 'hiddenFromSidebar', 'autonomous', 'nativeCodex']) {
+      if (info?.[key]) flags[key] = info[key];
+    }
     return { kind: info && info.kind, hubTeamMember: !!(info && info.hubTeamMember), meetingId: (info && info.meetingId) || null,
+      ...flags,
       ...(info && Array.isArray(info.hubToolsOnDemand) && info.hubToolsOnDemand.length ? { hubToolsOnDemand: info.hubToolsOnDemand } : {}),
       ...(info && info.runtimeBackend ? { runtimeBackend: info.runtimeBackend } : {}) };
   }

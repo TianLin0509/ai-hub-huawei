@@ -26,9 +26,16 @@ function familyOf(kind) {
 
 // 记录路径：会话绑定的路径优先；CodeAgent 会话常没有绑定路径，按原生会话 id 到号的配置目录里找
 // （core/codeagent-transcript-dirs.js，与子任务进度同一办法）。不取"最近改过的一份"，免得认错成别的会话。
-function locateTranscript(item, fsModule = fs) {
-  if (item && item.transcriptPath) return String(item.transcriptPath);
+function locateTranscript(item, fsModule = fs, dataDir) {
+  const explicit = String(item?.transcriptPath || '');
+  if (explicit && (!dataDir || fsModule.existsSync(explicit))) return explicit;
   if (!item || !require('./ai-kinds').isCodeAgentKind(item.kind) || !item.ccSessionId) return '';
+  // 卡片模式记录可能只存在于独立目录或归档，沿用同账号、同会话的恢复选取规则。
+  if (dataDir && item.codeagentConfigDir) {
+    const copy = require('./codeagent-card-home').bestSessionCopy({ dataDir, fsModule,
+      configDir: item.codeagentConfigDir, cwd: item.cwd, sessionId: item.ccSessionId });
+    if (copy) return copy.file;
+  }
   try {
     const path = require('path');
     for (const dir of require('./codeagent-transcript-dirs').transcriptDirs(item, fsModule)) {

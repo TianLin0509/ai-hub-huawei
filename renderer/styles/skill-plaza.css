@@ -42,6 +42,10 @@
 .spz-info .spz-btn{display:block;margin-left:auto;padding:6px 20px;background:var(--hw-brand);border-color:var(--hw-brand);color:var(--hw-text-on)}
 .spz-info .spz-btn:hover{background:var(--hw-brand-hover)}
 .spz-info::backdrop{background:rgba(var(--rgb-scrim),.25)}
+.spz-remove-actions{display:flex;justify-content:flex-end;gap:10px}
+.spz-info .spz-remove-actions .spz-btn{margin:0}
+.spz-info .spz-remove-actions .spz-btn:first-child{background:var(--sf);color:var(--hw-text-1);border-color:var(--bd)}
+.spz-info .spz-remove-actions .spz-btn:first-child:hover{background:var(--sf2)}
 .spz-grid{flex:1;min-height:0;overflow:hidden;display:grid;grid-auto-rows:138px;gap:12px;align-content:start}
 .spz-card{display:flex;flex-direction:column;gap:6px;min-width:0;padding:12px 14px;background:var(--sf);border:1px solid var(--ln);border-radius:12px;cursor:pointer;transition:border-color var(--hw-t-fast,.12s),box-shadow var(--hw-t-fast,.12s)}
 .spz-card:hover{border-color:color-mix(in srgb,var(--b) 35%,var(--ln))}
@@ -174,6 +178,11 @@
 .spz-market .spz-types button[aria-pressed=true]{font-weight:600}
 .spz-market small{color:var(--t3);font-size:12px;white-space:nowrap}
 .spz-market .spz-types small{margin-left:auto;overflow:hidden;text-overflow:ellipsis}
+.spz-market .spz-types button{white-space:nowrap}
+.spz-market .spz-types .spz-ready{border:1px solid var(--ln);margin-left:6px;padding:5px 10px;font-size:13px}
+.spz-market .spz-types .spz-ready[aria-pressed=true]{border-color:var(--b)}
+.spz-market .spz-cf small{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--t2)}
+@media(max-width:1100px){.spz-market .spz-types button{padding-inline:9px}}
 .spz-market .spz-grid{gap:14px}
 .spz-market .spz-card{padding:14px 16px;border-radius:14px;gap:6px;container-type:inline-size;overflow:hidden}
 .spz-market .spz-ct{justify-content:flex-start;gap:11px}
@@ -199,3 +208,4 @@
 @container (max-width:296px){.spz-market .spz-card small{display:none}}
 @media(max-width:1190px){.spz-market .spz-head{gap:6px;padding-inline:12px}.spz-market .spz-head h1{font-size:17px}.spz-market .spz-head .spz-btn{padding-inline:8px}.spz-market .spz-pager small{display:none}}
 @media(max-height:810px){.spz-market .spz-head{padding-block:10px}.spz-market .spz-card{padding:11px 14px}.spz-market .spz-cat{height:33px}}
+.spz-plugin-name{box-sizing:border-box;width:100%;font:inherit;color:inherit;background:var(--bg);padding:8px 10px;border:1px solid var(--ln);border-radius:6px;user-select:all}

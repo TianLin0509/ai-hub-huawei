@@ -213,7 +213,7 @@ class SkillPlazaService {
     const items = [];
     for (const r of rows) {
       if (r.type !== 'skill' || excludeNames.has(r.name)) continue;
-      const sources = (r.sources || []).filter(s => LOCAL_AGENTS.has(s.agent) && !String(s.scope || '').startsWith('project:'));
+      const sources = (r.sources || []).filter(s => !s.missing && LOCAL_AGENTS.has(s.agent) && !String(s.scope || '').startsWith('project:'));
       if (!sources.length) continue;
       const item = { id: 'local:' + r.name, source: 'local', name: r.name, displayName: r.displayName || r.name,
         description: String(r.summary || r.description || ''), category: rules.classifyCategory(r.name, r.description),
@@ -369,7 +369,8 @@ class SkillPlazaService {
     const extra = cloud.enabled ? scenes.curatedCloudItems({ installedNames }) : [];
     const placeholders = cloud.enabled ? scenes.curatedPlaceholders(base, { weclawPresent: c.weclaw.present }) : [];
     // #3053：Hub 记录装过的官方技能，卡片上给「移除」（本机同名卡片也认，移除时按官方技能的记录删）。
-    const cloudOwned = new Set(cloudLedger.ownedIds(this.dataDir, this.fs || undefined));
+    const locations = cloudLedger.ownedTargets(this.dataDir, this.fs || undefined);
+    const cloudOwned = new Set(locations.keys());
     // 只给本机 / 官方卡打标；按技能名或目录名、忽略大小写对（SKILL.md 里的 name 可能和目录名不一样，#3053 审查）。
     const ownedLower = new Map([...cloudOwned].map(k => [k.slice('cloud:skill:'.length).toLowerCase(), k]));
     const ownedKey = i => {
@@ -379,7 +380,7 @@ class SkillPlazaService {
       return null;
     };
     const items = [...base, ...extra, ...placeholders].map(i => (i.scene ? i : { ...i, scene: scenes.classifyScene(i) }))
-      .map(i => { const k = ownedKey(i); return k ? { ...i, cloudRemovableId: k } : i; });
+      .map(i => { const k = ownedKey(i); return k ? { ...i, cloudRemovableId: k, removableIn: locations.get(k) } : i; });
     return {
       items,
       // 每一路：present 在不在、count 几个；error 这一路读失败的原因（界面就地显示并给「重试」）；reason 不在或没技能的说明。
@@ -409,18 +410,24 @@ class SkillPlazaService {
     return this.run('preview', this.ctx({ id }));
   }
 
-  async import({ id, targets, acknowledgeRewrite } = {}, task) {
+  async import({ id, targets, acknowledgeRewrite, onlyNew } = {}, task) {
     if (typeof id !== 'string' || !id || id.length > 200) throw new Error('请选择一个技能');
     if (id.startsWith('local:')) throw new Error('这个技能已经装在本机，到「资源 → 工具」里管理');
+    if (id.startsWith('inner:')) return require('./inner-install').installInner(this, id, targets, task);
     if (id.startsWith('cloud:')) {
       const [, kind, ...rest] = id.split(':');
-      return this.cloudInstall({ kind, id: rest.join(':') }, task);
+      return this.cloudInstall({ kind, id: rest.join(':'), targets, onlyNew }, task);
     }
     if (id.startsWith('curated:')) throw new Error('这是员工助手自带的公司官方技能：先装上员工助手并登录一次，再点刷新');
     if (id.startsWith('cae:')) return this.importExpert({ id, targets }, task);
     if (id.startsWith('agentcenter:')) {
       if (!this.marketAvailable()) throw new Error('这台电脑没装 CodeAgent（或当前版本不支持 AgentCenter），装好 CodeAgent 后点刷新再试');
       const item = await this.find(id);
+      if (onlyNew) {
+        const t = this.targets().find(x => x.id === 'codeagent' && x.present);
+        if (!t || !scenes.validAgcId(item.name)) throw Error('安装位置或名称不匹配，请在技能页安装');
+        assertVacant(this.fs || require('node:fs'), t, item.name);
+      }
       task?.begin('正在通过 CodeAgent 下载并安装', 60);
       const r = await this.market.install(item.marketId);
       this.changed();
@@ -439,7 +446,7 @@ class SkillPlazaService {
       if (!target.present) skipped.push({ target: t, reason: `本机没有检测到 ${target.label}` });
       else chosen.push(target);
     }
-    const res = await this.write('import', this.ctx({ id, chosen, skipped, acknowledgeRewrite: acknowledgeRewrite === true }), `导入 ${id.slice(source.ID_PREFIX.length)}`, task);
+    const res = await this.write('import', this.ctx({ id, chosen, skipped, onlyNew: onlyNew === true, acknowledgeRewrite: acknowledgeRewrite === true }), `导入 ${id.slice(source.ID_PREFIX.length)}`, task);
     const { name, ...data } = res;
     return data;
   }
@@ -463,12 +470,19 @@ class SkillPlazaService {
     return { installed: res.installed, skipped: res.skipped };
   }
 
-  async remove({ id } = {}) {
+  async remove({ id, targets: onlyTargets, archivePool } = {}) {
     if (typeof id !== 'string' || !id) throw new Error('请选择一个技能');
+    if (onlyTargets !== undefined) {
+      const known = new Set(this.targets().map(t => t.id));
+      if (!Array.isArray(onlyTargets) || !onlyTargets.length || onlyTargets.some(x => !known.has(x)))
+        throw new Error('请选择有效的移除位置');
+      onlyTargets = [...new Set(onlyTargets)];
+    }
+    const poolCopies = archivePool === true && onlyTargets?.includes('codeagent') ? { archived: 0, kept: 0, incomplete: 0 } : undefined;
     if (id.startsWith('skill:')) {
       const res = await installer.serializeLedgerWrite(this.dataDir, () => {
         try {
-          const out = plazaInstaller.removeSkill(id, { dataDir: this.dataDir, homeDir: this.homeDir, codeagentDir: this.codeagentDir, fs: this.fs || undefined });
+          const out = plazaInstaller.removeSkill(id, { onlyTargets, poolCopies, dataDir: this.dataDir, homeDir: this.homeDir, codeagentDir: this.codeagentDir, fs: this.fs || undefined });
           this.changed();
           try { this.onChanged({ op: 'remove', id, ok: true }); } catch {}
           this.log(`移除社区精选 ${id}：完成`);
@@ -480,18 +494,18 @@ class SkillPlazaService {
           throw error;
         }
       });
-      return { removed: res.removed || [], ...(res.skipped?.length ? { kept: res.skipped, reasons: res.skipped.map(s => s.reason) } : {}) };
+      return { ...require('./pool-copies').summary(res.poolCopies), removed: res.removed || [], ...(res.skipped?.length ? { kept: res.skipped, reasons: res.skipped.map(s => s.reason) } : {}) };
     }
     if (id.startsWith('cloud:skill:')) {
       // #3053：官方市场技能只删 Hub 记录过、内容对得上的那几处；用户自己放的同名技能和旧版本装的不动。
-      const res = await installer.serializeLedgerWrite(this.dataDir, () => cloudLedger.removeInstalled(this.dataDir, id, this.targets(), { io: this.fs || undefined }));
+      const res = await installer.serializeLedgerWrite(this.dataDir, () => cloudLedger.removeInstalled(this.dataDir, id, this.targets(), { onlyTargets, poolCopies, io: this.fs || undefined }));
       this.changed();
       try { this.onChanged({ op: 'remove', id, ok: !res.kept.length }); } catch { /* 通知失败不影响结果 */ }
-      this.log(`移除官方技能 ${id}：删 ${res.removed.length} 处，保留 ${res.kept.length} 处`);
-      return { removed: res.removed, ...(res.kept.length ? { kept: res.kept, reasons: res.kept.map(k => k.reason) } : {}) };
+      this.log(`移除市场技能 ${id}：删 ${res.removed.length} 处，保留 ${res.kept.length} 处`);
+      return { ...require('./pool-copies').summary(res.poolCopies), removed: res.removed, ...(res.kept.length ? { kept: res.kept, reasons: res.kept.map(k => k.reason) } : {}) };
     }
-    if (!id.startsWith(source.ID_PREFIX)) throw new Error('只能移除从员工助手、社区精选或官方市场装的技能；其他技能到「资源 → 工具」里管理');
-    return this.write('remove', this.ctx({ id }), `移除 ${id.slice(source.ID_PREFIX.length)}`);
+    if (!id.startsWith(source.ID_PREFIX)) throw new Error('只能移除从员工助手、社区精选、内源或官方市场装的技能；其他技能到「资源 → 工具」里管理');
+    return this.write('remove', this.ctx({ id, onlyTargets, poolCopies }), `移除 ${id.slice(source.ID_PREFIX.length)}`);
   }
 
   async delegate({ id } = {}) {
@@ -521,7 +535,7 @@ class SkillPlazaService {
    * 装一个官方市场资产：本机有官方命令行就直接装；没有时回 { needAgc:true }，界面给「一键安装官方市场组件并装入技能」，
    * 用户点了再带 setupAgc:true 进来，先装组件再装技能。
    */
-  async cloudInstall({ kind, id, setupAgc, targets } = {}, task) {
+  async cloudInstall({ kind, id, setupAgc, targets, onlyNew } = {}, task) {
     if (!this.agc || !this.cloudStatus().enabled) throw new Error('这个版本没有开放官方市场');
     if (!scenes.AGC_KINDS.has(kind) || !scenes.validAgcId(id)) throw new Error('技能编号不对，请刷新后重试');
     const destinations = () => {
@@ -546,9 +560,12 @@ class SkillPlazaService {
     const r = await installer.serializeLedgerWrite(this.dataDir, async () => {
       task?.check();
       const chosen = destinations();
+      if (onlyNew && kind === 'skill') {
+        for (const t of chosen.filter(x => x.present)) assertVacant(this.fs || require('node:fs'), t, id);
+      }
       // #3053：装之前就有同名目录的不认领（可能是用户自己的）；Hub 真正写进去的记进台账，之后才能从本页移除。
       // 官方命令会用 -f 覆盖同名目录：装前先把用户自己的同名技能挪进备份，备份失败就不装（负责人 12-23 定）。
-      const backups = kind === 'skill' ? cloudLedger.backupUserCopies(this.dataDir, id, chosen.filter(t => t.present), { io: this.fs || undefined }) : [];
+      const backups = kind === 'skill' && !onlyNew ? cloudLedger.backupUserCopies(this.dataDir, id, chosen.filter(t => t.present), { io: this.fs || undefined }) : [];
       const before = kind === 'skill' ? cloudLedger.snapshotBefore(id, chosen, this.fs || undefined) : null;
       // 取消能当场生效的目标：技能目录此刻确实不存在（用户自己的同名技能已挪进备份），里面的东西都是这次写的（#3143）。
       // 重装 Hub 装过的技能、连接器和命令行工具（改的是现有配置）不中止，等当前这步写完。
@@ -556,7 +573,7 @@ class SkillPlazaService {
       const missing = dir => { try { io.lstatSync(dir); return false; } catch (error) { return error.code === 'ENOENT'; } };
       const abortable = kind === 'skill' ? chosen.filter(t => t.present && t.dir && missing(path.join(t.dir, id))).map(t => t.id) : [];
       let out;
-      try { out = await this.agc.install({ kind, id, targets: chosen, abortable }, task); }
+      try { out = await this.agc.install({ kind, id, targets: chosen, abortable, ...(onlyNew ? { onlyNew: true } : {}) }, task); }
       catch (error) {
         // 装失败：用户那份挪回原处；挪不回的把备份位置带进报错（负责人 12-23 抽查：以前这里的说明被丢掉）
         const notes = cloudLedger.restoreUnused(backups, [], { io: this.fs || undefined }).filter(b => b.note).map(b => `${b.label || b.target}：${b.note}`);
@@ -594,6 +611,16 @@ class SkillPlazaService {
       // 台账没写上（单一故障就会碰到）：告诉用户这次装的以后不能在这里移除（负责人 12-23）
       message: [r.ok ? '' : (r.skipped[0]?.reason || ''), ...(r.owned?.error ? [`这次安装没能记下来（${r.owned.error}），以后不能在这里一键移除，需要时请到「资源 → 工具」里手动删`] : []), ...(r.backups || []).map(b => b.restored ? `${b.label} 里原有的同名技能已放回原处` : b.note ? `${b.label}：${b.note}` : `${b.label} 里原有的同名技能已备份到 ${b.to}`)].filter(Boolean).join('；') };
   }
+}
+function assertVacant(io, target, name) {
+  const dir = path.join(target.dir, name);
+  if (path.resolve(path.dirname(dir)) !== path.resolve(target.dir) || installer.targetChainProblem(io, target.dir, dir))
+    throw Error('安装位置不安全，请在技能页核对');
+  try { io.lstatSync(dir); } catch (e) {
+    if (e.code === 'ENOENT') return;
+    throw Error('无法核对安装位置，未写入');
+  }
+  throw Error('目标已有同名文件，未覆盖，请在技能页核对');
 }
 function safePresent(agc) { try { return agc.present() === true; } catch { return false; } }
 

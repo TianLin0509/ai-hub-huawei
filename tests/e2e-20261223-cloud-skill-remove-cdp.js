@@ -174,7 +174,24 @@ async function main() {
       const drawerButtons = where === 'drawer' ? await ev(`[...document.querySelectorAll('${P} .spz-drawer:not([hidden]) [data-spz]')].map(b=>b.dataset.spz+':'+b.textContent.trim())`) : null;
       await shot('s2-remove-button');
       const backupBefore = tree(s1Backup);
-      await click(where === 'drawer' ? `${P} .spz-drawer:not([hidden]) [data-spz="remove"]` : `${P} .spz-card[data-id=${JSON.stringify(found)}] [data-spz="remove"]`);
+      const openConfirmation = () => click(where === 'drawer' ? `${P} .spz-drawer:not([hidden]) [data-spz="remove"]` : `${P} .spz-card[data-id=${JSON.stringify(found)}] [data-spz="remove"]`);
+      const verifyPrompt = async () => {
+        const copy = await until("document.querySelector('dialog.spz-remove[open] p')?.textContent", '移除范围');
+        if (!owned.length || (owned.includes('claude') && !/Claude/.test(copy))
+          || (owned.includes('codeagent') && !/CodeAgent/.test(copy)) || /Codex|共享目录/.test(copy)) throw Error('移除位置与登记不一致');
+      };
+      const original = [tree(claudeDir(S1)), tree(cacDir(S1)), tree(agentsDir(S1))];
+      await openConfirmation();
+      await verifyPrompt();
+      await click('.spz-remove[open] button:first-child');
+      await until("!document.querySelector('dialog.spz-remove')", '取消移除');
+      digest.cancelled = [tree(claudeDir(S1)), tree(cacDir(S1)), tree(agentsDir(S1))]
+        .every((after, i) => after ? same(original[i], after) : !original[i])
+        && same(backupBefore, tree(s1Backup)) && ledgerKey(S1)?.targets.length === owned.length;
+      if (!digest.cancelled) throw Error('取消后原件、安装记录或备份发生变化');
+      await openConfirmation();
+      await verifyPrompt();
+      await click('.spz-remove[open] [data-confirm-remove]');
       // 成功时界面弹一句提示（toast），没删干净时在提示条里说原因
       const ui = await until(`(()=>{const t=document.body.innerText;const m=t.match(/[^\\n]*(已移除|没删干净|没移除)[^\\n]*/);return m?m[0].trim():''})()`, 'S2 移除结果', 30000);
       await idle();
@@ -224,7 +241,13 @@ async function main() {
   digest.seconds = Math.round((Date.now() - t0) / 1000);
   try { fs.rmSync(root, { recursive: true, force: true }); digest.tempCleaned = true; } catch (e) { digest.tempCleaned = false; digest.failures.push('临时目录没删掉：' + e.code); }
   digest.pass = digest.failures.length === 0;
-  console.log('CLOUD_REMOVE_DIGEST ' + JSON.stringify(digest));
+  if (process.argv.includes('--brief')) {
+    // 跨机只需回传场景、失败类型与清理结果。完整截图和临时路径不离开测试目录。
+    const reasons = ['等待超时', '移除位置', '取消后', '没有', '找不到', '挡住', '备份失败', 'EPERM', 'EACCES', 'ENOENT', 'TypeError'];
+    const scenarios = Object.entries(digest.scenarios).map(([key, s]) => [key, !!s.pass, reasons.filter(tag => s.error?.includes(tag))]);
+    console.log(JSON.stringify({ scenarios, pass: digest.pass, cancelled: digest.cancelled, clean: digest.tempCleaned,
+      loginFiles: digest.welinkCopies.length, failures: digest.failures.length, seconds: digest.seconds }));
+  } else console.log('CLOUD_REMOVE_DIGEST ' + JSON.stringify(digest));
   process.exitCode = digest.pass ? 0 : 1;
 }
 main().catch(e => { console.error(e); process.exitCode = 1; });

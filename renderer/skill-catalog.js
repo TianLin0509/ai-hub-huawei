@@ -131,19 +131,25 @@ async function installSkill(ipc, item, { targets = null, setupAgc = false, ackno
   return { ok: installed.length > 0, installed, skipped, skippedDirs: d.skippedDirs, text: installed.length ? `已安装「${title(item)}」，新开会话即可使用` : (d.message || (skipped[0] && skipped[0].reason) || '未能完成安装，请检查本机 AI 配置') };
 }
 
-/** 移除：内源精选走社区台账，其余走技能广场台账。 */
-async function removeSkill(ipc, item) {
-  const ch = item && item.channel === 'community-plaza' ? 'community-plaza:remove' : 'skill-plaza:remove';
+/** 技能页定向移除经过统一校验。社区其他入口仍沿用原来的社区命令。 */
+async function removeSkill(ipc, item, targets) {
+  const ch = targets === undefined && item && item.channel === 'community-plaza' ? 'community-plaza:remove' : 'skill-plaza:remove';
   // 只有本机 / 官方卡才按官方技能记录移除；员工助手、社区、内源卡照旧用自己的编号（#3053 审查：同名时不劫持）
   const id = item && ['local', 'cloud'].includes(item.source) && item.cloudRemovableId ? item.cloudRemovableId : item.id;
-  const r = await ipc.invoke(ch, { id });
+  const archivePool = Array.isArray(targets) && targets.includes('codeagent');
+  const r = await ipc.invoke(ch, targets === undefined ? { id } : { id, targets, ...(archivePool ? { archivePool: true } : {}) });
   if (!r || r.ok === false) throw new Error(errOf(r, '移除失败'));
   const d = r.data || r;
-  if (d && Array.isArray(d.kept) && d.kept.length) return { ok: false, text: `没删干净：${(d.reasons || []).join('；') || '有目录没能删除'}` };
+  const copies = d?.poolCopies;
+  let details = '';
+  if (copies?.archived) details += '。已将号池中 ' + copies.archived + ' 份相同副本移到应用数据目录 skill-plaza/backups';
+  if (copies?.kept) details += '。有 ' + copies.kept + ' 份号池副本内容不同，已保留';
+  if (copies?.incomplete) details += '。部分号池副本无法核实或移动，可能仍可用，请检查号池';
+  if (d && Array.isArray(d.kept) && d.kept.length) return { ok: false, text: `没删干净：${(d.reasons || []).join('；') || '有目录没能删除'}` + details };
   const left = d && d.result && Array.isArray(d.result.skipped) ? d.result.skipped : [];
   if (left.length) return { ok: false, text: `没删干净：${left.map(x => x.reason).filter(Boolean).join('；') || '有目录没能删除'}` };
   if (d && d.pending) return { ok: true, pending: true, text: d.message || '仍在后台进行，完成后页面会自动刷新' };
-  return { ok: true, text: `已移除「${title(item)}」` };
+  return { ok: true, text: `已移除「${title(item)}」` + details };
 }
 
 /** 委托员工助手：复制建议提示词并打开员工助手。 */

@@ -2642,7 +2642,7 @@ function createW3LoginCenter({
     activeBuiltinPages = Math.max(0, activeBuiltinPages - 1);
   }
 
-  async function runBuiltinPage({ feature = '', signal = null, cookieFilter = null, writes = false }, fn) {
+  async function runBuiltinPage({ feature = '', signal = null, cookieFilter = null, writes = false, readerHome = null }, fn) {
     const myEpoch = signOutEpoch;
     const ac = new AbortController();
     const signals = [signal, stopSignal.signal, ac.signal, ...(!writes ? [signOut.signal] : [])].filter(Boolean);
@@ -2691,6 +2691,7 @@ function createW3LoginCenter({
 
       ephem = await builtin.openBuiltinEphemeralPage({
         portalUrl,
+        readerHome: !writes && feature === 'w3-reader' && typeof readerHome === 'function' ? readerHome : null,
         cookies: mergedCookies,
         cookieFilter,
         testHooks,

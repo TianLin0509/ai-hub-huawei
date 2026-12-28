@@ -103,6 +103,123 @@ test('an error first seen while idle stays baseline for the next turn', async ()
   assert.strictEqual(finished.length, 0);
 });
 
+// #3220 邻近路径。第一条沿用 12-11 的终端样本，其余对照群聊已收录的限流、服务错误。
+test('CodeAgent 服务繁忙会结束本轮，不能按模型权限被收回处理', async () => {
+  const { entry, state, watch, finished, errors } = fake([]);
+  await watch.tick();
+  entry.agentTurnActive = true;
+  entry.lastOutputAt = 2;
+  state.rows = ['✗ SessionRequestError', '内部模型服务繁忙，请稍后重试', ''];
+  state.text = state.rows.join('\n');
+  await watch.tick();
+  assert.equal(finished.length, 1);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].message, /内部模型服务繁忙/);
+  assert.equal(errors[0].modelRevoked, null);
+});
+
+test('错误标题本身不能把服务忙和限流变成侧栏「模型不可用」', () => {
+  const { classifyRuntimeError } = require('../core/session-runtime-issue');
+  for (const [detail, flag] of [
+    ['内部模型服务繁忙，请稍后重试', 'transient'],
+    ['模型服务 503 Service Unavailable', 'transient'],
+    ['429 Too Many Requests', 'rateLimited'],
+  ]) {
+    const [found] = findScreenErrors(['✗ SessionRequestError', detail, '']);
+    const message = describeScreenError(found);
+    const out = classifyRuntimeError(message);
+    assert.equal(out.fault, null, detail);
+    assert.ok(out.selfHeal?.[flag], detail);
+    assert.ok(!found.modelRevoked, detail);
+  }
+});
+
+// 同一故障在终端会带通用标题，卡片可能只带正文。两处都不应从标题推断撤权。
+const busyDetails = [
+  '服务器繁忙，请稍后重试', '当前模型繁忙，请稍后再试', '模型暂时不可用，请稍后再试',
+  '内部模型服务正忙', '系统繁忙', '网关繁忙', '模型服务过载',
+  '模型调用失败 HTTP 502 Bad Gateway', '模型服务 504 Gateway Timeout', '模型服务 529 overloaded',
+  '模型服务 500 Internal Server Error', 'Model temporarily unavailable', 'Model service unavailable (503)',
+  'Model X is temporarily not available', 'Model endpoint: 503 temporarily unavailable',
+];
+const rateDetails = ['模型请求被限流', '当前模型并发超限', '请求频繁，请稍后再试', '模型暂时不可用，HTTP 429 Too Many Requests'];
+for (const [label, details, tag] of [
+  ['繁忙', busyDetails, 'transient'], ['限流', rateDetails, 'rateLimited'],
+]) test('临时' + label + '不要求换模型，读屏、卡片与侧栏都保留具体原因', () => {
+  const { classifyRuntimeError } = require('../core/session-runtime-issue');
+  const misses = [];
+  for (const msg of details) {
+    const [found] = findScreenErrors(['✗ SessionRequestError', msg, '']);
+    assert.ok(found && !found.noAccess, msg);
+    const screen = describeScreenError(found);
+    assert.ok(screen.includes(msg));
+    if (found.modelRevoked || classifyModelRevocation(msg) ||
+        ![msg, screen].every(s => classifyRuntimeError(s).selfHeal?.[tag])) misses.push(msg);
+  }
+  assert.deepEqual(misses, []);
+});
+
+test('通用报错仍有提示，不锁定模型；登录、额度与成员报错走各自分类', () => {
+  const { classifyRuntimeError } = require('../core/session-runtime-issue');
+  const { classify } = require('../core/team-stuck-classify');
+  for (const msg of ['工具配置失败', '登录已过期', '已达到 4 亿 tokens 上限', 'HTTP 502', 'HTTP 504', 'HTTP 529']) {
+    const [found] = findScreenErrors(['✗ SessionRequestError', msg + ' [SessionRequestError_002]', '']);
+    const out = classifyRuntimeError(describeScreenError(found));
+    assert.notEqual(out.fault?.kind, 'model', msg);
+    if (msg === '工具配置失败') assert.ok(out.fault, msg);
+    if (/HTTP/.test(msg)) assert.equal(out.selfHeal?.transient, true, msg);
+    const team = classify('SessionRequestError ' + msg, { failed: true });
+    assert.doesNotMatch(team?.message || '', /模型权限或配置不可用/, msg);
+  }
+});
+
+test('上游 403 的排查建议不代表模型已被撤权，保留上游给出的确切原因', async () => {
+  const { upstreamHttpMessage } = await import('../core/company-proxy/failure-text.mjs');
+  const { classifyRuntimeError } = require('../core/session-runtime-issue');
+  const generic = upstreamHttpMessage(403, '错误码 40301');
+  assert.equal(classifyModelRevocation(generic), null);
+  assert.equal(classifyRuntimeError(generic).fault?.kind, 'auth');
+  const denied = upstreamHttpMessage(403, '当前模型的权限已被撤销');
+  assert.ok(classifyModelRevocation(denied));
+  assert.equal(classifyRuntimeError(denied).fault?.kind, 'model');
+});
+
+test('真实管控样本只提示部门管控，不发换模型确认', () => {
+  const { classifyRuntimeError } = require('../core/session-runtime-issue');
+  for (const lines of [SAMPLE, ['✗ SessionRequestError', '部门已启用外部模型管控，当前账号对外部模型无权限', '']]) {
+    const [found] = findScreenErrors(lines);
+    assert.ok(found && !found.modelRevoked);
+    assert.equal(classifyModelRevocation(lines.join(' ')), null);
+    for (const free of [false, true]) assert.equal(classifyRuntimeError(describeScreenError(found, { free })).fault?.kind, 'policy');
+  }
+});
+
+test('未带标题的明确撤权、下线优先于同句服务忙，后台也不自动续跑', () => {
+  const { classifyRuntimeError } = require('../core/session-runtime-issue');
+  const { classifyFailure } = require('../core/auto-resume/decide');
+  for (const msg of ['当前模型被调整了权限', '当前模型的权限已被撤销', '模型已下线，服务繁忙',
+    '当前模型被调整了权限，503 Service Unavailable', 'Model GLM retired', 'model access denied']) {
+    assert.ok(classifyModelRevocation(msg), msg);
+    assert.equal(classifyRuntimeError(msg).fault?.kind, 'model', msg);
+    assert.equal(classifyFailure(msg), 'fatal', msg);
+  }
+  assert.equal(classifyFailure('服务器繁忙，请稍后再试'), 'transport');
+  assert.equal(classifyFailure('Model X is temporarily not available'), 'transport');
+  assert.equal(classifyFailure('Model X not available'), 'fatal');
+  assert.equal(classifyFailure('模型不可用，HTTP 429 Too Many Requests'), 'rate');
+  assert.equal(classifyFailure('模型请求被限流'), 'rate');
+});
+
+test('确有模型下线、权限调整和部门管控证据时，仍优先按具体原因处理', () => {
+  const { classifyRuntimeError } = require('../core/session-runtime-issue');
+  for (const detail of ['所选模型已下线', '当前模型被调整了权限，请更换模型']) {
+    const [found] = findScreenErrors(['✗ SessionRequestError', detail, '']);
+    assert.ok(found.modelRevoked, detail);
+    assert.equal(classifyRuntimeError(describeScreenError(found)).fault?.kind, 'model', detail);
+  }
+  assert.equal(classifyRuntimeError(SAMPLE.join(' ')).fault?.kind, 'policy');
+});
+
 test('model permission revocation rules cover Chinese and English CLI wording', () => {
   const samples = [
     'SessionRequestError 当前模型 GLM-5.2-WX-Auto 可能已经升级或被调整了权限，请更换模型',

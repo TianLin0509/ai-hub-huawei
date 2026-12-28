@@ -19,6 +19,11 @@ test('技能卡标适配能力，官方总量与本机列表分开，离线不�
   assert.ok(!compatible({ ...skill, kind: 'mcp' }, []).includes('dsh'));
   assert.deepEqual(compatible({ ...skill, source: 'agentcenter' }, []), ['codeagent']);
   assert.equal(marketCount({}, 64), '当前列表 64 项');
+  const empty = { complete: true, loaded: true, items: [] };
+  assert.equal(marketCount(empty, 73), '未读到官方条目 · 当前列表 73 项');
+  assert.equal(marketCount({ ...empty, loading: true }, 73), '当前列表 73 项');
+  assert.equal(marketCount({ ...empty, items: [skill] }, 52), '当前列表 52 项');
+  assert.equal(marketCount({ ...empty, stale: true, items: [skill] }, 21), '上次同步 · 当前列表 21 项');
   assert.equal(marketCount({ stats: { assetCount: 42841 } }, 64), '官方市场 42,841 项　·　当前列表 64 项');
   assert.match(marketCount({ stale: true, stats: { assetCount: 42841 } }, 64), /上次官方统计/);
 });

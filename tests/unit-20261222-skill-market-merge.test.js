@@ -367,3 +367,28 @@ test('安装中卡片上的「取消」点得动；点了以后卡片马上写�
   assert.match(h.el('.spz-grid').innerHTML, /取消中，正在等待本步结束/);
   assert.match(cancel(), /disabled/, '已经在取消了，不能重复点');
 });
+
+test('全部工具装过一处，点另一处应显示安装入口，抽屉也不冒充已装', async t => {
+  const name = 'agentcenter-skill-finder', card = cloudItem(name);
+  const h = harness(t, { handlers: {
+    'skill-plaza:list': () => {
+      const record = listOf([]);
+      record.data.targets = [...TARGETS, { id: 'codeagent', label: 'CodeAgent', present: true }];
+      return record;
+    },
+    'skill-plaza:catalog': p => ({ ok: true, items: p.source === 'official' ? [card] : [] }),
+    'skill-plaza:cloud-install': () => ({ ok: true, data: { installed: [{ target: 'codeagent' }], skipped: [] } }),
+  } });
+  h.page.open(); await tick();
+  h.type(name); h.click('import', { id: card.id }); await tick(25);
+  assert.equal(h.count('skill-plaza:cloud-install'), 1);
+  assert.match(h.el('.spz-grid').innerHTML, /在会话里试用/);
+  h.type('给 Claude Code 安装 ' + name); await tick();
+  assert.doesNotMatch(h.el('.spz-grid').innerHTML, /在会话里试用/);
+  assert.match(h.el('.spz-grid').innerHTML, /data-spz="import"/);
+  h.click('detail', { id: card.id }); await tick();
+  assert.doesNotMatch(h.el('.spz-drawer').innerHTML, /在会话里试用/);
+  assert.match(h.el('.spz-drawer').innerHTML, /data-spz="import"/);
+  h.type('给 DSH 找会议纪要插件'); await tick();
+  assert.doesNotMatch(h.el('.spz-bar').innerHTML, /搜全公司官方市场/);
+});

@@ -342,3 +342,226 @@ test('[复审 af00c0e4] 后台终端按停（isMeta 中断行）、serve 拒绝�
   noAuto('不带 by user', exitCard([user('x', T), toolUseAt(T + 1), user('[Request interrupted for tool use]', T + 2)], { turnActive: true }));
   assert.equal(summarize([user('x', T), toolUseAt(T + 1), user('[Request interrupted for tool use]', T + 2)]).lastKind, 'interrupted');
 });
+
+// #3216：下班前手动打断，隔天再开 Hub。跨进程交接以会话记录和磁盘里的心跳为准。
+test('#3216 手动停止后，重启不把未退完的卡片或迟到的失败当成需要续跑', () => {
+  const now = Date.now();
+  const sessions = ['busy', 'failed', 'working'].map(id => ({ id, kind: 'codex', status: 'idle' }));
+  const r = rig({ sessions, now });
+  oldHub(r.dataDir, 1111, [
+    { ...sessions[0], structured: true, turnActive: true, stopped: true },
+    { ...sessions[1], structured: true, stopped: true, lastFailure: { at: now - MIN, message: 'stream disconnected before completion' } },
+    { ...sessions[2], structured: true, turnActive: true },
+  ], now - MIN);
+  r.svc.scanPreviousHubs();
+  assert.deepEqual(r.svc.list().map(c => c.sessionId), ['working']);
+  assert.ok(r.svc.list()[0].autoAt > 0);
+});
+
+test('#3216 工具授权已明确拒绝，即使下一秒关 Hub 也不能再自动发消息', () => {
+  const end = Date.now() - MIN;
+  const card = exitCard([user('核对运行结果', end - 5000), toolUseAt(end - 4000),
+    toolRes(end - 1000, 'The user rejected permission to use this tool', true)],
+    { kind: 'claude', turnActive: true }, { quitStartedAt: end, writtenAt: end });
+  assert.equal(card, null);
+});
+
+test('#3216 手动中止后、下次定时心跳前进程就结束，重开不误判成崩溃续跑', () => {
+  const dir = tmp();
+  let now = Date.now() - 36 * 3600_000;
+  const file = writeTx(dir, 'session.jsonl', [user('核对运行结果', now - 7000), toolUseAt(now - 5000)]);
+  const meta = { kind: 'claude', status: 'idle', transcriptPath: file };
+  const r = svcRig({ a: { pty: {}, agentTurnActive: true, agentTurnStartedAt: now - 6500, meta } }, { now: () => now, dataDir: dir });
+  r.service.writeHeartbeat();
+  now += 2000;
+  fs.appendFileSync(file, JSON.stringify(user('[Request interrupted by user]', now)) + '\n');
+  r.noteTurnAborted('a');
+  const next = rig({ dataDir: dir, pid: process.pid + 1, sessions: [{ ...meta, id: 'a' }] });
+  next.svc.scanPreviousHubs();
+  assert.deepEqual(next.svc.list().map(c => c.cause), []);
+});
+
+test('#3216 手动停止后终端里敲了键但没开新一轮，仍不应重启续跑', () => {
+  let now = Date.now() - MIN;
+  const e = { pty: {}, agentTurnStartedAt: now - 3000, meta: { kind: 'claude', status: 'idle' } };
+  const r = svcRig({ a: e }, { now: () => now });
+  r.noteTurnAborted('a');
+  e.lastRealInputAt = ++now;
+  assert.equal(r.factsOf('a').intent, 'stop');
+  e.agentTurnStartedAt = ++now;
+  assert.equal(r.factsOf('a').intent, null);
+});
+
+test('#3216 停止确认迟到不能盖住后来亲手发的消息或新开工的回合', () => {
+  let now = Date.now() - MIN;
+  const e = { pty: {}, agentTurnActive: true, agentTurnStartedAt: now - 2000, meta: { kind: 'claude', status: 'idle' } };
+  const r = svcRig({ a: e }, { now: () => now });
+  const at = now;
+  ++now;
+  r.noteUserInput('a');
+  r.noteTurnAborted('a', at);
+  assert.equal(r.factsOf('a').intent, null);
+  const at2 = ++now;
+  e.agentTurnStartedAt = ++now;
+  r.noteTurnAborted('a', at2);
+  assert.equal(r.factsOf('a').intent, null);
+});
+
+test('#3216 退出时已封存的心跳不受命令行收尾影响，真实中断仍可恢复', () => {
+  const dir = tmp();
+  let now = Date.now() - MIN;
+  const file = writeTx(dir, 'active.jsonl', [user('核对运行结果', now - 7000), toolUseAt(now - 5000)]);
+  const meta = { kind: 'claude', status: 'idle', transcriptPath: file };
+  const r = svcRig({ a: { pty: {}, agentTurnActive: true, agentTurnStartedAt: now - 6000, meta } }, { now: () => now, dataDir: dir });
+  r.beforeQuit();
+  now += 1000;
+  fs.appendFileSync(file, JSON.stringify(user('[Request interrupted by user]', now)) + '\n');
+  r.noteTurnAborted('a');
+  const next = rig({ dataDir: dir, pid: process.pid + 1, sessions: [{ ...meta, id: 'a' }] });
+  next.svc.scanPreviousHubs();
+  assert.equal(next.svc.list()[0]?.cause, 'hub-restart');
+  assert.ok(next.svc.list()[0]?.autoAt > 0);
+});
+
+// 直接读上次实例的文件，不能用正常退出帮崩溃场景补写心跳。
+test('#3216 刚停止又发新消息，不到下一次心跳就崩溃也能找回新回合', () => {
+  for (const kind of ['claude', 'codex']) {
+    const dir = tmp();
+    let at = Date.now() - MIN;
+    const file = writeTx(dir, 'turn.jsonl', [user('核对运行结果', at - 3000), toolUseAt(at - 2000)]);
+    const meta = { id: 'a', kind, status: 'idle', transcriptPath: file };
+    const e = { pty: {}, agentTurnActive: true, agentTurnStartedAt: at - 2900, meta };
+    const prev = svcRig({ a: e }, { now: () => at, dataDir: dir });
+    prev.service.writeHeartbeat();
+    const beat = () => JSON.parse(fs.readFileSync(path.join(prev.service.dir, 'live-' + process.pid + '.json')));
+    const stamp = beat().writtenAt;
+    prev.noteTurnAborted('a', ++at);
+    assert.ok(beat().sessions[0].stopped);
+    at += 1200;
+    e.agentTurnStartedAt = at;
+    prev.noteUserInput('a');
+    fs.appendFileSync(file, [user('再核对第二批结果', at), toolUseAt(at + 50)].map(v => JSON.stringify(v)).join('\n') + '\n');
+    assert.equal(beat().writtenAt, stamp, '不能替其他会话续心跳');
+    assert.ok(!beat().sessions[0].stopped, kind);
+    assert.equal(beat().sessions[0].turnStartedAt, at);
+    const next = rig({ dataDir: dir, pid: process.pid + 1, sessions: [meta] });
+    next.svc.scanPreviousHubs();
+    assert.deepEqual(next.svc.list().map(c => c.cause), ['hub-restart'], kind);
+  }
+});
+
+test('#3216 发送失败、仍在排队、旧的开工回执都不能清掉手动停止', () => {
+  let at = Date.now() - MIN;
+  const e = { pty: {}, agentTurnActive: true, agentTurnStartedAt: at, meta: { kind: 'codex', status: 'idle' } };
+  const r = svcRig({ a: e }, { now: () => at });
+  r.service.writeHeartbeat();
+  const stopped = () => JSON.parse(fs.readFileSync(path.join(r.service.dir, 'live-' + process.pid + '.json'))).sessions[0].stopped;
+  const stop = ++at;
+  r.noteTurnAborted('a', stop);
+  ++at;
+  r.noteUserInput('a', { pending: true });
+  assert.equal(r.factsOf('a').intent, 'stop');
+  r.noteTurnStarted('a', stop - 1);
+  assert.ok(stopped());
+  r.noteTurnStarted('a', ++at);
+  assert.equal(r.factsOf('a').intent, null);
+  assert.ok(!stopped());
+});
+
+test('#3216 拒绝授权后的首段输出仍属原消息，迟到的开工时间不能解除停止', () => {
+  let t = Date.now() - MIN;
+  const runtime = { connection: 'connected', state: 'waiting', submission: { submittedAt: t - 5000 }, startedAt: 0 };
+  const e = { pty: {}, info: { runtimeBackend: 'claude-stream-json', nativeRuntime: runtime },
+    meta: { kind: 'claude', status: 'idle' } };
+  const r = svcRig({ a: e }, { now: () => t });
+  r.service.writeHeartbeat();
+  const denied = ++t;
+  runtime.startedAt = t += 16;
+  runtime.state = 'completed';
+  r.noteTurnAborted('a', denied);
+  assert.equal(r.factsOf('a').intent, 'stop');
+  r.beforeQuit();
+  const saved = JSON.parse(fs.readFileSync(path.join(r.service.dir, 'live-' + process.pid + '.json')));
+  assert.equal(saved.sessions[0].stopped, true);
+});
+
+test('#3216 中文工具授权拒绝是人主动打断，工具普通报错和正文提及不算', () => {
+  const at = Date.now() - MIN;
+  const state = (msg, err = true) => summarize([user('核对运行结果', at - 3000), toolUseAt(at - 1000), toolRes(at, msg, err)]);
+  for (const message of ['用户拒绝', 'Hub 权限：用户拒绝', '用户已停止本轮']) assert.equal(state(message).stoppedTool, true, message);
+  for (const message of ['用户拒绝了连接', '示例：用户拒绝', '文件访问失败']) assert.ok(!state(message).stoppedTool, message);
+  assert.ok(!state('用户拒绝', false).stoppedTool);
+});
+
+test('#3216 卡片独立目录中有同一运行号的记录，重启能认，其他会话、账号不串', () => {
+  const { cardDirFor } = require('../core/codeagent-card-home');
+  const dir = tmp(), codeagentConfigDir = path.join(dir, 'account'), ccSessionId = 'turn-3216-local';
+  const project = path.join(cardDirFor(codeagentConfigDir, dir), 'projects', 'project');
+  fs.mkdirSync(project, { recursive: true });
+  const at = Date.now() - MIN;
+  toolPending(project, ccSessionId + '.jsonl', at);
+  const base = { kind: 'codeagent', codeagentConfigDir, ccSessionId, cwd: dir, turnActive: true };
+  const sessions = [{ ...base, id: 'a' }, { ...base, id: 'b', ccSessionId: 'another-session' },
+    { ...base, id: 'c', codeagentConfigDir: path.join(dir, 'other') }];
+  oldHub(dir, 101, sessions, at + 50);
+  const next = rig({ dataDir: dir, sessions });
+  next.svc.scanPreviousHubs();
+  assert.deepEqual(next.svc.list().map(c => [c.sessionId, c.cause]), [['a', 'hub-restart']]);
+});
+
+// 直接走主进程实际的事件处理器，避免只测服务而遗漏参数接线。
+function shutdownRig() {
+  const t = Date.now() - MIN;
+  const e = { pty: {}, agentTurnActive: true, agentTurnStartedAt: t, agentTurnId: 'current',
+    meta: { status: 'idle', kind: 'claude', transcriptPath: toolPending(tmp(), 'tap.jsonl', t) } };
+  const r = svcRig({ a: e }, { now: () => t + 2000 });
+  r.service.writeHeartbeat();
+  const code = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8').replace(/\r/g, '');
+  const extract = (from, to) => {
+    const start = code.indexOf(from), end = code.indexOf(to, start);
+    assert.ok(start > 0 && end > start);
+    return code.slice(start, end);
+  };
+  const callbacks = {};
+  const current = (_, ev) => ev.turnId === e.agentTurnId && ev.abortedAt >= e.agentTurnStartedAt;
+  require('node:vm').runInNewContext(
+    extract("transcriptTap.on('turn-aborted'", '// Codex writes transport failures') +
+    extract('function markSystemShutdown()', "app.on('session-end'") + 'callbacks.shutdown = markSystemShutdown;', {
+      callbacks, transcriptTap: { on(name, fn) { callbacks.abort = fn; } },
+      sessionManager: { noteAgentTurnFinished: current, isCurrentAgentTurnEvent: current, getSession: () => e.meta },
+      completionNotifier: { noteTurnAborted() {} }, sendToRenderer() {}, trayController: {}, resumeCandidates: r,
+    });
+  const heartbeat = () => JSON.parse(fs.readFileSync(path.join(r.service.dir, 'live-' + process.pid + '.json')));
+  const abort = ev => callbacks.abort({ hubSessionId: 'a', turnId: 'current', abortedAt: t + 1900, ...ev });
+  return { r, t, e, abort, shutdown: callbacks.shutdown, heartbeat };
+}
+
+test('#3216 上一轮迟到的结束事件和无正文完成不能覆盖新一轮', () => {
+  const { r, t, abort, heartbeat } = shutdownRig();
+  r.noteUserInput('a');
+  for (const ev of [{ turnId: 'previous', abortedAt: t + 3500 }, { abortedAt: t - 1 },
+    { signalSource: 'task_complete_without_answer', abortedAt: t + 3500 },
+    { startedAt: t - 1500, completedAt: t + 3500, signalSource: 'claude-stream-json' }]) {
+    abort(ev);
+    assert.equal(r.factsOf('a').intent, null, JSON.stringify(ev));
+    assert.ok(!heartbeat().sessions[0].stopped);
+  }
+});
+
+test('#3216 系统注销与命令行收尾先后顺序变化，不能把自动退出记成手动停止', () => {
+  for (const seal of [false, true]) {
+    const { r, t, e, abort, shutdown, heartbeat } = shutdownRig();
+    if (seal) {
+      shutdown();
+      assert.equal(heartbeat().quitStartedAt, t + 2000);
+      r.sessions.clear();
+    }
+    fs.appendFileSync(e.meta.transcriptPath, JSON.stringify(user('[Request interrupted by user]', t + 2700)) + '\n');
+    abort({ signalSource: 'claude-interrupt-marker', abortedAt: t + 2700 });
+    if (seal) r.beforeQuit();
+    assert.ok(!heartbeat().sessions[0].stopped);
+    const next = rig({ dataDir: r.service.dataDir, pid: process.pid + 1, sessions: [{ id: 'a', ...e.meta }] });
+    next.svc.scanPreviousHubs();
+    assert.deepEqual(next.svc.list().map(c => c.cause), ['hub-restart']);
+  }
+});

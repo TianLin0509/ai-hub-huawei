@@ -844,7 +844,7 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
   }
   try { teamSvc()?.setBriefer?.(briefOf); } catch (error) { logger.warn?.('[hub-cli] tree briefer', error.message); }
 
-  async function invoke(sid, action, args = {}) {
+  async function invoke(sid, action, args = {}, skillCard) {
     switch (action) {
       // 负责人树：hub tree show / attach / detach / new-parent（只动自己子树）。
       case 'wake-me':
@@ -908,6 +908,32 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
       // 撤回只撤自己发出、还在排队的消息（只会让事情变少，正好用来止住误发），close-log 只读自己的审计日志，都不进锁。
       case 'session-close': caller(sid); forwardGuard(sid); return closer.close(sid, args);
       case 'session-close-log': caller(sid); return closer.log({ ...args, by: sid });
+      case 'skill-find':
+      case 'skill-install': {
+        // 第四个参数只由本进程的原生卡片传入。模型参数和命令行都不能提供审批回调。
+        const { installRestricted, cardCanAsk } = require('../skill-plaza/guide');
+        const restricted = () => {
+          const s = deps.getSession(sid), member = deps.teamOfMember?.(sid)?.member;
+          return installRestricted(s, member)
+            && !(typeof skillCard?.confirmInstall === 'function' && cardCanAsk(s, member));
+        };
+        const check = () => {
+          skillCard?.check();
+          toolCaller(sid);
+          const s = deps.getSession(sid);
+          if (action === 'skill-install') {
+            forwardGuard(sid);
+            if (restricted()) throw Error('组队成员、只读或工作目录受限制的会话不能安装全局技能，请在技能页安装');
+          }
+          return directory.baseKind(s.kind);
+        };
+        const kind = check();
+        const plaza = deps.skillPlaza?.();
+        if (!plaza) throw Error('技能市场尚未准备好，请稍后再试');
+        return require('../skill-plaza/agent').invoke(plaza, {
+          sid, kind, action, args, check, restricted, confirmInstall: skillCard?.confirmInstall,
+        });
+      }
       case 'hub-tool': {
         const me = toolCaller(sid);
         if (typeof deps.hubTool !== 'function') throw Error('这台 Hub 没有 Hub 小工具');

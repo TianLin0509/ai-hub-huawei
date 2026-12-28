@@ -72,6 +72,44 @@ const LEGACY_NEED_LOGIN = 'w3 登录中心在这台电脑上用不了，已改�
 // mountWhen 出错按「用不上」处理：少挂一个工具不影响会话本身。
 const mountableNow = fn => { try { return fn() === true; } catch { return false; } };
 
+// 只为明确要求站点首页的只读窗口设置。门户用公司发文已登记的 HTTPS 首页。
+// 3MS 首页可能回跳同站 HTTP。在发出请求前只允许一次同主机、无参数的普通页面升级。
+function homeTarget(url, domain) {
+  const site = String(domain || '').toLowerCase().replace(/\.$/, '');
+  if (url === 'https://3ms.' + site + '/') return url;
+  const origin = 'https://w3.' + site;
+  if (!url.startsWith(origin + '/')) return '';
+  const target = origin + require('../company-forum/sites').siteById('w3').home;
+  return url === origin + '/' || url === target ? target : '';
+}
+
+function readerHome(url, domain) {
+  const target = homeTarget(url, domain);
+  if (!target) return null;
+  const root = new URL(target);
+  const portal = root.hostname.startsWith('w3.');
+  const stop = new AbortController();
+  let upgraded = false;
+  const hint = portal ? 'W3 门户无法保持 HTTPS 连接，未读取页面。请核对门户登录和链接。'
+    : '3MS 首页无法保持 HTTPS 连接，未读取首页。查资料时可用 w3_search 搜索 3ms，再打开对应文章。';
+  const upgrade = (u, method, body) => {
+    const path = u.pathname;
+    if (!upgraded && !stop.signal.aborted && method === 'GET' && !body && u.protocol === 'http:' &&
+        u.hostname === root.hostname && !u.port && !u.username && !u.password && !u.search && !u.hash &&
+        /^\/(?:[a-z0-9_-]{1,48}\/){0,4}(?:[a-z0-9_-]{1,48}(?:\.html?)?)?$/i.test(path) &&
+        !/(?:login|sign[_-]?in|callback|password)/i.test(path) && !policy.looksLikeApi(u.href)) {
+      const next = policy.cleanSearchUrl(u.href, domain);
+      if (next.ok && next.url === root.origin + path) {
+        upgraded = true;
+        return { redirectURL: next.url };
+      }
+    }
+    stop.abort();
+    return { cancel: true };
+  };
+  return { target, upgrade, signal: stop.signal, hint };
+}
+
 class W3Reader {
   constructor({ dataDir, center = () => null, weclaw = null, weclawCli = null, domain = () => '', runInEdge = null, now = () => Date.now(), logger = console,
     nodeExecutable = process.execPath, rateMax = RATE_MAX, rateWindowMs = RATE_WINDOW_MS, centerTimeoutMs = CENTER_TIMEOUT_MS,
@@ -205,7 +243,7 @@ class W3Reader {
   }
 
   async readNow(url, page, started, deadline = started + this.totalMs) {
-    const opt = typeof page === 'object' && page ? page : { maxChars: page };
+    const opt = { ...(typeof page === 'object' && page ? page : { maxChars: page }), article: url.includes('#') ? url : '' };
     let r;
     try { r = await this.viaWeclaw(url, opt, deadline) || await this.viaCenter(url, opt, deadline); }
     catch (error) { r = { ok: false, code: 'error', message: '读取出错：' + String(error?.message || error).slice(0, 120) }; }
@@ -219,7 +257,8 @@ class W3Reader {
 
   async viaWeclaw(url, opt, deadline = this.now() + this.totalMs) {
     const w = this.weclaw;
-    if (!w || policy.looksLikeApi(url)) return null;
+    // 站内路由要在浏览器中执行。普通网页请求不会把 # 后面的编号发给服务器。
+    if (!w || opt.article || policy.looksLikeApi(url)) return null;
     let usable = false;
     try { usable = await w.usable(FEATURE); } catch { usable = false; }
     if (!usable) return null;
@@ -229,11 +268,25 @@ class W3Reader {
     const domain = safe(() => this.domain()) || '';
     const finalUrl = String(got?.finalUrl || '') || url;
     // 跳出公司：直接拒，不记成败、不再让登录中心去同一个外站跑一趟。
-    if (got?.ok && got.finalUrl && !policy.onCompanyHost(got.finalUrl, domain, { insecureTest: this.insecureTest })) return leftCompany();
+    if (got?.ok && got.finalUrl && !policy.onCompanyHost(got.finalUrl, domain, { insecureTest: this.insecureTest })) {
+      // 员工助手若把首页带回同站明文，整份结果丢弃。只把用户原来的 HTTPS 地址交给登录中心。
+      const landed = safe(() => new URL(finalUrl));
+      if (landed?.protocol === 'http:' && !landed.port && !landed.username && !landed.password &&
+          landed.hostname === new URL(url).hostname && homeTarget(url, domain)) return null;
+      return leftCompany();
+    }
     const text = got?.ok ? policy.htmlToText(got.content) : '';
-    if (!got?.ok || !text.trim()) { w.fail(FEATURE, got?.message || got?.code || '没有内容'); return null; }
+    if (!got?.ok) { w.fail(FEATURE, got?.message || got?.code || '没有内容'); return null; }
+    // 仅有加载提示、空壳或无权页属于单个页面的状态，不影响员工助手读取其他网页。
+    if (!text.trim()) return null;
     // 停在登录站、鉴权回调或带票据的页面：记一次失败，交给登录中心（它会按登录状态给出下一步）。
     if (policy.onAuthPage(finalUrl) || policy.looksLikeLoginText(text, finalUrl)) { w.fail(FEATURE, '停在登录页'); return null; }
+    const notice = pageNotice(got.title, text, 'weclaw');
+    if (notice?.code === 'no-access') return notice;
+    if (notice) {
+      if (notice.needsLogin) w.fail(FEATURE, '停在登录页');
+      return null;
+    }
     w.succeed(FEATURE);
     const { linksFromHtml } = require('../weclaw-fetch');
     const links = linksFromHtml(got.content).map(l => { try { return { text: l.text, href: new URL(l.href, finalUrl).toString() }; } catch { return null; } }).filter(Boolean);
@@ -249,12 +302,23 @@ class W3Reader {
     const timeoutMs = Math.min(this.centerTimeoutMs, deadline - this.now() - 5000);
     if (timeoutMs < MIN_CENTER_MS) return { ok: false, code: 'busy', message: '这次读取等得太久，已放弃：请稍后再试' };
     const signal = AbortSignal.timeout(Math.max(1000, deadline - this.now()));
+    const home = readerHome(url, domain);
     const runOpts = ms => ({
-      url, readyUrl: readyPattern(domain, { insecureTest: this.insecureTest }), script: EXTRACT_SCRIPT,
+      url: home?.target || url, readyUrl: readyPattern(domain, { insecureTest: this.insecureTest }), script: EXTRACT_SCRIPT,
       timeoutMs: ms, loginGraceMs: Math.min(CENTER_LOGIN_GRACE_MS, Math.max(5000, ms - 10000)), tag: 'hub-w3-reader', stopOnEvalFailure: false,
       accept: v => !!v && typeof v.text === 'string',
     });
-    const r = await center.withPage({ feature: FEATURE, signal }, page => this.runInEdge({ ...runOpts(timeoutMs), page, signal: page.signal }));
+    const r = await center.withPage({ feature: FEATURE, signal, readerHome: home?.upgrade }, async page => {
+      const readSignal = home ? AbortSignal.any([home.signal, page.signal || signal]) : page.signal;
+      const result = await this.runInEdge({ ...runOpts(timeoutMs), page, signal: readSignal });
+      // 曾经过登录页时，执行器可能还带着登录提示。拦截明文跳转不代表登录已失效。
+      if (home?.signal.aborted) return { ok: false, aborted: true, needsLogin: false, paused: !!result?.paused };
+      return result;
+    });
+    if (home?.signal.aborted) {
+      if (r?.paused || centerPaused(center)) return PAUSED_RESULT();
+      return { ok: false, code: 'insecure-redirect', message: home.hint };
+    }
     if (legacyFallbackOk(r)) {
       if (centerPaused(center)) return PAUSED_RESULT();
       const left = Math.min(this.centerTimeoutMs, deadline - this.now() - 5000);
@@ -268,7 +332,12 @@ class W3Reader {
     }
     if (r?.ok && r.value) return pageResult('center', { title: r.value.title, finalUrl: r.value.href || url, text: r.value.text, links: r.value.links }, domain, opt, this.insecureTest);
     if (r?.needsLogin) {
-      return { ok: false, code: 'need-login', needsLogin: true, message: NEED_LOGIN };
+      if (r.paused || centerPaused(center)) return PAUSED_RESULT();
+      // 3MS 首页有时单独跳到认证站，同一登录下的资料查询仍可用。保留本次失败，不自动改读其他页面。
+      const message = url === 'https://3ms.' + domain.toLowerCase() + '/'
+        ? '3MS 首页需要登录，未读到首页。要看首页，请在 HUB-H 右上角核对 W3 登录。若只想查资料，可按主题用 w3_search 查询 3ms，再打开有权限的文章。'
+        : NEED_LOGIN;
+      return { ok: false, code: 'need-login', needsLogin: true, message };
     }
     if (r?.busy) return { ok: false, code: 'busy', message: r.error || '正在登录 w3，请完成登录后重试' };
     if (r?.aborted) return { ok: false, code: 'timeout', message: '读取超时或被取消，请稍后重试' };
@@ -449,11 +518,35 @@ class W3Reader {
   status() { return { listening: !!this.bridge?.url, ...this.stats }; }
 }
 
+// 只识别整页都是提示的短文本。正文可能正在讲解“忘记密码”或“Access denied”。
+function pageNotice(title, text, via) {
+  const body = String(text || '').replace(/\s+/g, ' ').trim();
+  if (body.length > 160) return null;
+  const s = body.replace(/[\s，,。.！!…:：|·]+/g, '');
+  if (!body || /^(?:(?:页面|内容|数据)?(?:正在)?加载中?(?:请稍[候后等])?|(?:pleasewait)?loading(?:pleasewait)?)$/i.test(s)) {
+    return { ok: false, code: 'empty-page', message: '网页只有加载提示或空白，还没读到正文。可用标题搜索正文链接，或稍后重试' };
+  }
+  if (/^(?:403)?(?:accessdenied|forbidden|(?:您)?(?:暂?无权(?:限)?|没有权限)(?:访问|查看)?(?:此|本|这[个篇]?|该)?(?:页面|网页|文档|文章|内容|资源)?(?:申请权限|申请访问)?)$/i.test(s)) {
+    return { ok: false, code: 'no-access', message: '网页提示当前账号无权查看。请向页面所有者申请权限，获准后再读' };
+  }
+  if (/^(?:请先登录|请登录后(?:访问|查看)|登录已过期请重新登录|(?:扫码登录|[帐账]号登录)(?:忘记密码)?)$/.test(s)
+    || (/^(?:登录|用户登录|sign in|login)$/i.test(String(title || '').trim()) && /登录|忘记密码|sign in/i.test(body))) {
+    return { ok: false, code: 'need-login', needsLogin: true, message: via === 'legacy' ? LEGACY_NEED_LOGIN : NEED_LOGIN };
+  }
+  return null;
+}
+
 // 成功结果：正文按 offset / max_chars 分页，附同公司正文链接摘要；最终落脚页出了公司或是登录、鉴权页的不回正文。
 function pageResult(via, { title, finalUrl, text, links }, domain, opt, insecureTest = false) {
   if (!policy.onCompanyHost(finalUrl, domain, { insecureTest })) return leftCompany();
   if (policy.onAuthPage(finalUrl)) return { ok: false, code: 'need-login', needsLogin: true, message: via === 'legacy' ? LEGACY_NEED_LOGIN : NEED_LOGIN };
-  return { ok: true, via, title: title || '', url: policy.withoutHash(finalUrl), ...policy.tidyText(text, opt.maxChars, opt.offset), links: policy.companyLinks(links, domain) };
+  const notice = pageNotice(title, text, via);
+  if (notice) return notice;
+  const landed = policy.checkUrl(finalUrl, domain);
+  if (opt.article && (!landed.ok || landed.url !== opt.article)) {
+    return { ok: false, code: 'route-lost', message: '打开后没有定位到指定文章。请用标题搜索正文链接，或在浏览器确认分享地址' };
+  }
+  return { ok: true, via, title: title || '', url: landed.ok ? landed.url : policy.withoutHash(finalUrl), ...policy.tidyText(text, opt.maxChars, opt.offset), links: policy.companyLinks(links, domain) };
 }
 
 function trimMap(map) { while (map.size > MAP_MAX) map.delete(map.keys().next().value); }

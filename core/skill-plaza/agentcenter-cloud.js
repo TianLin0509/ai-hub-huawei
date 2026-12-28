@@ -344,10 +344,17 @@ const gatewayMessage = code => `组件源暂时连不上（${code}：代理或�
 /** Windows 上 .cmd 要经 cmd.exe 跑：参数全是白名单拼出来的，再挡一遍特殊字符。input 非空时标准输入可写（runCmd 写入后关闭），否则不给输入。 */
 function launch(command, args, { env = process.env, spawnImpl = spawn, platform = process.platform, input = null } = {}) {
   if (/[\r\n"`$;&|<>%!?^]/.test(command)) throw new Error('命令路径包含不允许的字符');
-  for (const a of args) if (/[\r\n"`$;&|<>%!?^\s]/.test(a)) throw new Error('命令参数包含不允许的字符');
+  // 官方组件 --path 的值来自本机生成的暂存目录。仅这一个参数可含普通空格。
+  // 启动 .cmd 时按单独一项引用；直接启动时交给 spawn 的参数数组处理。
+  const argv = args.map((a, i) => {
+    const staging = args[i - 1] === '--path' && path.isAbsolute(a) && /^market-download-[\w-]{6}$/.test(path.basename(a));
+    if (/[\r\n"`$;&|<>%!?^]/.test(a) || (staging ? /[^\S ]/ : /\s/).test(a))
+      throw new Error('命令参数包含不允许的字符');
+    return staging && a.includes(' ') ? '"' + a + '"' : a;
+  });
   const options = { env, windowsHide: true, stdio: [input == null ? 'ignore' : 'pipe', 'pipe', 'pipe'] };
   if (platform !== 'win32' || !/\.(cmd|bat)$/i.test(command)) return spawnImpl(command, args, options);
-  return spawnImpl('cmd.exe', ['/d', '/s', '/c', `"call "${path.normalize(command)}" ${args.join(' ')}"`], { ...options, windowsVerbatimArguments: true });
+  return spawnImpl('cmd.exe', ['/d', '/s', '/c', `"call "${path.normalize(command)}" ${argv.join(' ')}"`], { ...options, windowsVerbatimArguments: true });
 }
 // signal：用户取消时结束整棵进程树，等它真的退出再返回（之后要清半成品）；5 秒还没退出也返回，并标 stuck。
 function runCmd(command, args, { timeoutMs = AGC_TIMEOUT_MS, onAuthWait, signal, isCancelled: _c, ...opts } = {}) {
@@ -598,29 +605,33 @@ class AgcInstaller {
    * 技能装进 Claude 后再复制一份到 .agents/skills，让 Codex / DSH / pi 也能用。
    */
   // abortable：这些目标的技能目录装前是空的，取消时可以结束命令并清掉半成品（service.js cloudInstall 判定）。
-  async install({ kind, id, targets = [], abortable = [] }, task) {
+  async install({ kind, id, targets = [], abortable = [], onlyNew = false }, task) {
     const agc = this.find();
     const onAuthWait = task && (() => task.progress('请在浏览器完成官方市场授权，随后自动继续安装', 60));
     if (!agc) return { ok: false, needAgc: true, installed: [], skipped: [], error: '本机还没有官方市场组件（agentcenter）' };
     const present = targets.filter(t => t && t.present);
     const clients = [];
     for (const t of present) if (scenes.AGC_CLIENTS[t.id]) clients.push({ target: t.id, client: scenes.AGC_CLIENTS[t.id] });
-    const copies = present.filter(t => t.id === 'agents' || t.id === 'dsh');
-    // 仅有共享目录或 DSH 时用官方 --path 隔离下载，不能凭空创建 Claude 用户目录。
-    if (!clients.length && copies.length && kind === 'skill') {
+    // 对话安装严格限定这一个工具。沿用共享目录的 --path 临时下载，再核对入口和实际目标。
+    const scoped = onlyNew && kind === 'skill';
+    const copies = present.filter(t => scoped || t.id === 'agents' || t.id === 'dsh');
+    if ((scoped || !clients.length) && copies.length && kind === 'skill') {
       if (!scenes.validAgcId(id)) throw new Error('请重新选择技能');
       const tempRoot = this.fs.realpathSync.native(require('node:os').tmpdir());
       const staging = this.fs.mkdtempSync(path.join(tempRoot, 'market-download-'));
       try {
         task?.begin('正在下载官方技能', 60);
-        const args = ['skill', 'add', id, '--client', 'claudecode', '--path', staging, '-f'];
+        const client = scoped && copies[0].id === 'codeagent' ? 'cac' : 'claudecode';
+        const args = ['skill', 'add', id, '--client', client, '--path', staging, '-f'];
         const result = await this.runRetry(agc, args, { env: this.childEnv(), timeoutMs: AGC_TIMEOUT_MS, onAuthWait, signal: task?.signal, isCancelled: () => !!task?.cancelled }); // 下到临时目录，随时可中止
         const installed = [], skipped = [];
         const error = result.code === 0 ? '' : agcFailure(result, args, 'agentcenter');
         for (const dest of copies) {
           task?.progress('正在核对 ' + dest.label + ' 技能目录', 10);
-          const copied = task?.cancelled ? '已取消，未复制' : error || this.copyToAgents(id, dest.dir, staging);
-          if (copied === true) installed.push({ target: dest.id });
+          if (scoped) task?.check();
+          const entry = { target: dest.id };
+          const copied = task?.cancelled ? '已取消，未复制' : error || this.copyToAgents(id, dest.dir, staging, scoped, entry);
+          if (copied === true) installed.push(entry);
           else skipped.push({ target: dest.id, reason: copied });
         }
         return { ok: installed.length > 0, installed, skipped, ...this.adaptInstalled(id, installed, present) };
@@ -679,8 +690,9 @@ class AgcInstaller {
       const source = claudeOk && this.homeDir ? path.join(this.homeDir, '.claude', 'skills') : codeagent?.dir;
       for (const dest of copies) {
         if (source && !task?.cancelled) task?.progress('正在写入并核对 ' + dest.label + ' 技能目录', 10);
-        const copied = task?.cancelled ? '已取消，未复制' : !source ? '缺少可复制的技能文件' : this.copyToAgents(id, dest.dir, source);
-        if (copied === true) installed.push({ target: dest.id });
+        const entry = { target: dest.id };
+        const copied = task?.cancelled ? '已取消，未复制' : !source ? '缺少可复制的技能文件' : this.copyToAgents(id, dest.dir, source, false, entry);
+        if (copied === true) installed.push(entry);
         else skipped.push({ target: dest.id, reason: copied });
       }
     }
@@ -688,7 +700,7 @@ class AgcInstaller {
     return { ok: installed.length > 0, installed, skipped, ...(kind === 'skill' ? this.adaptInstalled(id, installed, present) : {}) };
   }
 
-  copyToAgents(id, agentsDir, sourceDir) {
+  copyToAgents(id, agentsDir, sourceDir, onlyNew = false, entry = null) {
     if (!scenes.validAgcId(id) || !this.homeDir || !agentsDir) return '没找到目标技能目录';
     const base = sourceDir || path.join(this.homeDir, '.claude', 'skills');
     const from = path.join(base, id);
@@ -699,6 +711,7 @@ class AgcInstaller {
       if (targetChainProblem(this.fs, base, from) || targetChainProblem(this.fs, agentsDir, to)) return '技能路径包含链接或目标异常，未复制';
       if (!skillEntry(this.fs, from)) return '官方命令行没有写入有效技能文件，请重新扫描';
       if (this.fs.existsSync(to)) {
+        if (onlyNew) return '目标已有同名目录，保留原文件';
         if (!skillEntry(this.fs, to)) return '共享技能目录已有同名内容，未覆盖，请检查 SKILL.md';
         if (!compat.sameOriginal(from, to, this.fs)) return '共享目录已有不同版本，已保留原文件，请先检查';
         return true;
@@ -714,6 +727,10 @@ class AgcInstaller {
         return true;
       } });
       if (!skillEntry(this.fs, staged)) return '未找到完整的共享技能，请检查文件后重试';
+      if (entry?.target === 'dsh') {
+        const dshName = require('./dsh-target').adaptStagedName(staged, id, this.fs);
+        if (dshName) entry.dshName = dshName;
+      }
       this.fs.renameSync(staged, to);
       return true;
     } catch (e) { return '复制技能失败：' + shortReason(e.message); }

@@ -159,6 +159,79 @@ test('claude-native:* write gate: managed session blocked during handoff; unmana
   assert.equal(r.ok, false, 'fake native has no interrupt; the call reached the native handler');
 });
 
+test('#3216 用户按停止且命令已送出，不能等命令行写回中断行才阻止重启续跑', async t => {
+  const existing = global.__resumeCandidates;
+  t.after(() => {
+    if (existing === undefined) delete global.__resumeCandidates;
+    else global.__resumeCandidates = existing;
+  });
+  const stops = [];
+  global.__resumeCandidates = { noteTurnAborted: sid => stops.push(sid) };
+  const manager = fakeManager({ managed: false, native: { interrupt: async () => ({ requested: true }) } });
+  const prompt = registerPsh(manager);
+  const ptyCalls = [];
+  const handlers = new Map();
+  require('../main/ipc/session-handlers').registerSessionIpc({
+    handle: (k, f) => handlers.set(k, f), on: (k, f) => handlers.set(k, f),
+  }, { sessionManager: {
+    getNativeSession: () => ({ interrupt: async () => ({ ok: true }), cancelQueuedPrompt: async () => ({ ok: true }) }),
+    writeToSession: (id, data) => { ptyCalls.push(data); return id !== 'blocked'; },
+  }, sendToRenderer() {} });
+  const action = handlers.get('codex:native-action');
+  const input = handlers.get('terminal-input');
+  // 普通 Esc（例如关菜单）、没有写进终端的中断、只撤销队列都不能动当前回合。
+  input(null, { sessionId: 'esc', data: '\x1b' });
+  input(null, { sessionId: 'blocked', data: '\x1b', userStop: true });
+  await action(null, { sessionId: 'queued', action: 'interrupt', queuedOnly: true });
+  assert.deepEqual(stops, []);
+  await prompt.get('claude-native:interrupt')({}, { sessionId: 'claude' });
+  await action(null, { sessionId: 'codex', action: 'interrupt' });
+  input(null, { sessionId: 'pty', data: '\x1b', userStop: true });
+  assert.deepEqual(ptyCalls, ['\x1b', '\x1b', '\x1b']);
+  assert.deepEqual(stops, ['claude', 'codex', 'pty']);
+  t.mock.method(watcher, 'codeAgentInputAction', async sid => ({ ok: true, notSent: sid === 'idle' }));
+  for (const sessionId of ['idle', 'codeagent']) await prompt.get('codeagent:input-stop')(null, { sessionId });
+  assert.deepEqual(stops, ['claude', 'codex', 'pty', 'codeagent']);
+});
+
+test('#3216 工具授权明确拒绝且已提交，才阻止下一次启动自动恢复', async t => {
+  const prior = global.__resumeCandidates;
+  t.after(() => {
+    if (prior === undefined) delete global.__resumeCandidates;
+    else global.__resumeCandidates = prior;
+  });
+  const stops = [];
+  global.__resumeCandidates = { noteTurnAborted(id, at) { stops.push([id, at]); } };
+  const opts = [{ kind: 'allow_once', optionId: 'y' }, { kind: 'reject_once', optionId: 'n' }];
+  const native = {
+    runtime: { requests: [{ id: 'req', params: { options: opts } }] },
+    async respond(id) { if (id !== 'req') throw new Error('旧连接'); return { ok: true }; },
+    async reply(id) { if (id !== 'req') throw new Error('已失效'); return { ok: true }; },
+  };
+  const manager = fakeManager({ managed: false, native });
+  const prompt = registerPsh(manager);
+  const handlers = new Map();
+  require('../main/ipc/session-handlers').registerSessionIpc({
+    handle: (k, f) => handlers.set(k, f), on: (k, f) => handlers.set(k, f),
+  }, { sessionManager: manager, sendToRenderer() {} });
+  const respond = (decision, requestId = 'req') => prompt.get('claude-native:respond')({}, { sessionId: 'claude', requestId, decision });
+  const reply = (result, requestId = 'req') => handlers.get('codex:native-action')({}, { sessionId: 'codex', action: 'reply', requestId, result });
+  await respond({ behavior: 'allow' });
+  await respond({ behavior: 'deny', message: '改用已有日志继续' });
+  await respond({ behavior: 'deny' }, 'expired');
+  await reply({ decision: 'decline' }, 'expired');
+  await reply({ decision: 'accept' });
+  await reply({ outcome: { outcome: 'selected', optionId: 'y' } });
+  assert.deepEqual(stops, []);
+  await respond({ behavior: 'deny' });
+  await reply({ decision: 'decline' });
+  await reply({ action: 'cancel' });
+  await reply({ outcome: { outcome: 'cancelled' } });
+  await reply({ outcome: { outcome: 'selected', optionId: 'n' } });
+  assert.deepEqual(stops.map(([id]) => id), ['claude', 'codex', 'codex', 'codex', 'codex']);
+  assert.ok(stops.every(([, at]) => Number.isFinite(at) && at > 0));
+});
+
 test('claude-native:reconnect holds the channel restart gate for managed sessions only', async () => {
   const log = [];
   const restartLog = [];

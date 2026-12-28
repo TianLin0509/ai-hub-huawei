@@ -158,13 +158,14 @@ function allowedLoginOrigin(urlStr, portalUrlStr, testHooks, { requireHttps = fa
   }
 }
 
-function guardW3Session(ses, { portalUrl = () => '', testHooks = false, blockXgate = false } = {}) {
+function guardW3Session(ses, { portalUrl = () => '', testHooks = false, blockXgate = false, readerHome = null } = {}) {
   if (!ses) return;
   const pUrl = typeof portalUrl === 'function' ? (portalUrl() || '') : String(portalUrl || '');
   const cfg = {
     portalUrlFn: typeof portalUrl === 'function' ? portalUrl : () => pUrl,
     testHooks: !!testHooks,
     blockXgate: !!blockXgate,
+    readerHome,
     get testLoopbackPort() {
       return extractTestLoopbackPort(this.portalUrlFn(), this.testHooks);
     },
@@ -191,8 +192,13 @@ function guardW3Session(ses, { portalUrl = () => '', testHooks = false, blockXga
   ses.webRequest?.onBeforeRequest?.({ urls: ALL_NET_URLS }, (details, cb) => {
     let u;
     try { u = new URL(details.url); } catch { cb({ cancel: false }); return; }
-    if (!isLoopbackHost(u.hostname)) { cb({ cancel: false }); return; }
     const c = sessionConfigs.get(ses) || cfg;
+    if (!isLoopbackHost(u.hostname)) {
+      if (u.protocol === 'http:' && details.resourceType === 'mainFrame' && c.readerHome) {
+        cb(c.readerHome(u, details.method, !!details.uploadData?.length));
+      } else cb({ cancel: false });
+      return;
+    }
     const isTls = u.protocol === 'https:' || u.protocol === 'wss:';
     const port = Number(u.port) || (isTls ? 443 : 80);
     cb({ cancel: !allowedLoopbackPort(port, c) });
@@ -720,6 +726,7 @@ async function launchBuiltinW3Browser({
 
 async function openBuiltinEphemeralPage({
   portalUrl = () => '',
+  readerHome = null,
   cookies = [],
   cookieFilter = null,
   testHooks = false,
@@ -738,7 +745,7 @@ async function openBuiltinEphemeralPage({
   const ses = session.fromPartition(partition, { cache: false });
   await ses.clearStorageData().catch(() => {});
   await ses.clearAuthCache?.().catch(() => {});
-  guardW3Session(ses, { portalUrl, testHooks, blockXgate });
+  guardW3Session(ses, { portalUrl, testHooks, blockXgate, readerHome });
 
   const pUrl = typeof portalUrl === 'function' ? (portalUrl() || '') : String(portalUrl || '');
   const { params, skipped } = C.prepareCookies(cookies, { portalUrl: pUrl, filter: cookieFilter });
@@ -816,6 +823,8 @@ async function openBuiltinEphemeralPage({
     try { if (!win.isDestroyed()) win.destroy(); } catch {}
     await ses.clearStorageData().catch(() => {});
     await ses.clearAuthCache?.().catch(() => {});
+    const guard = sessionConfigs.get(ses);
+    if (guard) guard.readerHome = null;
     releaseEphemPartition(partition);
     if (getBuiltinWindows().length === 0) destroyHiddenOwner();
   }

@@ -154,6 +154,23 @@ test('右下角避让：分屏时按落在右下角那一侧的输入栏算；�
   assert.equal(props['--hub-input-lift'], '600px', 'top<=0 夹到上限 800 - 200');
   ctx.bars = [left]; ctx.sync();
   assert.match(props['--hub-input-lift'], /calc\(/, '右下角没有输入栏：回默认');
+  const group = make({ left: 388, right: 1416, top: 676, h: 158 });
+  group.classList = { contains: k => k === 'mr-group-composer' };
+  ctx.window.innerHeight = 900;
+  ctx.document.getElementById = id => id === 'mr-input-row' ? group : null;
+  ctx.sync();
+  assert.equal(props['--hub-input-lift'], '234px', '开群后避开群聊输入区及按钮');
+  const expand = make({ left: 1324, right: 1416, top: 811, h: 30 });
+  group.getBoundingClientRect = () => ({ right: 1416, top: 850, width: 1028, height: 0 });
+  group.querySelector = selector => selector.includes('.composer-expand') ? expand : null;
+  ctx.sync();
+  assert.equal(props['--hub-input-lift'], '99px', '输入框收起后按可见展开键计算，900 - 811 + 10');
+  expand.getClientRects = () => [];
+  ctx.sync();
+  assert.match(props['--hub-input-lift'], /calc\(/, '无可见展开键不多留空白');
+  group.getClientRects = () => [];
+  ctx.sync();
+  assert.match(props['--hub-input-lift'], /calc\(/, '关掉群聊立即归位');
 });
 
 test('首启准备页：焦点在 body（没点过页内任何东西）按 ESC 也能进入主界面；全跳过时不写「全部就绪」', async () => {

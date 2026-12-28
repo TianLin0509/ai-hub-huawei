@@ -41,7 +41,7 @@ function isUserStopResult(part) {
   if (!part || part.type !== 'tool_result') return false;
   const t = toolResultText(part).trim();
   if (INTERRUPT_RE.test(t)) return true;
-  return part.is_error === true && /doesn't want to proceed with this tool use|tool use was rejected|user rejected permission/i.test(t);
+  return part.is_error === true && /doesn't want to proceed with this tool use|tool use was rejected|user rejected permission|^(?:Hub 权限：)?(?:用户拒绝|用户已停止本轮)$/i.test(t);
 }
 function toolResultText(part) {
   const c = part && part.content;
@@ -101,7 +101,7 @@ function kindOf(entry) {
     const parts = Array.isArray(content) ? content : [];
     if (parts.some(p => p && p.type === 'tool_result')) {
       const text = parts.map(toolResultText).join('\n').slice(0, 400);
-      if (parts.some(isUserStopResult)) return { kind: 'interrupted', text };
+      if (parts.some(isUserStopResult)) return { kind: 'interrupted', text, stoppedTool: true };
       return { kind: 'tool-result-unanswered', text };
     }
     const text = textOf(content).trim();
@@ -167,6 +167,8 @@ function summarize(entries, { until = Infinity } = {}) {
     kind = 'message-unanswered'; text = realLast.text; state.turnEnded = false;
   }
   state.lastKind = kind; state.lastAt = lastAt; state.lastText = String(text).slice(-400);
+  // 工具拒绝或主动取消有明确的结果，不能和命令行退出时写的普通中断行混为一谈。
+  if (kind === 'interrupted' && realLast?.stoppedTool) state.stoppedTool = true;
   if (kind === 'api-error') {
     // 只截短给界面的摘要。末尾可能才写着额度已用完，或真正的恢复时间。
     state.errorText = String(text).slice(0, 300);

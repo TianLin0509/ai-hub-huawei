@@ -6518,6 +6518,17 @@ function syncHubInputLift() {
     return r.width > 0 && r.right >= window.innerWidth - 440;
   });
   let top = Infinity;
+  // 群聊有自己的固定输入区，普通会话的浮动输入栏选择器不包含它。
+  const group = document.getElementById?.('mr-input-row');
+  if (group?.classList?.contains('mr-group-composer') && shown(group)) {
+    let rect = group.getBoundingClientRect();
+    // 收起时输入区为零高，右下角仍有一个伸出输入区的展开按钮。
+    if (!rect.height) {
+      const expand = group.querySelector?.(':scope > .composer-expand');
+      if (shown(expand)) rect = expand.getBoundingClientRect();
+    }
+    if (rect.width > 0 && rect.height > 0 && rect.right >= window.innerWidth - 440) top = rect.top;
+  }
   for (const bar of bars) {
     const rect = bar.getBoundingClientRect();
     if (rect.height > 0) top = Math.min(top, rect.top);
@@ -7784,11 +7795,11 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     if (stopTarget?.agentRuntime === 'pty' && (isClaudeFamily(stopTarget.kind) || isCodexKind(stopTarget.kind) || require('../core/acp-profiles').isAcpKind(stopTarget.kind))) {
       // Ctrl+C 连点会让 CLI 退出；PTY Claude / Codex 用 Esc，只在运行时发一次（见 pty-interrupt.js）。
       require('./pty-interrupt').sendPtyAgentInterrupt(stopTarget, { state: getSessionRuntimeTruth(stopTarget).state,
-        send: data => ipcRenderer.send('terminal-input', { sessionId, data }) });
+        send: data => ipcRenderer.send('terminal-input', { sessionId, data, userStop: true }) });
       focusAfterSend();
       return;
     }
-    ipcRenderer.send('terminal-input', { sessionId, data: '\x03' });
+    ipcRenderer.send('terminal-input', { sessionId, data: '\x03', userStop: true });
     focusAfterSend();
   });
 

@@ -35,6 +35,11 @@ function terminalErrorReply(ev) {
   return classifyFailure(text) !== 'unknown';
 }
 
+// 结构化 Claude 的 startedAt 是首段回答到达的时刻，可能晚于用户拒绝工具。以对应消息的提交时间区分新旧轮次。
+function turnInputAt(info, startedAt) {
+  return (info?.runtimeBackend === 'claude-stream-json' && Number(info.nativeRuntime?.submission?.submittedAt)) || startedAt;
+}
+
 // extraNeedsInput：main.js 里和桌宠「等你」灯同一口径的判据（sessionNeedsUserInput + 终端权限弹窗 + 运行真相 waiting，审查 r1 P1-2）。
 // compacting：软压缩进行中（压完由软压缩自己发「继续」，审查 r1 P2-2）。draftOf：主进程草稿库里的草稿（审查 r1 P0-4）。
 function createResumeCandidatesService({ ipcMain, dataDir, sessionManager, sendToRenderer = () => {}, lowOverhead = () => false,
@@ -81,19 +86,33 @@ function createResumeCandidatesService({ ipcMain, dataDir, sessionManager, sendT
     if (factsOf(sessionId).turnActive) queueMicrotask(() => safe(check));
     else check();
   };
-  const noteUserInput = sessionId => {
+  // 只有已经发出的新一轮才解除停止。上一轮的迟到回执、草稿和排队都不能解除。
+  const noteTurnStarted = (sessionId, at) => {
+    const stoppedAt = stops.get(sessionId);
+    if (!stoppedAt || !(Number(at) > stoppedAt)) return;
+    stops.delete(sessionId);
+    service?.clearStopped(sessionId, Number(at));
+  };
+  const noteUserInput = (sessionId, { pending = false } = {}) => {
     if (!sessionId) return;
-    remember(userInputs, sessionId, now());
+    const at = now();
+    remember(userInputs, sessionId, at);
     failures.delete(sessionId);
-    stops.delete(sessionId); // 用户又发了新消息：之前按的停止不再算数（审查 r2 P1-1）
+    if (!pending) noteTurnStarted(sessionId, at);
     service?.cancelSessionAuto(sessionId, 'user-active', '倒计时期间你在这个会话里发了消息');
     onTakeover?.(sessionId);
   };
-  const noteTurnAborted = sessionId => {
+  const noteTurnAborted = (sessionId, requestedAt, { observed = false } = {}) => {
     if (!sessionId) return;
+    // 停止确认可能比下一条消息晚回来，不能让旧回合的确认盖住新一轮。
+    if (requestedAt && (userInputs.get(sessionId) > requestedAt || factsOf(sessionId).turnInputAt > requestedAt)) return;
     failures.delete(sessionId);
-    remember(stops, sessionId, now());
-    service?.cancelSessionAuto(sessionId, 'user-stop', '你按了停止');
+    // CLI 的收尾事件也可能由系统关机触发。它只能取消本轮倒计时，不是按过停止的证据。
+    if (!observed) {
+      remember(stops, sessionId, requestedAt || now());
+      service?.markStopped(sessionId);
+    }
+    service?.cancelSessionAuto(sessionId, 'user-stop', observed ? '本轮已中止' : '你按了停止');
   };
   const factsOf = id => {
     const entry = sessionManager.sessions.get(id);
@@ -132,7 +151,7 @@ function createResumeCandidatesService({ ipcMain, dataDir, sessionManager, sendT
         [...entry.pty.items.values()].some(item => item?.type === 'acpTool' || (item?.type === 'agentMessage' && item.text?.trim())),
       // 本回合已收到完成事件（Stop 回执 / 回合完成）；之后又开了新回合的不算。
       turnCompletedAt: entry && Number(entry.agentTurnCompletedAt) >= startedAt ? Number(entry.agentTurnCompletedAt) || 0 : 0,
-      turnStartedAt: startedAt,
+      turnStartedAt: startedAt, turnInputAt: turnInputAt(info, startedAt),
       lastFailure: failures.get(id) || null,
       nativeQuota: !!sessionManager.getNativeClaude?.(id) || !!quotaWaiting(id),
       suspending: !!entry?.suspendRequestedAt || info.status === 'suspending',
@@ -141,7 +160,8 @@ function createResumeCandidatesService({ ipcMain, dataDir, sessionManager, sendT
       needsInput,
       userInputAt: userAt,
       // 用户按了停止 / 本轮中止，且之后没再开新回合、也没再发消息。
-      intent: stopAt && stopAt >= Math.max(startedAt, userAt) ? 'stop' : null,
+      // 敲键和输入草稿不代表开了新一轮；真正发送由 noteUserInput 清掉停止标记。
+      intent: stopAt && stopAt >= turnInputAt(info, startedAt) ? 'stop' : null,
       compacting: compactingNow,
       role: teamRole(id),
       closed: /^(closed)$/.test(String(info.status || '')),
@@ -162,6 +182,7 @@ function createResumeCandidatesService({ ipcMain, dataDir, sessionManager, sendT
   sessionManager.on?.('codex-session-updated', s => safe(() => {
     const runtime = s?.nativeRuntime;
     if (!s?.id || !runtime || runtime.connection === 'disconnected' || ['submitting', 'unknown'].includes(runtime.submission?.status)) return;
+    if (runtime.state === 'running') noteTurnStarted(s.id, turnInputAt(s, runtime.startedAt));
     // 成功必须等本轮完成事件核验正文，状态先于正文更新，不能抢先放行同组。
     if (!['failed', 'error'].includes(runtime.state)) return;
     const message = runtime.error?.message || runtime.error || runtime.reason;
@@ -190,8 +211,9 @@ function createResumeCandidatesService({ ipcMain, dataDir, sessionManager, sendT
     factsOf,
     noteTurnFailed: (sessionId, info) => safe(() => noteTurnFailed(sessionId, info)),
     noteCompleted: (sessionId, at) => safe(() => service.completeRate(sessionId, at)),
-    noteUserInput: sessionId => safe(() => noteUserInput(sessionId)),
-    noteTurnAborted: sessionId => safe(() => noteTurnAborted(sessionId)),
+    noteUserInput: (sessionId, options) => safe(() => noteUserInput(sessionId, options)),
+    noteTurnStarted: (sessionId, at) => safe(() => noteTurnStarted(sessionId, at)),
+    noteTurnAborted: (sessionId, requestedAt, options) => safe(() => noteTurnAborted(sessionId, requestedAt, options)),
     // 会话关闭（休眠）/ 永久删除（审查 r1 P1-3）。
     forgetSession,
     noteSuspended: (id, reason) => safe(() => {

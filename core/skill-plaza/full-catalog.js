@@ -66,21 +66,33 @@ async function crawl(read, signal, progress) {
 }
 
 // 大目录独立存放，避免社区首页和按词搜索反复解析它。失败/取消不替换完整快照。
+const snapshotFile = (cloud, name) => cloud.dataDir && path.join(cloud.dataDir, 'skill-plaza-' + name + '-v1.json');
+async function cached(cloud, name) {
+  if (!cloud?.status().enabled || !['official', 'inner'].includes(name)) return null;
+  const file = snapshotFile(cloud, name);
+  if (!file) return null;
+  try {
+    const j = JSON.parse(await fs.readFile(file, 'utf8'));
+    if (j.origin !== cloud.origin() || !j.ok || !Number.isFinite(j.at) || j.at > cloud.now()
+      || !Array.isArray(j.items) || j.items.length !== j.length) return null;
+    return { ...j, cached: true, stale: cloud.now() - j.at >= DAY };
+  } catch { return null; } // 无快照或本地缓存损坏时，调用方按需重新查询。
+}
 async function snapshot(cloud, name, refresh, signal, notify, load) {
   const origin = cloud.origin();
-  const file = cloud.dataDir && path.join(cloud.dataDir, 'skill-plaza-' + name + '-v1.json');
-  let old;
-  if (file) {
-    try {
-      const j = JSON.parse(await fs.readFile(file, 'utf8'));
-      if (j.origin === origin && j.ok && j.at <= cloud.now() && Array.isArray(j.items) && j.items.length === j.length) old = j;
-    } catch { /* 首次打开或缓存损坏 */ }
-  }
+  const file = snapshotFile(cloud, name);
+  const old = await cached(cloud, name);
   if (signal.aborted) return { aborted: true };
   if (old && !refresh && cloud.now() - old.at < DAY) return { ...old, cached: true };
   if (old) notify({ ...old, cached: true, stale: true });
   let next;
-  try { next = await load(p => notify(old ? { ...p, items: undefined } : p)); }
+  try {
+    next = await load(p => {
+      // 内源的第一批插件只用于首次预览。有完整旧目录时保留它，直到新目录全量读取成功。
+      if (old && name === 'inner') return;
+      notify(old ? { ...p, items: undefined } : p);
+    });
+  }
   catch { next = { ok: false }; }
   if (signal.aborted || cloud.origin() !== origin) return { aborted: true };
   if (!next?.ok) return { ok: false, stale: !!old, ...(next?.needsLogin ? { needsLogin: true } : {}), ...(!old && next?.items?.length ? { items: next.items } : {}),
@@ -101,9 +113,13 @@ async function snapshot(cloud, name, refresh, signal, notify, load) {
 
 function catalog(cloud, { source, refresh, signal, notify }) {
   if (!cloud?.status().enabled) return { enabled: false, items: [] };
-  if (source === 'inner') return snapshot(cloud, 'inner', refresh, signal, notify,
-    () => require('./inner-catalog').readInner(cloud.centerFn(), signal));
+  if (source === 'inner') {
+    const inner = require('./inner-catalog');
+    const remember = result => inner.remember(cloud, result);
+    return snapshot(cloud, 'inner', refresh, signal, part => notify(remember(part)),
+      progress => inner.readInner(cloud.centerFn(), signal, progress)).then(remember);
+  }
   return snapshot(cloud, 'official', refresh, signal, notify,
     progress => cloud.withMarket(signal, read => crawl(read, signal, progress)));
 }
-module.exports = { catalog, crawl, planFor };
+module.exports = { catalog, crawl, planFor, cached };

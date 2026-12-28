@@ -28,6 +28,10 @@ function scanItems(ctx) {
       if (compat.usable(rw, env)) item.use = item._internal.tier = 'ok'; // 自动改写后能直接用：和普通技能一样装
     }
     if (item.use !== 'delegate' && (ledger[item.id] || item.installedIn.length)) {
+      // 先按真实安装位置展示。目录被手动移走时，仍能按登记的工具清理失效记录；删除前另查目录和归属。
+      if (!item.installedIn.length && ledger[item.id])
+        item.removableIn = (ctx.targets || []).filter(t => ledger[item.id].targets.some(row => row.target === t.id)).map(t => t.id);
+      item.resumeUse = item.use;
       item.use = 'installed';
       if (item.compat) item.compat = installedCompat(ctx, item, name, ledger[item.id]);
     }
@@ -97,7 +101,7 @@ function importSkill(ctx, { fs: io, hooks } = {}) {
   const opt = io ? { fs: io } : {};
   // 台账先读（损坏就在写任何东西之前停下），落位后写台账，台账写成才删旧版备份
   const ledger = installer.readLedger(ctx.dataDir, { strict: true, ...opt });
-  const tx = installer.install(item, p, ctx.chosen, { ledgerEntry: ledger[item.id] || null, ...opt, ...(hooks || {}) });
+  const tx = installer.install(item, p, ctx.chosen, { ledgerEntry: ctx.onlyNew ? null : ledger[item.id] || null, ...opt, ...(hooks || {}) });
   if (tx.installed.length) {
     const prev = ledger[item.id]?.targets || [];
     ledger[item.id] = { at: Date.now(), source: 'weclaw',
@@ -120,20 +124,21 @@ function remove(ctx, { fs: io } = {}) {
   if (!entry) {
     // 台账里没有，但目录还带着技能广场标记（台账损坏后重建过等）：不删，告诉用户在哪、怎么处理。
     const name = rules.targetName(id.slice(source.ID_PREFIX.length));
-    const orphans = (ctx.targets || []).map(t => path.join(t.dir, name)).filter(d => installer.readOrigin(d, io || fs)?.id === id);
+    const orphans = (ctx.targets || []).filter(t => !ctx.onlyTargets || ctx.onlyTargets.includes(t.id)).map(t => path.join(t.dir, name)).filter(d => installer.readOrigin(d, io || fs)?.id === id);
     if (!orphans.length) throw new Error('导入台账里没有这个技能的记录，本机也没找到它导入的目录');
     return { removed: [], kept: orphans.map(dir => ({ target: (ctx.targets.find(t => path.dirname(dir) === t.dir) || {}).id, dir })),
       reasons: [`导入台账里没有这个技能的记录（台账可能重建过），为安全起见没有删除；不需要的话请手动删除：${orphans.join('、')}`] };
   }
   const removed = [], kept = [], reasons = [];
-  for (const t of entry.targets) {
-    const r = installer.removeDir(t, dirs, id, opt);
+  const { chosen, remaining } = installer.removalScope(entry, ctx.onlyTargets);
+  for (const t of chosen) {
+    const r = installer.removeDir(t, dirs, id, { ...opt, dataDir: ctx.dataDir, poolCopies: ctx.poolCopies });
     if (r.ok) { if (!r.gone) removed.push({ target: t.target, dir: t.dir }); }
     else { kept.push(t); reasons.push(r.reason); }
   }
-  if (kept.length) ledger[id] = { ...entry, targets: kept }; else delete ledger[id];
+  if (remaining.length || kept.length) ledger[id] = { ...entry, targets: remaining.concat(kept) }; else delete ledger[id];
   installer.writeLedger(ctx.dataDir, ledger, opt);
-  return { removed, ...(kept.length ? { kept: kept.map(k => ({ target: k.target, dir: k.dir })), reasons } : {}) };
+  return { removed, ...require('./pool-copies').summary(ctx.poolCopies), ...(kept.length ? { kept: kept.map(k => ({ target: k.target, dir: k.dir })), reasons } : {}) };
 }
 
 const OPS = { scan, preview, import: importSkill, remove };

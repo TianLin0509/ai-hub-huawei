@@ -586,7 +586,7 @@ function registerSessionIpc(ipcMain, deps) {
     return result;
   });
 
-  ipcMain.on('terminal-input', (_e, { sessionId, data }) => {
+  ipcMain.on('terminal-input', (_e, { sessionId, data, userStop }) => {
     const native = sessionManager.getNativeClaude?.(sessionId);
     if (native) {
       native.emit('action-error', '原生 Claude 会话请通过 Hub 输入框发送消息或停止按钮操作');
@@ -594,7 +594,11 @@ function registerSessionIpc(ipcMain, deps) {
     }
     // 用户亲手在终端里按的键：启动选模型据此判断「有人接手了」，不再替他重开菜单、删字。
     try { require('../../core/codeagent-model-picker').noteUserInput(sessionId, data); } catch { /* 只影响选模型重试 */ }
-    sessionManager.writeToSession(sessionId, data);
+    const sent = sessionManager.writeToSession(sessionId, data);
+    // 普通 Esc 也能关菜单，仅停止按钮发出的中断键表达了停止意图。
+    if (sent !== false && userStop === true && (data === '\x1b' || data === '\x03')) {
+      try { global.__resumeCandidates?.noteTurnAborted(sessionId); } catch { /* 只影响自动续跑 */ }
+    }
   });
 
   const structuredPrimary = sessionId => require('../../core/channel/backing').isStructuredPrimary(sessionManager.getSession?.(sessionId) || sessionManager.sessions?.get?.(sessionId)?.info);
@@ -909,8 +913,17 @@ function registerSessionIpc(ipcMain, deps) {
     if (!native) return {ok:false,message:'该 Codex 会话尚未接管'};
     try {
       let result;
-      if (payload.action === 'reply') result = await native.reply(payload.requestId,payload.result,payload.epoch);
-      else if (payload.action === 'choose-thread') result = await native.chooseThread(payload.threadId);
+      const requestedAt = Date.now();
+      let stopped = payload.action === 'interrupt' && !payload.queuedOnly;
+      if (payload.action === 'reply') {
+        // ACP 成功答复后会移除请求，先按选项 ID 读出实际选择，不从按钮标题猜。
+        const reply = payload.result, outcome = reply?.outcome;
+        const options = native.runtime?.requests?.find(r => r.id === payload.requestId)?.params?.options;
+        stopped = ['decline', 'cancel'].includes(reply?.decision) || ['decline', 'cancel'].includes(reply?.action) ||
+          outcome?.outcome === 'cancelled' || (outcome?.outcome === 'selected' &&
+            options?.some(o => o.optionId === outcome.optionId && /^reject/.test(o.kind)));
+        result = await native.reply(payload.requestId, reply, payload.epoch);
+      } else if (payload.action === 'choose-thread') result = await native.chooseThread(payload.threadId);
       else if (payload.action === 'reconnect') result = await native.reconnect();
       else if (payload.action === 'rejoin-backstage' && typeof native.rejoinBackstage === 'function') result = await native.rejoinBackstage();
       else if (payload.action === 'restart-empty') result = await native.restartEmpty(payload);
@@ -930,6 +943,9 @@ function registerSessionIpc(ipcMain, deps) {
       else if (payload.action === 'snapshot') result = native.runtime;
       else if (payload.action === 'review-submission') result = await Promise.resolve(native.reviewUnknownSubmission(payload.submissionId,payload.epoch));
       else return {ok:false,message:'不支持的 Codex 操作'};
+      if (stopped && result?.ok !== false && result?.interrupted !== false && !result?.notSent) {
+        try { global.__resumeCandidates?.noteTurnAborted(payload.sessionId, requestedAt); } catch { /* 只影响自动续跑 */ }
+      }
       if (payload.action === 'configure' && result?.modelId) {
         const updated = sessionManager.updateSessionMeta(payload.sessionId, { fixedModel: result.modelId, modelPinSource: 'user', modelChange: null });
         if (updated) sendToRenderer('session-updated', { session: updated });

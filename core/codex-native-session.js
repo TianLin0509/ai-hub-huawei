@@ -172,7 +172,9 @@ class CodexNativeSession extends EventEmitter {
         return;
       }
       if (msg.params?.threadId !== this.threadId) return;
-      if(this.terminalAttached && !this.cardOwnsTurn(msg.params?.turnId)){this.apply({type:'terminal-approval',pending:true});return;}
+      const skillCall = this.options.skillContext && msg.method === 'item/tool/call'
+        && require('./skill-plaza/codex-tools').isSkillRequest(msg);
+      if(!skillCall && this.terminalAttached && !this.cardOwnsTurn(msg.params?.turnId)){this.apply({type:'terminal-approval',pending:true});return;}
       msg.claimed = true;
       if (TERMINAL.has(this.runtime.state) || (msg.params?.turnId && msg.params.turnId !== this.runtime.turnId)) {
         const message='Codex 交互属于已结束或旧轮次，未恢复等待';
@@ -180,6 +182,7 @@ class CodexNativeSession extends EventEmitter {
         this.emit('diagnostic',message);
         return;
       }
+      if (skillCall && require('./skill-plaza/codex-tools').dispatch(this, msg, client, epoch)) return;
       if (!INPUT_REQUESTS.has(msg.method)) {
         client.rejectRequest(msg.id,'AI Hub 尚未支持该交互：'+msg.method)
           .catch(error => this.apply({type:'disconnect',reason:error.message}));
@@ -345,6 +348,9 @@ class CodexNativeSession extends EventEmitter {
         ...this.options.threadParams, ...(id ? {threadId:id} : {}),
         ...(['thread/resume','thread/fork'].includes(method) && this.options.resumePath ? {path:this.options.resumePath} : {}),
       };
+      const skills = method === 'thread/start' && this.options.skillContext
+        && require('./skill-plaza/codex-tools').toolsFor(this);
+      if (skills) params.dynamicTools = skills;
       // A terminal that just released the thread may still hold the writer for a
       // moment; retry resume briefly instead of failing the handoff.
       const deadline = Date.now()+8000;
@@ -352,6 +358,16 @@ class CodexNativeSession extends EventEmitter {
         try { result = await this.requestNative(entry.client,method,params,
           method === 'thread/resume' ? Math.max(1,deadline-Date.now()) : undefined); break; }
         catch (error) {
+          // 仅当客户端明确在创建之前拒绝了可选字段时，按原参数打开聊天。
+          if (skills && params.dynamicTools && !this.closed && this.entry === entry && !entry.client.closed
+              && [-32602, -32600].includes(error.code) && error.uncertain === false
+              && /unknown field|unsupported|not supported|不支持|unrecognized|unexpected field/i.test(error.message)
+              && (/dynamic[_ ]?tools/i.test(error.message)
+                || (error.code === -32602 && /(?:unknown|unexpected) field [\x60'"](?:type|inputSchema|deferLoading)[\x60'"]/i.test(error.message)))) {
+            delete params.dynamicTools;
+            this.emit('diagnostic', '当前 Codex 不支持卡片技能工具，本会话保留普通聊天。');
+            continue;
+          }
           if (method !== 'thread/resume' || error.code !== -32600 || !/active writer/i.test(error.message)
               || Date.now()+500 > deadline || this.closed) throw error;
           await new Promise(resolve=>setTimeout(resolve,500));
@@ -895,13 +911,16 @@ class CodexNativeSession extends EventEmitter {
   setTerminalAttached(attached) {
     const wasAttached=this.terminalAttached;
     this.terminalAttached=!!attached;
+    // 终端可在本线程调整权限，启动时的快照不再能替用户批准之后的技能写入。
+    if (attached && this.options.skillContext) this.skillTerminalJoined = true;
     if(!attached && wasAttached && ['running','waiting'].includes(this.runtime.state)){
       this.apply({type:'terminal-draining',pending:true});
     }
     const client=this.entry?.client;
     if(client)client.terminalAttached=!!attached;
     if(attached && [...(client?.serverRequests?.values() || [])].some(message=>message.params?.threadId===this.threadId
-      && !this.cardOwnsTurn(message.params?.turnId))){
+      && !this.cardOwnsTurn(message.params?.turnId)
+      && !(this.options.skillContext && require('./skill-plaza/codex-tools').isSkillRequest(message)))){
       this.apply({type:'terminal-approval',pending:true});
     }
     if(!attached){
@@ -920,6 +939,9 @@ class CodexNativeSession extends EventEmitter {
     if (epoch !== this.runtime.epoch) throw new Error('审批来自旧连接，请刷新');
     const request = this.runtime.requests.find(r=>r.id === requestId);
     if (!request || this.requestReplies.has(requestId)) throw new Error('该请求已处理或已经失效');
+    if (request.method === 'hub/skill/installApproval' && this.options.skillContext) {
+      return require('./skill-plaza/codex-tools').replyToInstall(request, result);
+    }
     if (request.method === 'item/tool/requestUserInput') {
       if (!result || !result.answers) throw new Error('回答不能为空');
       for (const q of request.params.questions || []) {

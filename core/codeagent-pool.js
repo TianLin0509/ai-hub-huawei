@@ -29,14 +29,16 @@ function accountDir(dataDir, id) {
   return path.join(poolRoot(dataDir), 'accounts', id);
 }
 
-function readRegistry(dataDir) {
+function readRegistry(dataDir, options) {
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(poolRoot(dataDir), REGISTRY), 'utf8'));
+    if (options?.strict && (!Array.isArray(raw?.accounts) || raw.accounts.some(a => typeof a?.id !== 'string' || !ACCOUNT_ID.test(a.id))))
+      throw new Error('号池登记信息不完整');
     const accounts = (Array.isArray(raw && raw.accounts) ? raw.accounts : [])
       .filter(a => a && ACCOUNT_ID.test(String(a.id || '')))
       .map(a => ({ id: a.id, note: cleanNote(a.note), createdAt: a.createdAt || null, lastAssignedAt: Number(a.lastAssignedAt) || 0 }));
     return { accounts };
-  } catch { return { accounts: [] }; }
+  } catch (error) { if (options?.strict) throw error; return { accounts: [] }; }
 }
 
 function writeRegistry(dataDir, registry) {
@@ -267,7 +269,7 @@ function addAccount(dataDir, { note = '', personalDir = null } = {}) {
   fs.mkdirSync(accountDir(dataDir, id), { recursive: true });
   registry.accounts.push({ id, note: cleanNote(note), createdAt: new Date().toISOString(), lastAssignedAt: 0 });
   writeRegistry(dataDir, registry);
-  require('./codeagent-bundled-skills').syncCompanyTeamSkill(accountDir(dataDir, id), { personalDir, allowLegacy: true });
+  require('./codeagent-bundled-skills').syncAccountSkills(accountDir(dataDir, id), { personalDir, allowLegacy: true });
   return id;
 }
 
@@ -509,13 +511,14 @@ function syncSharedConfig(personalDir, targetDir, fsModule = fs, { routeModel = 
         // regular personal-to-pool copy must not bypass user-edit protection.
         filter: source => {
           const first = path.relative(src, source).split(path.sep)[0];
-          return !bundled.enabled() || (process.platform === 'win32' ? first.toLowerCase() : first) !== bundled.TEAM_SKILL;
+          const skill = process.platform === 'win32' ? first.toLowerCase() : first;
+          return !bundled.managesSkill(skill);
         },
       });
     }
     catch (error) { errors.push(`${name}：${error.message}`); }
   }
-  require('./codeagent-bundled-skills').syncCompanyTeamSkill(targetDir, { fsModule, personalDir, allowLegacy: true });
+  require('./codeagent-bundled-skills').syncAccountSkills(targetDir, { fsModule, personalDir, allowLegacy: true });
   // model：这次启动会用的模型（显示用）；号没写默认模型时按清单推一个，只作显示，不写进配置。
   // 开关关着时只认号自己写的、在清单里的默认模型（strictDefaultModel），不猜；开关打开时沿用以前的推断。
   if (!routeSwitch) { try { model = strictDefaultModel(model, accountModels(targetDir, fsModule).models).model; } catch { model = ''; } }

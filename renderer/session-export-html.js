@@ -5,6 +5,7 @@
 const { Marked } = require('marked');
 const { installCjkEmphasis } = require('./markdown-cjk-emphasis.js');
 const { installCjkAutolink } = require('./markdown-cjk-autolink.js');
+const { installConversationRanges } = require('./markdown-conversation-ranges.js');
 const { assistantSender } = require('./recent-turn-copy');
 const { isCodeAgentKind } = require('../core/ai-kinds');
 
@@ -151,6 +152,7 @@ function createMarkdown(redact, budget = createImageBudget()) {
   const md = new Marked({ breaks: true, gfm: true });
   installCjkEmphasis(md);
   installCjkAutolink(md);
+  installConversationRanges(md);
   md.use({
     renderer: {
       html(token) { return escapeHtml(token.text); },
@@ -175,7 +177,7 @@ function createMarkdown(redact, budget = createImageBudget()) {
       },
     },
   });
-  return text => md.parse(redact(text));
+  return text => md.parse(redact(text), { conversationRanges: true });
 }
 
 const CSS = `

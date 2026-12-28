@@ -284,7 +284,7 @@ function install(item, p, targets, { ledgerEntry = null, fs: io = fs, beforeRena
 }
 
 /** 删一个台账里登记的目录：名字合规、在已知目标目录下、路径上没有链接、真实位置对得上、带本模块标记且 id 一致。 */
-function removeDir(entry, targetDirs, id, { fs: io = fs } = {}) {
+function removeDir(entry, targetDirs, id, { fs: io = fs, dataDir, poolCopies } = {}) {
   const dir = path.resolve(String(entry.dir || ''));
   const base = targetDirs[entry.target];
   if (!base || !sameDir(path.dirname(dir), base) || !rules.TARGET_NAME_RE.test(path.basename(dir))) return { ok: false, reason: '登记的位置不在技能目录里，没有删除' };
@@ -295,9 +295,18 @@ function removeDir(entry, targetDirs, id, { fs: io = fs } = {}) {
   if (problem) return { ok: false, reason: `${problem}，没有删除` };
   const origin = readOrigin(dir, io);
   if (!origin || origin.id !== id) return { ok: false, reason: '目录里没有技能广场的标记，可能已被别的方式改过，没有删除' };
-  try { io.rmSync(dir, { recursive: true, force: true }); }
+  try { require('./pool-copies').removeOwned(io, dir, entry.target, dataDir, poolCopies); }
   catch (error) { return { ok: false, reason: `删除失败：${error.code || error.message}` }; }
   return { ok: true };
+}
+
+// 每次在写锁内按当前记录校验范围。空数组、失效目标和未知值都不能退化成移除全部。
+function removalScope(entry, targets) {
+  const all = entry?.targets || [];
+  if (targets === undefined) return { chosen: all, remaining: [] };
+  if (!Array.isArray(targets) || !targets.length || targets.some(id => !all.some(t => t.target === id)))
+    throw new Error('所选工具的安装记录已变化，请重新扫描后再移除');
+  return { chosen: all.filter(t => targets.includes(t.target)), remaining: all.filter(t => !targets.includes(t.target)) };
 }
 
 // ---- 台账 <数据目录>/skill-plaza/imports.json：{ [id]: { at, source, targets:[{target,dir}] } }
@@ -364,4 +373,4 @@ function whenLedgerIdle(dataDir) {
   return SHARED_WRITE_QUEUES.get(path.resolve(String(dataDir || '')).toLowerCase()) || Promise.resolve();
 }
 
-module.exports = { MARK, ORIGIN_FILE, adapt, plan, install, removeDir, readOrigin, ledgerPath, readLedger, writeLedger, targetChainProblem, checkSource, serializeLedgerWrite, whenLedgerIdle };
+module.exports = { MARK, ORIGIN_FILE, adapt, plan, install, removeDir, removalScope, readOrigin, ledgerPath, readLedger, writeLedger, targetChainProblem, checkSource, serializeLedgerWrite, whenLedgerIdle };

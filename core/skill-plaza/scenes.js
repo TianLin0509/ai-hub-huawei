@@ -98,10 +98,16 @@ const CURATED_STAT_DATE = '2026-12-09';
 function nameKey(name) {
   return String(name || '').trim().toLowerCase().replace(/(.)@[^@/]*$/, '$1').replace(/[\s_]+/g, '-');
 }
+// 官方全量目录另收录命令行不支持的编号。版本和普通同名包分开展示，不能借用另一项的安装或移除操作。
+function itemNameKey(item) {
+  if (item?.source === 'cloud' && String(item.id).startsWith('readonly:')) return '#' + item.id;
+  return nameKey(item?.name);
+}
 function keysOf(item) {
   // 名字为空（或只剩作用域）时按 id 各自成卡，不把不同条目并成一张
-  const k = nameKey(item && item.name) || '#' + String(item && item.id || '');
+  const k = itemNameKey(item) || '#' + String(item && item.id || '');
   const keys = [k];
+  if (item.source === 'weclaw' && item.directoryAlias) keys.push(nameKey(item.directoryAlias));
   // 员工助手技能导入后装成 weclaw-<名>：本机已装里的这一份与员工助手原件、官方市场同名件合并
   if (k.startsWith('weclaw-') && k.length > 7 && !CURATED_BY_KEY.has(k)) keys.push(k.slice(7));
   return keys;
@@ -119,7 +125,7 @@ function assetKind(item) {
   return item.cloudKind || item.kind || (item.marketKind === 'plugin' ? 'extension' : 'skill');
 }
 function classifyScene(item = {}) {
-  const candidate = CURATED_BY_KEY.get(nameKey(item.name));
+  const candidate = curatedFor(item);
   const curated = !item.kind && !item.cloudKind && !item.marketKind && !item.source || candidate?.kind === assetKind(item) ? candidate : null;
   if (curated) return curated.scene === 'newcomer' ? (curated.tags?.[0] || 'office') : curated.scene;
   if (item.kind === 'mcp' || item.kind === 'cli' || item.marketKind === 'mcp') return 'connectors';
@@ -142,10 +148,16 @@ function channelRank(item) {
   if (item.source === 'agentcenter' && item.use === 'ok') return 70;
   if (item.source === 'cloud') return 60;
   if (item.source === 'weclaw') return item.use === 'fix' ? 50 : 45;
+  if (item.source === 'inner' && item.use === 'ok') return item.packageCheck === 'ready' ? 48 : 44;
   if (item.source === 'local') return 40;
   return 10;
 }
 const SOURCE_NAME = Object.freeze({ weclaw: '员工助手', local: '本机已装', agentcenter: 'CodeAgent 市场', community: '社区精选', remote: '社区精选', cloud: '官方市场', curated: '员工助手（待同步）', 'codeagent-expert': 'CodeAgent 专家' });
+
+function curatedFor(item) {
+  return CURATED_BY_KEY.get(nameKey(item.name)) ||
+    (item.source === 'weclaw' ? CURATED_BY_KEY.get(nameKey(item.directoryAlias)) : undefined);
+}
 
 /**
  * 同名多源合并去重：同一个技能只留 1 张卡，主渠道取 channelRank 最高的那份，
@@ -156,9 +168,16 @@ function mergeByName(items = []) {
   const order = [];
   for (const it of items) {
     if (!it || !it.id) continue;
-    const keys = keysOf(it).map(key => assetKind(it) + ':' + key);
+    // 专用插件与普通扩展走不同安装器，不按名字互相替代。
+    const group = it.dshPlugin ? 'dsh-plugin' : assetKind(it);
+    const keys = keysOf(it).map(key => group + ':' + key);
     let hit = null;
     for (const k of keys) if (groups.has(k)) { hit = groups.get(k); break; }
+    if (hit && it.source === 'inner' && it.folder && hit.list.some(x =>
+      x.source === 'inner' && x.folder && (x.repoName !== it.repoName || x.folder !== it.folder))) {
+      hit = groups.get('folder:' + it.id) || { list: [] };
+      if (!hit.list.length) { order.push(hit); groups.set('folder:' + it.id, hit); }
+    }
     if (!hit) { hit = { list: [] }; order.push(hit); }
     hit.list.push(it);
     for (const k of keys) if (!groups.has(k)) groups.set(k, hit);
@@ -172,12 +191,16 @@ function mergeByName(items = []) {
     const likes = Math.max(0, ...sorted.map(x => Number(x.likes) || 0));
     const anyInstalled = sorted.some(x => x.use === 'installed');
     const out = { ...main, mergedSources: sources, mergedIds: sorted.map(x => x.id), installedIn };
+    if (sorted.length > 1) {
+      out.variants = sorted;
+      out.searchAliases = [...new Set(sorted.flatMap(x => [x.name, x.displayName, x.friendlyTitle, x.repoName, x.directoryAlias, SOURCE_NAME[x.source]]).filter(Boolean))];
+    }
     if (anyInstalled && main.use !== 'installed') out.use = 'installed';
     if (downloads) out.downloads = downloads;
     if (likes) out.likes = likes;
     if (!out.description) out.description = (sorted.find(x => x.description) || {}).description || '';
     // 人话标题与说明：精选清单里有就优先用（英文原名留作小字）
-    const curated = CURATED_BY_KEY.get(nameKey(main.name)) || sorted.map(x => CURATED_BY_KEY.get(nameKey(x.name))).find(Boolean);
+    const curated = curatedFor(main) || sorted.map(curatedFor).find(Boolean);
     if (curated && curated.kind === assetKind(main)) {
       out.friendlyTitle = curated.title;
       out.plainLine = curated.line;
@@ -302,6 +325,6 @@ function buildAgcArgs({ kind, id, client }) {
 
 module.exports = {
   SCENES, SCENE_IDS, SCENE_LABEL, SHOWCASE_LIMIT, CURATED, CURATED_STAT_DATE, SOURCE_NAME,
-  nameKey, assetKind, classifyScene, mergeByName, curatedCloudItems, curatedPlaceholders, rankInScene, sceneShowcase, sceneCounts,
+  nameKey, itemNameKey, assetKind, curatedFor, classifyScene, mergeByName, curatedCloudItems, curatedPlaceholders, rankInScene, sceneShowcase, sceneCounts,
   installable, planNewcomerPack, AGC_CLIENTS, AGC_KINDS, validAgcId, buildAgcArgs,
 };

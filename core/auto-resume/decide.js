@@ -1,4 +1,5 @@
 'use strict';
+const { classifyCodeAgentError, SERVICE_BUSY_RE, modelFailureEvidence } = require('../codeagent-model-revoked');
 // 续跑用到的几样：最后一条回复是不是在等用户拍板、续跑语、报错属于哪一类、这张续跑卡能不能自动发。
 // 自动续跑（W5，2026-12-12）：明显是外壳或 Hub 自己断的（Hub 重启或升级、网络或服务端报错、回复半截、工具没返回进程已退、
 // 后台通知没人接、压缩后没接上）卡片倒计时后自动发；靠语义猜的停顿（等结果没叫醒、阶段汇报后停、送达没开工）仍只提醒。
@@ -64,7 +65,8 @@ const WORD_CLASS = {
 function classifyFailure(text, word, { unclearAsQuota = true } = {}) {
   const t = String(text || '');
   if (LOGIN_RE.test(t) || WORD_CLASS[word] === 'login') return 'login';
-  if (FATAL_RE.test(t) || WORD_CLASS[word] === 'fatal') return 'fatal';
+  // 明确的撤权、部门管控、未开通和可信仓限制即使伴有服务忙也只提示。
+  if (FATAL_RE.test(modelFailureEvidence(t)) || WORD_CLASS[word] === 'fatal' || classifyCodeAgentError(t)) return 'fatal';
   if (QUOTA_RE.test(t) || /(?:hit|reached)\s+your\s+(?!rate[ _-]*limit)[^\n]{0,32}\blimit\b|limit\s*·\s*resets|\bbilling\b|past due|payment(?: is)? required|resource[_ ]exhausted|(?:monthly|spend(?:ing)?)[ _-]limit/i.test(t)) return 'quota';
   // 消耗过快有时也附带总量上限，号池仍避让，当前会话留在原号等待。
   if (TOKEN_RATE_RE.test(t)) return 'rate';
@@ -72,7 +74,7 @@ function classifyFailure(text, word, { unclearAsQuota = true } = {}) {
   if (RATE_RE.test(t)) return 'rate';
   // 普通续跑对疑似限速保守停手；群聊显示具体失败原因时不能据此宣称额度耗尽。
   if (unclearAsQuota && unclearRateFeature(t, word)) return 'quota';
-  return TRANSPORT_RE.test(t) ? 'transport' : 'unknown';
+  return TRANSPORT_RE.test(t) || SERVICE_BUSY_RE.test(t) ? 'transport' : 'unknown';
 }
 
 // —— 自动续跑决策（纯函数） ——

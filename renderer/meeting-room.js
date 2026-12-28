@@ -7446,6 +7446,7 @@ if (typeof document !== 'undefined') (function () {
     _closePromptHistoryMenu();
     document.querySelector('#mr-input-editor-overlay [data-action="apply"]')?.click();
     memberSplit?.close();
+    document.getElementById('mr-input-tuning')?._compactMenus?.close();
     _inputModelUi?.closeModelPicker();
     _taskFilesMeetingId = null;
     // 离开 AI 群聊前先保存草稿，下次重新进入时恢复。
@@ -7468,6 +7469,7 @@ if (typeof document !== 'undefined') (function () {
     if (_gcQuoteFloatBtn) _gcQuoteFloatBtn.style.display = 'none';
     const panel = panelEl();
     if (panel) { panel.querySelector('.mr-gc-messages')?._cardFollowController?.dispose(); panel.querySelector('#mr-group-chat-panel')?._questionDirectory?.dispose(); panel.style.display = 'none'; }
+    window.__syncHubInputLift?.();
     const el = terminalsEl();
     if (el) { el.querySelector('.mr-gc-messages')?._cardFollowController?.dispose(); el.querySelector('#mr-group-chat-panel')?._questionDirectory?.dispose(); el.innerHTML = ''; }
   }
@@ -7521,8 +7523,15 @@ if (typeof document !== 'undefined') (function () {
       _relayoutMeetingRoom();
     }, 100);
 
-    _meetingResizeObserver = new ResizeObserver(debouncedRelayout);
+    // 复用现有观察器。输入区增高只移动通知，不能把它的大小当成整个会议室的大小。
+    const input = document.getElementById('mr-input-row');
+    _meetingResizeObserver = new ResizeObserver(entries => {
+      window.__syncHubInputLift?.();
+      const change = entries.find(e => e.target === panel);
+      if (change) debouncedRelayout([change]);
+    });
     _meetingResizeObserver.observe(panel);
+    if (input) _meetingResizeObserver.observe(input);
 
     // window resize（cover devtools 开关、窗口拖拽尺寸）
     _windowResizeHandler = _debounce(() => _relayoutMeetingRoom(), 100);

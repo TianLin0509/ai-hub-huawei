@@ -91,4 +91,31 @@ function installedDshRoot(dataDir) {
     return dir;
   } catch { return ''; }
 }
-module.exports = { dshSkillRoot, dshTarget, installedDshRoot, acceptsMarketSkills, marketSkillPatch };
+// DSH 0.2.1 与 0.3.0 的技能加载器都会忽略名称不合规的条目。仅处理新建、已校验的 DSH 暂存副本。
+// 能识别的名称、其他元数据、附件和正文逐字保留。不读取或执行用户装的 DSH 模块。
+const dshNameFormat = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+function adaptStagedName(dir, id, io = fs) {
+  const file = path.join(dir, 'SKILL.md');
+  const st = io.lstatSync(file);
+  if (!st.isFile() || st.nlink > 1) throw Error('DSH 技能入口含链接，未写入');
+  if (st.size > 8 * 1024 * 1024) return ''; // 超过内源单文件上限的大文档不自动改写
+  const bytes = io.readFileSync(file);
+  const raw = bytes.toString('utf8');
+  const head = /^(\uFEFF?---[ \t]*\r?\n)([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(raw);
+  if (!head) return '';
+  const rows = [...head[2].matchAll(/^(name[ \t]*:[ \t]*)([^\r\n]*)/gm)];
+  if (rows.length !== 1) return '';
+  const [, prefix, value] = rows[0];
+  if (value.length > 2048) return '';
+  const m = /^(?:"([^"\\]+)"|'([^']+)'|([\p{L}\p{N}@._/-][^#]*?))([ \t]+#.*|[ \t]*)$/u.exec(value);
+  if (!m || dshNameFormat.test(m[1] || m[2] || m[3])) return '';
+  const alias = String(id).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  if (!dshNameFormat.test(alias) || !Buffer.from(raw, 'utf8').equals(bytes)) throw Error('DSH 无法识别该技能名称');
+  const start = head[1].length + rows[0].index + prefix.length;
+  const name = /^(?:true|false|null|[0-9])/.test(alias) ? JSON.stringify(alias) : alias;
+  const text = raw.slice(0, start) + name + m[4] + raw.slice(start + value.length);
+  io.writeFileSync(file, text, 'utf8');
+  return alias;
+}
+
+module.exports = { dshSkillRoot, dshTarget, installedDshRoot, acceptsMarketSkills, marketSkillPatch, adaptStagedName };

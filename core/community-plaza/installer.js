@@ -158,6 +158,8 @@ function installSkill(item, { dataDir, homeDir = os.homedir(), codeagentDir = nu
       const rec = { target: t.id, dest, stage, backup: '', placed: false };
       done.push(rec);
       writeSkillStage(io, item, stage, sha256);
+      const dshName = t.id === 'dsh' && item.files.some(f => f.rel === 'SKILL.md')
+        ? require('../skill-plaza/dsh-target').adaptStagedName(stage, dirName, io) : '';
       if (exists) {
         const backup = path.join(t.dir, `.hub-plaza-old-${tag}`);
         if (lstatSafe(io, backup)) throw new Error('旧版备份位置被占用，已中止');
@@ -167,7 +169,7 @@ function installSkill(item, { dataDir, homeDir = os.homedir(), codeagentDir = nu
       io.renameSync(stage, dest);
       rec.stage = '';
       rec.placed = true;
-      installed.push({ target: t.id, dir: dest });
+      installed.push({ target: t.id, dir: dest, ...(dshName ? { dshName } : {}) });
     }
   } catch (err) {
     rollbackOps(io, done);
@@ -212,13 +214,17 @@ function installSkill(item, { dataDir, homeDir = os.homedir(), codeagentDir = nu
   return { ok: true, id: item.id, kind: 'skill', installed, skipped, ...(compat ? { compat } : {}) };
 }
 
-function removeSkill(itemId, { dataDir, homeDir = os.homedir(), codeagentDir = null, fs: io = fs } = {}) {
+function removeSkill(itemId, { dataDir, homeDir = os.homedir(), codeagentDir = null, fs: io = fs, onlyTargets, poolCopies } = {}) {
   const ledger = skillInstaller.readLedger(dataDir, { strict: true, fs: io });
   const entry = ledger[itemId];
-  if (!entry || entry.source !== PLAZA_MARK) return { ok: true, removed: [], skipped: [] };
+  if (!entry || entry.source !== PLAZA_MARK) {
+    if (onlyTargets !== undefined) throw new Error('没有找到所选工具的安装记录，请重新扫描');
+    return { ok: true, removed: [], skipped: [] };
+  }
   const targetDirs = Object.fromEntries(resolveSkillTargets({ homeDir, codeagentDir, dataDir, fs: io }).map(t => [t.id, t.dir]));
-  const removed = [], skipped = [], remaining = [];
-  for (const t of entry.targets || []) {
+  const removed = [], skipped = [];
+  const { chosen, remaining } = skillInstaller.removalScope(entry, onlyTargets);
+  for (const t of chosen) {
     const dir = path.resolve(String(t.dir || ''));
     const base = targetDirs[t.target];
     if (!base || !samePath(path.dirname(dir), base) || !PLAZA_SKILL_NAME_RE.test(path.basename(dir))) {
@@ -243,14 +249,14 @@ function removeSkill(itemId, { dataDir, homeDir = os.homedir(), codeagentDir = n
       remaining.push(t);
       continue;
     }
-    io.rmSync(dir, { recursive: true, force: true });
+    require('../skill-plaza/pool-copies').removeOwned(io, dir, t.target, dataDir, poolCopies);
     removed.push({ target: t.target, dir });
   }
   if (remaining.length) ledger[itemId] = { ...entry, targets: remaining };
   else delete ledger[itemId];
   skillInstaller.writeLedger(dataDir, ledger, { fs: io });
   if (skipped.length && !removed.length) throw new Error(skipped.map(s => s.reason).join('；'));
-  return { ok: true, id: itemId, kind: 'skill', removed, skipped };
+  return { ok: true, id: itemId, kind: 'skill', removed, skipped, ...require('../skill-plaza/pool-copies').summary(poolCopies) };
 }
 
 // ---------- 2. 规则片段合并 / 移除（锚点管理，绝不覆盖用户自有规则） ----------

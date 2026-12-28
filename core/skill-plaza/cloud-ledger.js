@@ -49,7 +49,7 @@ function snapshotBefore(id, targets, io = fs) {
  * 已在记录里的目标（上次就是 Hub 装的）重装后照旧认领并刷新指纹；装前就有、又不在记录里的，不认领。
  * 返回 { recorded:[target], notOwned:[target] }。
  */
-function recordInstall(dataDir, id, installed, targets, before, { io = fs, now = new Date() } = {}) {
+function recordInstall(dataDir, id, installed, targets, before, { io = fs, now = new Date(), source = 'cloud' } = {}) {
   if (!scenes.validAgcId(id)) return { recorded: [], notOwned: [] };
   const ledger = installer.readLedger(dataDir, { strict: true, fs: io });
   const prev = ledger[KEY(id)];
@@ -63,26 +63,29 @@ function recordInstall(dataDir, id, installed, targets, before, { io = fs, now =
     if (before.has(target) && !prevTargets.has(target)) { notOwned.push(target); continue; }
     const sha = fingerprint(dir, io);
     if (!sha) { notOwned.push(target); continue; }
-    next.set(target, { target, dir, sha });
+    next.set(target, { target, dir, sha, ...(source === 'inner' ? { source } : {}) });
     recorded.push(target);
   }
   if (!recorded.length && !prev) return { recorded, notOwned };
-  ledger[KEY(id)] = { at: now.toISOString(), source: 'cloud', targets: [...next.values()] };
+  // 复用同一份按目标和目录指纹校验的移除记录。相同目录可能分别来自官方市场或内源仓库。
+  ledger[KEY(id)] = { at: now.toISOString(), source, targets: [...next.values()] };
   installer.writeLedger(dataDir, ledger, { fs: io });
   return { recorded, notOwned };
 }
 
-/** 有记录的官方技能 id 集合（列表展示用，读坏了当没有）。 */
-function ownedIds(dataDir, io = fs) {
+/** 只给界面传工具编号，路径和内容校验值留在主进程。旧调用方仍可只取编号。 */
+function ownedTargets(dataDir, io = fs) {
   const ledger = installer.readLedger(dataDir, { fs: io });
-  return Object.keys(ledger).filter(k => k.startsWith('cloud:skill:') && (ledger[k].targets || []).length);
+  return new Map(Object.entries(ledger).filter(([k, entry]) => k.startsWith('cloud:skill:') && entry.targets?.length)
+    .map(([k, entry]) => [k, entry.targets.map(t => t.target)]));
 }
+function ownedIds(dataDir, io = fs) { return [...ownedTargets(dataDir, io).keys()]; }
 
 /**
  * 移除：只删记录里的、位置在当前已知技能目录下、名字合规、路径无链接、内容指纹对得上的。
  * 返回 { removed:[target], kept:[{target, reason}] }；没有记录时抛出白话说明。
  */
-function removeInstalled(dataDir, key, targets, { io = fs } = {}) {
+function removeInstalled(dataDir, key, targets, { io = fs, onlyTargets, poolCopies } = {}) {
   const id = String(key || '').slice('cloud:skill:'.length);
   if (!String(key || '').startsWith('cloud:skill:') || !scenes.validAgcId(id)) throw new Error('请选择一个官方市场技能');
   const ledger = installer.readLedger(dataDir, { strict: true, fs: io });
@@ -90,8 +93,9 @@ function removeInstalled(dataDir, key, targets, { io = fs } = {}) {
   if (!entry || !(entry.targets || []).length) {
     throw new Error('这个技能不是由当前版本的 Hub 记录安装的（可能是旧版本装的，或是你自己放的同名技能），为免误删，Hub 不删它；需要的话请到「资源 → 工具」里手动删除');
   }
-  const removed = [], kept = [], left = [];
-  for (const t of entry.targets) {
+  const removed = [], kept = [];
+  const { chosen, remaining: left } = installer.removalScope(entry, onlyTargets);
+  for (const t of chosen) {
     const base = targets.find(x => x.id === t.target)?.dir;
     const dir = path.resolve(String(t.dir || ''));
     const label = targets.find(x => x.id === t.target)?.label || t.target;
@@ -109,12 +113,12 @@ function removeInstalled(dataDir, key, targets, { io = fs } = {}) {
     if (st.isSymbolicLink()) { keep('这个位置现在是链接，没有删'); continue; }
     const sha = fingerprint(dir, io);
     if (!sha || sha !== t.sha) { keep('内容和 Hub 安装时不一样（可能被改过，或换成了你自己的同名技能），没有删'); continue; }
-    try { io.rmSync(dir, { recursive: true, force: true }); removed.push(t.target); }
+    try { require('./pool-copies').removeOwned(io, dir, t.target, dataDir, poolCopies); removed.push(t.target); }
     catch (error) { keep(`删除失败：${error.code || error.message}`); }
   }
   if (left.length) ledger[key] = { ...entry, targets: left }; else delete ledger[key];
   installer.writeLedger(dataDir, ledger, { fs: io });
-  return { removed, kept };
+  return { removed, kept, ...require('./pool-copies').summary(poolCopies) };
 }
 
 /**
@@ -196,4 +200,4 @@ function restoreUnused(backups, installed, { io = fs } = {}) {
   });
 }
 
-module.exports = { KEY, fingerprint, snapshotBefore, recordInstall, ownedIds, removeInstalled, backupUserCopies, restoreUnused };
+module.exports = { KEY, fingerprint, snapshotBefore, recordInstall, ownedIds, ownedTargets, removeInstalled, backupUserCopies, restoreUnused };

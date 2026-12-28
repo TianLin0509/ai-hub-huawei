@@ -2,6 +2,7 @@
 
 const { installCjkEmphasis } = require('./markdown-cjk-emphasis.js');
 const { installCjkAutolink } = require('./markdown-cjk-autolink.js');
+const { installConversationRanges } = require('./markdown-conversation-ranges.js');
 
 const escapeHtml = value => String(value || '').replace(/[&<>"']/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -11,9 +12,11 @@ const escapeHtml = value => String(value || '').replace(/[&<>"']/g, c =>
 function parseCardMarkdown(marked, text) {
   installCjkEmphasis(marked);
   installCjkAutolink(marked);
+  installConversationRanges(marked);
   return marked.parse(text, {
     breaks: true,
     gfm: true,
+    conversationRanges: true,
     walkTokens(token) {
       // An image inside an existing link must not create nested anchors.
       if (token.type === 'link') {

@@ -659,8 +659,29 @@ async function main() {
     }
 
     // 2. 建好群后，逐一打开 3 位成员的「详细配置」（#member-detail-modal）检查并截图。
+    // 1440 × 900：开群按钮中心曾被右下角的通知操作栏截走。用真实通知组件固化位置，
+    // 同时验证不是删掉通知、提前代点或把开群操作改成脚本调用才通过。
+    const notice = '[data-notice-key="group-launch-overlap"]';
+    const hit = await cdp.eval(`(() => {
+      const { showHubNotice } = require('../renderer/ui-feedback');
+      showHubNotice({ key: 'group-launch-overlap', title: '会话提醒', text: '有一个会话需要处理',
+        actions: [{ label: '查看' }], timeoutMs: 0 });
+      const button = document.querySelector('#meeting-create-modal .mcm-create');
+      button.scrollIntoView({ block: 'center' });
+      const r = button.getBoundingClientRect();
+      const target = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return { ok: !!target && button.contains(target), target: target?.className,
+        menu: getComputedStyle(document.querySelector('#new-session-menu')).zIndex,
+        expanded: document.querySelector('#btn-new')?.getAttribute('aria-expanded') };
+    })()`);
+    check('有通知时点击开群按钮中心仍命中按钮', hit.ok, hit);
+    if (!hit.ok) throw new Error('开群被其他区域遮挡 ' + JSON.stringify(hit));
     await ui.click('#meeting-create-modal .mcm-create');
     await ui.until(`!!document.getElementById('mr-btn-add-sub')`, 'meeting room open', 60000);
+    await ui.until(`!!document.querySelector(${JSON.stringify(notice)})`, 'notice retained', 5000);
+    await ui.until(`document.querySelector(${JSON.stringify(notice)})?.getBoundingClientRect().bottom <=
+      document.getElementById('mr-input-row').getBoundingClientRect().top`, 'notice clears group composer', 5000);
+    check('开群后通知不遮住群聊输入区', true);
 
     const meeting = await cdp.eval(`require('electron').ipcRenderer.invoke('get-meetings').then(list => list.at(-1))`);
     const sids = Array.isArray(meeting?.subSessions) ? meeting.subSessions : [];
@@ -705,6 +726,78 @@ async function main() {
       await ui.until(`document.getElementById('member-detail-modal')?.hidden === true`, `member-detail-modal closed (${c.id})`, 8000);
       await sleep(150);
     }
+    // #3240：群聊的 AI 设置和问题目录都贴在右侧。先在有通知时检查收起输入框，再只留下菜单和目录。
+    await ui.click('#mr-input-row .composer-collapse');
+    await ui.until(`document.querySelector('#mr-input-row.composer-is-collapsed .composer-expand')?.getClientRects().length`, 'collapsed');
+    await sleep(350);
+    const collapsed = await cdp.eval(`(() => {
+      const b = document.querySelector('#mr-input-row .composer-expand'), r = b.getBoundingClientRect();
+      const n = document.querySelector('.hub-notice-stack').getBoundingClientRect();
+      const under = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return { hit: b.contains(under), gap: r.top - n.bottom, target: under?.className };
+    })()`);
+    check('收起群聊输入框后展开键能点，通知避开展开键', collapsed.hit && collapsed.gap >= 0, collapsed);
+
+    await ui.click(notice + ' .hub-notice-close');
+    await ui.until(`!document.querySelector(${JSON.stringify(notice)})`, 'notice can be closed', 5000);
+    check('开群后原通知仍可关闭', true);
+    await ui.click('#mr-input-row .composer-expand');
+    await ui.until(`document.getElementById('mr-input-box')?.clientHeight > 0`, '群聊输入框展开', 6000);
+    await ui.click('#mr-input-box');
+    await cdp.send('Input.insertText', { text: '各自说一句当前的工作进展' });
+    await ui.click('#mr-send-btn');
+    await ui.until(`!!document.querySelector('#mr-question-nav:not([hidden]) .question-directory-toggle')`, '群聊问题目录出现');
+    // 窄窗口时「AI 设置」与固定展开的问题目录重叠。照用户路径先悬停再固定。
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 960, height: 800, deviceScaleFactor: 1, mobile: false });
+    await ui.until(`document.getElementById('mr-question-nav')?.clientHeight > 0`, '目录已显示');
+    await sleep(600);
+    if (await cdp.eval(`document.getElementById('mr-question-nav').classList.contains('directory-folded')`)) {
+      await ui.click('#mr-question-nav .question-directory-unfold');
+    }
+    const hover = await cdp.eval(`(() => { const r = document.getElementById('mr-question-nav').getBoundingClientRect();
+      return { x: r.right - 14, y: r.top + 80 }; })()`);
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...hover });
+    await sleep(450);
+    await ui.until(`document.querySelector('#mr-question-nav .question-directory-toggle')?.clientHeight > 0`, '固定按钮可见', 5000);
+    if (!await cdp.eval(`document.getElementById('mr-question-nav').classList.contains('directory-pinned')`)) {
+      await ui.click('#mr-question-nav .question-directory-toggle');
+    }
+    await ui.until(`document.getElementById('mr-question-nav').classList.contains('directory-pinned')`, '目录固定展开', 5000);
+    await ui.click('[data-group-menu="members"]');
+    await sleep(400);
+    const overlap = await cdp.eval(`(() => {
+      const menu = document.getElementById('mr-composer-menu-members'), path = document.getElementById('mr-question-nav');
+      const m = menu.getBoundingClientRect(), d = path.getBoundingClientRect();
+      const left = Math.max(m.left, d.left), top = Math.max(m.top, d.top);
+      const width = Math.min(m.right, d.right) - left, height = Math.min(m.bottom, d.bottom) - top;
+      const hit = document.elementFromPoint(left + width / 2, top + height / 2);
+      return { width, height, onMenu: menu.contains(hit), actual: hit?.className, rows: path.hidden ? 0 : path.childElementCount };
+    })()`);
+    check('展开问题目录后重叠处能点 AI 设置', overlap.width > 0 && overlap.height > 0 && overlap.onMenu && overlap.rows > 0, overlap);
+
+    if (overlap.onMenu) {
+      await ui.click('#mr-composer-menu-members header button');
+      await ui.until(`document.getElementById('mr-composer-menu-members').hidden`, '点击菜单右上角关闭');
+      await ui.click('[data-group-menu="members"]');
+    }
+    const closed = await cdp.eval(`(() => {
+      MeetingRoom.closeMeetingPanel();
+      return { hidden: document.getElementById('mr-composer-menu-members')?.hidden,
+        expanded: document.querySelector('[data-group-menu="members"]')?.getAttribute('aria-expanded') };
+    })()`);
+    check('离开群聊后 AI 设置菜单随面板一起关闭', closed.hidden && closed.expanded === 'false', closed);
+    const separate = await cdp.eval(`(() => {
+      // 与上一项的残留菜单独立，检查从首页进入的建群弹窗。
+      const z = Number(getComputedStyle(document.querySelector('.hub-notice-stack')).zIndex);
+      window.openMeetingCreateModal('group');
+      require('../renderer/ui-feedback').showHubNotice({ key: 'standalone-overlap', title: '会话提醒', text: '有一个会话需要处理', timeoutMs: 0 });
+      const modal = document.getElementById('meeting-create-modal'), stack = document.querySelector('.hub-notice-stack');
+      return { z, visible: modal.clientWidth > 0 && !modal.classList.contains('mcm-embedded'),
+        dialog: Number(getComputedStyle(modal).zIndex), notice: Number(getComputedStyle(stack).zIndex) };
+    })()`);
+    check('独立开群时通知在弹窗后方', separate.visible && separate.z === 100001 && separate.dialog > separate.notice, separate);
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await cdp.eval('window.closeMeetingCreateModal()');
   } catch (error) {
     report.error = error && error.stack ? error.stack : String(error);
     if (cdp) {

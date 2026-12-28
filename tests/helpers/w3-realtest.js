@@ -63,7 +63,11 @@ function startFakeW3({ xgatePort = 18080, log = () => {} } = {}) {
     srv.listen(0, '127.0.0.1', () => {
       st.port = srv.address().port;
       xsrv.once('error', e => { log('fake xgate 18080 not bound: ' + e.code); resolve(api()); });
-      xsrv.listen(xgatePort, '127.0.0.1', () => { st.xgateBound = true; resolve(api()); });
+      xsrv.listen(xgatePort, '127.0.0.1', () => {
+        xgatePort = xsrv.address().port;
+        st.xgateBound = true;
+        resolve(api());
+      });
     });
   });
   function api() {

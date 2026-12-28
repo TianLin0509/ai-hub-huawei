@@ -35,8 +35,8 @@ const AUTO_SEND_SLACK_MS = 15_000;
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const baseKind = kind => String(kind || '').replace(/-resume$/, '');
 
-function readState(meta, fsModule = fs) {
-  const file = locateTranscript(meta, fsModule);
+function readState(meta, fsModule = fs, dataDir) {
+  const file = locateTranscript(meta, fsModule, dataDir);
   if (!file) return null;
   const entries = readTailEntries(file, { fsModule });
   if (!entries.length) return null;
@@ -63,7 +63,7 @@ const STEP_TEXT = {
 const HUB_EXIT_SLACK_MS = 3000;
 const IN_FLIGHT_SLACK_MS = 2 * 60_000;
 function interruptedByHubExit(state, hub = {}) {
-  if (!state || state.lastKind !== 'interrupted' || state.lastAt == null) return false;
+  if (!state || state.lastKind !== 'interrupted' || state.stoppedTool || state.lastAt == null) return false;
   const since = Number(hub.quitStartedAt) || Number(hub.writtenAt) || 0;
   return since > 0 && state.lastAt >= since - HUB_EXIT_SLACK_MS;
 }
@@ -295,6 +295,34 @@ class ResumeCandidates {
     this.writeHeartbeat({ final: true });
   }
 
+  // 停止后，下一次心跳前也可能崩溃。只补本进程已有记录，不刷新其他会话的时间，
+  // 不重新遍历所有会话采集状态，不让退出途中的 CLI 收尾覆盖封存现场。
+  markStopped(sessionId) { this._updateStopped(sessionId, 0); }
+  clearStopped(sessionId, startedAt) { this._updateStopped(sessionId, startedAt); }
+  _updateStopped(sessionId, startedAt) {
+    if (this.quitStartedAt || !sessionId) return;
+    const file = path.join(this.dir, `${LIVE_PREFIX}${this.pid}.json`);
+    try {
+      const saved = JSON.parse(this.fs.readFileSync(file, 'utf8'));
+      if (saved.pid !== this.pid || saved.quitStartedAt || !Array.isArray(saved.sessions)) return;
+      const row = saved.sessions.find(s => s?.id === sessionId);
+      if (!row) return;
+      if (startedAt) {
+        // 新回合已经开始。旧的等待授权和失败记录不能随它一起恢复。
+        if (!row.stopped) return;
+        delete row.stopped;
+        delete row.waiting;
+        delete row.lastFailure;
+        row.turnActive = true;
+        row.turnStartedAt = startedAt;
+      } else {
+        if (row.stopped) return;
+        row.stopped = true;
+      }
+      this._write(file, saved);
+    } catch { /* 首次心跳前没有文件；下次正常心跳和退出照常记停止。 */ }
+  }
+
   // 本 Hub 开着哪些会话（非群聊、非内部会话、没休眠的），下一个 Hub 据此找「断了的」。
   // Claude 家族下一个 Hub 读记录判；其余后端（Codex、DSH 等）不读记录，只记「这一刻本轮在跑」和还没接上的失败事件（W5）。
   writeHeartbeat({ final = false } = {}) {
@@ -410,7 +438,7 @@ class ResumeCandidates {
   _judgeInterrupted(meta, interruption, hub = {}) {
     if (meta.structured || !isClaudeFamily(baseKind(meta.kind))) return this._judgeStructuredInterrupted(meta, interruption, hub);
     let state;
-    try { state = readState(meta, this.fs); } catch { state = null; }
+    try { state = readState(meta, this.fs, this.dataDir); } catch { state = null; }
     if (!state || state.lastAt == null) return null;
     const hubExitInterrupt = interruptedByHubExit(state, hub);
     // 「Hub 退出时正停在这一步上」：心跳记着本轮在跑，或最后一条记录紧挨着退出 / 最后一次心跳；已写回合结束标记的不算（审查 b803f0e8 P1-1）。
@@ -426,6 +454,7 @@ class ResumeCandidates {
 
   // 非 Claude 后端随上一个 Hub 断掉：心跳里记着「本轮在跑」就是被 Hub 退出带走的；没在跑但有没接上的失败事件，按失败判。
   _judgeStructuredInterrupted(meta, interruption, hub = {}) {
+    if (meta.stopped) return null;
     let verdict;
     if (meta.turnActive) {
       verdict = { stalled: true, action: 'remind', cause: 'hub-restart', label: LABEL['hub-restart'], evidence: 'Hub 退出时这一轮正在跑', structured: true };
@@ -565,7 +594,7 @@ class ResumeCandidates {
           if (f.modelProgress) progressAt = this.now();
           else if (isClaudeFamily(baseKind(byId.get(id)?.kind))) {
             let state;
-            try { state = readState(byId.get(id), this.fs); } catch { /* 等下次进展 */ }
+            try { state = readState(byId.get(id), this.fs, this.dataDir); } catch { /* 等下次进展 */ }
             if (state?.lastAt >= row.at && ['tool-pending', 'partial-reply'].includes(state.lastKind)) progressAt = state.lastAt;
           }
         }
@@ -596,7 +625,7 @@ class ResumeCandidates {
         continue;
       }
       let state = null;
-      try { state = readState({ ...card.meta, ...(s || {}), kind: (s && s.kind) || card.kind }, this.fs); } catch { state = null; }
+      try { state = readState({ ...card.meta, ...(s || {}), kind: (s && s.kind) || card.kind }, this.fs, this.dataDir); } catch { state = null; }
       if (state && state.lastAt != null && state.lastAt > card.since) { this.cards.delete(card.key); this.pendingStall.delete(card.sessionId); changed = true; }
     }
     // 周期巡逻判停只在 enabled 时做（低开销模式下停，负责人 12-12 #604 定）；Hub 退出时断了的卡照出（启动时一次，事件触发）。
@@ -611,7 +640,7 @@ class ResumeCandidates {
       let state = null, verdict;
       if (structured || facts.lastFailure) verdict = judgeStructured({ ...facts, now: this.now(), kind: baseKind(s.kind) });
       if (!structured && verdict?.cause !== 'rate') {
-        try { state = readState(s, this.fs); } catch { state = null; }
+        try { state = readState(s, this.fs, this.dataDir); } catch { state = null; }
         verdict = state ? judgeStall(state, { ...facts, now: this.now(), kind: baseKind(s.kind) }) : { stalled: false };
       }
       this._maybeResetAutoCount(s.id, verdict, facts, structured);
@@ -691,7 +720,7 @@ class ResumeCandidates {
       }
     } else {
       let state = null;
-      try { state = readState({ ...card.meta, ...(s || {}), kind: (s && s.kind) || card.kind }, this.fs); } catch { state = null; }
+      try { state = readState({ ...card.meta, ...(s || {}), kind: (s && s.kind) || card.kind }, this.fs, this.dataDir); } catch { state = null; }
       if (state && state.lastAt != null && state.lastAt > card.since) {
         this.cards.delete(key); this._saveInterrupted(); this._emit();
         return { ok: false, code: 'resolved', message: '会话已经接着干了，不用续' };

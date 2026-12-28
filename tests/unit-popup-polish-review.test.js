@@ -186,8 +186,10 @@ test('性能回归：顶栏层级与角落避让高度通过根/body 自定义�
   assert.match(toolbar, /:root:not\(:has\(\.modal-overlay[^{]*\)\)\s*\{\s*--toolbar-popover-z:\s*990;\s*\}/);
   assert.doesNotMatch(toolbar, /:root:not\(:has\(\.modal-overlay[^{]*\)\)\s+\.app-toolbar/);
   assert.match(toolbar, /\.app-toolbar:has\([^{]*\)\s*\{\s*z-index:\s*var\(--toolbar-popover-z,\s*var\(--toolbar-base-z\)\);\s*\}/);
-  assert.match(polish, /body:has\(\.floating-input-bar\.visible\)\s*\{\s*--hub-corner-lift:\s*var\(--hub-input-lift,\s*176px\);\s*\}/);
-  assert.doesNotMatch(polish, /body:has\(\.floating-input-bar\.visible\)\s+:is\(/);
+  assert.match(polish, /body:has\(\.floating-input-bar\.visible,\s*#mr-input-row\.mr-group-composer\)\s*\{\s*--hub-corner-lift:\s*var\(--hub-input-lift,\s*176px\);\s*\}/);
+  assert.doesNotMatch(polish, /body:has\([^{]+\)\s+(?:\.hub-notice-stack|#hub-restart-panel|:is\()/);
+  assert.match(polish, /\.hub-notice-stack\s*\{[^}]*z-index:\s*var\(--hub-notice-z,\s*100001\)/);
+  assert.match(polish, /#hub-restart-panel\.hub-restart-strip\s*\{[^}]*z-index:\s*var\(--hub-notice-z,\s*10000\)/);
   assert.match(polish, /\.hub-notice-stack\s*\{[^}]*bottom:var\(--hub-corner-lift,/);
   assert.match(polish, /#hub-restart-panel\.hub-restart-strip\s*\{[^}]*bottom:var\(--hub-corner-lift,/);
   assert.match(running, /\.auto-resume-bar\s*\{[^}]*bottom:\s*var\(--hub-corner-lift,/);

@@ -52,6 +52,7 @@ async function mockWenote(opts = {}) {
         case '/wenoteapp/index.html': res.writeHead(200); res.end('ok'); return;
         case '/wenote/app/v1/csrfToken':
           if (opts.csrfDown) { res.writeHead(503); res.end(); return; }
+          if (opts.rejectSession && st.wenoteSession) return json(200, { flag: 'in' });
           // 未登录时服务端也回 200 + {"flag":"in"}（假 200 陷阱）
           if (opts.csrfDelayMs && !st.delayed) { st.delayed = true; setTimeout(() => json(200, { flag: 'in' }), opts.csrfDelayMs); return; }
           return st.wenoteSession && cookie.includes(`wenote_sid=${st.sid}`) ? json(200, { data: 'CSRF-1' }) : json(200, { flag: 'in' });
@@ -242,7 +243,23 @@ test('附件过期自愈：WS 握手被拒时重建一次附件编号再连', as
   } finally { await m.close(); }
 });
 
-test('免密不通、也没有外部 Cookie：一句人话提示去登录 W3；外部 Cookie 提供器可兜底；服务端 5xx 判网络', async () => {
+test('单点登录成功、语音服务仍未建立会话时，不要求用户重复登录 W3', async () => {
+  const m = await mockWenote({ rejectSession: true });
+  try {
+    const s = session(m.base, tmp());
+    const events = [];
+    const stream = new W.WenoteStream({ session: s, sampleRate: 16000, onEvent: e => events.push(e) });
+    await assert.rejects(stream.ready, /语音服务.*会话.*重试/);
+    assert.ok(m.st.loggedIn && m.st.wenoteSession);
+    assert.equal(s.csrf, '');
+    assert.equal(events.length, 1);
+    assert.equal(events[0].type, 'error');
+    assert.doesNotMatch(events[0].message, /W3|xGate/);
+    assert.equal(m.st.calls.filter(c => c.endsWith('/spes-login')).length, 1);
+  } finally { await m.close(); }
+});
+
+test('免密不通、也没有外部 Cookie：提示检查 W3；外部 Cookie 提供器可兜底；服务端 5xx 判网络', async () => {
   const m = await mockWenote({ spesOff: true });
   try {
     const events = [];
@@ -250,6 +267,7 @@ test('免密不通、也没有外部 Cookie：一句人话提示去登录 W3；�
     const st1 = new W.WenoteStream({ session: s1, sampleRate: 16000, onEvent: e => events.push(e) });
     await assert.rejects(st1.ready, { message: W.MESSAGES.login });
     assert.equal(events[0].type, 'error'); assert.match(events[0].message, /右上角登录 W3|xGate/);
+    assert.doesNotMatch(events[0].message, /尚未登录|没有登录/);
     // 外部提供器给出单点 Cookie → 根域桶 → 落会话成功
     const s2 = session(m.base, tmp(), { cookieProvider: async () => [{ name: 'hwsso_login', value: 'sso1' }] });
     m.st.wenoteSession = false;
