@@ -19,6 +19,17 @@ function isSendKey(event, mode) {
 function isNewlineKey(event, mode) {
   return event.key === 'Enter' && mode === 'newline' && !event.ctrlKey && !event.metaKey && !event.shiftKey;
 }
+// Chromium 在编辑清空后可能留下一个 <br>。不要改动节点，否则 Ctrl+Z 无法还原正文。
+function syncEmptyLine(box) {
+  // 移除粘贴块或技能时，光标旁可能还有零长度的文本节点。空格和换行仍是正文。
+  let singleBreak = false;
+  for (const node of box.childNodes) {
+    if (node.nodeType === 3 && node.nodeValue === '') continue;
+    if (singleBreak || node.nodeName !== 'BR') { singleBreak = false; break; }
+    singleBreak = true;
+  }
+  box.classList.toggle('fi-empty-line', singleBreak);
+}
 function placeholderFor(mode, base = '输入消息…') {
   const text = `${base}（${mode === 'newline' ? 'Enter 换行，Ctrl+Enter 发送' : 'Enter 发送，Shift+Enter 换行'}）`;
   // 输入框是可编辑区（整页翻译层不进去），占位文字放在 data-placeholder 里：这里按当前语言取词；中文模式原样返回
@@ -57,4 +68,4 @@ function bindSetting({ document: doc, storage }) {
   const unsubscribe = require('../core/i18n').onLanguageChange(() => updatePlaceholders(readMode(storage)));
   doc.defaultView?.addEventListener('unload', unsubscribe, { once: true });
 }
-module.exports = { STORAGE_KEY, readMode, writeMode, isSendKey, isNewlineKey, placeholderFor, hintFor, paintHint, sendTitle, sendKeyName, repaintSendTitle, bindSetting };
+module.exports = { STORAGE_KEY, readMode, writeMode, isSendKey, isNewlineKey, syncEmptyLine, placeholderFor, hintFor, paintHint, sendTitle, sendKeyName, repaintSendTitle, bindSetting };

@@ -1,8 +1,6 @@
 'use strict';
 // 成员能不能看图（图片输入）。界面只给「确定能看」的成员打 🖼 标记；拿不准的不标。
-// modelLacksVision 是唯一的「这个模型看不了图」判断：ACP 会话发图前的拦截（acp-attachments.js、acp-session.js）
-// 和小队的看图标记共用，名单只在这里改。公司 CodeAgent 背后的模型因人而异、能力未公开，默认不标。
-
+// 这些推断只供小队标记参考，不参与附件发送。
 // 已知不能看图的模型（以模型名开头匹配）。
 const NON_VISION_MODEL = /^(deepseek-v4|deepseek-flash|deepseek-chat|deepseek-reasoner|deepseek-coder|glm-5\.2|qwen3\.7-max|qwen3-coder)/i;
 // 后端本身支持图片输入、且默认模型都能看图的。

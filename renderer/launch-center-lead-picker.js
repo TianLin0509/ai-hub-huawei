@@ -34,7 +34,7 @@ function createLaunchLeadPicker({ document, ipcRenderer, notify = () => {} }) {
     section.className = 'session-lead-inline';
     section.id = 'new-session-lead-section';
     section.innerHTML = '<label for="new-session-lead">负责人</label><select id="new-session-lead" aria-describedby="new-session-lead-section"></select>'
-      + '<input type="text" id="new-session-lead-task" maxlength="4000" aria-label="子会话任务（可选）" placeholder="任务（可选，随组队说明发给它）" hidden>'
+      + '<input type="text" id="new-session-lead-task" aria-label="子会话任务（可选）" placeholder="任务（可选，随组队说明发给它）" hidden>'
       + '<span class="session-lead-note" id="new-session-lead-note" role="status" hidden></span>';
     footer.insertBefore(section, footer.lastElementChild);
     select = section.querySelector('#new-session-lead');

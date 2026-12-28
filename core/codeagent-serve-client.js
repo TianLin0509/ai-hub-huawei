@@ -10,6 +10,7 @@ const path = require('node:path');
 const { projectSlugOf } = require('./codeagent-transcript-dirs');
 const { parseAssistantContent, isClaudeTurnStopReasonTerminal } = require('./claude-transcript-parser');
 const { isSyntheticUserEntry } = require('./synthetic-user-filter');
+const { rejectsImages } = require('./company-proxy/image-rejection.cjs');
 
 // 同一共享后台 8 张卡片一起起步时，最后一条可能只收到 202，没有消息编号，
 // 随后一直没有 busy，后台消息也为空。实测等到首答仍会丢，等一轮结束立即放下一条。
@@ -581,10 +582,11 @@ function retryAfterHint(value) {
 }
 
 class CodeAgentServeClient extends EventEmitter {
-  constructor({ host, cwd, model = '', provider = '', permissionMode = 'bypassPermissions', title = '', systemPrompt = '', liteParity = null, guardChildren = false, childQuestions = false, prefetchProvider = false, resumeId = null, dropImagesOnReject = false }) {
+  constructor({ host, cwd, model = '', provider = '', permissionMode = 'bypassPermissions', title = '', systemPrompt = '', liteParity = null, guardChildren = false, childQuestions = false, prefetchProvider = false, resumeId = null, dropImagesOnReject = false, meetingLane = false }) {
     super();
-    // 会议伴侣会话：serve 拒收图片时本轮去掉图片重发一次（见 prompt）；其他会话照旧报错。
+    // 卡片会话明确拒图时，本轮去掉图片重发一次。会议伴侣另有截图提示。
     this.dropImagesOnReject = dropImagesOnReject === true;
+    this.meetingLane = meetingLane;
     // guardChildren：true = 这台 serve 只给本会话用（卡片成员），别的会话都算它的子 Agent；
     // 'tracked' = 多个会话共用一台 serve，只把按父子关系认出来的子 Agent（含孙一级）归到本会话。
     this.guardChildren = guardChildren === true || guardChildren === 'tracked';
@@ -1276,9 +1278,14 @@ class CodeAgentServeClient extends EventEmitter {
           permission_mode: this.permissionMode, ...(this.systemPrompt ? { append_system_prompt: this.systemPrompt } : {}),
           ...(withThinking ? { thinking_config: withThinking } : {}),
           ...(this.model && this.provider ? { model: { providerID: this.provider, modelID: this.model } } : {}) }, SILENCE_MS);
+        const images = this.dropImagesOnReject ? parts.filter(part => part.type === 'file').length : 0;
+        const imageRejected = res => images > 0 && rejectsImages(res.status, res.text);
+        let sentThinking = thinking;
         return post(thinking).then(res => {
           if (!thinking || ![400, 422].includes(res.status) || this.pending !== pending || this.closed) return res;
+          if (imageRejected(res)) return res;
           // 先不带思考重发一次：成功了才说明是思考参数被拒，这时才记「这个模型不支持」；仍失败就照常报错，不误关思考（审查 r2-2）。
+          sentThinking = null;
           return post(null).then(retry => {
             if (retry.status >= 200 && retry.status < 300) {
               this.thinkingRead = null;
@@ -1288,19 +1295,21 @@ class CodeAgentServeClient extends EventEmitter {
             return retry;
           });
         }).then(res => {
-          // 会议伴侣：serve 因图片拒收（400/406/415/422 或回复里明说图片）时，本轮去掉图片、补一句说明重发一次；不做别的兜底。
-          if (res.status === 202 && !externalPrompt) {
-            const acceptedThinking = this.thinkingSupported === false ? null : thinking;
-            require('./codeagent-prompt-receipt').watchReceipt(this, pending, res, () => post(acceptedThinking));
-          }
-          const images = parts.filter(part => part.type === 'file').length;
-          if (!this.dropImagesOnReject || !images || !res || this.pending !== pending || this.closed) return res;
-          if (![400, 406, 415, 422].includes(res.status) && !(res.status >= 400 && res.status < 500 && /image|图片|mime|vision/i.test(String(res.text || '')))) return res;
-          const textOnly = parts.filter(part => part.type !== 'file').concat({ type: 'text',
-            text: `（上面说的 ${images} 张截图没能附上：CodeAgent 拒收了图片（${res.status}），已按文字发送。涉及截图的内容按材料里的截图文件名说明「见截图，未读」。）` });
-          return post(this.thinkingConfig && this.thinkingSupported !== false ? this.thinkingConfig : null, textOnly).then(retry => {
+          // 只在明确拒图时去图一次。回执检查也必须使用最终被接受的消息，不能重新附回原图。
+          const watch = (response, sentParts) => {
+            if (response.status === 202 && !externalPrompt) {
+              require('./codeagent-prompt-receipt').watchReceipt(this, pending, response, () => post(sentThinking, sentParts));
+            }
+            return response;
+          };
+          if (this.pending !== pending || this.closed || !imageRejected(res)) return watch(res, parts);
+          const text = this.meetingLane
+            ? `（上面说的 ${images} 张截图没能附上：CodeAgent 拒收了图片（${res.status}），已按文字发送。涉及截图的内容按材料里的截图文件名说明「见截图，未读」。）`
+            : '（CodeAgent 拒收了图片，本轮仅发送文字。请说明未收到图片，不要猜测图片内容。）';
+          const textOnly = parts.filter(part => part.type !== 'file').concat({ type: 'text', text });
+          return post(sentThinking, textOnly).then(retry => {
             if (retry.status >= 200 && retry.status < 300) this.emit('images-rejected', { status: res.status, count: images });
-            return retry;
+            return watch(retry, textOnly);
           });
         });
       }).then(res => {

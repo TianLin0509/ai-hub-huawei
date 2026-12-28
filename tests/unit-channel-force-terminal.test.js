@@ -121,7 +121,7 @@ test('终审 P1：强制用终端打开开始即落盘交接标记（from/to/epo
   // 2. 重启：新控制器按落盘标记登记 → 识别「上次交接没有完成」并清掉标记
   const restarted = mk({ startPty: () => Promise.resolve() });
   restarted.register('s', { kind: 'claude', channel: 'pty', key: 'kp2', fence: mark.fence, epoch: mark.epoch, handoff: mark });
-  assert.match(restarted.getState('s').reason, /上次交接没有完成/);
+  assert.ok(!restarted.getState('s').reason, '自己恢复好的不提示');
   assert.equal(persisted.has('s'), false, '恢复后清掉标记');
   // 3. 成功：标记清掉
   const ok = mk({ startPty: () => Promise.resolve() });

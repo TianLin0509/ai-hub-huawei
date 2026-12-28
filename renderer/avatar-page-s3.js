@@ -1192,7 +1192,13 @@ function createAvatarS3View(deps) {
   function renderPaneCtx(av) {
     const liveVal = st.draftInputs[`live:${av.id}`] ?? av.liveStatus ?? '';
     const roleVal = st.draftInputs[`role:${av.id}`] ?? av.roleBg ?? '';
-    const docs = (av.sources || []).map((s, idx) => ({ kind: 'doc', idx, id: `doc-${idx}`, title: s.name || s.path, sub: `${s.type === 'dir' ? '知识文件夹' : '本地文档'} · ${s.path}` }));
+    const formats = ['MD', 'TXT', 'CSV', 'JSON', 'LOG'];
+    const formatHelp = `内置检索支持 ${formats.join('、')}。Word 文档请另存为 TXT 后添加。`;
+    const docs = (av.sources || []).map((s, idx) => {
+      const readable = formats.includes(/\.([^.\\/]+)$/.exec(s.path || '')?.[1].toUpperCase());
+      const label = s.type === 'dir' ? '知识文件夹' : readable ? '本地文档' : '内置检索不支持此格式，请另存为 TXT';
+      return { kind: 'doc', idx, id: `doc-${idx}`, title: s.name || s.path, sub: `${label} · ${s.path}` };
+    });
     const qas = (av.qaCards || []).map(q => ({ kind: 'qa', id: q.id, title: `问答卡 · ${q.q}`, sub: q.a, on: q.on !== false }));
     const combined = [...docs, ...qas];
     const pg = paginate(combined, st.ctxRightPg, st.qaAdderOpen ? 3 : 4);
@@ -1236,8 +1242,8 @@ function createAvatarS3View(deps) {
           <div class="s3-row-acts">
             <button type="button" class="s3-link-muted" data-s3="mine-qa">提取群历史问答</button>
             <button type="button" class="s3-link-muted" data-s3="toggle-qa-add">${st.qaAdderOpen ? '收起' : '+ 问答卡'}</button>
-            <button type="button" class="s3-link-btn" data-av="source" data-t="file">+ 文件</button>
-            <button type="button" class="s3-link-btn" data-av="source" data-t="dir">+ 文件夹</button>
+            <button type="button" class="s3-link-btn" data-av="source" data-t="file" title="${esc(formatHelp)}">+ 文件</button>
+            <button type="button" class="s3-link-btn" data-av="source" data-t="dir" title="${esc(formatHelp)}">+ 文件夹</button>
           </div>
         </div>
         ${st.qaAdderOpen ? `<div class="s3-inline-adder">
@@ -1261,7 +1267,7 @@ function createAvatarS3View(deps) {
                 <button type="button" class="s3-x" data-s3="del-qa" data-id="${esc(item.id)}" title="删除问答卡">×</button>
               </div>`
           }
-        </div>`).join('') : (!av.memoryLines ? `<div class="s3-rw"><div class="s3-rw-tx"><b>尚未绑定本地资料或标准问答卡</b><span>可绑定本地 Markdown / 文本知识文件夹，或点「提取群历史问答」一键生成</span></div></div>` : '')}
+        </div>`).join('') : (!av.memoryLines ? `<div class="s3-rw"><div class="s3-rw-tx"><b>尚未绑定本地资料或标准问答卡</b><span>${esc(formatHelp)}也可提取群历史问答。</span></div></div>` : '')}
         ${pg.pages > 1 ? `<div class="s3-mini-pager">
           <span class="s3-faint">第 <span class="s3-num">${pg.at + 1}/${pg.pages}</span> 页</span>
           <div class="s3-row-acts">

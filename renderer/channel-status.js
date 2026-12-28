@@ -53,6 +53,7 @@ function normalizeEvent(event) {
     stepTotal: Number(event.stepTotal) || 0,
     etaSec: Number(event.etaSec) || 0,
     reason: String(event.reason || '').trim(),
+    reasonDetail: String(event.reasonDetail || '').trim(),
     stepDetail: String(event.stepDetail || '').trim(),
     handoffTo: ['structured', 'pty', 'pty-attached'].includes(event.handoffTo) ? event.handoffTo : null,
     reconnectStartedAt: Number.isSafeInteger(event.reconnectStartedAt) && event.reconnectStartedAt > 0 ? event.reconnectStartedAt : null,
@@ -267,11 +268,11 @@ function deriveChannelStatus(session, state, { now = Date.now(), runtime = null 
     // C19：交接中排着的话也写出条数（交接完成后发出），不只写「正在交接」。
     const waiting = (Number(state.outboxPending) || 0) + (Number(state.heldElsewhere) || 0);
     const queued = waiting > 0 ? ` · 待发 ${waiting} 条` : '';
-    result.text = reconnecting ? `正在自动重连${timing}${queued}${step}` : `正在交接${step}${timing}${queued}${why}`;
+    result.text = reconnecting ? `正在自动重连${timing}${queued}${step}` : `正在切换${step}${timing}${queued}${why}`;
     result.tone = 'busy';
     result.busy = true;
     result.override = true;
-    result.composerHint = reconnecting ? '正在自动重连，消息会在恢复连接后发送' : '正在交接，消息会在交接完成后发送';
+    result.composerHint = reconnecting ? '正在自动重连，消息会在恢复连接后发送' : '正在切换，消息会在切好后自动发出';
     // 修订 5 B1：交接卡住时随时可以强制用终端打开，不排队、不禁用。
     // 入口只放「后台」右键菜单，状态行不出现这个按钮。
     result.forceAvailable = true;
@@ -289,8 +290,9 @@ function deriveChannelStatus(session, state, { now = Date.now(), runtime = null 
   }
   if (phase === 'failed') {
     result.openFailed = true;
-    result.text = `交接没有完成${state.reason ? ' · 原因：' + shortReason(state.reason) : ''}`;
-    if (state.reason) result.title = `交接没有完成 · 原因：${state.reason}`;
+    // 两边都没接上，不去后台就继续不了：只说去哪儿，原始原因放悬停说明。
+    result.text = '需要到后台继续';
+    result.title = ['点「后台」会重新打开真实终端，用同一个会话接着做', state.reason].filter(Boolean).join('\n');
     result.tone = 'warn';
     result.override = true;
     result.forceAvailable = true;
@@ -401,7 +403,7 @@ function deriveChannelStatus(session, state, { now = Date.now(), runtime = null 
       result.staleText = result.openInterrupts ? `${result.staleAge} · 点这里打开真实终端（会中断这一轮）` : `${result.staleAge} · 点这里打开真实终端`;
     }
   }
-  if (state && state.reason) { result.title = state.reason; line = shortReason(result.title); }
+  if (state && state.reason) { result.title = [state.reason, state.reasonDetail].filter(Boolean).join('\n'); line = shortReason(state.reason); }
   if (!result.text) {
     result.text = line;
     result.tone = result.stale || (state && state.reason) ? 'warn' : working ? 'run' : 'idle';
@@ -417,8 +419,8 @@ function sidebarChannelNote(session, state) {
   if (isReconnecting(state)) return { tone: 'busy', label: '重连中', message: state.stepDetail || '正在自动重连' };
   if (state.reason) state = { ...state, reason: warningText(state.reason) };
   if (state.phase === 'fencePersistFailed') return { tone: 'error', label: '暂停发送', message: '写权没能保存' + (state.reason ? '：' + state.reason : '') };
-  if (state.phase === 'failed') return { tone: 'error', label: '交接失败', message: state.reason || '交接没有完成' };
-  if (state.phase === 'handing-off') return { tone: 'busy', label: '交接中', message: state.stepDetail || '正在切换通道' };
+  if (state.phase === 'failed') return { tone: 'error', label: '去后台继续', message: ['点「后台」会重新打开真实终端，用同一个会话接着做', state.reason].filter(Boolean).join('\n') };
+  if (state.phase === 'handing-off') return { tone: 'busy', label: '切换中', message: state.stepDetail || '正在切换通道' };
   if (state.unknownTool && !state.unknownResolved) return { tone: 'wait', label: '等你确认', message: '上一步结果不明，见对话最下方' };
   if (state.needsTerminal && !state.needsTerminal.done) {
     return { tone: 'wait', label: '需要终端', message: `${state.needsTerminal.command || '这条命令'} 要在真实终端里做` };
@@ -456,6 +458,7 @@ function composeStatusText(ch, baseText, { inBackstage = false } = {}) {
 function channelStatusAction(ch, { inBackstage = false } = {}) {
   if (!ch || !ch.channel) return null;
   if (ch.deferred) return { kind: 'channel-takeover-now', label: ch.takeoverLabel, to: ch.takeoverTo };
+  if (ch.openFailed) return { kind: 'channel-takeover-now', label: '打开后台', to: 'force' };
   if (ch.terminalExited) return { kind: 'channel-takeover-now', label: '回到卡片', to: 'structured' };
   if (ch.stale && ch.staleText && !inBackstage) return { kind: 'channel-open-backstage', label: ch.staleText };
   // 真实终端开着时状态行不再给「交回」按钮（视图随便切，3 分钟不看自动收起；要立刻收起就右键「后台」）。
@@ -606,7 +609,7 @@ function deriveChannelDecisions(state) {
 function backstageClickAction(ch, { inBackstage = false } = {}) {
   const plain = { action: 'toggle', title: inBackstage ? '返回卡片视图' : '查看后台输出', pressed: inBackstage, label: '' };
   if (!ch || !ch.channel) return plain;
-  if (!inBackstage && ch.openFailed && ch.channel !== 'structured') return { action: 'open-pty', to: 'force', pressed: false, label: '', title: '上次没打开成，点这里重新打开真实终端' };
+  if (!inBackstage && ch.openFailed) return { action: 'open-pty', to: 'force', pressed: false, label: '', title: '上次没打开成，点这里重新打开真实终端' };
   if (ch.channel === 'structured') {
     if (inBackstage) return { action: 'toggle', pressed: true, label: '', title: '回到卡片视图' };
     // 正在打开（或正在收起）时再点不重复发起，也不翻进工作记录。
@@ -626,7 +629,7 @@ const CODEAGENT_PERMISSION_INFO = '卡片里发的话按卡片里选的权限档
 function realTerminalMenuItems(ch) {
   if (!ch || !ch.channel) return [];
   const info = ch.family === 'codeagent' ? CODEAGENT_PERMISSION_INFO : '';
-  if (ch.forceAvailable) return [{ to: 'force', label: '强制用终端打开', desc: '交接卡住时用：不排队，直接用同一个会话在真实终端里打开', info }];
+  if (ch.forceAvailable) return [{ to: 'force', label: '强制用终端打开', desc: '切换卡住时用：不排队，直接用同一个会话在真实终端里打开', info }];
   if (ch.channel !== 'structured') {
     if (ch.busy) return [];
     if (ch.deferred && ch.takeoverTo === 'send-now') return [];

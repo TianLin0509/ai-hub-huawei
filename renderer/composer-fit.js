@@ -16,13 +16,19 @@ function overflowing(tuningControls, rail) {
 }
 
 function visible(el) { return !!el && !!el.getClientRects && el.getClientRects().length > 0; }
+// 第 3 级允许分组里的按钮直接参与外层换行（display: contents）。
+// 分组本身没有矩形，仍要从可见的工具栏检测窗口重新变宽。
+function canMeasure(composer, tuningControls, rail) {
+  return visible(tuningControls) ||
+    (composer?.dataset.fit === '3' && tuningControls && !tuningControls.hidden && visible(rail));
+}
 function shownChildren(tuningControls) { return [...(tuningControls.children || [])].filter(child => !child.hidden).length; }
 function basisOf(tuningControls, rail) { return { width: (rail || tuningControls).clientWidth, kids: shownChildren(tuningControls) }; }
 
 // 只读判断要不要重算：溢出了要升级；已让过位时，只有容器变宽或小标签变少才试着回退。
 // 每秒的时钟、按键、提示显隐这类不改容器宽度的变化不动布局（3 级换行后右侧空白会落到第二排，不能拿空白宽度判断）。
 function needsRefit(composer, tuningControls, rail) {
-  if (!visible(tuningControls)) return false;
+  if (!canMeasure(composer, tuningControls, rail)) return false;
   if (overflowing(tuningControls, rail)) return true;
   if (!composer.dataset.fit) return false;
   const basis = composer._composerFitBasis;
@@ -34,7 +40,7 @@ function needsRefit(composer, tuningControls, rail) {
 // 从 0 级往上试，找到第一个放得下的级别；在同一个任务里同步完成，最终布局不变时不会再触发 ResizeObserver。
 function fitComposer(composer, tuningControls, rail) {
   if (!composer || !tuningControls) return 0;
-  if (!visible(tuningControls)) return Number(composer.dataset.fit || 0);
+  if (!canMeasure(composer, tuningControls, rail)) return Number(composer.dataset.fit || 0);
   let level = 0;
   for (; level <= MAX_FIT; level += 1) {
     if (level) composer.dataset.fit = String(level); else delete composer.dataset.fit;

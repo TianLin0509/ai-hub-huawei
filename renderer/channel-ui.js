@@ -37,6 +37,9 @@ function createChannelUi({ document: doc, ipcRenderer, getSession = () => null, 
       const result = await ipcRenderer.invoke(channel, payload);
       // 热接失败由对话流里的两选卡说明（K5），不再弹错误提示。
       if (result && result.ok === false && result.hotAttachFailed) return result;
+      // 已退回原来的方式、或被更新的操作取代：会话照常能用，状态行有一句话，不弹错误提示。
+      // failed（两边都没接上）由状态行的「打开后台」按钮说明，也不再叠一条弹窗。
+      if (result && result.ok === false && (result.quiet || result.superseded || result.failed)) return result;
       if (result && result.ok === false) {
         showToast(`${failText}：${result.error || result.message || '未确认'}`, 'error');
         return result;

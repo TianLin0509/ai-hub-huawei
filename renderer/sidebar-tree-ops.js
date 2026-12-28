@@ -250,7 +250,7 @@ function mountSidebarTree(win) {
     const form = doc.createElement('form'); form.className = 'tree-pop tree-new-parent';
     form.innerHTML = `<div class="tree-pop-sub">新建负责人统筹 ${ids.length} 个会话</div><div class="tree-pop-names"></div>
       <label>标题<input name="title" maxlength="40" placeholder="例如：接口联调总负责"></label>
-      <label>一句目标<input name="goal" maxlength="400" placeholder="它接手后要达成什么"></label>
+      <label>一句目标<input name="goal" placeholder="它接手后要达成什么"></label>
       <p class="tree-pop-error" role="alert" hidden></p>
       <div class="tree-pop-actions"><button type="button" data-act="cancel">取消</button><button type="submit" class="primary">新建并挂上</button></div>`;
     const names = form.querySelector('.tree-pop-names');

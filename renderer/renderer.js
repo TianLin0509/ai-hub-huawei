@@ -510,7 +510,7 @@ function canUsePtyBurstFallback(session, now = Date.now()) {
     && at <= (Number(session._ptyFallbackArmedUntil) || 0);
 }
 
-function trackPtyPromptInput(sessionId, data) {
+function trackPtyPromptInput(sessionId, data, menuSelection = false) {
   const session = sessions.get(sessionId);
   if (isNativeSession(session)) return;
   if (!isAiRuntimeSession(session)) return;
@@ -518,10 +518,25 @@ function trackPtyPromptInput(sessionId, data) {
   const printable = chunk
     .replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|O.)/g, '')
     .replace(/[\x00-\x1f\x7f]/g, '');
+  const submit = /^(?:\r|\n|\r\n)$/.test(chunk);
+  if (/^codex(?:-resume)?$/.test(session.kind)) {
+    // xterm 可能逐键交付 /model。只记匹配长度，不保存命令行；额外文字或编辑键按普通输入处理。
+    const command = '/model';
+    const n = session._ptyModelPrefix ?? 0;
+    if (menuSelection || submit || chunk === '\x03' || chunk === '\x15') {
+      session._ptyModelPrefix = 0;
+      if (menuSelection || !submit || n === command.length) {
+        session._ptyDraftInputSeen = false;
+        return;
+      }
+    } else if (n >= 0) {
+      session._ptyModelPrefix = command.startsWith(chunk, n) ? n + chunk.length : -1;
+    }
+  }
   if (printable.trim()) session._ptyDraftInputSeen = true;
   // Newlines inside a bracketed/multiline paste are draft content, not the
   // user's submit key. xterm emits the actual Enter key as its own CR/LF chunk.
-  if (/^(?:\r|\n|\r\n)$/.test(chunk)) {
+  if (submit) {
     if (session._ptyDraftInputSeen) armPtyBurstFallback(sessionId);
     session._ptyDraftInputSeen = false;
   }
@@ -586,7 +601,10 @@ function replaceContenteditableText(el, text) {
   // 兜底比撤销栈重要得多：清空失败会让下一次回车把同一条消息再发一遍。
   const after = readContenteditablePlainText(el);
   const wrong = next === '' ? after !== '' : after.trim() !== next.trim();
-  if (!applied || wrong) el.textContent = next;
+  if (!applied || wrong) {
+    el.textContent = next;
+    el.classList.remove('fi-empty-line');
+  }
 }
 
 // 在输入框末尾另起一段追加文字。只追加、不整框替换：已有的粘贴块保持原样（整框替换会先把它们
@@ -605,6 +623,7 @@ function appendToContenteditable(el, text) {
   }
   if (!document.execCommand('insertText', false, separator + incoming)) {
     el.appendChild(document.createTextNode(separator + incoming));
+    el.classList.remove('fi-empty-line');
   }
 }
 
@@ -1096,8 +1115,10 @@ const modelUi = createModelUiController({
     claudeConfigDir: session && session.claudeConfigDir,
   }),
   getTerminalScreenText: sessionId => terminalActivityMonitor.extractLiveScreenLines(sessionId).join('\n'),
+  isLiveTerminal: (id, terminal) => terminalCache.get(id)?.terminal === terminal && !terminalCache.get(id)._replayingSnapshot,
   openCommandScreen: sessionId => require('./command-screen').openCommandScreen(ipcRenderer, sessionId),
   isSessionBusy: session => sessionRuntimeIsActive(session),
+  schedulePersist,
   // 头部徽章 T2 删了，模型名只剩 composer 底栏那个 chip。模型切换的每一步
   // （发起 / 确认 / 超时回滚）都要让它重画一次，否则会停在切换前的名字上。
   repaintActiveComposer: () => updateFloatingBarState(),
@@ -2174,7 +2195,11 @@ function getOrCreateTerminal(sessionId) {
     if (terminalCache.get(sessionId)?._replayingSnapshot && isTerminalProtocolReply(data)) return;
     if (!isTerminalProtocolReply(data)) {
       if (data) clearSessionWaitingState(sessionId);
-      trackPtyPromptInput(sessionId, data);
+      let menuSelection = false;
+      if (/^codex(?:-resume)?$/.test(sessions.get(sessionId)?.kind)) {
+        try { menuSelection = modelUi.trackManualCodexPick(sessionId, terminal, data) === true; } catch { /* 观察失败也照常传递原始按键 */ }
+      }
+      trackPtyPromptInput(sessionId, data, menuSelection);
       if (hasPtyTakeoverInput(data)) cancelAutoResumeForTyping(sessionId);
     }
     ipcRenderer.send('terminal-input', { sessionId, data });
@@ -2658,7 +2683,7 @@ const channelUi = require('./channel-ui').createChannelUi({ document, ipcRendere
       } else if (chSt?.channel === 'structured' && !chSt.terminalDeferred) {
         const epochAdvanced = Number.isFinite(rawSt?.epoch) && Number.isFinite(pendingOpen.startEpoch) && rawSt.epoch > pendingOpen.startEpoch;
         const reasonStr = String(rawSt?.reason || '');
-        const newFailReason = reasonStr && reasonStr !== pendingOpen.startReason && /(?:交接失败|已留在原通道|终端没挂上)/.test(reasonStr);
+        const newFailReason = reasonStr && reasonStr !== pendingOpen.startReason && /(?:后台这次没打开|这次没能回到卡片|交接失败|已留在原通道|终端没挂上)/.test(reasonStr);
         if (pendingOpen.sawHandoff || epochAdvanced || newFailReason || rawSt?.phase === 'failed' || rawSt?.phase === 'fencePersistFailed' || !!rawSt?.hotAttachFailed) {
           _secondaryDeferredOpen.delete(sessionId);
           if (sec.mode() === 'pty') sec.toggleMode();
@@ -7318,7 +7343,8 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   inputBox.contentEditable = 'true';
   resendBoxRef = inputBox;
   if (require('../core/composer-slash-family').slashFamily(sessions.get(sessionId)) || isCodeAgentKind(sessions.get(sessionId)?.kind)) inputBox.dataset.placeholderBase = '输入消息，/ 查看命令和技能…';
-  inputBox.setAttribute('data-placeholder', require('./composer-enter-key').placeholderFor(require('./composer-enter-key').readMode(localStorage), inputBox.dataset.placeholderBase || undefined));
+  const composerKeys = require('./composer-enter-key');
+  inputBox.setAttribute('data-placeholder', composerKeys.placeholderFor(composerKeys.readMode(localStorage), inputBox.dataset.placeholderBase || undefined));
   if (!floatingInputDrafts.has(sessionId)) {
     try {
       const draft = require('./composer-codeagent-skills').readSkillDraft(localStorage, sessionId, sessions.get(sessionId));
@@ -7419,6 +7445,9 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       if (activeSessionId === sessionId && currentView !== 'pty') void openMainBackstage(sessionId);
       return;
     }
+    // 「打开后台」与左键「后台」同一入口：副窗格要连画面一起切到终端。
+    if (kind === 'channel-takeover-now' && statusAction.dataset.to === 'force' && activeSessionId !== sessionId
+      && sessionSplit?.secondary?.()?.sessionId === sessionId) { void openSecondaryBackstage(sessionSplit.secondary(), { to: 'force' }); return; }
     if (kind === 'channel-takeover-now') { void channelTakeover(sessionId, statusAction.dataset.to || 'send-now'); return; }
     if (kind === 'rejoin-backstage') {
       statusAction.disabled = true;
@@ -8061,7 +8090,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       delete inputBox.dataset.channelBasePlaceholder;
     }
     const channelAction = require('./channel-status').channelStatusAction(channel, { inBackstage });
-    let statusActionModel = channelAction && (channel.deferred || !status.action) ? channelAction : status.action;
+    let statusActionModel = channelAction && (channel.deferred || channel.openFailed || !status.action) ? channelAction : status.action;
     // 唤醒中 / 唤醒失败：状态行只给「重试」（失败时），其他动作等唤醒完再出现。
     if (wakeLine) statusActionModel = wakeLine.failed && wakeLine.canRetry
       ? { kind: 'wake-retry', label: wakeLine.retrying ? '重试中…' : '重试', disabled: wakeLine.retrying } : null;
@@ -8256,6 +8285,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   paintComposer(sessions.get(sessionId));
   let prepareRequested = false;
   inputBox.addEventListener('input', () => {
+    composerKeys.syncEmptyLine(inputBox);
     const current = sessions.get(sessionId);
     if (!prepareRequested && current?.codeagentRunMode === 'serve' &&
         current.nativeRuntime?.connection === 'unstarted' && contenteditableHasText(inputBox)) {
@@ -14332,7 +14362,8 @@ ipcRenderer.on('session-updated', (_e, { session }) => {
   if (session.codexSpeedTier) local.codexSpeedTier = session.codexSpeedTier;
   if (session.kimiSid) local.kimiSid = session.kimiSid;
   if (session.kimiSessionDir) local.kimiSessionDir = session.kimiSessionDir;
-  if (session.effort) local.effort = session.effort;
+  const effortChanged = !!session.effort && local.effort !== session.effort;
+  if (effortChanged) local.effort = session.effort;
   if (session.sessionUsage) local.sessionUsage = session.sessionUsage;
   if (session.backgroundJobs) local.backgroundJobs = session.backgroundJobs;
   // CodeAgent：回答里的真实模型与当初请求的模型（core/codeagent-models.js）。
@@ -14354,11 +14385,11 @@ ipcRenderer.on('session-updated', (_e, { session }) => {
   if (session.companyGatewayId) local.companyGatewayId = session.companyGatewayId;
   Object.assign(local, require('../core/cli-api-profiles').metadata(session));
   if (session.companyProxyAccount) { local.companyProxyAccount = session.companyProxyAccount; local.companyProxyLabel = session.companyProxyLabel || ''; }
-  let persistModel = false;
+  let persistModel = effortChanged;
   if (session.currentModel && session.currentModel.id) {
     const previousModelId = local.currentModel && local.currentModel.id;
     local.currentModel = { ...session.currentModel };
-    persistModel = previousModelId !== local.currentModel.id;
+    persistModel = persistModel || previousModelId !== local.currentModel.id;
   }
   if (session.userRenamed) local.userRenamed = true;
   if (session.autoTitleGenerated) local.autoTitleGenerated = true;

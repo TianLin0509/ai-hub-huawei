@@ -1083,7 +1083,7 @@ function createTeamService(deps) {
     // 多级树：负责人可以是别人队里的成员（它成为中层），子会话可以自己带着下级；只要不成环、不超过 3 级。
     const bad = tree.checkAttach(leadSid, sid);
     if (bad) throw Error(bad.reason);
-    const task = String(args.task || '').trim().slice(0, 4000);
+    const task = String(args.task || '').trim();
     const title = String(args.title || session.title || '').trim().slice(0, 40) || '子会话';
     let team = teamOfLead(leadSid);
     if (!team) {
@@ -1631,7 +1631,7 @@ function createTeamService(deps) {
   async function createParent(args = {}) {
     if (frozen) throw Error('Hub 正在关闭');
     const title = String(args.title || '').replace(/\s+/g, ' ').trim().slice(0, 40);
-    const goal = String(args.goal || '').trim().slice(0, 4000);
+    const goal = String(args.goal || '').trim();
     const sids = sidList(args.sids);
     if (!title) throw Error('title 写新负责人的标题');
     if (!goal) throw Error('goal 写一句它要统筹完成什么');

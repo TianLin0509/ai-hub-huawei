@@ -15,14 +15,14 @@ function registerTeamIpc(ipcMain, getService) {
   ipcMain.handle('team:accounts', call(s => s.accounts()));
   ipcMain.handle('team:decide', call((s, a) => s.decide({
     leadSid: String(a.leadSid || ''), planId: String(a.planId || ''), approve: a.approve === true,
-    note: String(a.note || '').slice(0, 2000), edits: Array.isArray(a.edits) ? a.edits.slice(0, 16) : null,
+    note: String(a.note || ''), edits: Array.isArray(a.edits) ? a.edits.slice(0, 16) : null,
   })));
   // 启动中心「负责人」下拉与用户手动加成员（来源 22dff5bd）。
   ipcMain.handle('team:lead-options', call(s => s.leadOptions()));
   // 哪些后端建的会话能挂到负责人名下（R58b 成员后端判定，main/team/service.js memberBackendIssue）。
   ipcMain.handle('team:member-kinds', call(s => s.memberKinds()));
   ipcMain.handle('team:attach-member', call((s, a) => s.attachMember({
-    leadSid: String(a.leadSid || ''), sessionId: String(a.sessionId || ''), task: String(a.task || '').slice(0, 4000), title: String(a.title || '').slice(0, 80),
+    leadSid: String(a.leadSid || ''), sessionId: String(a.sessionId || ''), task: String(a.task || ''), title: String(a.title || '').slice(0, 80),
   })));
   // 多级负责人树（侧栏三级、五态、右键挂接/移顶层/新建负责人）：用户在界面操作不限子树，成环和超过 3 级由组队服务拒绝。
   // 树有变化时组队服务照旧广播 team:changed，侧栏收到后重拉 team:tree；不新增定时器或轮询。
@@ -31,7 +31,7 @@ function registerTeamIpc(ipcMain, getService) {
   ipcMain.handle('team:attach-sessions', call((s, a) => s.attachSessions({ parentSid: String(a.parentSid || ''), sids: sids(a.sids), by: 'ui' })));
   ipcMain.handle('team:detach-session', call((s, a) => s.detachSession({ sid: String(a.sid || '') })));
   ipcMain.handle('team:create-parent', call((s, a) => s.createParent({
-    title: String(a.title || '').slice(0, 80), goal: String(a.goal || '').slice(0, 4000), sids: sids(a.sids), by: 'ui', ...(a.cwd ? { cwd: String(a.cwd) } : {}),
+    title: String(a.title || '').slice(0, 80), goal: String(a.goal || ''), sids: sids(a.sids), by: 'ui', ...(a.cwd ? { cwd: String(a.cwd) } : {}),
     // 会话类型由组队服务把关（只认 CodeAgent；隔离测试实例另认 PowerShell）。
     ...(a.kind ? { kind: String(a.kind) } : {}),
   })));

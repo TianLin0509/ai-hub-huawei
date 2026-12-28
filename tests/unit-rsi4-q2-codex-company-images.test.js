@@ -1,5 +1,5 @@
 'use strict';
-// Issue #191：Codex 接公司多模态模型时把原图交给模型；纯文字模型照旧（目录只收文字、图片换占位文字、走读图转述）。
+// Issue #191：Codex 公司模型目录允许提交原图，模型能否读图由上游判断。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -33,7 +33,7 @@ function l1AcceptsUserContent(content) {
     || (isObj(p) && p.type === 'image_url' && Object.keys(p).length === 2 && isObj(p.image_url) && Object.keys(p.image_url).length === 1 && /^data:image\//.test(p.image_url.url)));
 }
 
-test('#191 公司模型清单带上 textOnly，Codex 目录给多模态模型 text+image，纯文字模型仍只收文字', () => {
+test('#191 公司模型清单带上 textOnly，Codex 目录给多模态模型 text+image，包括标为纯文字的模型', () => {
   const proxy = require('../core/company-model-proxy');
   const dir = dataDirWithCatalog();
   const models = proxy.companyModels(dir);
@@ -41,19 +41,19 @@ test('#191 公司模型清单带上 textOnly，Codex 目录给多模态模型 te
   assert.equal(models.find(m => m.id === TEXT).textOnly, true);
   const cat = proxy.codexCatalog(proxy.companyModelIds(dir), undefined, models, { cap: Infinity });
   assert.deepEqual(cat.models.find(m => m.slug === VL).input_modalities, ['text', 'image']);
-  assert.deepEqual(cat.models.find(m => m.slug === TEXT).input_modalities, ['text']);
+  assert.deepEqual(cat.models.find(m => m.slug === TEXT).input_modalities, ['text', 'image']);
 });
 
-test('#191 内置兜底清单（没拉到目录）一律按纯文字', () => {
+test('#191 内置兜底清单（没拉到目录）保留未知能力并允许发图', () => {
   const proxy = require('../core/company-model-proxy');
   const empty = mkTmp('q2-191-empty-');
   const models = proxy.companyModels(empty);
   assert.ok(models.length > 0);
-  assert.ok(models.every(m => m.textOnly === true));
-  assert.ok(proxy.codexCatalog(proxy.companyModelIds(empty), undefined, models).models.every(m => m.input_modalities.length === 1));
+  assert.ok(models.every(m => m.textOnly === null));
+  assert.ok(proxy.codexCatalog(proxy.companyModelIds(empty), undefined, models).models.every(m => m.input_modalities.includes('image')));
 });
 
-test('#191 反代 Codex 适配：多模态公司模型保留用户贴的图（去掉 detail，形状过公司上游校验），纯文字模型仍换占位文字', async () => {
+test('#191 反代 Codex 适配：多模态公司模型保留用户贴的图（去掉 detail，形状过公司上游校验），不按模型类型换占位文字', async () => {
   const { createCodexAdapter } = await import('../core/company-proxy/adapters.mjs');
   const { codexKeepsImages } = await import('../core/company-proxy/server.mjs');
   const models = [{ id: TEXT, textOnly: true }, { id: VL, textOnly: false }];
@@ -65,8 +65,7 @@ test('#191 反代 Codex 适配：多模态公司模型保留用户贴的图（�
   assert.ok(l1AcceptsUserContent(user.content), '公司上游 l1-provider 认这种形状');
   const plain = adapter.convertRequest({ model: TEXT, stream: true, input: structuredClone(input) });
   const textUser = plain.messages.find(m => m.role === 'user');
-  assert.equal(typeof textUser.content, 'string');
-  assert.doesNotMatch(textUser.content, /base64/);
+  assert.deepEqual(textUser.content, user.content);
 });
 
 test('#191 反代 Codex 适配：view_image 工具返回的图对多模态模型补成紧随的 user 消息，外链图不转发', async () => {
@@ -86,37 +85,16 @@ test('#191 反代 Codex 适配：view_image 工具返回的图对多模态模型
   assert.equal(typeof last.content, 'string', '外链图不发给公司上游，换成占位文字');
 });
 
-test('#191 只有公司线路的多模态模型才保留图片：网关会话、纯文字模型、未知模型都不保留', async () => {
+test('#191 公司线路和部门网关均允许原图，忽略缺项和旧缓存', async () => {
   const { codexKeepsImages } = await import('../core/company-proxy/server.mjs');
   const models = [{ id: TEXT, textOnly: true }, { id: VL, textOnly: false }, { id: 'Old-Cache', label: 'x' }];
   assert.equal(codexKeepsImages(models, VL, { gateway: false }), true);
-  assert.equal(codexKeepsImages(models, VL, { gateway: true }), false);
-  assert.equal(codexKeepsImages(models, TEXT, { gateway: false }), false);
-  assert.equal(codexKeepsImages(models, 'Old-Cache', { gateway: false }), false);
-  assert.equal(codexKeepsImages(models, 'nope', { gateway: false }), false);
+  assert.equal(codexKeepsImages(models, VL, { gateway: true, baseURL: 'https://10.1.2.3/v1' }), true);
+  assert.equal(codexKeepsImages(models, TEXT, { gateway: false }), true);
+  assert.equal(codexKeepsImages(models, 'Old-Cache', { gateway: false }), true);
+  assert.equal(codexKeepsImages(models, 'nope', { gateway: false }), true);
 });
 
-test('#191 读图转述：Codex 选了多模态公司模型不再转述（由模型直接看原图）；纯文字模型、Claude 会话照旧转述', () => {
-  const bridge = require('../core/vision-bridge');
-  const dir = dataDirWithCatalog();
-  const modelCatalog = require('../core/company-proxy/model-catalog.cjs');
-  const before = process.env.CLAUDE_HUB_DATA_DIR;
-  process.env.CLAUDE_HUB_DATA_DIR = dir; // 会话模型名按这份目录归一（launchModel 读 Hub 数据目录）
-  bridge.reset();
-  bridge.configure({ dataDir: () => dir, companyCatalog: d => modelCatalog.readCache(d) });
-  try {
-    assert.equal(bridge.sessionRoute({ id: 'a', kind: 'codex', companyRoute: 'proxy', currentModel: VL }), null);
-    assert.deepEqual(bridge.sessionRoute({ id: 'b', kind: 'codex', companyRoute: 'proxy', currentModel: TEXT }), { upstream: 'company', model: TEXT });
-    // 统一图片（Q2u）：Claude 也接通了直发，多模态模型不再转述；DSH 未接通直发，仍先转述。
-    assert.equal(bridge.sessionRoute({ id: 'c', kind: 'claude', companyRoute: 'proxy', currentModel: VL }), null);
-    assert.deepEqual(bridge.sessionRoute({ id: 'd', kind: 'deepseek-acp', companyRoute: 'proxy', currentModel: VL }), { upstream: 'company', model: VL });
-  } finally {
-    if (before === undefined) delete process.env.CLAUDE_HUB_DATA_DIR; else process.env.CLAUDE_HUB_DATA_DIR = before;
-    bridge.configure({ dataDir: () => require('../core/data-dir').getHubDataDir(), companyCatalog: d => { try { return modelCatalog.readCache(d); } catch { return null; } } });
-  }
-});
-
-// ---------- 返工（复审 P2-1/2/3）----------
 async function companyAdapter() {
   const { createCodexAdapter } = await import('../core/company-proxy/adapters.mjs');
   return createCodexAdapter({ defaultModel: TEXT, resolve: n => n, keepImages: model => model === VL, companyImages: true });

@@ -236,7 +236,7 @@ test('W9 移交专用退出：旧句柄退出后条目、open-owners 租约保�
   c.states.get('w9').phase = 'handing-off';
   const dropped = []; sm.on('channel-input-dropped', e => dropped.push(e));
   assert.equal(sm.writeToSession('w9', 'abc'), false);
-  assert.match(dropped[0].reason, /正在交接/);
+  assert.match(dropped[0].reason, /正在切换/);
   sm.sessions.delete('w9');
 });
 

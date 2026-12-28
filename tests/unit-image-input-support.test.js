@@ -55,7 +55,7 @@ test('小队发图：不再提示哪些成员看不了图（2026-12-11 产品口
   assert.equal(await SquadUI.imageWarning(meeting, '没有图片'), '');
 });
 
-test('看图判断与 ACP 附图决定共用同一个函数：纯文字模型不附带图片（不拦消息）', () => {
+test('小队看图标记不参与 ACP 附图决定', () => {
   const { modelLacksVision } = require('../core/image-input-support');
   const { planImages } = require('../core/acp-attachments');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-acp-img-'));
@@ -63,10 +63,10 @@ test('看图判断与 ACP 附图决定共用同一个函数：纯文字模型不
   fs.writeFileSync(image, 'png');
   try {
     const files = [{ type: 'localImage', path: image }], caps = { promptCapabilities: { image: true } };
-    for (const model of ['deepseek-v4-pro', 'glm-5.2', 'qwen3.7-max', 'deepseek-chat']) {
+    for (const model of ['deepseek-v4-pro', 'glm-5.2', 'qwen3.7-max', 'deepseek-chat', 'deepseek-v4.1-flash-1214']) {
       assert.equal(modelLacksVision(model), true, model);
       assert.equal(imageInputSupport({ kind: 'claude', model }), false, model);
-      assert.deepEqual(planImages(files, model, caps).attach, [], model);
+      assert.deepEqual(planImages(files, model, caps).attach, files, model);
     }
     assert.equal(modelLacksVision('claude-opus-5-5'), false);
     assert.deepEqual(planImages(files, 'claude-opus-5-5', caps).attach, files);

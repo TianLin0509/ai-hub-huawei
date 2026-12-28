@@ -104,14 +104,14 @@ test('连接保存失败可回退，旧状态回执不得覆盖新连接或断�
   assert.equal(pool.clientCatalog(dataDir), null);
 });
 
-test('共享目录只接受有效的模型名，本机同名能力保留，未知型号按纯文字处理', async t => {
+test('共享目录只接受有效的模型名，本机同名能力保留，未知型号不推断图片能力', async t => {
   const { dataDir, service, invite } = await pair(t, [current, old]);
   const list = [current, current.toUpperCase(), {}, null, '\nbad', 'not a model', '$(invalid)', old];
   assert.deepEqual(pool.catalogIds(list), [current, old]);
   catalog.writeCache(dataDir, { schema: 1, accounts: { personal: { models: [{ id: old, input: 123456, textOnly: false }, { id: 'own-only' }] } } });
   await service.connect(invite);
   const [a, b] = proxy.companyModels(dataDir);
-  assert.equal(a.id, current); assert.equal(a.textOnly, true);
+  assert.equal(a.id, current); assert.equal(a.textOnly, null);
   assert.equal(b.id, old); assert.equal(b.textOnly, false); assert.equal(b.input, 123456);
   assert.deepEqual(proxy.companyModelIds(dataDir), [current, old]);
   assert.equal(proxy.launchModel(old, { dataDir }), old);

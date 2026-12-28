@@ -147,6 +147,9 @@
 .hub-notice-stack { position:fixed; right:18px; bottom:var(--hub-corner-lift, calc(var(--hub-footer-height, 36px) + 10px)); z-index:var(--hub-notice-z, 100001); display:flex; flex-direction:column; gap:8px; align-items:flex-end; pointer-events:none; }
 /* 启动中心、独立建群、成员详情打开时，通知仍保留在弹窗后。 */
 body:has(#btn-new[aria-expanded="true"], #meeting-create-modal:not(.mcm-embedded)[style*="display: flex"], #member-detail-modal:not([hidden])) { --hub-notice-z: 9998; }
+/* 后台菜单打开时只抬高所在的输入栏。通知和重启进度共用原有层级变量。 */
+body:has(.floating-input-bar #backstage-menu:not([hidden])) { --hub-notice-z: 1000; }
+.floating-input-bar:has(#backstage-menu:not([hidden])) { z-index: 1100; }
 /* 仅在群聊菜单打开时抬高它所在的输入区。问题目录 (65) < 通知 < AI 设置、工具菜单。 */
 body:has(#mr-input-row .mr-composer-menu:not([hidden])) { --hub-notice-z: 1000; }
 #mr-input-row.mr-group-composer:has(.mr-composer-menu:not([hidden])) { z-index: 1100; }

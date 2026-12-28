@@ -161,6 +161,28 @@ function createS3Harness(initState = {}) {
   return { page, state, ipcCalls, html, flush, clickS3, clickAv };
 }
 
+test('分身资料选取前能看到内置检索格式，已有 Word 文件不再显示成可读文本', async t => {
+  const h = createS3Harness();
+  t.after(() => h.page.destroy());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'avatar-format-'));
+  const names = ['职责.DOCX', '交接.MD', '操作.txt', '条目.csv', '配置.json', '事件.log'];
+  const sources = names.map(name => ({ type: 'file', path: path.join(dir, name), name }));
+  t.after(() => { for (const s of sources) fs.rmSync(s.path, { force: true }); fs.rmdirSync(dir); });
+  for (const s of sources) fs.writeFileSync(s.path, '业务资料示例内容 ' + s.name);
+  const av = h.state.avatars[0];
+  av.sources = sources;
+  const knowledge = FleetService.prototype.knowledge.call({ work: () => dir }, h.state.owner, av).join('\n');
+  assert.deepEqual(names.filter(name => knowledge.includes(name)), names.slice(1));
+  h.page.open();
+  await h.flush();
+  await h.clickS3({ s3: 'subtab', val: 'ctx' });
+  const html = h.html();
+  assert.ok(html.includes('MD、TXT、CSV、JSON、LOG') && html.includes('另存为 TXT'));
+  assert.ok(html.includes('职责.DOCX') && html.includes('内置检索不支持此格式'));
+  assert.ok(html.includes('本地文档 · ' + sources[1].path) && html.includes('data-av="source-del"'));
+  assert.equal(h.ipcCalls.some(([op]) => op === 'avatar:update'), false);
+});
+
 test('1.1 顶部一级 Tab「我的画像」承接蒸馏自己、去除 ⋯ 菜单重复项与兼容路由（旧码必败）', async () => {
   const h = createS3Harness();
   try {

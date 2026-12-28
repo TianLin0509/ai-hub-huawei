@@ -117,14 +117,14 @@ test('Codex 热附着：两边同活；一边回合在跑时另一边的话排�
   assert.equal(deriveChannelStatus({ channelPrimary: 'structured' }, store.get('s'), { now: NOW }).text, '真实终端已打开');
 });
 
-test('正在交接 · 约 N 秒（没有步骤名时）', () => {
+test('正在切换 · 约 N 秒（没有步骤名时）', () => {
   const store = createChannelStateStore();
   store.apply({ sessionId: 's', channel: 'structured', phase: 'handing-off', step: 3, stepTotal: 10, etaSec: 2 });
   const r = deriveChannelStatus(S, store.get('s'), { now: NOW });
-  assert.equal(r.text, '正在交接', '没实测过的家族不写秒数');
-  assert.equal(deriveChannelStatus({ kind: 'claude', channelPrimary: 'structured' }, store.get('s'), { now: NOW }).text, '正在交接 · 约 8 秒', 'Claude 接管实测约 8 秒');
-  assert.equal(deriveChannelStatus({ kind: 'codeagent', channelPrimary: 'structured' }, store.get('s'), { now: NOW }).text, '正在交接 · 约 10 秒', 'CodeAgent 挂接实测约 10 秒（v2.1 R1）');
-  assert.equal(deriveChannelStatus({ kind: 'deepseek-acp', channelPrimary: 'structured' }, store.get('s'), { now: NOW }).text, '正在交接 · 约 6 秒', 'DSH 冷接实测约 6 秒（v2.1 R2）');
+  assert.equal(r.text, '正在切换', '没实测过的家族不写秒数');
+  assert.equal(deriveChannelStatus({ kind: 'claude', channelPrimary: 'structured' }, store.get('s'), { now: NOW }).text, '正在切换 · 约 8 秒', 'Claude 接管实测约 8 秒');
+  assert.equal(deriveChannelStatus({ kind: 'codeagent', channelPrimary: 'structured' }, store.get('s'), { now: NOW }).text, '正在切换 · 约 10 秒', 'CodeAgent 挂接实测约 10 秒（v2.1 R1）');
+  assert.equal(deriveChannelStatus({ kind: 'deepseek-acp', channelPrimary: 'structured' }, store.get('s'), { now: NOW }).text, '正在切换 · 约 6 秒', 'DSH 冷接实测约 6 秒（v2.1 R2）');
   assert.equal(r.busy, true);
   // 修订 5 B1：交接中随时可以强制用终端打开
   assert.equal(r.takeoverLabel, '强制用终端打开');
@@ -178,7 +178,7 @@ test('DSH 原地重连显示实际等待，刷新或新消息不重置，也不�
   assert.equal(status(12000).text, '正在自动重连', '时钟回拨不显示负数');
   assert.equal(status(15500).text, '正在自动重连 · 已等待 1 秒');
   store.apply({ ...event, phase: 'failed' });
-  assert.match(status(16000).text, /交接没有完成.*请重新连接/);
+  assert.equal(status(16000).text, '需要到后台继续'); assert.match(status(16000).title, /请重新连接/);
   assert.equal(note().tone, 'error');
   store.apply({ sessionId: 's', phase: 'active', channel: 'structured' });
   assert.doesNotMatch(status(20000).text, /重连|已等待/);
@@ -189,9 +189,9 @@ test('回到卡片、打开终端和旧版事件保留原提示，不冒用重�
   const event = { sessionId: 's', phase: 'handing-off', channel: 'pty', handoffTo: 'structured' };
   store.apply(event);
   const text = () => deriveChannelStatus(s, store.get('s'), { now: NOW }).text;
-  assert.equal(text(), '正在交接 · 约 1 秒');
+  assert.equal(text(), '正在切换 · 约 1 秒');
   store.apply({ ...event, channel: 'structured', handoffTo: 'pty', reconnectStartedAt: NOW - 30000 });
-  assert.equal(text(), '正在交接 · 约 6 秒');
+  assert.equal(text(), '正在切换 · 约 6 秒');
 });
 
 test('自动兜底：已转到终端继续 · 原因，原因一直保留到回到结构化', () => {
@@ -209,7 +209,7 @@ test('交接失败显示原因，通道仍按事件给出', () => {
   const store = createChannelStateStore();
   store.apply({ sessionId: 's', channel: 'structured', phase: 'failed', reason: '终端 8 秒内没有就绪' });
   const r = deriveChannelStatus(S, store.get('s'), { now: NOW });
-  assert.equal(r.text, '交接没有完成 · 原因：终端 8 秒内没有就绪');
+  assert.equal(r.text, '需要到后台继续');
   assert.equal(r.takeoverLabel, '在真实终端打开');
 });
 
@@ -288,7 +288,7 @@ test('结果不明未确认前状态行显示「等你确认上一步」，确�
 test('交接阶段的人话原因接在后面（终端那一轮还在收尾）', () => {
   const store = createChannelStateStore();
   store.apply({ sessionId: 's', channel: 'pty-attached', phase: 'handing-off', reason: '终端那一轮还在收尾' });
-  assert.equal(deriveChannelStatus(S, store.get('s'), { now: NOW }).text, '正在交接 · 终端那一轮还在收尾');
+  assert.equal(deriveChannelStatus(S, store.get('s'), { now: NOW }).text, '正在切换 · 终端那一轮还在收尾');
 });
 
 test('可能没送到的话：每条一张卡，重发 / 不发，处理后留痕，主进程移除后消失', () => {
@@ -371,7 +371,7 @@ test('3 分钟提示排除工具运行：工具在跑时不算没有输出', () 
 test('交接中提示消息会排队；结果不明时提示直接发话即视为已核对（K8）', () => {
   const store = createChannelStateStore();
   store.apply({ sessionId: 's', channel: 'structured', phase: 'handing-off', step: 2, stepTotal: 10 });
-  assert.match(deriveChannelStatus(S, store.get('s'), { now: NOW }).composerHint, /交接完成后发送/);
+  assert.match(deriveChannelStatus(S, store.get('s'), { now: NOW }).composerHint, /切好后自动发出/);
   store.apply({ sessionId: 's', channel: 'pty', phase: 'active', unknownTool: { id: 't', name: 'Bash' } });
   assert.equal(deriveChannelStatus(S, store.get('s'), { now: NOW }).composerHint, '上一步结果不明：你直接发话就算已核对，会照常发出', 'K8 与控制器一致');
 });
@@ -426,12 +426,12 @@ test('Codex 挂接中终端有待确认审批，交回延后到审批确认后�
   assert.notEqual(deriveChannelStatus(S, store.get('s'), { now: NOW }).text, '终端里有一个待确认的审批，请在终端里确认');
 });
 
-test('修订 5 B1 + 交接失败时「强制用终端打开」收进「⋯」菜单，状态行不给', () => {
+test('修订 5 B1 + 切换失败时右键菜单有「强制用终端打开」，状态行直接给「打开后台」', () => {
   const { channelStatusAction, realTerminalMenuItems } = require('../renderer/channel-status.js');
   const store = createChannelStateStore();
   store.apply({ sessionId: 's', channel: 'structured', phase: 'failed', reason: '交接 20 秒超时，已回到结构化' });
   const r = deriveChannelStatus(S, store.get('s'), { now: NOW });
-  assert.equal(channelStatusAction(r), null);
+  assert.deepEqual(channelStatusAction(r), { kind: 'channel-takeover-now', label: '打开后台', to: 'force' }, '2026-12-29：不去后台就继续不了时，状态行直接给入口');
   assert.deepEqual(realTerminalMenuItems(r).map(i => [i.to, i.label]), [['force', '强制用终端打开']]);
 });
 
@@ -453,10 +453,10 @@ test('可提升 2 + 交接完成后 60 秒内「已带上：模型 · 思考」�
 test('K9 交接中显示步骤名，不显示「第 k/n 步」；原因接在后面，全文进 hover', () => {
   const store = createChannelStateStore();
   store.apply({ sessionId: 's', channel: 'structured', phase: 'handing-off', step: 3, stepTotal: 10, stepDetail: '等结构化进程退出', etaSec: 2 });
-  assert.equal(deriveChannelStatus({ kind: 'claude', channelPrimary: 'structured' }, store.get('s'), { now: NOW }).text, '正在交接 · 等结构化进程退出 · 约 8 秒');
+  assert.equal(deriveChannelStatus({ kind: 'claude', channelPrimary: 'structured' }, store.get('s'), { now: NOW }).text, '正在切换 · 等结构化进程退出 · 约 8 秒');
   store.apply({ sessionId: 's', channel: 'pty-attached', phase: 'handing-off', stepDetail: '关掉终端', etaSec: 1, reason: '终端那一轮还在收尾' });
   const r = deriveChannelStatus({ kind: 'codeagent', channelPrimary: 'structured' }, store.get('s'), { now: NOW });
-  assert.equal(r.text, '正在交接 · 关掉终端 · 约 1 秒 · 终端那一轮还在收尾', 'Codex 交回实测约 1 秒');
+  assert.equal(r.text, '正在切换 · 关掉终端 · 约 1 秒 · 终端那一轮还在收尾', 'Codex 交回实测约 1 秒');
   assert.equal(r.title, '关掉终端\n终端那一轮还在收尾');
 });
 
@@ -511,7 +511,7 @@ test('状态行不再常驻「用终端打开」；真实终端入口就是「�
   assert.deepEqual(realTerminalMenuItems(calm).map(i => [i.to, i.label]), [], '点「后台」就是打开，不再另给一个选项');
   const failed = at({ channel: 'structured', phase: 'failed', reason: '超时' });
   assert.equal(channelSecondaryAction(failed), null);
-  assert.equal(channelStatusAction(failed), null);
+  assert.equal(channelStatusAction(failed).to, 'force');
   assert.equal(realTerminalMenuItems(at({ channel: 'structured', phase: 'handing-off' }))[0].to, 'force');
   assert.deepEqual(realTerminalMenuItems(at({ channel: 'pty' })).map(i => [i.to, i.label]), [['structured', '收起真实终端']], '开着时 ⋯ 里可以收起');
   assert.deepEqual(realTerminalMenuItems(at({ channel: 'pty', deferredTo: 'structured' })).map(i => i.to), ['cancel', 'structured-now']);

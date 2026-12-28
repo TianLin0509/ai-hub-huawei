@@ -119,13 +119,6 @@ function companyRouteProblem(config = {}, { dataDir, sessionId } = {}) {
     return '';
   } catch (error) { return String(error?.message || error || '').replace(/[。.]\s*$/, ''); }
 }
-function companyImageModels(dataDir, ids) {
-  try {
-    const known = require('./company-model-proxy').companyModels(dataDir);
-    const { seesImages } = require('./company-proxy/model-catalog.cjs');
-    return ids.filter(id => seesImages(known, id));
-  } catch { return []; }
-}
 function availableRoutes(config = {}, env = process.env, { dataDir, sessionId, contextWindowOverride = config.agentContextWindows?.pi } = {}) {
   const window = require('./agent-context-windows').forLaunch('pi', { contextWindowOverride }, config);
   const routes = [];
@@ -135,11 +128,11 @@ function availableRoutes(config = {}, env = process.env, { dataDir, sessionId, c
       // 以前这里不看网关设置，一律走 CodeAgent 那条公司上游：没装 CodeAgent 的网关用户一发消息就报错（2026-11-20 同事反馈）。
       const gateway = config.dshBackend === 'proxy' && config.dshUpstream === 'gateway';
       const route = require('./company-model-proxy').dshRoute({ dataDir, sessionId: sessionId || 'pi-catalog', model: config.dshApiModel, gateway, contextWindowOverride: window });
-      // 账号模型目录声明能收图片的公司模型（Issue #191）：input 带 image，pi 的读图工具才会把图发出去；网关线路不声明（行为不变）。
-      const imageModels = gateway ? [] : companyImageModels(dataDir, route.providerConfig.models.map(m => m.id));
+      // pi 读图工具和 Kimi 共用。公司模型与部门网关都由代理送图，按上游实际响应处理。
+      const imageModels = route.providerConfig.models.map(m => m.id);
       routes.push({ id: 'company', imageModels, provider: route.providerId, keyEnv: route.keyEnv, key: route.key, gateway,
         providerConfig: { name: gateway ? 'API 网关' : '公司模型', baseUrl: route.baseURL, api: 'openai-completions', apiKey: '$' + route.keyEnv,
-          models: route.providerConfig.models.map(m => ({ id: m.id, name: m.id, reasoning: true, input: imageModels.includes(m.id) ? ['text', 'image'] : ['text'], contextWindow: m.contextWindow, maxTokens: m.maxTokens,
+          models: route.providerConfig.models.map(m => ({ id: m.id, name: m.id, reasoning: true, input: ['text', 'image'], contextWindow: m.contextWindow, maxTokens: m.maxTokens,
             compat: m.compat, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } })) },
         models: route.providerConfig.models.map(m => m.id), defaultModel: route.model });
     } catch (_) { /* 反代没起：公司线路这次不列；原因由 companyRouteProblem 报给启动中心和新建会话，不静默落到自带模型 */ }

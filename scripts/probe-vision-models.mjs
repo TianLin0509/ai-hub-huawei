@@ -3,7 +3,7 @@ import { createRequire as __nrc } from 'node:module';
 __nrc(import.meta.url)('../tests/helpers/no-real-credentials.js').refuseRealCredentialRun(null, '会把 ~/.ai-hub-community 里号池账号（codeagent-pool/accounts）的凭据与反代目录复制到临时目录，已停用；改成指向原目录或替身前不要跑。');
 // 读图能力探针（维护者在公司网络的机器上手动跑）：哪些公司侧模型真能看图。
 // 做法：把本机 Hub 数据目录里反代需要的子目录复制到临时目录，用本仓库的反代（core/company-proxy/server.mjs）在临时端口起一份，
-// 以读图转述的会话标识（feature-vision-probe）给每个候选模型发同一张测试图（tests/fixtures/vision-probe.png，画着 7342 和一个红色圆），
+// 以探针会话标识（feature-vision-probe）给每个候选模型发同一张测试图（tests/fixtures/vision-probe.png，画着 7342 和一个红色圆），
 // 看回答里有没有「7342」和「红」。另读部门 API 网关公开目录（不需要 key），列出声明了看图能力的模型。
 // 只打印模型名、状态码、耗时、回答前 80 字（测试图的内容，不含个人信息）；不写日志文件；临时目录用完即删。
 // 用法：node scripts/probe-vision-models.mjs [--hub-data <dir>] [--models a,b] [--gateway-url http://...] [--port 18799]
@@ -63,6 +63,7 @@ async function ask(key, model) {
 }
 
 // 在临时数据目录、临时端口起一份本仓库的反代（复制本机 Hub 的反代与号池子目录，不碰正在运行的 Hub）。
+// 返回 { key, dataDir, port, status, tail(), stop() }；stop 会结束进程并删掉临时目录。
 export async function startProbeProxy({ port: listenPort = port, hubDataDir = hubData } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vision-probe-'));
   // 只拷起反代必需的最小文件（各目录顶层的 json/凭证、每个号目录顶层文件、签名运行时缓存），

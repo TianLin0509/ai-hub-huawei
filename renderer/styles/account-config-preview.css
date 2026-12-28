@@ -1976,7 +1976,13 @@
   word-break: break-word;
   white-space: pre-wrap;
 }
-.floating-input-box:empty::before {
+/* 占位文字与浏览器保留的换行共用一行，避免多出滚动条。 */
+.floating-input-box.fi-empty-line:has(> br:only-child)::before {
+  float: left;
+  width: 100%;
+  margin-right: -100%;
+}
+.floating-input-box:is(:empty, .fi-empty-line:has(> br:only-child))::before {
   content: attr(data-placeholder);
   color: var(--text-secondary);
   pointer-events: none;

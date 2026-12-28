@@ -1025,7 +1025,7 @@ function _ensureModal() {
             <div class="mcm-f2-row" data-mcm-row="topic">
               <div class="mcm-f2-lbl">话题或任务</div>
               <div class="mcm-f2-cell mcm-f2-topic-cell">
-                <textarea id="mcm-f2-topic" class="mcm-f2-topic" maxlength="4000" placeholder="可选：写下要大家讨论或一起做的事，开群后自动发到群里；空着也能开群"></textarea>
+                <textarea id="mcm-f2-topic" class="mcm-f2-topic" placeholder="可选：写下要大家讨论或一起做的事，开群后自动发到群里；空着也能开群"></textarea>
                 <div class="mcm-name-row mcm-f2-name">
                   <label class="mcm-name-label" for="mcm-title-input">群名（可选）</label>
                   <input id="mcm-title-input" class="mcm-title-input" type="text" maxlength="40" placeholder="最多 40 字" autocomplete="off">

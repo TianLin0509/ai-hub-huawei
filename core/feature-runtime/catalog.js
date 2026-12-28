@@ -39,7 +39,6 @@ const FEATURES = [
   { id: 'pptFind', label: 'PPT 找页', settingId: 'ppt', modes: ['toolloop', 'card', 'pty'], priority: 'interactive' },
   { id: 'pptMake', label: 'PPT 做页', settingId: 'pptMake', modes: ['toolloop', 'card', 'pty'], priority: 'interactive' },
   { id: 'teamFocus', label: '团队关注分析', settingId: null, modes: ['interface', 'card', 'pty'], priority: 'normal' },
-  { id: 'vision', label: '读图转述', settingId: null, modes: ['interface'], noFallback: true, priority: 'interactive', timeoutMs: 90000 },
 ];
 // 设置页「方式」选「自动」时的说明：一行挂了几个功能、各走各的链，通用说法讲不清的，在这里写这一行的实际做法。
 const AUTO_NOTES = {

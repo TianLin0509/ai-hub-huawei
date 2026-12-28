@@ -96,6 +96,21 @@ function readScreen(sid) {
   };
 }
 
+// 2026-12-29：切换失败时界面上到底给用户看了什么（弹窗文字、状态行按钮、侧栏）。--shots=<目录> 时另存截图。
+async function uiSeen(c, name) {
+  const dir = (process.argv.find(a => a.startsWith('--shots=')) || '').slice(8);
+  if (dir) {
+    fs.mkdirSync(dir, { recursive: true });
+    const shot = await c.send('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(path.join(dir, name + '.png'), Buffer.from(shot.data, 'base64'));
+  }
+  return c.eval(`({ toasts: window.__seenToasts || [], action: [...document.querySelectorAll('.composer-status-action')]
+    .filter(e => e.getClientRects().length).map(e => e.textContent.trim()), body: /交接/.test(document.body.innerText) })`);
+}
+const watchToasts = c => c.eval(`(() => { window.__seenToasts = []; new MutationObserver(list => { for (const m of list) for (const n of m.addedNodes)
+  if (n.nodeType === 1 && /toast/i.test(n.className + ' ' + (n.parentElement?.className || ''))) window.__seenToasts.push(n.textContent.trim().slice(0, 160)); })
+  .observe(document.body, { childList: true, subtree: true }); return true; })()`);
+
 async function openTerminal(c, events) {
   const point = await c.eval(`(() => {
     const el = document.getElementById('btn-backstage'), r = el?.getBoundingClientRect();
@@ -113,6 +128,7 @@ async function openTerminal(c, events) {
 
 // 真实入口「后台」→ 终端准备期间异常退出 → 回到原卡片。用 --terminal-exit 单独运行。
 async function checkTerminalExit(c, sid, read, events, start) {
+  await watchToasts(c);
   await openTerminal(c, events);
   await wait(7520);
   const busy = await read();
@@ -125,14 +141,16 @@ async function checkTerminalExit(c, sid, read, events, start) {
       (s.phase === 'active' && s.channel === 'structured' && events().includes('ok-session/load'));
   }, 'rollback after early exit', 32000);
   await wait(1550);
-  const end = await read(), state = await main(), trace = events();
+  const end = await read(), state = await main(), trace = events(), ui = await uiSeen(c, 'terminal-exit');
+  console.log('OBS ui', j(ui));
   console.log('OBS result', j(end), 'main', state?.phase || 'missing', state?.channel || '-');
   function check(name, ok) { console.log(ok ? 'PASS' : 'FAIL', name); if (!ok) process.exitCode = 1; }
+  check('no popup, no jargon, one plain line', ui.toasts.length === 0 && !ui.body && /后台这次没打开/.test(end.bar));
   check('elapsed readable', busy.phase === 'handing-off' && /已等待\s*\d+\s*秒/.test(busy.bar) && !/约\s*6\s*秒/.test(busy.bar));
   check('main and renderer agree', state?.phase === 'active' && state.channel === 'structured' &&
     end.channel === state.channel && end.phase === state.phase && end.epoch === state.epoch && end.status !== 'dormant');
   check('original session recovered', end.current && end.view === 'card' && end.count === start.count && trace.includes('original-thread') &&
-    trace.includes('ok-session/load') && !trace.includes('other-thread') && !/正在交接|已等待/.test(end.bar));
+    trace.includes('ok-session/load') && !trace.includes('other-thread') && !/正在切换|已等待/.test(end.bar));
   check('no unexpected prompt or new session', trace.filter(x => x === 'session/new').length === 1 && !trace.includes('session/prompt'));
 }
 
@@ -210,11 +228,18 @@ async function main() {
       put('terminal-fault', 'exit before ready');
       if (failLoad) put('reject-load', 'reject until restart');
       await wait(5000);
+      await watchToasts(c);
       await openTerminal(c, events);
       if (failLoad) await until(async () => (await read()).phase === 'failed' && events().includes('load-rejected'), 'rollback failed', 52000);
       await wait(failLoad ? 1200 : 1850);
       const before = await read();
       console.log('OBS before', j(before));
+      if (failLoad) {
+        const ui = await uiSeen(c, 'both-failed');
+        console.log('OBS ui', j(ui));
+        if (ui.toasts.length || ui.body || !/需要到后台继续/.test(before.bar) || !ui.action.includes('打开后台')) throw Error('failed state must point to the terminal without a popup');
+        console.log('PASS points to the terminal, no popup');
+      }
       if (before.phase !== (failLoad ? 'failed' : 'handing-off') || !before.current ||
           before.count !== start.count || events().includes('terminal-exit') !== failLoad) throw Error('wrong case before quit');
       const quitAt = Date.now(), first = hub;
@@ -253,7 +278,7 @@ async function main() {
       return s.phase === 'handing-off' && s.dir === 'structured';
     }, 'handoff', 21000);
     const at = Date.now(), probes = [];
-    await until(async () => /交接|重连|重新连接/.test((await read()).bar), 'initial paint', 3500);
+    await until(async () => /切换|重连|重新连接/.test((await read()).bar), 'initial paint', 3500);
     for (const sec of [0, 5, 10]) {
       await wait(Math.max(0, at + sec * 1000 - Date.now()));
       const snapshot = await read();
@@ -271,8 +296,8 @@ async function main() {
       if (!ok) process.exitCode = 1;
     };
     check('reconnected to original session', end.current && end.count === start.count && end.kind === start.kind &&
-      end.epoch > start.epoch && !/交接|重连|重新连接|已等待/.test(end.bar));
-    check('initial handoff visible', /交接|重连|重新连接/.test(probes[0].bar));
+      end.epoch > start.epoch && !/切换|重连|重新连接|已等待/.test(end.bar));
+    check('initial handoff visible', /切换|重连|重新连接/.test(probes[0].bar));
     for (const [i, sec] of [[1, 5], [2, 10]]) {
       const { current, phase, dir, bar } = probes[i];
       const n = /已等待\s*(\d+)\s*秒/.exec(bar);

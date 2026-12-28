@@ -68,7 +68,7 @@ class FakeServe extends EventEmitter {
       if (p.endsWith('/prompt_async')) {
         if (this.rejectAll) return json(400, { error: { code: 'invalid_request', message: 'bad request' } });
         if (this.rejectThinking && body.thinking_config) return json(400, { error: { code: 'invalid_request', message: 'thinking not supported' } });
-        if (this.rejectImages && (body.parts || []).some(x => x.type === 'file')) return json(this.rejectImages, { error: { code: 'invalid_request', message: 'image input not supported' } });
+        if (this.rejectImages && (body.parts || []).some(x => x.type === 'file')) return json(this.rejectImages, { error: { code: 'invalid_request', message: this.imageError || 'image input not supported' } });
         json(202, { status: 'accepted' }); setImmediate(() => this.onPrompt(body)); return;
       }
       if (p.endsWith('/revert')) { this.revertedId = body.messageID; return json(200, { id: SID, revert: { messageID: body.messageID } }); }
@@ -527,7 +527,7 @@ test('不经网关的卡片后台：/mcp 照旧开后台终端', async t => {
 });
 
 // ---- 会议伴侣附图（2026-12-12 M1 返工 r1）----
-test('会议会话附图被 serve 拒收（415）：本轮去掉图片补一句说明重发一次，卡片提示「这一轮截图没能附上」；非会议会话不放开主模型拦图', async t => {
+test('会议会话附图被 serve 拒收（415）：本轮去掉图片补一句说明重发一次，卡片提示「这一轮截图没能附上」', async t => {
   const img = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lite-img-')), 'page-1.jpg');
   fs.writeFileSync(img, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
   const { serve, session } = await setup(t, { meetingLane: 'job' });
@@ -543,7 +543,35 @@ test('会议会话附图被 serve 拒收（415）：本轮去掉图片补一句�
   assert.match(second.body.parts.map(x => x.text || '').join(' '), /截图没能附上[\s\S]*415/);
   await until(() => session.imagesDroppedAt > 0, '记下去图时刻');
   assert.ok(notices.includes('这一轮截图没能附上，已按文字发送'));
-  const plain = await setup(t);
-  assert.equal(plain.session.imageModel, plain.session.currentModel, '普通卡片会话照旧按主模型判断');
-  assert.equal(plain.session.client.dropImagesOnReject, false);
 });
+
+test('普通卡片明确拒图时保留思考强度，只去图重发一次，提示不含会议用语', async t => {
+  const { serve, session } = await setup(t, { meetingLane: false, effort: 'high' });
+  const notices = []; session.on('action-error', m => notices.push(m));
+  serve.rejectImages = 400;
+  serve.onPrompt = () => { serve.busy(); serve.reply('收到'); serve.idle(); };
+  await session.send('看图', { attachments: [{ type: 'localImage', path: path.join(__dirname, 'fixtures/vision-probe.png') }] });
+  await until(() => prompts(serve).length >= 2 && !session.client.pending, '普通卡片拒图重发');
+  const sent = prompts(serve);
+  assert.equal(sent.length, 2);
+  const [a, b] = sent.map(p => p.body);
+  assert.ok(a.parts.some(x => x.type === 'file'));
+  assert.ok(a.thinking_config);
+  assert.deepEqual(b.thinking_config, a.thinking_config);
+  assert.ok(b.parts.every(x => x.type === 'text'));
+  assert.match(b.parts.map(x => x.text).join(' '), /看图[\s\S]*拒收了图片.*文字/);
+  assert.equal(notices.filter(s => /拒收了图片.*文字/.test(s)).length, 1);
+  assert.doesNotMatch(b.parts.at(-1).text + notices.join(' '), /截图|材料|会议/);
+});
+
+for (const [status, message] of [[400, 'invalid context'], [415, 'Unsupported image type: image/heic'], [403, 'image input not supported']]) {
+  test('普通卡片其他报错不去图重试 ' + status, async t => {
+    const { serve, session } = await setup(t, { meetingLane: false, effort: 'off' });
+    serve.rejectImages = status;
+    serve.imageError = message;
+    session.client.thinkingConfig = null;
+    await assert.rejects(session.client.request('session/prompt', { sessionId: SID, prompt: [
+      { type: 'image', data: 'eA==', mimeType: 'image/png' }] }), new RegExp(String(status)));
+    assert.equal(prompts(serve).length, 1);
+  });
+}

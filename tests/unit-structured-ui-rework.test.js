@@ -12,7 +12,7 @@ test('侧栏与状态行同源：交接中 / 交接失败 / 写权没能保存 /
   assert.equal(sidebarChannelNote({ kind: 'claude' }, { phase: 'failed' }), null, '非结构化会话不受影响');
   assert.equal(sidebarChannelNote(S, null), null);
   assert.equal(sidebarChannelNote(S, { phase: 'active', outboxPending: 0 }), null);
-  assert.deepEqual(sidebarChannelNote(S, { phase: 'handing-off', stepDetail: '正在启动真实终端' }), { tone: 'busy', label: '交接中', message: '正在启动真实终端' });
+  assert.deepEqual(sidebarChannelNote(S, { phase: 'handing-off', stepDetail: '正在启动真实终端' }), { tone: 'busy', label: '切换中', message: '正在启动真实终端' });
   assert.equal(sidebarChannelNote(S, { phase: 'failed', reason: '终端没起来' }).tone, 'error');
   assert.equal(sidebarChannelNote(S, { phase: 'fencePersistFailed' }).label, '暂停发送');
   assert.equal(sidebarChannelNote(S, { phase: 'active', unknownTool: { id: 't' } }).tone, 'wait');

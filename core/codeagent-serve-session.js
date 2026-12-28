@@ -207,7 +207,6 @@ const { WELINK_KEPT_NOTICE, PERMISSION_EXPIRED_NOTICE, RECONNECTED_NOTICE, think
 
 // 后台忙标记最长安静多久仍算忙（#139 审查 P1）。
 const BACKGROUND_BUSY_MAX_QUIET_MS = 30 * 60 * 1000;
-const IMAGES_DROPPED_NOTICE = '这一轮截图没能附上，已按文字发送';
 
 // 恢复时按会话记录补齐本轮正文（就地改 items）：已有的不动，缺的加在后面。
 function fillAnswerFromRecord(items, blocks, { identity, idPrefix, now }) {
@@ -230,8 +229,7 @@ const REMOTE_TERMINAL_NOTICE = '这段对话保存在远程服务器上，本机
 class CodeAgentServeSession extends AcpSession {
   // serve 每轮报缓存与思考 token（卡片统计行用）；其他 ACP 会话（DSH 等）的用量照旧只记输入输出。
   get reportsTokenDetails() { return true; }
-  // 会议伴侣会话（options.meetingLane）附图不按主模型名单拦：2026-12-12 绿区探针卡片会话主模型为 DeepSeek-V4.1-Flash、
-  // GLM-5.3、账号默认时都原样读出图中文字「会议验收 7391」（CodeAgent 自己交给看图模型）。其余卡片会话照旧按主模型判断。
+  // 会议会话保留原有空标识。所有卡片都由 serve 实际接收图片，不按主模型名预判。
   get imageModel() { return this.options?.meetingLane ? '' : this.currentModel; }
   constructor(options) {
     super(options);
@@ -304,7 +302,7 @@ class CodeAgentServeSession extends AcpSession {
         permissionMode: options.permissionMode, title: options.title, systemPrompt: options.systemPrompt || '', liteParity: this.liteParity,
         guardChildren: typeof options.permissionGate === 'function' ? (options.guardChildrenScope === 'tracked' ? 'tracked' : true) : false,
         childQuestions: !!options.noChoiceReason && typeof options.permissionGate !== 'function',
-        dropImagesOnReject: !!options.meetingLane });
+        dropImagesOnReject: true, meetingLane: !!options.meetingLane });
       if (typeof options.identityTaken === 'function') client.identityTaken = options.identityTaken;
       if (this.runtime.background || this.runtime.scheduledWakeup || this.runtime.sessionCrons) {
         this.publishLite({ background: null, scheduledWakeup: null, sessionCrons: null });
@@ -326,7 +324,11 @@ class CodeAgentServeSession extends AcpSession {
         this.options.provider = provider;
         this.emit('model-changed', { model, provider, providerLabel: '', displayName: model, auto: true });
       });
-      client.on('images-rejected', () => { if (this.client !== client) return; this.imagesDroppedAt = Date.now(); this.notice(IMAGES_DROPPED_NOTICE); });
+      client.on('images-rejected', () => {
+        if (this.client !== client) return;
+        this.imagesDroppedAt = Date.now();
+        this.notice(options.meetingLane ? '这一轮截图没能附上，已按文字发送' : 'CodeAgent 拒收了图片，本轮只发送了文字');
+      });
       client.on('activity', ({ visible, step } = {}) => {
         if (this.client !== client || !this.active || this.closed) return;
         const now = Date.now();

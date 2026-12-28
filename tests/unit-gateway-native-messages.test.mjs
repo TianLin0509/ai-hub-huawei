@@ -83,6 +83,34 @@ const claudeAsk = (p, tag, body) => fetch(p.origin + '/v1/messages', { method: '
   headers: { 'content-type': 'application/json', 'x-api-key': `${p.key}.${tag}__gw`, 'anthropic-version': '2023-06-01' }, body: JSON.stringify(body) });
 const TOOLS = [{ name: 'Read', description: 'read a file', input_schema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } }];
 
+// 回环地址不在公司内网白名单内，模拟外部源，所有请求只到本机。
+for (const protocol of ['anthropic', 'chat']) test('外部原生直通保留 Messages，贴图和历史工具图均不外发 ' + protocol, async t => {
+  const gw = await startGateway(); t.after(() => gw.server.close());
+  const p = await startProxy(t, gw.origin, { AI_HUB_API_GATEWAY_PROTOCOL: protocol, AI_HUB_API_GATEWAY_BEARER: '1' });
+  const data = fs.readFileSync(new URL('fixtures/vision-probe.png', import.meta.url)).toString('base64');
+  const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data } };
+  const messages = [{ role: 'user', content: [{ type: 'text', text: '看图' }, image] },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'r', name: 'Read', input: { path: 'screen.png' } }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'r', content: [image] }] }];
+  for (let i = 0; i < 2; i++) {
+    const res = await claudeAsk(p, 'img', { model: protocol === 'anthropic' ? MODELS[0] : MODELS[1], max_tokens: 2048, stream: true, messages, tools: TOOLS });
+    const text = await res.text();
+    assert.equal(res.status, 200, text);
+    assert.match(text, /NATIVE/);
+    assert.equal(gw.seen.length, i + 1);
+    const sent = gw.seen[i];
+    assert.equal(sent.path, '/v1/messages');
+    assert.ok(!JSON.stringify(sent.body).includes(data));
+    const [user, tool, result] = sent.body.messages;
+    assert.equal(user.content[0].text, '看图');
+    assert.match(user.content[1].text, /图片/);
+    assert.deepEqual(tool, messages[1]);
+    assert.equal(result.content[0].tool_use_id, 'r');
+    assert.match(result.content[0].content[0].text, /图片/);
+    messages.push({ role: 'assistant', content: '收到' }, { role: 'user', content: '继续' });
+  }
+});
+
 test('环境变量：直通名单按模型名解析，坏名字丢掉', () => {
   const g = gatewayFromEnv({ AI_HUB_API_GATEWAY_URL: 'http://gw/v1', AI_HUB_API_GATEWAY_KEY: 'k', AI_HUB_API_GATEWAY_MODELS: MODELS.join(','),
     AI_HUB_API_GATEWAY_NATIVE: 'glm-5.3-flash, bad name ,' });

@@ -77,7 +77,7 @@ test('[真机C19] 交接中有待发：状态栏写出「待发 N 条」', () =>
   const store = createChannelStateStore();
   store.apply({ sessionId: 's', channel: 'structured', phase: 'handing-off', fence: 3, stepDetail: '正在启动真实终端', outboxPending: 2 });
   const r = deriveChannelStatus({ channelPrimary: 'structured' }, store.get('s'), { now: 1e7 });
-  assert.match(r.text, /^正在交接/);
+  assert.match(r.text, /^正在切换/);
   assert.match(r.text, /待发 2 条/);
   store.apply({ sessionId: 's', channel: 'structured', phase: 'handing-off', fence: 3, outboxPending: 0, heldElsewhere: 1 });
   assert.match(deriveChannelStatus({ channelPrimary: 'structured' }, store.get('s'), { now: 1e7 }).text, /待发 1 条/);

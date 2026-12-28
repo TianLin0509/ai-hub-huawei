@@ -74,13 +74,49 @@ test('宽导航：导航区不再隐藏滚动条，矮窗分档压行高；面�
   assert.match(css, /#hub-identity \{ flex: 0 1 auto; min-width: max-content; \}/);
 });
 
+test('发送、重做和全删留下一个换行节点时仍有提示，正文、空格、粘贴块和多行均不遮挡', () => {
+  const keys = require('../renderer/composer-enter-key');
+  const br = { nodeName: 'BR' };
+  const text = data => ({ nodeName: '#text', nodeType: 3, data, nodeValue: data });
+  let show;
+  const box = { classList: { toggle(name, on) { assert.equal(name, 'fi-empty-line'); show = on; } } };
+  for (const [nodes, expected] of [
+    [[br], true], [[text('正文')], false], [[text(''), br], true], [[br, text('')], true],
+    [[text(''), br, text('')], true], [[text(' '), br], false], [[br, text(' ')], false],
+    [[text('第一行\n'), br], false], [[text(''), br, br], false], [[text('')], false],
+    [[br, { nodeName: 'SPAN' }], false], [[br, { nodeName: 'BR' }], false], [[], false],
+  ]) {
+    box.childNodes = nodes;
+    box.firstChild = nodes[0] || null;
+    box.lastChild = nodes.at(-1) || null;
+    keys.syncEmptyLine(box);
+    assert.equal(show, expected);
+  }
+  // 队列交回和恢复草稿直接写 DOM，不会触发 input。:only-child 无法识别相邻的文字。
+  const chips = require('../renderer/composer-paste-chips');
+  const children = [];
+  const input = {
+    classList: { remove(name) { assert.equal(name, 'fi-empty-line'); show = false; } },
+    appendChild(node) { children.push(node); },
+    set textContent(value) { assert.equal(value, ''); children.length = 0; },
+  };
+  const document = { createTextNode: text, createElement: tag => ({ nodeName: tag.toUpperCase() }) };
+  show = true;
+  chips.renderComposerValue(input, '第一行\n', { document });
+  assert.equal(show, false);
+  assert.deepEqual(children.map(n => n.data ?? n.nodeName), ['第一行\n', 'BR']);
+  for (const file of ['account-config-preview', 'fixed-session-layout', 'clean-paper']) {
+    assert.ok(read('renderer/styles/' + file + '.css').includes('.floating-input-box:is(:empty, .fi-empty-line:has(> br:only-child))::before'), file);
+  }
+});
+
 test('输入栏：0–2 级底栏单行；3 级工具组独占一排、其余按钮靠右，发送键固定右下角；占位文字不露半行', () => {
   const css = read('renderer/styles/fixed-session-layout.css');
   assert.match(css, /\.composer \.composer-rail \{ flex-wrap: nowrap; \}/);
   assert.match(css, /\.composer\[data-fit='3'\] \.composer-rail \{ flex-wrap: wrap; justify-content: flex-end;/);
   assert.match(css, /\.composer\[data-fit='3'\] \.composer-tuning-controls \{ flex-wrap: wrap; overflow: visible; row-gap: 2px; flex: 1 1 100%;/);
-  assert.match(css, /\.floating-input-box:empty::before \{ display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; \}/);
-  assert.match(css, /\.composer\[data-fit='3'\] \.floating-input-box:empty::before \{ display: block; white-space: nowrap; text-overflow: ellipsis; \}/);
+  assert.match(css, /\.floating-input-box:is\(:empty, \.fi-empty-line:has\(> br:only-child\)\)::before \{ display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; \}/);
+  assert.match(css, /\.composer\[data-fit='3'\] \.floating-input-box:is\(:empty, \.fi-empty-line:has\(> br:only-child\)\)::before \{ display: block; white-space: nowrap; text-overflow: ellipsis; \}/);
 });
 
 test('卡片视图「回到最新」：靠右贴输入栏上沿的紧凑胶囊，让开右侧问题目录', () => {

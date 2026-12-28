@@ -20,7 +20,8 @@ async function main() {
   for (const dir of [account, claude, cwd, bin, path.join(home, 'AppData/Roaming'), path.join(home, 'AppData/Local')]) fs.mkdirSync(dir, { recursive: true });
   const model = 'deepseek-v4.1-flash-1017';
   const checkLabel = process.argv.includes('--last-answer');
-  const handoff = checkLabel || process.argv.includes('--handoff');
+  const widthCheck = process.argv.includes('--check-composer-width');
+  const handoff = widthCheck || checkLabel || process.argv.includes('--handoff');
   // 与设置页使用同一个按工具保存的开关。能识别卡片协议的 CLI 也要单独跑一次纯终端。
   const defaultsRev = require('../core/channel/registry').STRUCTURED_DEFAULTS_REV;
   fs.writeFileSync(path.join(data, 'config.json'), j({ runtime: {
@@ -76,6 +77,10 @@ async function main() {
     const sid = await c.eval(`ipcRenderer.invoke('create-session',${j({kind:'claude',opts:{cwd,model,...prior}})}).then(s=>s.id)`);
     if (!sid) throw Error('未创建终端会话');
     await until(() => c.eval(`sessions.has(${j(sid)})`), '终端会话');
+    if (widthCheck) {
+      await require('./helpers/check-composer-width')({ c, sid, until, wait, check });
+      return;
+    }
     if (process.argv.includes('--check-effort')) {
       await c.eval(`selectSession(${j(sid)});true`);
       const selector = '#terminal-panel .composer-thinking[data-interactive="1"]';

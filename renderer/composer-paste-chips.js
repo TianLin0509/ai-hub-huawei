@@ -221,6 +221,8 @@ function placeCaretAfter(chip, window) {
 /** 把含标记的原始文本渲染回输入框（恢复草稿用）。纯 DOM 赋值，和原来的 textContent 恢复同级。 */
 function renderRawComposerText(inputEl, raw, { document }) {
   inputEl.textContent = '';
+  // 恢复文本不触发 input。这里唯一可能写入的 BR 跟在正文后面，不能沿用之前的空行标记。
+  inputEl.classList?.remove?.('fi-empty-line');
   const value = String(raw || '');
   let last = 0;
   const counters = {};

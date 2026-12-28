@@ -599,18 +599,12 @@ class AcpSession extends EventEmitter {
     const line = (/^(hub-[a-z]+)\//.exec(String(this.options.hubModel || '')) || [])[1];
     return line ? line + '/' + model : model;
   }
-  // 图片附件从不拦消息（2026-12-04）：不读图或超上限的图片不作为附件，原文照常作为文字发出；说明挂在这条用户卡片下。
+  // 图片附件从不拦消息（2026-12-04）：客户端未声明接收或超上限的图片不作为附件，原文照常作为文字发出；说明挂在这条用户卡片下。
   _planAttachments(text,options) {
     if(options.imagesPlanned)return options;
-    const bridge=require('./vision-bridge');
-    // 附带了会和「不能直接看图」的转述一起上送，Issue #191 复审 P1-1），灰字说明转述这件事。
-    const bridged=bridge.bridgedNote(text);
-    if(bridged)return {...options,attachments:[],imageNote:bridged,imagesPlanned:true};
     const A=require('./acp-attachments');
     const plan=A.planImages(options.attachments || A.imagePaths(text),this.imageModel,this.capabilities);
-    // 模型自己读图（直发后端 + 公司多模态模型，如 pi 用读图工具）：不显示「当前模型不读图片」这句反话（复审 P2-2）。
-    const note=!plan.attach.length && plan.note && bridge.readsImagesDirectly(this.options?.kind,this.currentModel) ? '' : plan.note;
-    return {...options,attachments:plan.attach,imageNote:note || options.imageNote || '',imagesPlanned:true};
+    return {...options,attachments:plan.attach,imageNote:plan.note || options.imageNote || '',imagesPlanned:true};
   }
   async send(text, options = {}) {
     const cancelSeq = this.startCancelSeq || 0;

@@ -255,7 +255,7 @@ function kimiConfigToml(route, modelId, rules = '') {
   for (const id of route.models) {
     lines.push('', `[models.${tomlString(`${provider}/${id}`)}]`, `provider = ${tomlString(provider)}`, `model = ${tomlString(id)}`,
       `max_context_size = ${Math.max(8192, Number(route.contextOf(id)) || 128000)}`,
-      // 目录声明能收图片的公司模型加 image_in（Issue #191；kimi 自己按 declared.has("image_in") 判断能否看图）。
+      // 公司线路的模型加 image_in（Issue #191；kimi 自己按 declared.has("image_in") 判断能否看图）。
       `capabilities = [ "tool_use"${route.thinking ? ', "thinking"' : ''}${(route.imageModels || []).includes(id) ? ', "image_in"' : ''} ]`);
   }
   // 不写 [workspace] require_trust = false：那样每个目录都算受信，项目里的 .kimi-code/local.toml 规则和 mcp.json 不问就加载（审查 P1-1）。

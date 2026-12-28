@@ -5,7 +5,7 @@
   "会话已休眠或还没启动：先在侧栏点开它唤醒，再点「重试」": "The session is asleep or not started: open it in the sidebar to wake it, then click Retry",
   "会话没有接收这条消息": "The session did not accept this message",
   "发送时出错": "Error while sending",
-  "通道交接失败": "Channel handoff failed",
+  "需要到后台继续，请点「后台」": "Continue in the terminal: click Terminal",
   "没发出去：会话没有响应。可以先唤醒会话再点「重试」。": "Not sent: the session did not respond. Wake the session, then click Retry.",
   "消息可能已经收到": "The message may already have been received",
   "{0}。请先到会话里核对，避免重复发送。": "{0}. Check the session first to avoid sending it twice.",

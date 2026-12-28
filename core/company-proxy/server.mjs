@@ -33,6 +33,7 @@ import { createNativeProbe, nativeProbeKey, nativeUnsupported, ENDPOINT_STATUS }
 const TO_CHAT = Symbol('gateway-native-to-chat');
 const FELL_BACK = Symbol('gateway-native-fell-back');
 const CHAT_DONE = Symbol('gateway-native-chat-done'); // 回落后 chat 回答完整收尾时调（记「不支持直通」）
+import { createImageRetry, stripExternalMedia } from './image-retry.mjs';
 import { completeWithRetry } from './upstream-retry.mjs';
 // 公司模型目录（和 CodeAgent 同一个目录接口，按账号拉）：CommonJS，Hub 主进程也用同一份解析与匹配规则。
 const modelCatalog = createRequire(import.meta.url)('./model-catalog.cjs');
@@ -54,16 +55,15 @@ const PIN_SUFFIX = /^(.+?)__pin_([a-z0-9]{6,16}|personal)$/;
 // API 网关会话（部门 API key）：会话标识末尾带 "__gw"，请求转给网关，不经 CodeAgent 账号（gateway-provider.mjs）。
 // 多个命名 API 源（R2）：默认源仍是 "__gw"（老会话、老测试不变），其他源是 "__gw_<源 id>"（id 只含 [a-z0-9_]）。
 const GATEWAY_SUFFIX = '__gw';
-// 读图转述的会话标识（Hub feature-runtime 用 feature-<功能 id>）。
-// 只认 feature-vision（Hub 读图转述）和 feature-vision-probe（scripts/probe-vision-models.mjs 实测探针）。
+// 兼容旧版 feature-vision 标识及看图探针 feature-vision-probe，普通会话不使用这些标识。
 export const VISION_TAG = /^feature-vision(?:$|-probe$)/;
-// 把图片原样交给上游（Issue #191，Claude / Codex / DSH 三个入口同一处判断）：只限公司线路、且账号模型目录声明能收图片的模型；
-// 网关会话、纯文字模型照旧换占位文字。Qwen / Kimi / pi / OpenCode 都走 /v1/chat/completions，即 DSH 入口。
-export function keepsImages(models, model, { gateway = false } = {}) {
-  return !gateway && modelCatalog.seesImages(models, model);
+// 只看目的地址，不按模型名或模型目录预判。公司常规线路固定走内网。
+const { intranetUrl } = hubModule('../vision-bridge.js');
+export function keepsImages(_models, _model, { gateway = false, baseURL } = {}) {
+  return !gateway || intranetUrl(baseURL);
 }
 export const codexKeepsImages = keepsImages; // Q2 的旧名字，单测仍在用
-// 看图模型（CodeAgent 自己的 vlModel 位用的就是这类，账号目录里未必列出）：只给读图转述会话放行目录外的这类模型。
+// 看图模型在账号目录里未必列出，只给上面两种标识放行目录外的这类模型。
 // 名字带 VL 的向量、重排、生图、语音模型（qwen3-vl-embedding-8b 等）不放行：非对话类别与网关目录同一套规则（api-gateway-catalog nonChatKind）。
 const VISION_NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,120}(?:-VL|-vl|VL-[A-Za-z0-9._-]+|-Vision|-vision)(?:-[A-Za-z0-9._]+)*$/;
 const { nonChatKind } = hubModule('../api-gateway-catalog.js');
@@ -152,14 +152,14 @@ export const FAST_MAX_CHARS = 32000;
 export function fastRoute(config, body, { kind = 'claude', sessionTag = '' } = {}) {
   if (kind !== 'claude' || !config?.fastModel || !body || body.model === config.fastModel) return null;
   if (Array.isArray(body.tools) && body.tools.length) return null;
-  if (sessionTag === 'meeting-caption') return null;
+  if (sessionTag === 'meeting-caption' || hasMedia(body)) return null;
   if (body.max_tokens != null && !(Number(body.max_tokens) > 0 && Number(body.max_tokens) <= FAST_MAX_TOKENS)) return null;
   let size = Infinity;
   try { size = JSON.stringify({ s: body.system, m: body.messages }).length; } catch { size = Infinity; }
   if (size >= FAST_MAX_CHARS) return null;
   return config.fastModel;
 }
-// 请求里有没有图片 / 文档块（用户消息或工具结果里）：自动直通只接纯文字请求（12-16 审查：网关会话的图片在 chat 路径换占位文字）。
+// 请求里有没有图片 / 文档块（用户消息或工具结果里）：自动直通只接纯文字请求。
 export function hasMedia(body) {
   const scan = content => Array.isArray(content) && content.some(b => b && (b.type === 'image' || b.type === 'document' || (b.type === 'tool_result' && scan(b.content))));
   return Array.isArray(body?.messages) && body.messages.some(m => scan(m?.content));
@@ -787,7 +787,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
   // 客户端给的模型名 → 上游模型名（规则见 model-catalog.cjs resolveModel）。
   const resolveCompanyModel = name => {
     const store = als.getStore();
-    // 只在 OpenAI 兼容对话出口（读图转述走的就是它）放行，Claude / Codex 协议出口不放。
+    // 只在 OpenAI 兼容对话出口放行，Claude / Codex 协议出口不放。
     if (store && store.path === '/v1/chat/completions' && VISION_TAG.test(store.sessionTag || '') && VISION_MODEL.test(String(name || '')) && !catalog.models.some(m => m.id === name)) {
       store.visionModel = String(name);
       return store.visionModel;
@@ -804,7 +804,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
   };
   const catalogModelMap = () => {
     const map = Object.fromEntries(catalog.models.map(m => [m.id, m.id]));
-    // 读图转述请求的目录外看图模型（resolveCompanyModel 已按会话标识核过）：只在这次请求的上下文里加进映射。
+    // 目录外看图模型已由 resolveCompanyModel 按会话标识核过，只在这次请求的上下文里加进映射。
     const want = als.getStore()?.visionModel;
     if (want && VISION_MODEL.test(want)) map[want] = want;
     return map;
@@ -846,6 +846,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
 
   // ---------- request gate ----------
   const als = new AsyncLocalStorage();
+  const sendImages = createImageRetry({ log });
   // ---------- API gateway (部门 API key 会话) ----------
   // 首包前排队中的网关请求（按请求记：同一会话常有两个并发请求，先回的那个不能把另一个的排队状态清掉——11-19 黄区实测发现），
   // 给 Hub 显示「网关排队中」：每个会话报等得最久的那个。
@@ -919,7 +920,11 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
           // 会议实时字幕（会话标识 meeting-caption）同理：每句一次短请求，不进排队提示，也不补「想太久」那句——补了会被当成译文显示，
           // 字幕要的是失败后换备选快模型（core/company-assistant/meeting-caption.js）。
           const track = !(kind === 'claude' && !(Array.isArray(body.tools) && body.tools.length)) && sessionTag !== 'meeting-caption';
-          let response = await gatewayProvider.complete(body, { signal, sessionTag, track });
+          const dispatch = request => sendImages(request, {
+            route: [sessionTag, als.getStore().gatewayId, entry.config.baseURL], signal,
+            complete: b => gatewayProvider.complete(b, { signal, sessionTag, track }),
+          });
+          let response = await dispatch(body);
           if (body[NATIVE_AUTO] === true) {
             const probeKey = nativeKeyNow(body.model);
             if (response.headers.get(NATIVE_FALLBACK_HEADER) === '1') {
@@ -932,7 +937,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
               body[FELL_BACK] = chatBody;
               log(`${kind} ${body.model} -> gateway messages HTTP ${nativeStatus}, falling back to chat${remember ? '' : ' (this request only)'}`);
               if (signal?.aborted) throw signal.reason || new Error('aborted');
-              response = await gatewayProvider.complete(chatBody, { signal, sessionTag, track });
+              response = await dispatch(chatBody);
               if (remember && response.ok) body[CHAT_DONE] = () => nativeProbe.markNo(probeKey, nativeStatus); // 回包转换完整收尾才记（convertResponse）
             } else if (response.ok) nativeProbe.markOk(probeKey);
           }
@@ -959,8 +964,8 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
         // 短暂失败（连不上、5xx、首帧前断流或假死）在这里重试，客户端看不到（upstream-retry.mjs）。
         // 每次尝试用自己的 attemptSignal：首帧超时只中止这一次，用户取消照样传到底。
         // 若热切后的独立签名子进程（isWorker）在请求前或签名阶段意外退出，先自愈（自动重启一次，再不行退回上一版归档）再透明重签。
-        const runWithWorkerHeal = attemptSignal => runWithSignerWorkerHeal(
-          sig => router.complete(body, { signal: sig, sessionTag, kind, pin }),
+        const runWithWorkerHeal = request => attemptSignal => runWithSignerWorkerHeal(
+          sig => router.complete(request, { signal: sig, sessionTag, kind, pin }),
           {
             getSigner: () => upstream?.signer,
             healBrokenWorker,
@@ -969,8 +974,10 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
             signal: attemptSignal,
           }
         );
-        const response = await completeWithRetry(runWithWorkerHeal, { signal,
-          onRetry: r => { stats.retries++; log(`${kind} ${body.model} upstream ${r.reason}; retry ${r.attempt} in ${r.delayMs}ms`); } });
+        const response = await sendImages(body, { route: [sessionTag, pin], signal,
+          complete: request => completeWithRetry(runWithWorkerHeal(request), { signal,
+            onRetry: r => { stats.retries++; log(`${kind} ${body.model} upstream ${r.reason}; retry ${r.attempt} in ${r.delayMs}ms`); } }),
+        });
         if (response.ok) stats.ok++; else { stats.failed++; stats.lastError = `upstream HTTP ${response.status}`; }
         log(`${kind} ${body.model} -> HTTP ${response.status} via ${router.accountFor(sessionTag) || '-'} in ${Date.now() - started}ms`);
         if (!response.body) return response;
@@ -999,10 +1006,10 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
   const common = { maxTokensCap: opts.maxTokensCap, defaultModel: modelCatalog.defaultModel(catalog.models).id,
     // 网关会话但源不在（已删、没配 key）：模型名原样放过去，到 gated.complete 再说人话，不当成公司模型名校验失败。
     resolve: name => { if (!als.getStore()?.gateway) return resolveCompanyModel(name); const g = gatewayConfigNow(); return g ? gatewayModel(g, name) : (String(name || '').trim() || 'unknown'); } };
-  const imagesFor = model => keepsImages(catalog.models, model, { gateway: !!als.getStore()?.gateway });
+  const imagesFor = model => keepsImages(catalog.models, model, { gateway: !!als.getStore()?.gateway, baseURL: gatewayConfigNow()?.baseURL || '' });
   const claude = createClaudeAdapter({ ...common, companyImages: imagesFor, onStreamFailure: line => log(`[claude] stream failed ${line}`) }), codex = createCodexAdapter({ ...common, companyImages: true,
     keepImages: imagesFor, onStreamFailure: line => log(`[codex] stream failed ${line}`), onModelAlias: ({ requested, upstream }) => log(`[codex] upstream-model-alias requested=${requested} upstream=${upstream}`) }), dsh = createDshAdapter({ ...common, keepTemplateKwargs: () => !!gatewayConfigNow(), companyImages: imagesFor,
-    keepImages: () => VISION_TAG.test(als.getStore()?.sessionTag || '') });
+    keepImages: () => VISION_TAG.test(als.getStore()?.sessionTag || '') && imagesFor() });
   // Claude 会话 + 网关目录声明支持 anthropic 的模型：请求体只改模型名和输出上限，原样直通网关 /v1/messages，回包也原样交回。
   const claudeRoute = adapter => ({
     convertRequest(body) {
@@ -1020,11 +1027,12 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
       // 自动直通只接「和 chat 路径发出去的东西一样」的请求（12-16 审查）：
       //   - 带工具的正式请求：后台小请求（不带工具：起标题、判断话题、压缩）chat 路径会关思考、按原上限发，直通没有对等写法，照旧转 chat；
       //   - 这个模型没被用户「关闭思考」（关思考在直通上只有 GLM 实测过的小预算写法，没声明的模型不套）；
-      //   - 不带图片（网关会话的图片在 chat 路径换成占位文字，不往网关传原图，见 keepsImages）。
+      //   - 带图时不额外探测原生接口。
       const autoFits = Array.isArray(body.tools) && body.tools.length > 0 && (als.getStore()?.sessionTag || '') !== 'meeting-caption'
         && !gatewayConfig.noThinking.includes(model) && !hasMedia(body);
       const auto = !declared && autoFits && gatewayConfig.nativeAuto !== false && nativeProbe.shouldTry(nativeKeyNow(model));
       if (chatOnly || (!declared && !auto)) return adapter.convertRequest(body);
+      if (!imagesFor(model)) body = stripExternalMedia(body);
       const original = body; // 回落转 chat 时用（已按快模型改过模型名）
       const out = { ...body, model, stream: true };
       if (!Number.isSafeInteger(out.max_tokens) || out.max_tokens <= 0 || out.max_tokens > opts.maxTokensCap) out.max_tokens = opts.maxTokensCap;

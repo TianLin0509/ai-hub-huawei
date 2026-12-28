@@ -50,7 +50,7 @@ const SEND_ERRORS = {
   'no-session': '会话已休眠或还没启动：先在侧栏点开它唤醒，再点「重试」',
   'send-failed': '会话没有接收这条消息',
   'send-threw': '发送时出错',
-  'channel-failed': '通道交接失败',
+  'channel-failed': '需要到后台继续，请点「后台」',
 };
 function askOutcome(r) {
   if (!r) return { phase: 'failed', note: '没发出去：会话没有响应。可以先唤醒会话再点「重试」。' };

@@ -12,9 +12,9 @@ function tmpImages(t, names, dirName = 'imgs') {
   return names.map(n => { const f = path.join(dir, n); fs.writeFileSync(f, 'png'); return { type: 'localImage', path: f }; });
 }
 
-test('1 模型不读图、手打的图片路径：不附带图片、不拦、不加说明', t => {
+test('1 客户端不接收图片、手打的图片路径：不附带图片、不拦、不加说明', t => {
   const files = tmpImages(t, ['shot.png']);
-  for (const [model, caps] of [['deepseek-v4-pro', VISION], ['claude-opus-5-5', { promptCapabilities: { image: false } }], ['glm-5.2', undefined]]) {
+  for (const [model, caps] of [['claude-opus-5-5', { promptCapabilities: { image: false } }], ['glm-5.2', undefined]]) {
     assert.deepEqual(planImages(files, model, caps), { attach: [], note: '' }, model);
   }
 });
@@ -37,9 +37,9 @@ test('3 超过张数或体积上限：前面的照常附带，超出的只当文
   assert.match(s.note, /10 MB 上限的 1 张图片已按路径文字发送/);
 });
 
-test('4 Hub 粘贴、拖入的图片遇到不读图的模型：不拦、不附带，也不加「不读图片」说明（2026-12-11 产品口径：图片只做转发）', t => {
+test('4 Hub 粘贴、拖入的图片不看模型名前缀：原图附带，也不加「不读图片」说明（2026-12-11 产品口径：图片只做转发）', t => {
   const pasted = tmpImages(t, ['20261204184200-a1b2c3.png'], 'images');
-  assert.deepEqual(planImages(pasted, 'deepseek-v4-pro', VISION), { attach: [], note: '' });
+  assert.deepEqual(planImages(pasted, 'deepseek-v4-pro', VISION), { attach: pasted, note: '' });
   assert.deepEqual(planImages([{ type: 'image', url: 'data:image/png;base64,AAAA' }], 'deepseek-v4-pro', VISION).note, '');
   assert.equal(NO_VISION_NOTE, '当前模型不读图片，已按路径文字发送', '旧文案只留作旧记录比对');
   const src = fs.readFileSync(path.join(__dirname, '../core/acp-attachments.js'), 'utf8');
@@ -58,7 +58,7 @@ test('发送链路不再拦：渲染进程不在发送前校验图片；主进�
   assert.equal(cards.find(c => c.role === 'user').hubNotice, NO_VISION_NOTE);
 });
 
-test('会话层：不读图的模型发带图片路径的消息照常提交，图片不附带；读图模型照常附带', async t => {
+test('会话层：客户端接收图片时各模型均带原图提交', async t => {
   const { AcpSession } = require('../core/acp-session');
   const [img] = tmpImages(t, ['20261204184200-a1b2c3.png'], 'images');
   const make = (model, caps) => {
@@ -72,7 +72,7 @@ test('会话层：不读图的模型发带图片路径的消息照常提交，�
   const lite = make('deepseek-v4-pro', VISION);
   assert.deepEqual(await lite.s.send(text), { ok: true });
   assert.equal(lite.submitted[0].text, text, '原文照常发出');
-  assert.deepEqual(lite.submitted[0].options.attachments, []);
+  assert.deepEqual(lite.submitted[0].options.attachments, [img]);
   assert.equal(lite.submitted[0].options.imageNote, '', '不读图不加说明（2026-12-11）');
   const vision = make('claude-opus-5-5', VISION);
   await vision.s.send(text);

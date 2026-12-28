@@ -85,6 +85,14 @@ const STEP_NAMES = ['', '冻结输入', '中断当前回合', '停止来源通�
   '启动目标通道', '处理启动提示', '等待就绪', '核对待发消息', '恢复输入'];
 
 // 点「后台」真的中断了正在跑的一轮时，终端打开后状态行写这一句（挂接的 CodeAgent 不中断，不会出现）。
+// 终端没打开成、已退回卡片：会话照常能用，状态行只说这一句。
+const NOT_OPENED_REASON = '后台这次没打开，卡片照常可用';
+const NOT_OPENED_OFFLINE_REASON = '后台这次没打开，可以再点一次「后台」'; // 卡片那边也断着，不说「照常可用」
+const NOT_RETURNED_REASON = '这次没能回到卡片，仍在真实终端';
+const QUIET_REASONS = new Set([NOT_OPENED_REASON, NOT_OPENED_OFFLINE_REASON, NOT_RETURNED_REASON]);
+const needsUser = error => error?.needsUser === true || error?.code === 'CLAUDE_ONBOARDING_REQUIRED';
+// 两边都没接上：只有去后台才能继续，直接指路。
+const GO_BACKSTAGE_MESSAGE = '这条还没发出：需要到后台继续，请点「后台」打开真实终端';
 const TURN_INTERRUPTED_REASON = '这一轮已中断，输入「继续」可接着做';
 const INTERRUPTED_NOTICE_MS = 60000;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -336,7 +344,7 @@ class ChannelController extends EventEmitter {
     const recover = st.outbox.pendingCount() > 0;
     // 状态行说明；交接中收下的输入仍在待发箱里，按序放行；未确认的结果不明保留为阻塞。
     if (handoff && ['handing-off', 'attached'].includes(handoff.phase)) {
-      st.reason = handoff.to === 'pty-attached' ? '上次的终端挂接没有收尾，已回到结构化' : '上次交接没有完成，已按当前通道恢复';
+      // 已经自己恢复好了，用户不用做什么：只记诊断，不在状态行提示（2026-12-29）。
       if (handoff.unknownTool) st.unknownTool = { ...handoff.unknownTool };
       this._diag(st, 'handoff-recovered', { from: handoff.from, to: handoff.to, epoch: handoff.epoch });
       this.host.persistHandoff?.(sessionId, null);
@@ -492,6 +500,8 @@ class ChannelController extends EventEmitter {
       activeTool: (() => { try { return this.host.activeTool?.(sessionId) || null; } catch { return null; } })(),
       // 修订 6 K5：回合进行中热接失败，等用户选「本轮结束后冷接 / 立即冷接」。
       hotAttachFailed: st.hotAttachFailed || null,
+      // 状态行那句话背后的原始原因，只给悬停说明；换了别的原因就不再带。
+      reasonDetail: QUIET_REASONS.has(st.reason) ? st.reasonDetail || null : null,
       // 评审 N5：收回终端后结构化侧那一轮还没收尾（待发箱暂挡）。
       returnUnsettled: !!st.returnUnsettled,
       // 写权没能落盘：拒写，状态行 reason 写原因。
@@ -928,7 +938,7 @@ class ChannelController extends EventEmitter {
   }
 
   _rejectReason(st) {
-    if (st.phase === 'failed') return { error: 'channel-failed', message: st.reason || '通道交接失败，请重试或用另一方式打开' };
+    if (st.phase === 'failed') return { error: 'channel-failed', message: GO_BACKSTAGE_MESSAGE };
     if (st.phase === FENCE_PERSIST_FAILED) return { error: 'fence-persist-failed', message: st.reason || '写权没能落盘，这个会话暂停发送' };
     if (!this.lease.check(st.key, this._leaseChannel(st), st.fence)) return { error: 'channel-fence', message: '写权已经交给另一个通道，本条未发送' };
     return null;
@@ -960,7 +970,7 @@ class ChannelController extends EventEmitter {
       : why === 'attached-terminal' ? '正在送进终端'
       : why === 'return-unsettled' ? '排队中 · 终端那一轮收尾后发送'
       : why === 'terminal-exited' ? '真实终端已退出 · 回到卡片后发送'
-        : '正在交接，消息会在交接完成后发出';
+        : '正在切换，消息会在切好后自动发出';
     return { ok: true, queued: true, sendStatus: 'queued', outboxId: entry.id, holdReason: why, message };
   }
 
@@ -1581,7 +1591,12 @@ class ChannelController extends EventEmitter {
       coldLive = this._token(st, ctx);
       bounded = this._budgeted(st, started + budgetMs, budgetMs);
       // 适配器可选的交接前检查（公司版 ZCode：终端进不了只读、公司线路的本机反代没就绪）：在打断回合、停来源之前做，
-      if (typeof st.adapter.precheck === 'function') await bounded(Promise.resolve(st.adapter.precheck(ctx, to)), budgetMs, '交接前检查超时');
+      if (typeof st.adapter.precheck === 'function') {
+        const checked = (async () => st.adapter.precheck(ctx, to))().catch(error => {
+          throw error && typeof error === 'object' && error.code !== 'SUPERSEDED' ? Object.assign(error, { needsUser: true }) : error;
+        });
+        await bounded(checked, budgetMs, '交接前检查超时');
+      }
       // 退出前 Hub 记录的回合状态（自动兜底时进程已死，记录的是死前最后一次状态）。
       const turnWasActive = !!(this.host.isTurnActive?.(st.sessionId) || this.host.wasTurnActive?.(st.sessionId));
       // 修订 4 第 2 条：停来源之前先把移交状态落盘（重启后能核对）。
@@ -1691,7 +1706,7 @@ class ChannelController extends EventEmitter {
         }
       }
       this._diag(st, 'failed', { from, to, step: st.step, error: error.message, code: error.code || null, ms: this.now() - started });
-      return this._rollback(st, from, to, sourceStopped, error, live);
+      return this._rollback(st, from, to, sourceStopped, error, live, { background: !!(auto || idleOnly) });
     }
   }
 
@@ -1842,23 +1857,32 @@ class ChannelController extends EventEmitter {
     return { ok: false, superseded: true, error: st.closed ? '会话已关闭' : '强制打开已被取代', channel: st.channel };
   }
 
-  async _rollback(st, from, to, sourceStopped, error, live) {
+  async _rollback(st, from, to, sourceStopped, error, live, options) {
     st.step = 0; st.stepTotal = 0; st.stepDetail = null;
-    try { return await this._rollbackInner(st, from, to, sourceStopped, error, live); }
+    try { return await this._rollbackInner(st, from, to, sourceStopped, error, live, options); }
     finally { if (live()) this.host.persistHandoff?.(st.sessionId, null); }
   }
 
-  async _rollbackInner(st, from, to, sourceStopped, error, live) {
-    const hint = error.code === 'HANDOFF_TIMEOUT' ? '。可以在「后台」菜单里点「强制用终端打开」' : '';
+  async _rollbackInner(st, from, to, sourceStopped, error, live, { background = false } = {}) {
+    // 退回原来的方式后会话照常能用：不报错、不弹窗（quiet），原始原因放悬停说明和诊断日志（2026-12-29 用户定）。
+    // 例外：不先处理就打不开的，原因照说、照弹；用户主动点「收起」没成也要有一句；离开后的自动收起没成不提示。
+    const quiet = !needsUser(error);
+    const settled = () => {
+      let offline = false;
+      if (to !== 'structured' && !sourceStopped) { try { offline = !!this.host.isChannelDead?.(st.sessionId); } catch { offline = true; } }
+      st.reason = !quiet ? error.message : to === 'structured' ? (background ? null : NOT_RETURNED_REASON)
+        : offline ? NOT_OPENED_OFFLINE_REASON : NOT_OPENED_REASON;
+      st.reasonDetail = quiet && st.reason ? error.message : null;
+    };
     if (!live()) return this._superseded(st, error, from);
     if (!sourceStopped) {
       st.phase = 'active'; st.channel = from;
-      st.reason = (error.code === 'HANDOFF_TIMEOUT' ? `${error.message}，已留在原通道` : '交接失败：' + error.message) + hint;
+      settled();
       this._restartTerminalKeep(st);
       this._emit(st);
       // 留在真实终端，卡片排队的话不再扣着——改送进终端。
       if (from === 'pty') this._releaseCardQueue(st, { error: error.message });
-      return { ok: false, error: error.message, channel: from };
+      return { ok: false, error: error.message, channel: from, ...(quiet ? { quiet: true } : {}) };
     }
     const ctx = this._ctx(st);
     ctx.channelToken = live;
@@ -1888,7 +1912,7 @@ class ChannelController extends EventEmitter {
       check();
       this._bindAfterStart(st);
       st.phase = 'active';
-      st.reason = (error.code === 'HANDOFF_TIMEOUT' ? `${error.message}，已回到原通道` : '交接失败，已回到原通道：' + error.message) + hint;
+      settled();
       this._setChannel(st);
       this._restartTerminalKeep(st);
       // 交回结构化没成、回到真实终端——交回前后进队的卡片话统一改送进终端，下面的冲刷按先后顺序发出。
@@ -1896,14 +1920,14 @@ class ChannelController extends EventEmitter {
       this._emit(st);
       // 共享家族：只有确认停下的才自动补发（交接第 3 步的停止结论由 _cold 记在 st.lastStopConfirmed）。
       await this._flush(st, { sourceExited: st.lastStopConfirmed === true });
-      return { ok: false, error: error.message, channel: from };
+      return { ok: false, error: error.message, channel: from, ...(quiet ? { quiet: true } : {}) };
     } catch (again) {
       if (again.code === 'SUPERSEDED' || !live()) return this._superseded(st, again, from);
       if (again.code === 'FENCE_PERSIST') return { ok: false, error: st.reason, fencePersistFailed: true, channel: null };
       // 回滚的启动 / 就绪超时也作废代号：迟到起来的进程由宿主自己停掉。
       if (again.code === 'TIMEOUT') { st.epoch += 1; this._diag(st, 'timeout-cancel', { to: from, rollback: true }); }
       st.phase = 'failed';
-      st.reason = `交接失败：${error.message}；原通道也未能恢复：${again.message}。可以在「后台」菜单里点「强制用终端打开」`;
+      st.reason = `${error.message}；原来的方式也没能恢复：${again.message}。可以在「后台」菜单里点「强制用终端打开」`;
       this._diag(st, 'failed-hard', { error: again.message });
       this._emit(st);
       return { ok: false, error: st.reason, channel: null, failed: true };
@@ -2690,11 +2714,11 @@ class ChannelController extends EventEmitter {
     const st = this.states.get(sessionId);
     if (!st) return { ok: true };
     if ((st.channel === 'pty' || st.channel === 'pty-attached') && channel !== 'structured' && channel !== 'pty-attached') st.lastTerminalInputAt = this.now();
-    if (st.phase === 'handing-off') return { ok: false, reason: '正在交接通道，这次按键没有发出' };
+    if (st.phase === 'handing-off') return { ok: false, reason: '正在切换，这次按键没有发出' };
     const hubWrite = hubDeliveries.getStore()?.sessionId === sessionId;
     // 重放期间（冷接终端分块粘贴、挂接时 Hub 正往 TUI 里打字）用户按键一律拒收，免得插进那句中间；Hub 自己的写入放行。
     if (((st.replaying && st.channel === 'pty') || (st.channel === 'pty-attached' && st.typing)) && !hubWrite) return { ok: false, reason: '正在把排队的话送进终端，送完再打字' };
-    if (st.phase === 'failed') return { ok: false, reason: '通道交接失败，请先重试' };
+    if (st.phase === 'failed') return { ok: false, reason: '终端没打开成，点「后台」重新打开后再输入' };
     if (st.phase === FENCE_PERSIST_FAILED) return { ok: false, reason: st.reason || '写权没能存盘，这个会话暂停发送' };
     // serverSerialized 挂接时写权仍在结构化侧：卡片（structured）与终端（pty）都可写。
     const sharedAttached = st.channel === 'pty-attached' && this._serverSerialized(st);

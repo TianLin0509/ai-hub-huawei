@@ -71,7 +71,7 @@ for (const [label, key, viewing = []] of actions) {
   test('界面终端：翻看只透传，' + label + ' 才撤销', () => {
     const sent = [], cancelled = [];
     const input = vm.runInNewContext('(data) => {' + handler + '}', {
-      sessionId:'s', terminalKeysAllowed:()=>true, terminalCache:new Map(), isTerminalProtocolReply, hasPtyTakeoverInput,
+      sessionId:'s', terminalKeysAllowed:()=>true, sessions:new Map(), terminalCache:new Map(), isTerminalProtocolReply, hasPtyTakeoverInput,
       clearSessionWaitingState(){}, trackPtyPromptInput(){},
       cancelAutoResumeForTyping:sid=>cancelled.push(sid),
       ipcRenderer:{send:(_name,p)=>sent.push(p.data)},

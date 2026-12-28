@@ -4,6 +4,24 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const os = require('node:os');
+const { stripVTControlCharacters } = require('node:util');
+
+const EDITOR_WAIT = 'Save and close external editor to continue.';
+// Some terminals show the editor status before the mode change. It can veto
+// more keystrokes, never acknowledge the draft or authorize a submit.
+function observeEditorWait(p, raw) {
+  // ConPTY can position or clear a line without sending CR/LF. Color changes
+  // and other CSI sequences must leave split words intact.
+  const rows = stripVTControlCharacters(raw.replace(/\x1b\[[0-?]*[ -/]*([@-~])/g,
+    (_, op) => 'HfGdEFK'.includes(op) ? '\n' : '')).split(/[\r\n]/);
+  for (const [i, part] of rows.entries()) {
+    const line = (i ? '' : p.noticePrefix || '') + part;
+    // Only the last visible text is evidence. Another word, a redrawn
+    // prompt or indentation rules out a notice; a cursor move alone does not.
+    if (part.trim()) p.editorWait = line.trimEnd() === EDITOR_WAIT;
+    p.noticePrefix = EDITOR_WAIT.startsWith(line) ? line : '…';
+  }
+}
 
 const MIN_LENGTH = 2048;
 const hash = text => crypto.createHash('sha256').update(text, 'utf8').digest('hex');
@@ -59,7 +77,8 @@ class CodexEditorInput {
     }
     // Carry only a partial CSI sequence, never re-process a complete marker.
     const last = text.lastIndexOf('\x1b');
-    p.carry = last >= 0 && /^\x1b(?:\[\??[\d;]*)?$/.test(text.slice(last)) ? text.slice(last) : '';
+    p.carry = last >= 0 && /^\x1b(?:\[[0-?]*[ -/]*)?$/.test(text.slice(last)) ? text.slice(last) : '';
+    if (!p.resumed) observeEditorWait(p, p.carry ? text.slice(0, -p.carry.length) : text);
   }
 
   // Codex 0.159 first paints a placeholder composer and accepts keys only after its
@@ -82,12 +101,16 @@ class CodexEditorInput {
       try { fs.unlinkSync(path.join(this.directory, 'cancelled.json')); } catch (error) { if (error.code !== 'ENOENT') throw error; }
       atomicJson(request, { id, text, digest, expiresAt: start + startupMs + timeoutMs });
       write('\x07');
-      let pressedAt = Date.now(), presses = 1, engagedAt = 0;
+      let pressedAt = Date.now(), presses = 1, engagedAt = 0, noticeAt = 0;
       for (;;) {
         if (this.closed) throw inputError('会话已关闭，长文本未提交');
         const now = Date.now();
         if (!engagedAt && (p.suspended || !fs.existsSync(request))) engagedAt = now;
-        if (now >= (engagedAt ? engagedAt + timeoutMs : start + startupMs)) break;
+        // A status line only pauses input. A real mode change or file claim
+        // takes precedence, even if a later redraw clears the status line.
+        noticeAt = p.editorWait ? noticeAt || now : 0;
+        const waiting = engagedAt || noticeAt;
+        if (now >= (waiting ? waiting + timeoutMs : start + startupMs)) break;
         const ack = readJson(receipt);
         if (ack?.id === id) {
           if (!ack.ok || ack.digest !== digest) throw inputError(ack.message || '长文本回填校验失败，正文未提交');
@@ -96,15 +119,18 @@ class CodexEditorInput {
             return true;
           }
         }
-        if (!engagedAt && now - pressedAt >= repressMs) { write('\x07'); pressedAt = now; presses += 1; }
+        if (!waiting && now - pressedAt >= repressMs) { write('\x07'); pressedAt = now; presses += 1; }
         await sleep(10);
       }
-      if (!engagedAt) {
+      if (!engagedAt && !p.editorWait) {
         throw Object.assign(inputError(`Codex 在 ${Math.round(startupMs / 1000)} 秒内没有响应长文本输入（按了 ${presses} 次 Ctrl+G），正文未提交；稍后重试即可`), { untouched: true });
       }
-      console.warn('[codex-editor-input] handoff timeout after Codex took the request', JSON.stringify({
-        ms: Date.now() - start, presses, claimed: !fs.existsSync(request), suspended: p.suspended, resumed: p.resumed, frame: p.frame,
+      console.warn('[codex-editor-input] handoff timeout while waiting for Codex', JSON.stringify({
+        ms: Date.now() - start, presses, claimed: !fs.existsSync(request), editorWait: !!p.editorWait, suspended: p.suspended, resumed: p.resumed, frame: p.frame,
       }));
+      if (p.editorWait && !p.resumed) {
+        throw inputError('Codex 提示正在等待外部编辑器，未发送回车。若有打开的文档，请先保存并关闭它，核对草稿后重新打开此会话。');
+      }
       throw inputError('未确认 Codex 已接收长文本并恢复输入，未发回车；请重开此会话后重试');
     } catch (error) {
       // Codex never took the request, so nothing reached it and a later message may use the channel.

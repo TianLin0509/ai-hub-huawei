@@ -338,7 +338,7 @@ function registerPromptSubmitIpc(ipcMain, deps) {
   // 交接失败、写权代号落盘失败：没有任何恢复会来发它，明确拒收，不假排队。
   function holdRefusal(state) {
     if (state?.phase === 'failed') {
-      return { ok: false, notSent: true, error: 'channel-failed', message: '通道交接失败，这条没有发出；请点「强制用终端打开」后再发' };
+      return { ok: false, notSent: true, error: 'channel-failed', message: '这条还没发出：需要到后台继续，请点「后台」打开真实终端' };
     }
     if (state?.phase === 'fencePersistFailed' || state?.fencePersistFailed === true) {
       return { ok: false, notSent: true, error: 'fence-persist-failed', message: state?.reason || '写权记录保存失败，这条没有发出；请检查磁盘后重试' };

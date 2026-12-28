@@ -9,7 +9,7 @@ const REASON_CODES = {
   'deliver-timeout': '发送后长时间没有回音',
   timeout: '等待超时',
   'slash-blocked': '这条命令在这里不能执行',
-  'channel-failed': '通道交接失败',
+  'channel-failed': '需要到后台继续，请点「后台」',
   'outbox-write-failed': '待发消息写不进磁盘',
   'native-send-failed': '会话没有接收这条消息',
   'native-recovery-failed': '后台连接恢复失败',

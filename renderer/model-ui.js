@@ -221,6 +221,7 @@ function createModelUiController({
   getModelOptions = modelOptionsFor,
   refreshModelCatalog = async () => null,
   getTerminalScreenText = () => '',
+  isLiveTerminal = () => true,
   openCommandScreen = null,
   isSessionBusy = session => !!(session && session.status === 'running'),
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
@@ -228,6 +229,7 @@ function createModelUiController({
   switchTimeoutMs = 7000,
   setTimeoutFn = setTimeout,
   repaintActiveComposer = () => {},
+  schedulePersist = () => {},
   openBackstage = null,
 }) {
   if (!document) throw new Error('document is required');
@@ -882,6 +884,96 @@ function createModelUiController({
     return response;
   }
 
+  // 后台手动 /model 不经过 switchCodexModel。只跟随同一终端里用户亲手确认的两层
+  // 选择，且必须看到新的、逐项相符的 CLI 回执。普通输出和共享配置文件都不能单独作证。
+  const manualPicks = new WeakMap();
+  function trackManualCodexPick(sessionId, terminal, data) {
+    const pick = manualPicks.get(terminal);
+    const enter = /^(?:\r\n?|\n)$/.test(data);
+    const digit = /^[1-9]$/.test(data);
+    if (!enter && !digit) {
+      if (pick && !/^\x1b(?:\[|O)[AB]$/.test(data)) {
+        pick.dispose?.();
+        manualPicks.delete(terminal);
+      }
+      return;
+    }
+    const session = sessions.get(sessionId);
+    // 菜单刷屏也可能触发字节活动。只在跟随原生两层选择时放过这一种弱信号，
+    // 仍需新回执和主进程核准。普通模型切换继续沿用原来的繁忙判定。
+    const busy = () => {
+      if (!isSessionBusy(session)) return false;
+      const truth = require('../core/session-runtime-truth').getSessionRuntimeTruth(session);
+      return !(truth.state === 'running' && truth.source === 'pty-byte-burst' && truth.confidence === 'fallback');
+    };
+    const available = () => isLiveTerminal(sessionId, terminal) && getActiveSessionId() === sessionId && sessions.get(sessionId) === session
+      && !session._modelSwitchPending && session.status !== 'dormant' && !busy()
+      && (!session.runtimeBackend || session.runtimeBackend === 'pty');
+    if (!/^codex(?:-resume)?$/.test(session?.kind) || !available()) {
+      pick?.dispose?.();
+      manualPicks.delete(terminal);
+      return;
+    }
+    const screen = getTerminalScreenText(sessionId);
+    const frame = require('./command-screen-frame').groupInputTuningFrame(screen);
+    if (!/^\s*(?:Select Model and Effort|Select Reasoning Level|Advanced Reasoning)\b/i.test(frame)) return;
+    const rows = pickerRows(frame);
+    const selected = rows.find(row => digit ? row.number === Number(data) : row.highlighted);
+    if (!selected) return;
+    if (/^\s*Select Model and Effort\b/i.test(frame)) {
+      pick?.dispose?.();
+      manualPicks.delete(terminal);
+      const id = selected.text.split(/\s/)[0];
+      if (/^[\w][\w./:+-]{0,119}$/.test(id)) {
+        manualPicks.set(terminal, { id, session, route: catalogRouteKey(session), at: now() });
+        return true;
+      }
+      return;
+    }
+    const current = () => pick && manualPicks.get(terminal) === pick && pick.session === session
+      && catalogRouteKey(session) === pick.route && now() - pick.at < 120000 && available();
+    if (!current() || pick.dispose) return;
+    const forModel = frame.match(/^\s*Select Reasoning Level for\s+(\S+)/i)?.[1];
+    if (forModel !== pick.id && !(pick.advanced && /^\s*Advanced Reasoning\b/i.test(frame))) return;
+    if (/^more reasoning\b/i.test(selected.text)) { pick.advanced = true; return true; }
+    const effort = reasoningLabelToEffort(selected.text);
+    if (!effort) return;
+
+    const confirmations = text => String(text).split('\n').map(line =>
+      line.trim().match(/^[•·]?\s*Model changed to\s+(\S+)\s+(\w+)(?: for this conversation)?$/i)
+    ).filter(Boolean);
+    const matches = m => m[1] === pick.id && m[2].toLowerCase() === effort;
+    const before = confirmations(screen).filter(matches).length;
+    const previous = session.currentModel?.id, oldEffort = session.effort;
+    const unchanged = () => session.currentModel?.id === previous && session.effort === oldEffort;
+    const dispose = () => {
+      clearTimeout(timer);
+      watcher.dispose();
+      if (manualPicks.get(terminal) === pick) manualPicks.delete(terminal);
+    };
+    const watcher = terminal.onWriteParsed(() => {
+      if (!current() || !unchanged()) return dispose();
+      const updated = getTerminalScreenText(sessionId);
+      if (!/^[ \t]*[›»](?![ \t]*\d+\.)/m.test(updated.slice(updated.lastIndexOf('Model changed to')))) return;
+      const receipts = confirmations(updated);
+      if (!receipts.length || !matches(receipts.at(-1)) || receipts.filter(matches).length <= before) return;
+      dispose();
+      // 复用前台选择器的主进程核对（当前会话、线路、可用模型）；不发送任何按键或消息。
+      confirmSwitch(sessionId, { modelId: pick.id, displayName: pick.id, effort }).then(result => {
+        if (!available() || catalogRouteKey(session) !== pick.route || result.model?.id !== pick.id || result.effort !== effort) return;
+        // 广播先到时已由 session-updated 刷新并保存。应答先到也只处理一次，不能盖掉新选择。
+        if (!unchanged() || (previous === pick.id && oldEffort === effort)) return;
+        session.currentModel = result.model;
+        session.effort = effort;
+        updateActiveModelChip();
+        schedulePersist();
+      }).catch(() => { /* 未经主进程确认，保留原来的显示 */ });
+    });
+    const timer = setTimeoutFn(dispose, switchTimeoutMs);
+    pick.dispose = dispose;
+    return true;
+  }
+
   async function switchModel(sessionId, option, menu, badgeEl) {
     const session = sessions.get(sessionId);
     if (!session || !option || session._modelSwitchPending) return null;
@@ -1318,6 +1410,7 @@ function createModelUiController({
     switchEffort,
     switchModel,
     checkModelChoice,
+    trackManualCodexPick,
   };
 }
 

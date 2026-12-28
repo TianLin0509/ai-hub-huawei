@@ -16,7 +16,7 @@ const REPLAY_MARKER='codeagent-chat-reasoning-v1';
 const object=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
 const refused=(message,status=422)=>Object.assign(new Error(message),{code:'unsupported_protocol',status});
 // 上游收不了的非文字块换成中性占位（2026-12-11：不写「只支持文本」一类话，免得模型转述成 Hub 不能读图；图片路径仍在用户原文里）。
-const placeholder=type=>/image/i.test(String(type))?'[图片]':`[${type}]`;
+const placeholder=type=>type==='document'?'[文档内容没有传给模型，PDF 请先转成文字]':/image/i.test(String(type))?'[图片]':`[${type}]`;
 
 export function resolveModel(name,defaultModel){
   if(MODELS.includes(name))return name;
@@ -34,7 +34,7 @@ function claudeTextBlocks(content){
   if(!Array.isArray(content))return '';
   return content.map(b=>b?.type==='text'?{type:'text',text:String(b.text??'')}:{type:'text',text:placeholder(b?.type||'unknown')});
 }
-// images（Issue #191）：公司线路的多模态模型保留用户贴的 image 块和 tool_result 里的图，其余照旧换占位文字。
+// images（Issue #191）：公司线路保留用户贴的 image 块和 tool_result 里的图，其余照旧换占位文字。
 const claudeImage=b=>b?.type==='image'&&object(b.source)?{type:'image',source:{type:b.source.type,media_type:b.source.media_type,data:b.source.data}}:null;
 function claudeToolContent(content,images){
   if(!images||!Array.isArray(content)||!content.some(b=>b?.type==='image'))return claudeTextBlocks(content);
@@ -213,7 +213,7 @@ export function createCodexAdapter({defaultModel,resolve=null,maxTokensCap=32768
       // The transport passes this same object as `request` to the response side,
       // so the resolved model must be written back in place.
       body.model=resolve?resolve(body.model):resolveModel(body.model,defaultModel);
-      // keepImages 可以是开关，也可以按模型判断（公司反代：目录声明能收图片的模型才保留，Issue #191）。
+      // keepImages 可以是开关，也可以按模型判断（公司反代按线路判断）。
       const images=typeof keepImages==='function'?keepImages(body.model)===true:keepImages===true;
       const clean={};
       for(const k of Object.keys(body))if(RESPONSES_FIELDS.has(k))clean[k]=body[k];
@@ -287,7 +287,7 @@ export function createDshAdapter({defaultModel,resolve=null,maxTokensCap=32768,o
       const maxTokens=capTokens(clean.max_tokens,maxTokensCap);if(maxTokens)clean.max_tokens=maxTokens;else delete clean.max_tokens;
       const thinkingOn=(object(body.thinking)&&body.thinking.type!=='disabled')||(typeof body.reasoning_effort==='string'&&!object(body.thinking));
       if(thinkingOn){clean.thinking={type:'enabled'};clean.reasoning_effort=upstreamEffort(body.reasoning_effort);}
-      // keepImages：读图转述自己的请求，图片原样保留、不走预算。companyImages（Issue #191）：公司线路的多模态模型，
+      // keepImages：读图转述自己的请求，图片原样保留、不走预算。companyImages（Issue #191）：公司线路，
       // user 图照留，tool 消息里的图（Qwen / pi / OpenCode 等读图工具返回的）补成紧随的 user 消息，再按预算裁剪。
       const legacyImages=keepImages()===true,company=!legacyImages&&companyImages(clean.model)===true,images=legacyImages||company;
       let messages=(Array.isArray(body.messages)?body.messages:[]).filter(object).map(m=>{

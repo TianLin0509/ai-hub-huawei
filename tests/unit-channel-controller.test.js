@@ -455,7 +455,7 @@ process.on('exit', code => { if (code === 0 && !allPassed) { console.error('测�
     c.register('s', { kind: 'claude', channel: 'structured', key: 'k', handoff: { phase: 'handing-off', from: 'structured', to: 'pty', epoch: 3 } });
     await new Promise(r => setTimeout(r, 10)); await c._serial('s', async () => {});
     const st = c.getState('s');
-    assert.match(st.reason, /上次交接没有完成/);
+    assert.ok(!st.reason, '自己恢复好的不提示');
     assert.strictEqual(host.persisted, null, '核对后清掉交接记录');
     assert.deepStrictEqual(st.uncertainSends.map(u => u.text), ['没到的'], '对上的静默确认，对不上的交人');
     assert.strictEqual(delivered.length, 1);
@@ -474,7 +474,7 @@ process.on('exit', code => { if (code === 0 && !allPassed) { console.error('测�
     const t = z.c.takeover('s', 'pty', { auto: true });
     await new Promise(r => setTimeout(r, 20));
     assert.strictEqual(z.c.inputGate('s').ok, false);
-    assert.match(z.c.inputGate('s').reason, /正在交接/);
+    assert.match(z.c.inputGate('s').reason, /正在切换/);
     release(); await t;
     assert.ok(z.c.inputGate('s').ok);
     assert.strictEqual(z.c.inputGate('s', 'structured').ok, false, '写权在终端时审批 / 配置拒绝');

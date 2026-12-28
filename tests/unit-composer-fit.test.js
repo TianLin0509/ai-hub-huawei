@@ -62,6 +62,20 @@ test('整行（rail）溢出也算放不下；不可见时不改级别', () => {
   assert.equal(fitComposer(hidden.composer, hidden.tuningControls, null), 1);
 });
 
+test('并排窗口重新拉宽时，按钮组自身没有布局框也能退回单行', () => {
+  const { composer, tuningControls } = layout({ needs: 1010, avail: 588 });
+  const rail = { getClientRects: () => [{}], scrollWidth: 588, clientWidth: 588 };
+  // 换行后，按钮直接排在外层工具栏上，分组元素不再占一整行。
+  tuningControls.getClientRects = () => composer.dataset.fit === '3' ? [] : [{}];
+  assert.equal(fitComposer(composer, tuningControls, rail), 3);
+  assert.equal(needsRefit(composer, tuningControls, rail), false);
+  rail.clientWidth = rail.scrollWidth = 1250;
+  const wider = layout({ needs: 1010, avail: 1250 }).tuningControls;
+  wider.getClientRects = tuningControls.getClientRects;
+  assert.equal(needsRefit(composer, wider, rail), true);
+  assert.equal(fitComposer(composer, wider, rail), 0);
+});
+
 test('只在溢出、容器变宽或小标签变少时才重测：每秒时钟、按键、3 级换行后的第二排空白都不触发', () => {
   const over = layout({ needs: 740, avail: 700 });
   assert.equal(needsRefit(over.composer, over.tuningControls, null), true, '溢出：要升级');

@@ -10,6 +10,7 @@
 // （算法与依据见 core/api-gateway-healthcheck.js）；没等到就放弃这次、自动重试一次；还不行给出白话错误，不无限等。
 // 报错口径与设置页共用 core/api-gateway-errors.js：key 无效、无权限、额度、白名单、分组下没有渠道这几类不重试。
 // Key 只在内存里，日志只记状态码、错误类别与耗时。
+import { IMAGE_REJECTED, includesImages, rejectsImages } from './image-retry.mjs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 // 安装版从 app.asar.unpacked 起这个文件，而 core/api-gateway-*.js 留在 app.asar 里（asarUnpack 只解 core/company-proxy/**）：
@@ -299,6 +300,12 @@ export function createGatewayProvider({ baseURL, apiKey, headerAuth, protocol, b
             const retry = await this.complete(body, { signal, sessionTag, track, stripTemplateKwargs: true });
             if (retry.ok) templateKwargsUnsupported = true;
             return retry;
+          }
+          // 错误改写成人话前保留明确拒图的事实，不保留网关返回的原文或认证字段。
+          if (includesImages(body) && rejectsImages(response.status, text)) {
+            const rejected = ownError(response.status, '上游不支持图片输入。');
+            rejected[IMAGE_REJECTED] = true;
+            return rejected;
           }
           const e = explainGatewayError(response.status, text, { model: requestedModel, usable: models, group });
           log(`gateway HTTP ${response.status} -> ${e.code}`);

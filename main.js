@@ -3577,7 +3577,7 @@ const promptOperations = registerPromptSubmitIpc(ipcMain, {
       if(!assistantService)throw new Error('拍图助理服务尚未就绪，消息未发送');
       return assistantService.photo.ensureSession().then(()=>assistantService.photo.preparePrompt(request));
     }
-    if (session?.purpose !== 'hub-assistant') return require('./main/vision-bridge-prompt').prepare(request, session, sendToRenderer, { alive: () => !!sessionManager.getSession(request.sessionId) });
+    if (session?.purpose !== 'hub-assistant') return request;
     if (!assistantService) throw new Error('助理服务尚未就绪，消息未发送');
     if (session.id !== request.sessionId || !assistantService.isAssistantSession(session.id)) throw new Error('请求不是固定助理会话，消息未发送');
     return assistantService.preparePrompt(request);

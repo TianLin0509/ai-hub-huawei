@@ -76,9 +76,18 @@
 :root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer[data-fit='3'] .composer-rail { flex-wrap: wrap; justify-content: flex-end; row-gap: 2px; }
 :root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer[data-fit='3'] .composer-rail-spacer { display: none; }
 :root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer[data-fit='3'] .composer-tuning-controls { flex-wrap: wrap; overflow: visible; row-gap: 2px; flex: 1 1 100%; min-width: 0; }
+/* 并排时，模型、会话操作和发送按钮共用每行剩余的位置。保留清爽视图的独立工具面板。 */
+:root:not([data-card-style="clean"]) body :is(#terminal-panel, .split-secondary, .terminal-panel) .composer[data-fit='3'] {
+  & .composer-rail { gap: 0 2px; padding-inline-end: 2px; }
+  & .composer-rail > .composer-tuning-controls:not([hidden]),
+  & .composer-tuning-controls > .composer-session-actions:not([hidden]) { display: contents; }
+  & .composer-tuning-controls .composer-chip { padding-inline: 3px; gap: 2px; }
+  & .composer-session-actions > button,
+  & .composer-session-actions #btn-backstage { margin-inline: 0; padding-inline: 3px; }
+}
 /* 占位文字：一行高的输入框（3 级）里只占一行、末尾省略；常规输入框最多两行，不露出被裁掉半截的第三行。 */
-:root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer .floating-input-box:empty::before { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-:root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer[data-fit='3'] .floating-input-box:empty::before { display: block; white-space: nowrap; text-overflow: ellipsis; }
+:root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer .floating-input-box:is(:empty, .fi-empty-line:has(> br:only-child))::before { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+:root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer[data-fit='3'] .floating-input-box:is(:empty, .fi-empty-line:has(> br:only-child))::before { display: block; white-space: nowrap; text-overflow: ellipsis; }
 /* 3 级：输入栏解开 164px 定高向上长（最多 240px），换几排都不裁掉发送键；输入框仍让出一行，少长一点。 */
 :root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer[data-fit='3'] .floating-input-box { height: calc(1lh + 18px); min-height: calc(1lh + 18px); max-height: calc(1lh + 18px); }
 :root body .terminal-panel .floating-input-bar.visible:has(.composer[data-fit='3']) { flex-basis: auto; height: auto; min-height: 164px; max-height: 240px; }

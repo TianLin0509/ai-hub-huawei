@@ -75,12 +75,12 @@ function parseCatalog(data, { includeRoutes = false } = {}) {
     if (!SAFE_ID.test(id) || (includeRoutes && !usable(id)) || seen.has(key)) return;
     seen.add(key);
     const input = num(src.input) || num(entry.input), output = num(src.output) || num(entry.output);
-    let textOnly = true;
+    let textOnly = null; // 未标注能力不能推断为纯文字。仅供展示。
     try {
       const raw = src.modalities ?? entry.modalities;
       const mod = typeof raw === 'string' ? JSON.parse(raw) : raw;
-      textOnly = !(mod && Array.isArray(mod.input) && mod.input.some(x => String(x || '').trim().toLowerCase() === 'image'));
-    } catch { textOnly = true; }
+      if (Array.isArray(mod?.input) && mod.input.length) textOnly = !mod.input.some(x => String(x || '').trim().toLowerCase() === 'image');
+    } catch { /* 保持未知 */ }
     const contextWindow = num(src.context) || num(entry.context);
     out.push({ id, label: labelOf(text(entry.name) || menuId), menuId, input, output, contextWindow, textOnly,
       ...(routeOnly ? { routeOnly: true } : {}), ...capabilities(id) });
@@ -137,10 +137,10 @@ function unionModels(cache) {
     seen.add(m.id.toLowerCase());
     out.push({ ...m, label: friendlyLabel(m), ...capabilities(m.id) });
   }
-  return out.length ? out : BUILTIN.map(m => ({ ...m, textOnly: true, ...capabilities(m.id) }));
+  return out.length ? out : BUILTIN.map(m => ({ ...m, textOnly: null, ...capabilities(m.id) }));
 }
 function modelsFor(dataDir) { return unionModels(readCache(dataDir)); }
-// 目录明确声明能收图片的模型（textOnly === false）；旧缓存没这个字段、内置兜底一律按纯文字（Issue #191）。
+// 目录明确声明能收图片的模型（textOnly === false）；旧缓存没这个字段、内置兜底均不标记（Issue #191）。
 function seesImages(models, id) {
   const want = text(id).toLowerCase();
   return !!want && Array.isArray(models) && models.some(m => m && String(m.id || '').toLowerCase() === want && m.textOnly === false);
