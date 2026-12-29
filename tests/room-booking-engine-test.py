@@ -54,6 +54,8 @@ class BookingTests(unittest.TestCase):
             def evaluate(self, script, arg=None):
                 if script == getattr(engine, 'JS_FORM_DATE', None):
                     return self.form_date
+                if script == engine.JS_ROOM_SCROLL:
+                    return {'names': ROOMS, 'busy': False, 'scroll': None}
                 if script == engine.JS_ROOM_Y:
                     self.state = rounds[self.round][ROOMS.index(arg)]
                     return None if self.state == 'missing' else 100
@@ -66,6 +68,7 @@ class BookingTests(unittest.TestCase):
                             'activeRoomTab': '全部会议室', 'url': 'https://private.invalid/?token=DO_NOT_LOG'}
                 raise AssertionError('unexpected page operation')
         b.page = Page()
+        b._room_state = {'names': ROOMS}
         b.launch = b.close = lambda: None
         b.url, b.factor = 'https://example.invalid/#/', 1
         b.wait_for_form = lambda **kwargs: (True, '')
@@ -299,11 +302,13 @@ class RoomListTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, '读取未完成'):
                         b.list_rooms()
 
-    def paginated(self, fault=None):
+    def paginated(self, fault=None, *, delay=1.5):
         b, state, _ = self.rig()
         state.update(page=1, clicked=0, changed_at=0)
         def evaluate(script, action):
             self.assertEqual(script, engine.JS_ROOM_SCROLL)
+            if isinstance(action, dict) and 'menu' in action:
+                return False
             if isinstance(action, dict):
                 self.assertEqual(action["turn"], {"page": 1, "size": 2, "total": 3})
                 state["clicked"] += 1
@@ -316,7 +321,7 @@ class RoomListTests(unittest.TestCase):
                     b.stop.set()
                 return True
             second = state["page"] == 2
-            fresh = second and state["time"] - state["changed_at"] >= 1.5
+            fresh = second and state["time"] - state["changed_at"] >= delay
             pager = {"page": state["page"], "size": 2, "total": 3}
             if second and fault == 'count':
                 pager["total"] = 2
@@ -329,6 +334,115 @@ class RoomListTests(unittest.TestCase):
                     "pager": pager, "busy": False}
         b.page.evaluate = evaluate
         return b, state
+
+    def sized_list(self, count, *, delay=10):
+        b, state, names = self.rig(count=count, height=50*28)
+        b.cfg = {'高级': {'自动标定网格': False}}
+        state.update(menu=0, resize=None)
+        snapshot = b.page.evaluate
+        def evaluate(script, action):
+            if script == engine.JS_ROOM_SIZES:
+                if not action:
+                    return [10, 30, 50]
+                self.assertEqual(action, 50)
+                state['resize'] = state['time']
+                return True
+            if isinstance(action, dict) and 'menu' in action:
+                state['menu'] += 1
+                return True
+            view = snapshot(script, action)
+            size = 50 if state['resize'] is not None and state['time'] - state['resize'] >= delay else 30
+            view.update(names=names[:size], pager={'page': 1, 'size': size, 'total': count})
+            return view
+        b.page.evaluate = evaluate
+        return b, state, names
+
+    def test_single_page_never_opens_size_menu(self):
+        for count in (20, 30):
+            with self.subTest(count=count):
+                b, state, names = self.sized_list(count, delay=0)
+                with patch.object(engine.time, 'monotonic', side_effect=lambda: state['time']):
+                    b.wait_room_list('2026/12/29')
+                    self.assertEqual(b.list_rooms(), names)
+                    self.assertEqual(state['menu'], 0)
+
+    def test_slow_resize_and_page_turn_finish_within_list_budget(self):
+        for resize in (True, False):
+            with self.subTest(resize=resize):
+                if resize:
+                    b, state, names = self.sized_list(41)
+                else:
+                    b, state = self.paginated(delay=10)
+                    names = ['A', 'B', 'C']
+                with patch.object(engine.time, 'monotonic', side_effect=lambda: state['time']):
+                    if resize:
+                        b.wait_room_list('2026/12/29')
+                    self.assertEqual(b.list_rooms(), names)
+                    self.assertGreaterEqual(state['time'], 10)
+                    self.assertLess(state['time'], engine.ROOM_LIST_WAIT)
+
+    def test_backup_stops_during_slow_reload_and_restores_main_tab(self):
+        b, state, _ = self.sized_list(41)
+        tab, main = b.page, object()
+        tab.set_default_timeout, tab.close = Mock(), Mock()
+        b.page, b.ctx = main, SimpleNamespace(new_page=lambda: tab)
+        b.watch_booking_api = Mock()
+        b.prepare = lambda date, exclude: b.wait_room_list(date)
+        with patch.object(engine.time, 'monotonic', side_effect=lambda: state['time']), \
+             patch.object(engine.time, 'time', side_effect=lambda: 100 + state['time']):
+            with self.assertRaises(engine.BackupLate):
+                b.arm_backup('2026/12/29', [], deadline=103)
+        self.assertIsNotNone(state['resize'])
+        self.assertLessEqual(state['time'], 3.16)
+        self.assertIs(b.page, main)
+        self.assertIsNone(b.deadline)
+        tab.close.assert_called_once()
+
+    def test_ready_even_when_all_preferences_are_on_next_page(self):
+        b, state = self.paginated()
+        b.cfg, b.warnings = {'优先会议室': ['C'], '高级': {'自动标定网格': False}}, []
+        with patch.object(engine.time, 'monotonic', side_effect=lambda: state["time"]):
+            self.assertIsNotNone(b.wait_room_list('2026/12/29'))
+            self.assertLess(state['time'], 2)
+
+    def test_booking_follows_priority_and_rejects_invalid_pages(self):
+        for fault in (None, 'stuck', 'stale', 'invalid', 'covered', 'lost', 'count'):
+            with self.subTest(fault=fault):
+                b, state = self.paginated(fault)
+                b.cfg = copy.deepcopy(C.DEFAULTS)
+                b.cfg.update({'优先会议室': ['C', 'A'], '开始时间': '09:00', '时长小时': 1, '时长分钟': 0})
+                b.cfg['高级']['自动标定网格'] = False
+                b.grid_x0, b.cell_w, b.grid_start_h, b.calibrated = 472, 30, 8.5, False
+                b.open_page = b.fill_form = b.shot = lambda *a, **kw: None
+                b.warnings = []
+                b.open_room_dialog = lambda date: b.wait_room_list(date, timeout=2)
+                b.check_form_date = b.check_form_time = lambda *a: ''
+                b.pick_cells = Mock()
+                snapshot = b.page.evaluate
+                def evaluate(js, arg=None):
+                    if js == getattr(engine, 'JS_ROOM_SEEK', None):
+                        return False
+                    if js == engine.JS_ROOM_Y:
+                        return 100 if arg in snapshot(engine.JS_ROOM_SCROLL, 'snapshot')['names'] else None
+                    if js == engine.JS_CELL_CLASSES:
+                        return ['free', 'free']
+                    if js == getattr(engine, 'JS_ROOM_DIAGNOSTICS', None):
+                        return {}
+                    return snapshot(js, arg)
+                b.page.evaluate = evaluate
+                with patch.object(engine.time, 'monotonic', side_effect=lambda: state["time"]):
+                    if fault:
+                        with self.assertRaisesRegex(RuntimeError, '读取未完成|翻页'):
+                            b.prepare('2026/12/29')
+                        b.pick_cells.assert_not_called()
+                    else:
+                        self.assertEqual(b.prepare('2026/12/29'), 'C')
+                        self.assertEqual(state['clicked'], 1)
+                        b.pick_cells.assert_called_once()
+                    if fault in ('stuck', 'stale', 'lost'):
+                        self.assertAlmostEqual(state['time'] - state['changed_at'], engine.ROOM_LIST_WAIT, delta=0.16)
+                    else:
+                        self.assertLess(state['time'], 25)
 
     def test_page_number_can_arrive_before_the_new_rows(self):
         b, state = self.paginated()

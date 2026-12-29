@@ -2,6 +2,7 @@
 
 const { recordSearch, readRecent } = require('../core/search-recent.js');
 const { isOtherSearchProvider, matchesSearchProvider } = require('../core/session-search-providers');
+const { compareResults } = require('../core/session-search-ranking');
 const { buildTitleIndex, searchTitles, sameSession } = require('../core/title-index.js');
 const { isBlockingModalOpen } = require('./modal-layer-guard.js');
 const { sinceTimestamp } = require('../core/session-search-index');
@@ -74,6 +75,34 @@ const ARCHIVE_COLLAPSE_KEY = 'hubArchiveCollapsedFolders';
 function catalogueHit(entry) {
   return { ...entry, sessionKey: entry.key, titleOnly: true, matchCount: 1,
     bestMatch: { eventId: null, scope: 'title', role: 'title', timestamp: entry.updatedAt, text: entry.title } };
+}
+
+// PowerShell 没有可供索引的对话。仅在归档清单中按标题找回，不把终端输出写入搜索库。
+// entries 已按目录、来源和归档状态筛选。活动时间不能证明某条消息的发生时间。
+function archivedTerminalTitles(entries, scope, request) {
+  if (scope !== 'dormant' || request.timeRange !== 'all' || !request.scopes.includes('title')) return [];
+  const rows = entries.filter(e => e.archived && e.provider === 'powershell' && e.hubSessionId);
+  if (!rows.length) return [];
+  if (request.query) return searchTitles(rows, request.query, { ...request, limit: rows.length });
+  return rows.map(({ key, hubSessionId, title, provider, updatedAt, cwd }) =>
+    catalogueHit({ key, hubSessionId, title, provider, updatedAt, cwd, lastConversationAt: updatedAt }));
+}
+
+// 保留原始索引页及游标。追加下一页或重新展开目录时从原页重算，避免标题重复和跨页漏项。
+function mergeArchivePage(source, titles, request, visible) {
+  if (!titles.length || source.pendingFullText || (source.indexing && !source.results?.length)) return source;
+  const hits = source.results || [];
+  const seen = new Set(hits.map(h => h.hubSessionId));
+  const missing = titles.filter(h => !seen.has(h.hubSessionId));
+  if (!missing.length) return source;
+  const providers = source.facets?.providers || {};
+  const sorted = hits.concat(missing).sort((a, b) => compareResults(a, b, request.sort, request.direction));
+  return {
+    ...source, results: sorted.slice(0, visible), moreArchiveTitles: sorted.length > visible,
+    totalSessions: (source.totalSessions ?? hits.length) + missing.length,
+    totalMatches: (source.totalMatches || 0) + missing.length,
+    facets: { ...source.facets, providers: { ...providers, powershell: (providers.powershell || 0) + missing.length } },
+  };
 }
 
 const PROVIDER_META = Object.freeze({
@@ -865,12 +894,12 @@ function createGlobalSessionSearch(options) {
     return -1;
   }
 
-  function renderResults(response) {
+  function renderResults(source, titles = [], visible = lastRequest?.limit || 50) {
+    const response = titles.length ? mergeArchivePage(source, titles, lastRequest, visible) : source;
     const selected=results[activeIndex], previousPreview=activePreview;
     lastResponse=response;
     updateFacets(response);
-    // Only the provisional layer uses local titles. The final snapshot includes
-    // indexed titles itself, under exactly the same scope/time/ranking contract.
+    // 正式结果沿用全文索引的筛选和排序，仅归档中无全文记录的终端补入本地标题。
     const indexedResults=Array.isArray(response.results)?response.results:[];
     const preliminary=response.pendingFullText || (response.indexing && !indexedResults.length);
     // 合并只在浮层做：旧版阅读层只读代表记录，合并了会让同会话其他记录的命中看不到（审查 P1-2）。
@@ -919,24 +948,27 @@ function createGlobalSessionSearch(options) {
         header.addEventListener('click',()=>{
           if(archiveCollapsed.has(group.key)) archiveCollapsed.delete(group.key); else archiveCollapsed.add(group.key);
           try {window.localStorage.setItem(ARCHIVE_COLLAPSE_KEY,JSON.stringify([...archiveCollapsed]));} catch { /* Display preference only. */ }
-          renderResults(lastResponse);
+          renderResults(source, titles, visible);
         });
         section.append(header);
         for(const hit of group.hits) { if(!collapsed) section.append(createResultRow(hit,index)); index++; }
         fragment.append(section);
       }
     } else results.forEach((hit,index)=>fragment.append(createResultRow(hit,index)));
-    if(response.nextPageCursor) {
+    if(response.nextPageCursor || response.moreArchiveTitles) {
       const more=document.createElement('button');more.type='button';more.className='session-search-load-more';more.textContent='加载更多会话';
       let restart=false;
       more.addEventListener('click',async()=>{
         if(restart) {void performSearch({immediate:true});return;}
         const seq=searchSequence;more.disabled=true;
+        const expanded = visible + (lastRequest?.limit || 50);
+        if (!response.nextPageCursor) { renderResults(source, titles, expanded); return; }
         try {
           const next=await ipcRenderer.invoke('search-past-sessions',{...lastRequest,cursor:response.nextPageCursor});
           if(seq!==searchSequence || !isOpen()) return;
           if(next.error) throw new Error(next.error);
-          renderResults({...next,results:[...results,...next.results]});
+          const previous = titles.length ? source.results || [] : results;
+          renderResults({...next,results:[...previous,...next.results]}, titles, expanded);
         } catch(error) { if(seq===searchSequence) {restart=true;more.disabled=false;more.textContent=error.message+' · 重新搜索';} }
       });
       fragment.append(more);
@@ -992,6 +1024,7 @@ function createGlobalSessionSearch(options) {
       searchTimer=setTimeoutFn(()=>performSearch({immediate:true}),fast?60:160);return;
     }
     try {
+      const titles = archivedTerminalTitles(entries, activeScope, request);
       let cursor=null;
       do {
         const response=await ipcRenderer.invoke('search-past-sessions',{...request,...(cursor?{cursor}:{})});
@@ -1004,7 +1037,7 @@ function createGlobalSessionSearch(options) {
           autoWidened = true;
           return performSearch({ immediate: true });
         }
-        renderResults(response||{});
+        renderResults(response||{}, titles);
         if (autoWidened) summaryRoot.lastElementChild.textContent = '近 7 天无结果，已查全部时间';
         if(response?.status) renderStatus(response.status);
         if(response?.refreshing) void refreshStatus({repeat:true});
@@ -1443,6 +1476,8 @@ function createGlobalSessionSearch(options) {
 module.exports = {
   filterSearchEntries,
   groupArchiveHits,
+  archivedTerminalTitles,
+  mergeArchivePage,
   filterSearchHits,
   loadSearchFacets,
   FACET_STORAGE_KEY,

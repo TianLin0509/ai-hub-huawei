@@ -102,9 +102,10 @@ class ListPage:
         self.calls, self.appear_after, self.nudged = 0, appear_after, 0
 
     def evaluate(self, js, arg=None):
-        if js == engine.JS_ROOM_Y:
+        if js == engine.JS_ROOM_SCROLL:
             self.calls += 1
-            return 100 if self.appear_after is not None and self.calls > self.appear_after else None
+            ready = self.appear_after is not None and self.calls > self.appear_after
+            return {'names': ['其他会议室'] if ready else [], 'busy': not ready}
         if js == engine.JS_CLICK_DATE_TAB:
             self.nudged += 1
             return True
@@ -114,7 +115,7 @@ class ListPage:
 class RoomListWaitTests(unittest.TestCase):
     def test_waits_until_rows_appear(self):
         b = booker()
-        b.page = ListPage(appear_after=len(ROOMS) * 3)
+        b.page = ListPage(appear_after=3)
         waited = b.wait_room_list('2026/11/27', timeout=5)
         self.assertIsNotNone(waited)
         self.assertGreater(waited, 0.5)

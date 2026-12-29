@@ -1,5 +1,14 @@
 # Secretary control component
 
+2026-12-29: signed control package **2.2.4** expands the per-page size when the
+room grid spans more than one page, searches paged grids in preference order,
+and rechecks time slots before booking. The only changed ZIP entries from 2.2.3
+are `msz/engine.py` and `msz/version.py`. Run
+`python scripts/build-room-control.py --check`,
+`python tests/room-booking-engine-test.py`,
+`python tests/room-speed-test.py`, and
+`python tests/room-booking-browser-test.py` to check the bundle and booking flow.
+
 2026-12-19 (#2945): signed control package **2.2.3** reads the room list
 across pages and checks the running count against the site's total. It
 reports incomplete reads if it cannot verify the next page or the list.

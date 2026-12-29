@@ -4,6 +4,8 @@ Usage: python tests/room-booking-browser-test.py --node <node.exe> --browser <ms
 Profiles/results stay in artifacts/room-booking-browser-* for review.
 """
 import argparse
+from datetime import datetime
+from types import SimpleNamespace
 import copy
 import importlib.util
 import json
@@ -51,6 +53,112 @@ names = [f'测试楼-R{i:02d}' for i in range(23)]
 results = []
 try:
     assert json.loads(bridge.stdout.readline()) == {'ready': True}
+    # Local replica of the 10/30/50 menu. A page change paints the
+    # number before its rows. Only this offline document has a submit handler.
+    def booking_case(mode, priorities, expected, moves, count=41, maximum=30, retry=False):
+        page.expression("document.open(); document.write(" + json.dumps("""<!doctype html>
+        <style>body{margin:0}.room{display:flex;height:24px}.room span{width:443px;flex:none}
+        .slot{width:30px;height:24px;flex:none}#rooms{height:250px;width:1300px;overflow:auto}
+        .ev_select,.ev_popup_option,[aria-label]{cursor:pointer;padding:4px;line-height:32px}</style>
+        <input class="ev_datepicker_input" value="2026/12/29">
+        <div class="ev_selectCom order-time-select">09:00</div>
+        <div class="ev_selectCom order-time-select">01</div>
+        <div class="ev_selectCom order-time-select">00</div>
+        <section><div id="rooms"></div><div class="ev_paging">
+        <span class="ev_paging_count"></span><span class="ev_input ev_select"></span>
+        <span aria-label="上一页"><span class="ev_paging_left_arrow">‹</span></span>
+        <span class="ev_paging_page ev_paging_selected"></span>
+        <span aria-label="下一页"><span class="ev_paging_right_arrow">›</span></span>
+        </div></section><div class="ev_popup_container"></div>
+        <button onclick="confirmed++">确认</button>
+        <button onclick="sent++;this.innerText='预订成功'">预定</button>""") + "); document.close()")
+        page.evaluate("""([mode,total,max])=>{
+          window.chosen=[];window.moves=[];window.sent=0;window.confirmed=0;window.menuClicks=0;
+          const q=s=>document.querySelector(s), grid=q('#rooms'), size=q('.ev_select'),
+            menu=q('.ev_popup_container'), badge=q('.ev_paging_selected');
+          let n=1, limit=30;
+          q('.ev_paging_count').textContent='总记录数: '+total;
+          function draw(){
+            size.textContent=limit+' 条/页';badge.textContent=n;grid.innerHTML='';
+            grid.style.marginLeft=n===2?'17px':'0';
+            for(let i=(n-1)*limit+1;i<=Math.min(n*limit,total);++i){
+              const row=document.createElement('div');row.className='room';
+              row.innerHTML='<span>R'+i+'</span>';grid.append(row);
+              for(let j=0;j<26;++j){
+                const c=document.createElement('div');
+                c.className='slot'+(mode==='taken'&&i===41&&j===2?' order':'');
+                c.onclick=()=>{chosen.push([i,j]);if(mode==='shift')row.firstChild.textContent='changed'};
+                row.append(c);
+              }
+            }
+          }
+          for(const d of [-1,1])q(d===1?'[aria-label="下一页"]':'[aria-label="上一页"]').onclick=()=>{
+            moves.push(d);if(mode==='stuck')return;
+            n+=d;badge.textContent=n;setTimeout(draw,mode==='slow-turn'?9000:1050);
+          };
+          size.onclick=()=>{
+            menuClicks++;
+            if(menu.childElementCount){menu.innerHTML='';return}
+            for(const v of [10,30,50,60,100].filter(x=>x<=max)){
+              const e=document.createElement('span'); e.className='ev_popup_option';
+              e.textContent=v+' 条/页';menu.append(e);
+              e.onclick=()=>{
+                moves.push(v);menu.innerHTML='';limit=v;n=1;
+                if(mode==='slow-size')setTimeout(draw,9000);else draw();
+              };
+            }
+          };
+          draw();
+          if(mode==='fixed')size.remove();
+        }""", [mode, count, maximum])
+        b = engine.Booker.__new__(engine.Booker)
+        b.cfg, b.page, b.stop, b.factor = copy.deepcopy(C.DEFAULTS), page, threading.Event(), 1
+        b.cfg.update({'优先会议室': priorities, '开始时间': '09:00', '时长小时': 1, '时长分钟': 0})
+        b.cfg['高级'].update({'自动标定网格': True,'网格起点X':472,'格子宽度':30})
+        b.grid_x0, b.cell_w, b.grid_start_h, b.calibrated = 472, 30, 8.5, False
+        b.clock, b.warnings = datetime, []
+        b.log = b.shot = b.sleep = b.fill_form = lambda *a: None
+        b.open_page = lambda **kw: None
+        b.open_room_dialog = lambda date: b.wait_room_list(date, timeout=2)
+        t = time.monotonic()
+        try:
+            if mode == 'backup':
+                main = object()
+                b.page = main
+                b.ctx = SimpleNamespace(new_page=lambda: page)
+                page.set_default_timeout = b.watch_booking_api = lambda *a: None
+                tab, result = b.arm_backup('2026/12/29', ['R1'], time.time()+20)
+                assert tab is page and b.page is main and not page.expression('sent')
+                b.page = tab
+            else:
+                result = b.prepare('2026/12/29', retry=retry)
+        except RuntimeError as exc:
+            assert expected is None and ('翻页' in str(exc) or '读取未完成' in str(exc) or '格子' in str(exc)), str(exc)
+            assert page.expression('[confirmed,sent]') == [0,0]
+        else:
+            assert expected and result == 'R'+str(expected), (mode, result, b.room_checks)
+            assert page.expression('chosen') == [[expected,2],[expected,3]], page.expression('chosen')
+            assert b.submit(None, 1, 500, 'fixture')[0] == 'success'
+            assert page.expression('[confirmed,sent]') == [1,1]
+        if count <= 30:
+            assert page.expression('menuClicks') == 0, (mode, page.expression('menuClicks'))
+        assert page.expression('moves') == moves, (mode, page.expression('moves'))
+        # A stuck page also spends time scrolling the first page before the timeout.
+        assert time.monotonic()-t < (engine.ROOM_LIST_WAIT + 8 if mode == 'stuck' else 25)
+        print('PASS: booking', mode, moves, round(time.monotonic()-t,2), flush=True)
+
+    booking_case('single', ['R20'], 20, [], count=20, maximum=50)
+    booking_case('slow-size', ['R41','R1'], 41, [50], maximum=50)
+    booking_case('slow-turn', ['R41','R1'], 41, [1])
+    booking_case('expand', ['R41','R1'], 41, [50], maximum=50)
+    booking_case('larger', ['R59','R1'], 59, [60], count=59, maximum=100)
+    booking_case('prefer', ['R41','R1'], 41, [1])
+    booking_case('taken', ['R41','R1'], 1, [1,-1], count=60)
+    booking_case('only-second', ['R61'], 61, [60,1], count=61, maximum=100, retry=True)
+    booking_case('fixed', ['R41','R1'], 41, [1])
+    booking_case('backup', ['R1','R41'], 41, [1])
+    booking_case('shift', ['R1'], None, [], count=20)
+    booking_case('stuck', ['R41','R1'], None, [1])
     cases = [('container', 280, 0), ('container', 140, 0),
              ('document', 0, 0), ('fits-document', 0, 0),
              ('ancestor-clipped', 280, 0), ('hidden-owner', 140, 0),

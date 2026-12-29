@@ -1,15 +1,15 @@
 {
   "app": "mishu-terminator",
-  "version": "2.2.3",
+  "version": "2.2.4",
   "shell": 1,
-  "date": "2026-12-19",
+  "date": "2026-12-29",
   "notes": [
-    "会议室列表按页读取并核对总数，解决房间较多时只读到第一页的问题。列表不完整时会明确提示重试。"
+    "会议室抢订自动增加每页条数，按优先顺序翻页查找并核对时段"
   ],
   "code": {
-    "file": "msz-code-2.2.3.zip",
-    "size": 94702,
-    "sha256": "9be64cbbe246f89c7f969d4208fa30d03f752b5f20032c050c717820b2b6a080"
+    "file": "msz-code-2.2.4.zip",
+    "size": 96505,
+    "sha256": "d5349fe7ae5b8a0441bd4792ea5c1f7205f5bc663d3cbbf9550a8acdcd9934a5"
   },
-  "signature": "c71dcc8354c140e0f19ac73373db1343bbe18cd3b71239553da55c4c0173e8a9c90c17882b0e893726ffdba768b9ebbf824f402bc87d84ffeffea2e8fa44a500"
+  "signature": "36224f83ec34c50ba3422bcf959469103067217a19a492cd788d8e6d38fd37289172e197e77d6d8ade981db5b12e7150d230ee75abd264565f9e8c0077899c09"
 }

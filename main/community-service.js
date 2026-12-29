@@ -245,6 +245,7 @@ function createCommunityService({ dataDir, edition, version, profileController, 
   // 收件机本机：暂停收集时自己的心跳也不记，但不把自己刹住（本机照样能看榜）。
   const host = {
     isHost: () => { const h = getHost(); return !!(h && h.isHost()); },
+    localBoardUrl: () => getHost()?.localBoardUrl?.() || '',
     // 本机心跳时顺带把自己发的公告同步进本地记录（启动时收件端口可能还没就绪，见审查 P2）。
     ingest: p => { const h = getHost(); try { syncHostNotice(); } catch { /* 公告出错不影响统计 */ } if (h.store.readSettings().paused) return { counted: false }; return h.store.ingest(p); },
     board: () => getHost().store.board(installId(), { includeDaily: true }),
@@ -329,7 +330,7 @@ function createCommunityService({ dataDir, edition, version, profileController, 
     const fire = () => {
       hostTimer = null;
       // 排队期间关了开关：不再推「正常」，免得界面从「已关闭」跳回在线数（复审 P2）。
-      if (!isEnabled()) return;
+      if (!isEnabled() || !host.isHost()) return;
       hostLast = now();
       try { const b = host.board(); emit({ state: 'ok', online: b.online, at: b.at }); } catch { /* 收件侧没准备好 */ }
     };

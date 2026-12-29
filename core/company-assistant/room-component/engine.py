@@ -353,7 +353,8 @@ JS_ROOM_Y = """(n) => {
   for (const e of document.querySelectorAll('*')) {
     if (e.children.length === 0 && e.textContent.trim() === n) {
       const r = e.getBoundingClientRect();
-      if (r.height > 0) return r.y + r.height / 2;
+      const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      if (r.height > 0 && hit && e.contains(hit)) return r.y + r.height / 2;
     }
   }
   return null;
@@ -406,10 +407,13 @@ JS_CELL_CLASSES = """([xs, y]) => {
   return out;
 }"""
 
-JS_CLICK_CELL = """([x, y]) => {
+JS_CLICK_CELL = """([x, y, room]) => {
+  const current = (""" + JS_ROOM_Y + """)(room);
+  if (current === null || Math.abs(current - y) > 1) return false;
   for (const e of document.querySelectorAll('div')) {
     const r = e.getBoundingClientRect();
     if (Math.abs(r.x - x) < 5 && Math.abs(r.y + r.height / 2 - y) < 15 && r.width >= 28 && r.width <= 32) {
+      if (/order|over/.test(e.className)) return false;
       e.click(); return true;
     }
   }
@@ -525,13 +529,24 @@ JS_ROOM_SCROLL = """(action) => {
     size: number('.ev_select', /^(\\d+)\\s*条\\s*\\/\\s*页$/),
     total: number('.ev_paging_count', /^总记录数\\s*[:：]\\s*(\\d+)$/)
   } : null;
+  // Some grids expose page arrows and a total but no size selector.
+  // A malformed selector is a different case and must fail validation.
+  if (bars.length === 1 && !bar.querySelector('.ev_select')) pager.size = null;
+  if (action?.menu) {
+    const size = bar?.querySelector('.ev_select');
+    if (!size || !shown(size) || busy || !pager || pager.page !== action.menu.page ||
+        pager.size !== action.menu.size || pager.total !== action.menu.total ||
+        size.closest('button,a,form,[disabled],[aria-disabled="true"]')) return false;
+    size.click();
+    return true;
+  }
   if (action?.turn) {
     const from = action.turn;
-    const arrows = bar?.querySelectorAll('span[aria-label="下一页"]');
+    const arrows = bar?.querySelectorAll(action.back ? 'span[aria-label="上一页"]' : 'span[aria-label="下一页"]');
     const next = arrows?.length === 1 && arrows[0];
     if (!pager || pager.page !== from.page || pager.size !== from.size || pager.total !== from.total ||
-        pager.page * pager.size >= pager.total || busy || !next || !shown(next) ||
-        !next.querySelector('.ev_paging_right_arrow') || next.closest('button,a,form,[disabled],[aria-disabled="true"]') ||
+        (action.back ? pager.page <= 1 : pager.size && pager.page * pager.size >= pager.total) || busy || !next || !shown(next) ||
+        !next.querySelector(action.back ? '.ev_paging_left_arrow' : '.ev_paging_right_arrow') || next.closest('button,a,form,[disabled],[aria-disabled="true"]') ||
         getComputedStyle(next).cursor !== 'pointer') return false;
     next.click();
     // A fixed-height dialog can otherwise keep a short next page entirely above the viewport.
@@ -539,6 +554,37 @@ JS_ROOM_SCROLL = """(action) => {
     return true;
   }
   return {names, scroll, busy, pager};
+}"""
+
+# Fully rendered grids can go straight to the desired row. Virtual lists
+# and separate name columns still use the overlapping viewport scan.
+JS_ROOM_SEEK = """(name) => {
+  const owner = window.__mszRoomScroll;
+  if (!owner?.isConnected || owner === document.scrollingElement ||
+      owner.scrollHeight <= owner.clientHeight) return false;
+  const labels = [...owner.querySelectorAll('*')].filter(
+      e => !e.children.length && e.offsetWidth && e.textContent.trim() === name);
+  if (labels.length !== 1) return false;
+  const r = labels[0].getBoundingClientRect(), top = owner.scrollTop;
+  owner.scrollTop += r.y + r.height / 2 - owner.getBoundingClientRect().y - owner.clientHeight / 2;
+  return top !== owner.scrollTop;
+}"""
+
+# Only a visible size menu opened from the verified grid. Never click a
+# matching number from the building, time or location selectors.
+JS_ROOM_SIZES = r"""(pick) => {
+  const options = [];
+  for (const e of document.querySelectorAll('.ev_popup_container .ev_popup_option')) {
+    const m = e.innerText.trim().match(/^(\d+)\s*条\s*\/\s*页$/);
+    if (!m || !e.offsetWidth || e.closest('button,a,form,[disabled],[aria-disabled="true"]')) continue;
+    const r = e.getBoundingClientRect();
+    if (e.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2))) options.push([+m[1],e]);
+  }
+  if (!pick) return options.map(([n]) => n);
+  const matches = options.filter(([n]) => n === pick);
+  if (matches.length !== 1) return false;
+  matches[0][1].click();
+  return true;
 }"""
 
 JS_CLICK_BUTTON = """(t) => {
@@ -725,11 +771,10 @@ class Booker:
         adv = cfg["高级"]
         self.factor = float(adv.get("等待倍率", 1.0) or 1.0)
         self.url = adv.get("网址") or C.DEFAULT_URL
-        self.grid_x0 = float(adv.get("网格起点X", 472))
-        self.cell_w = float(adv.get("格子宽度", 30))
+        self._reset_grid()
         gh, gm = map(int, str(adv.get("网格起始时间", "08:30")).split(":"))
         self.grid_start_h = gh + gm / 60
-        self.calibrated = False
+        self._room_state = self._grid_anchor = None
         self.pw = None
         self.ctx = None
         self.page = None
@@ -1113,32 +1158,28 @@ class Booker:
         return changed
 
     def wait_room_list(self, date_slash, timeout=ROOM_LIST_WAIT):
-        """等到优先列表里至少一间出现在弹窗里再去判断空闲。
-
-        2026-11-19、11-20 两天 11:59 高峰时，固定等 6 秒后看一眼就判「没找到」，
-        四间全部误判，12:00 没有提交（同一弹窗 12:12 再开 0.3 秒就出列表）。
-        这里改为每 0.3 秒看一次，过半时重点一次日期标签让页面重新查询。
-        返回等待秒数；超时返回 None，由后续逐间检查给出 missing 原因。
-        """
-        rooms = [r for r in self.cfg["优先会议室"] if r]
-        if not rooms:
-            return 0.0
+        """等实际网格出现。优先会议室可能在可视区外，甚至在下一页。"""
+        self._room_state = None
+        self._grid_anchor = None
         t0 = time.monotonic()
         nudged = False
         while True:
             if self.stop.is_set():
                 raise StopRequested()
+            self._check_deadline()
             try:
-                if any(self.page.evaluate(JS_ROOM_Y, r) is not None for r in rooms):
-                    waited = time.monotonic() - t0
-                    if waited >= 0.5:
-                        self.log(f"会议室列表加载较慢，多等了 {waited:.1f} 秒才出现")
-                    return waited
+                state = self.page.evaluate(JS_ROOM_SCROLL, "snapshot")
             except Exception:
-                pass  # 页面正在重绘
+                state = None  # 页面正在重绘
+            if state and state["names"] and not state["busy"]:
+                waited = time.monotonic() - t0
+                if waited >= 0.5:
+                    self.log(f"会议室列表加载较慢，多等了 {waited:.1f} 秒才出现")
+                self._room_state = self._start_room_list()
+                return time.monotonic() - t0
             waited = time.monotonic() - t0
             if waited >= timeout:
-                self.warn(f"等了 {timeout:.0f} 秒，弹窗里仍没出现优先列表中的会议室")
+                self.warn(f"等了 {timeout:.0f} 秒，弹窗里仍没出现会议室列表")
                 return None
             if not nudged and waited >= timeout / 2:
                 nudged = True
@@ -1147,6 +1188,48 @@ class Booker:
                 except Exception:
                     pass
             self.sleep_real(0.3)
+
+    def _start_room_list(self):
+        state = self._room_top(time.monotonic() + 6)
+        pager = state.get("pager")
+        self._validate_pager(pager, 1, None)
+        if not pager:
+            return state
+        # Anchor the logical half-hour column before a resize or page change.
+        # The following page may move horizontally by more than one cell.
+        if self.cfg["高级"].get("自动标定网格", True):
+            y = self.page.evaluate(JS_ROOM_Y, state["names"][0])
+            if y is not None:
+                self._reset_grid()
+                self._calibrate(y)
+        if not pager["size"] or pager["total"] <= pager["size"]:
+            return state
+        if not self.page.evaluate(JS_ROOM_SCROLL, {"menu": pager}):
+            return state
+        options = []
+        for _ in range(6):
+            options = self.page.evaluate(JS_ROOM_SIZES, 0)
+            if options:
+                break
+            self.sleep_real(0.1)
+        larger = [n for n in options if n > pager["size"]]
+        if not larger:
+            if options:
+                self.page.evaluate(JS_ROOM_SCROLL, {"menu": pager})
+            return state
+        size = min((n for n in larger if n >= 60), default=max(larger))
+        if not self.page.evaluate(JS_ROOM_SIZES, size):
+            raise RuntimeError("会议室读取未完成：无法确认每页条数，请重新打开会议室列表")
+        self.log(f"会议室列表从每页 {pager['size']} 间切到 {size} 间")
+        state = self._room_top(time.monotonic() + ROOM_LIST_WAIT, size=size)
+        self._validate_pager(state.get("pager"), 1, (size, pager["total"]))
+        return state
+
+    def _reset_grid(self):
+        adv = self.cfg["高级"]
+        self.grid_x0 = float(adv.get("网格起点X", 472))
+        self.cell_w = float(adv.get("格子宽度", 30))
+        self.calibrated = False
 
     def _calibrate(self, y):
         """找出「网格起始时间」（默认 8:30）那一格的 X 坐标和格宽。
@@ -1186,7 +1269,14 @@ class Booker:
             self.log(f"自动标定：这一行有 {len(run)} 个格子，但判断不出哪些显示在屏幕上，按旧坐标 {self.grid_x0:.0f}/{self.cell_w:.0f}", "warn")
             return
         near = [x for x in shown if abs(x - self.grid_x0) <= 3]
-        if near:
+        anchor = getattr(self, "_grid_anchor", None)
+        if anchor:
+            count, index = anchor
+            if len(run) != count:
+                raise RuntimeError("会议室翻页后时段格子数量发生变化，已停止提交")
+            x0 = run[index]
+            how = "按首页同一时段重新定位"
+        elif near:
             x0 = near[0]
             how = "旧坐标上就是格子，沿用"
         else:
@@ -1197,6 +1287,7 @@ class Booker:
             self.log(f"自动标定：网格起点 {self.grid_x0:.0f}→{x0:.0f}，格宽 {self.cell_w:.0f}→{step:.1f}，{how}{detail}", "warn")
         else:
             self.log(f"自动标定：网格起点 {x0:.0f}、格宽 {step:.1f}，与旧标定一致{detail}")
+        self._grid_anchor = (len(run), run.index(x0))
         self.grid_x0, self.cell_w = x0, step
         self.calibrated = True
 
@@ -1227,11 +1318,18 @@ class Booker:
 
     def check_room(self, room, start, total_min):
         """返回 (状态, y, xs)。状态：free / taken / missing / nogrid"""
+        state = self._find_room(room)
+        if not state:
+            return "missing", None, None
         y = self.page.evaluate(JS_ROOM_Y, room)
         if y is None:
             return "missing", None, None
-        if not self.calibrated and self.cfg["高级"].get("自动标定网格", True):
+        # Never use the previous tab/page's measured origin as the reference.
+        self._reset_grid()
+        if self.cfg["高级"].get("自动标定网格", True):
             self._calibrate(y)
+            if getattr(self, "_grid_anchor", None) and not self.calibrated:
+                raise RuntimeError("会议室翻页后未能重新定位时段格子，已停止提交")
         xs = self.slot_xs(start, total_min)
         classes = self.page.evaluate(JS_CELL_CLASSES, [xs, y])
         if any(c is None for c in classes):
@@ -1240,10 +1338,10 @@ class Booker:
             return "taken", y, xs
         return "free", y, xs
 
-    def pick_cells(self, xs, y):
+    def pick_cells(self, xs, y, room):
         for i, x in enumerate(xs):
-            if not self.page.evaluate(JS_CLICK_CELL, [x, y]):
-                self.warn(f"第 {i + 1} 个时段格子没点到")
+            if not self.page.evaluate(JS_CLICK_CELL, [x, y, room]):
+                raise RuntimeError(f"第 {i + 1} 个时段格子或会议室已变化，已停止提交")
             self.sleep(1.5 if i == 0 else 0.5)
         self.sleep(1)
         if not self.page.evaluate(JS_CLICK_BUTTON, "确认"):
@@ -1270,7 +1368,7 @@ class Booker:
             self.room_checks.append((room, st))
             if st == "free":
                 self.log(f"选中会议室：{room}（{len(xs)} 个半小时格子都空闲）")
-                self.pick_cells(xs, y)
+                self.pick_cells(xs, y, room)
                 shown = self.check_form_date(date_slash)
                 if shown:
                     self.shot("date_mismatch")
@@ -1366,11 +1464,13 @@ class Booker:
             data["probeUnavailable"] = True
         self.log("[会议室诊断] " + json.dumps(data, ensure_ascii=False), "warn")
 
-    def _wait_room_snapshot(self, deadline, previous=None, entering=None):
+    def _wait_room_snapshot(self, deadline, previous=None, entering=None, size=None):
         last, since = None, time.monotonic()
+        reset_after_turn = False
         while time.monotonic() < deadline:
             if self.stop.is_set():
                 raise StopRequested()
+            self._check_deadline()
             state = self.page.evaluate(JS_ROOM_SCROLL, "snapshot")
             key = json.dumps(state, sort_keys=True, ensure_ascii=False)
             if key != last:
@@ -1385,10 +1485,12 @@ class Booker:
                 current = (state.get("pager") or {}).get("page")
                 # The number may advance before the old rows disappear.
                 stale = current != page or not state["names"] or not seen.isdisjoint(state["names"])
-                if not stale and not state["busy"]:
+                if not stale and not state["busy"] and not reset_after_turn:
                     self.page.evaluate(JS_ROOM_SCROLL, "reset")
-                    entering, last = None, None
+                    reset_after_turn, last = True, None
                     continue
+            if size and (state.get("pager") or {}).get("size") != size:
+                stale = True
             if (state["names"] and not state["busy"] and not stale
                     and (not scroll or scroll["viewHeight"] > 0)
                     and time.monotonic() - since >= 0.8):
@@ -1396,58 +1498,114 @@ class Booker:
             self.sleep_real(0.15)
         raise RuntimeError("会议室读取未完成：页面仍在加载或列表没有稳定，请确认页面后重试")
 
-    def list_rooms(self):
-        deadline = time.monotonic() + 30
+    def _room_top(self, deadline, size=None):
         if self.stop.is_set():
             raise StopRequested()
         self.page.evaluate(JS_ROOM_SCROLL, "reset")
-        state = self._wait_room_snapshot(deadline)
-        # The list may only have mounted after the initial reset.
+        state = self._wait_room_snapshot(deadline, size=size)
         if state.get("scroll") and state["scroll"]["top"] > 0:
             self.page.evaluate(JS_ROOM_SCROLL, "reset")
-            state = self._wait_room_snapshot(deadline)
-        names, seen = [], set()
+            state = self._wait_room_snapshot(deadline, size=size)
+        return state
+
+    @staticmethod
+    def _validate_pager(pager, page, layout):
+        if pager is None:
+            if layout:
+                raise RuntimeError("会议室读取未完成：分页栏消失，请重新打开列表")
+            return None
+        if (pager.get("page") != page or "size" not in pager or pager["size"] == 0 or not pager.get("total")
+                or page > pager["total"]
+                or (layout and layout != (pager["size"], pager["total"]))):
+            raise RuntimeError("会议室读取未完成：分页信息发生变化或无法识别，请重新打开列表")
+        return pager["size"], pager["total"]
+
+    def _turn_room_page(self, pager, seen, deadline, back=False):
+        if self.stop.is_set():
+            raise StopRequested()
+        self._check_deadline()
+        action = {"turn": pager}
+        if back:
+            action["back"] = True
+        if not self.page.evaluate(JS_ROOM_SCROLL, action):
+            direction = "上一页" if back else "下一页"
+            raise RuntimeError(f"会议室读取未完成：无法确认{direction}按钮，请缩小筛选范围后重试")
+        page = pager["page"] + (-1 if back else 1)
+        state = self._wait_room_snapshot(min(deadline, time.monotonic() + ROOM_LIST_WAIT), entering=(page, seen))
+        self._validate_pager(state.get("pager"), page, (pager["size"], pager["total"]))
+        return state
+
+    def _find_room(self, room):
+        """当前优先项查完才换下一间。回查时重新读网格，不能复用原坐标。"""
+        state = self._room_state
+        if not state or room in state["names"]:
+            return state
+        deadline = time.monotonic() + 30
+        if self.page.evaluate(JS_ROOM_SEEK, room):
+            target = self._wait_room_snapshot(deadline, previous=state)
+            if target.get("pager") != state.get("pager") or room not in target["names"]:
+                raise RuntimeError("会议室读取未完成：滚动后无法确认目标会议室")
+            self._room_state = target
+            return target
+        # The pager resets scrolling before it replaces the rows. Include
+        # the old page's top rows when rejecting stale content on a return.
+        if state.get("scroll") and state["scroll"]["top"]:
+            original = state.get("pager")
+            state = self._room_top(deadline)
+            if original != state.get("pager"):
+                raise RuntimeError("会议室读取未完成：回到顶部时分页信息变化")
+            if room in state["names"]:
+                self._room_state = state
+                return state
+        while (state.get("pager") or {}).get("page", 1) > 1:
+            state = self._turn_room_page(state["pager"], set(state["names"]), deadline, back=True)
+            if room in state["names"]:
+                self._room_state = state
+                return state
+        for state in self._room_views(state, deadline):
+            self._room_state = state
+            if room in state["names"]:
+                return state
+        return None
+
+    def list_rooms(self):
+        deadline = time.monotonic() + 30
+        state = getattr(self, "_room_state", None) or self._room_top(deadline)
+        return list(dict.fromkeys(name for view in self._room_views(state, deadline) for name in view["names"]))
+
+    def _room_views(self, state, deadline):
+        seen = set()
         page, layout = 1, None
-        for _ in range(120):
+        while True:
             pager = state.get("pager")
-            if pager is not None:
-                if (pager.get("page") != page or not pager.get("size") or not pager.get("total")
-                        or (layout and layout != (pager["size"], pager["total"]))):
-                    raise RuntimeError("会议室读取未完成：分页信息发生变化或无法识别，请缩小筛选范围后重试")
-                layout = pager["size"], pager["total"]
-            elif layout:
-                raise RuntimeError("会议室读取未完成：分页栏消失，请缩小筛选范围后重试")
-            for name in state["names"]:
-                if name not in seen:
-                    names.append(name)
-                    seen.add(name)
+            layout = self._validate_pager(pager, page, layout)
+            seen.update(state["names"])
             scroll = state.get("scroll")
             if not scroll:
                 raise RuntimeError("会议室读取未完成：无法确认列表滚动区域，请确认页面后重试")
             if scroll.get("blocked") or scroll["viewHeight"] + 1 < scroll["height"]:
                 raise RuntimeError("会议室读取未完成：列表被窗口或外层区域裁剪，请展开完整列表后重试")
+            yield state
             # Scrolling a short last page into its footer can hide the only row.
-            if pager and page * pager["size"] >= pager["total"] and len(names) == pager["total"]:
-                return names
+            if (pager and len(seen) == pager["total"]
+                    and (not pager["size"] or page * pager["size"] >= pager["total"])):
+                return
             if scroll["top"] + scroll["height"] >= scroll["scrollHeight"] - 1:
                 if not pager:
-                    return names
+                    return
                 size, total = layout
-                if len(names) != min(page * size, total):
+                if len(seen) > total or (size and len(seen) != min(page * size, total)):
                     raise RuntimeError("会议室读取未完成：名单与网页总数不符，请缩小筛选范围后重试")
-                if self.stop.is_set():
-                    raise StopRequested()
-                if not self.page.evaluate(JS_ROOM_SCROLL, {"turn": pager}):
-                    raise RuntimeError("会议室读取未完成：无法确认下一页按钮，请缩小筛选范围后重试")
+                state = self._turn_room_page(pager, seen, deadline)
                 page += 1
-                state = self._wait_room_snapshot(deadline, entering=(page, seen))
+                # A verified new page gets its own scrolling budget.
+                deadline = time.monotonic() + 30
                 continue
             self.page.evaluate(JS_ROOM_SCROLL, "next")
             following = self._wait_room_snapshot(deadline, state)
             if not following.get("scroll") or following["scroll"]["top"] <= scroll["top"]:
                 raise RuntimeError("会议室读取未完成：列表未能继续滚动，请确认页面后重试")
             state = following
-        raise RuntimeError("会议室读取未完成：列表超出本次读取范围，请缩小网页筛选范围")
 
     # ---------- 提交 ----------
     def submit(self, open_at, max_retries, interval_ms, tag):

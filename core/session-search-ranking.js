@@ -48,9 +48,14 @@ function documentRank(doc, query, terms) {
 function compareRank(a, b) {
   return a.tier - b.tier || a.distance - b.distance || a.field - b.field;
 }
+// A title sort compares each page many times. Reuse the numeric collation rules across pages.
+let titleCollator;
 function compareResults(a, b, sort = 'relevance', direction = 'desc') {
   const stable = String(a.sessionKey || a.key).localeCompare(String(b.sessionKey || b.key), 'en');
-  if (sort === 'title') return (direction === 'desc' ? -1 : 1) * normalize(a.title).localeCompare(normalize(b.title), 'zh-CN', { numeric: true }) || stable;
+  if (sort === 'title') {
+    titleCollator ??= new Intl.Collator('zh-CN', { numeric: true });
+    return (direction === 'desc' ? -1 : 1) * titleCollator.compare(normalize(a.title), normalize(b.title)) || stable;
+  }
   if (sort === 'matchTime' || sort === 'recent' || sort === 'conversationTime') {
     const field = sort === 'conversationTime' ? 'lastConversationAt' : 'newestMatchedEventAt';
     const x = Number(a[field]) || 0, y = Number(b[field]) || 0;

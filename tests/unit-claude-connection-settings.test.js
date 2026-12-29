@@ -89,7 +89,7 @@ test('real PTY launch has one merged settings overlay and a safe conflict notice
     assert.equal(settings.fastMode, false);
     assert.match(launch.connectionNotice, /连接设置与 Hub 冲突/);
     assert.doesNotMatch(launch.cmd, /hub-secret/);
-    if (extra.meetingId) assert.equal(settings.enabledPlugins['superpowers@claude-plugins-official'], false);
+    if (extra.autonomous) assert.equal(settings.enabledPlugins['superpowers@claude-plugins-official'], false);
   }
   assert.equal(fs.readFileSync(f.file, 'utf8'), f.original);
   const native = helpers.createNativeClaudeDriver('native-fixture', 'claude', {

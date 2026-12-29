@@ -412,15 +412,19 @@ function createCommunityClient({
     }
     loadDisk();
     if (cachedOnly) return cached ? fromCache() : empty('offline');
-    if (!force && cached && now() - cached.at < BOARD_TTL_MS) return fromCache();
+    // 端口冲突后，十分钟缓存可能来自接管前的旧榜单；只读缓存请求仍严格不触网。
+    if (!force && cached && now() - cached.at < BOARD_TTL_MS && !host?.localBoardUrl?.()) return fromCache();
     const my = epoch;
     const myDirect = directSeq;
     const boardOpts = { acquire: force || !cached, interactive: force };
-    const { urls, boardReleaseId, openxReachable } = await addressInfo({ force, user: true });
+    const { urls: published, boardReleaseId, openxReachable } = await addressInfo({ force, user: true });
     // 等地址期间关了开关或收到刹车：不发榜单请求（复审 P2）。
     if (!stillWanted(my)) return isEnabled() ? empty('paused') : empty('disabled');
     if (myDirect !== directSeq) return cached ? fromCache() : empty('offline');
     const readOnlyView = () => fromCache();
+    // 同机另一实例正在收件时，榜单先走回环，避免本机名解析失败或旧地址把查询带到别处。
+    const local = host?.localBoardUrl?.();
+    const urls = local ? [local, ...published.filter(url => url !== local)] : published;
     if (!urls.length) {
       if (openxReachable) {
         const bb = await tryBlackboard(my, boardReleaseId, boardOpts, myDirect);
@@ -439,7 +443,7 @@ function createCommunityClient({
     // 10 分钟内刚判定过隔离且黑板读得到：先直接读黑板，读到就不再试收件机；读不到再照常试（网络可能变了）。
     // 只对自动刷新生效：用户手动点「刷新」（force）照样先试一次收件机，切回办公网能立刻恢复直连（审查 P2-5）。
     let triedBoard = false;
-    if (!force && isolatedAt && now() - isolatedAt < isolatedSkipMs && typeof readBlackboard === 'function') {
+    if (!local && !force && isolatedAt && now() - isolatedAt < isolatedSkipMs && typeof readBlackboard === 'function') {
       triedBoard = true;
       const bb = await tryBlackboard(my, boardReleaseId, boardOpts, myDirect);
       if (!stillWanted(my)) return isEnabled() ? empty(paused ? 'paused' : 'offline') : empty('disabled');

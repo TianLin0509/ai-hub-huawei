@@ -75,32 +75,36 @@ async function main() {
     return changed;
   }
   async function launch(label) {
-    hub = await launchIsolatedHub({ dataDir: data, port: await freePort(), label, extraEnv: env });
+    hub = await launchIsolatedHub({ dataDir: data, port: await freePort(), label, windowMode: 'hidden', extraEnv: env });
     cdp = await connectFirstPage(hub, target => /renderer[\\/]index\.html/.test(target.url));
     await until(`!!document.querySelector('#session-list [data-folder-create]')`, 'sidebar ready');
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-    // PowerShell 会话没有对话记录，全文索引建好后不会返回它们；这里让检索按归档页给出的会话清单原样返回标题行（与索引未就绪时的标题层同形），分组和恢复都走真实界面代码。
-    await cdp.eval(`(() => { const ipc = require('electron').ipcRenderer, original = ipc.invoke.bind(ipc);
-      ipc.invoke = async (channel, ...args) => {
-        if (channel !== 'search-past-sessions' || !args[0]?.sessionFilter) return original(channel, ...args);
-        const results = (args[0].sessionFilter.hubSessionIds || []).map(id => { const s = sessions.get(id) || {}; return { hubSessionId: id, meetingId: null, sessionKey: 'live-session:' + id, key: 'live-session:' + id,
-          title: s.title || id, provider: 'other', cwd: s.cwd, titleOnly: true, matchCount: 1, bestMatch: { eventId: null, scope: 'title', role: 'title', text: s.title || id } }; });
-        return { results, totalSessions: results.length, state: 'complete', queryId: 'fixture-' + Date.now() };
-      }; return true; })()`);
+    // 使用实际检索结果，确认索引完成后仍能按标题找回归档的终端。
   }
   async function openArchive() {
-    await click('#sidebar-archive-host .session-archive-entry');
-    await until(`!!document.querySelector('#search-results .session-search-archive-group')`, 'archive grouped', 30000);
+    // 返回时侧栏会展开。按钮虽已有宽度，中心点仍可能落在欢迎页上。
+    const entry = '#sidebar-archive-host .session-archive-entry';
+    await until(`(() => {
+      const el = document.querySelector(${JSON.stringify(entry)});
+      const r = el?.getBoundingClientRect();
+      if (!r?.width || !r.height || el.closest('.session-sidebar')?.getAnimations().some(a => a.transitionProperty?.endsWith('width'))) return false;
+      return el.contains(document.elementFromPoint(Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)));
+    })()`, 'archive entry clickable');
+    await click(entry);
+    await until(`document.querySelector('#search-results .session-search-archive-group')?.getBoundingClientRect().width > 0`, 'archive groups visible', 30000);
   }
   async function closeArchive() {
-    await cdp.eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
-    await cdp.eval(`window.hubWorkspaces?.close?.('review')`).catch(() => {});
-    await sleep(500);
+    for (const type of ['keyDown', 'keyUp']) {
+      await cdp.send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    }
+    await until(`!document.querySelector('#search-results .session-search-archive-group')?.getBoundingClientRect().width`, 'archive closed');
   }
   // 归档默认是整页（12-21 起）：单击进阅读页，再点里面的「继续会话」恢复。
   async function restoreFromArchive(title) {
     await openArchive();
-    const index = await cdp.eval(`[...document.querySelectorAll('#search-results .session-search-result')].find(r => r.querySelector('.session-search-palette-title, .session-search-result-title')?.textContent === ${JSON.stringify(title)})?.dataset.resultIndex`);
+    const findRow = `[...document.querySelectorAll('#search-results .session-search-result')].find(r => r.getBoundingClientRect().width > 0 && r.querySelector('.session-search-palette-title, .session-search-result-title')?.textContent === ${JSON.stringify(title)})?.dataset.resultIndex`;
+    await until(`(${findRow}) !== undefined`, 'visible archive row ' + title);
+    const index = await cdp.eval(findRow);
     assert.ok(index !== undefined, '归档页里能找到 ' + title);
     await click(`#search-results [data-result-index="${index}"]`);
     await until(`(document.querySelector('[data-search-action="open"]')?.getBoundingClientRect().width || 0) > 0`, 'reader open button');

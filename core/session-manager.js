@@ -458,7 +458,7 @@ function createNativeClaudeDriver(id, kind, opts, cwd, env, legacy, resolvedCard
     // 没传档位（程序化入口）按落盘口径兜底（包2#3）：群聊成员 full，其余 none——以前兜底 full 会把用户配的 MCP 全部拉起，且和落盘的 none 对不上。
     mcpProfile: opts.mcpProfile || (legacy ? 'lean' : recordedClaudeMcpProfile(kind, opts)), failClosed: opts.apiGatewayRoute === true });
   const settings = [];
-  if (opts.meetingId || opts.autonomous === true) settings.push(ensureGroupChatSettings(hubDataDir));
+  if (opts.autonomous === true) settings.push(ensureAutonomousPluginSettings(hubDataDir));
   if (!legacy && shouldUseClaudeFastSettings(cv, opts)) settings.push(resolveAsarUnpacked('claude-subscription-fast-settings.json'));
   const connection = require('./claude-connection-settings').connectionSettings({ values: opts.claudeConnectionValues || cv, env, model: opts.model, cwd, contextWindowOverride: opts.contextWindowOverride });
   // 「只允许改工作目录内的文件」（core/workspace-guard.js）：hook 只写进本次启动的叠加文件。
@@ -532,7 +532,7 @@ function createNativeClaudeDriver(id, kind, opts, cwd, env, legacy, resolvedCard
 }
 
 // PTY 模式下 Claude 的启动命令。参数与原生驱动共用 buildClaudeNativeArgs，
-// 保证两条后端的模型、思考档、权限、MCP、fast、群聊隔离完全一致。
+// 保证两条后端的模型、思考档、权限、MCP、fast、插件开关完全一致。
 //
 // 会话身份尽量在启动前就确定下来，而不是事后按 cwd + 时间去猜 transcript：
 //   新会话      → Hub 生成 uuid，--session-id
@@ -767,7 +767,7 @@ function buildClaudePtyLaunch(id, kind, opts, cwd, env, cv, exe = claudePtyExecu
     mcpProfile: opts.mcpProfile || recordedClaudeMcpProfile(kind, opts), failClosed: opts.apiGatewayRoute === true });
   const fast = shouldUseClaudeFastSettings(cv, opts);
   const settings = [];
-  if (opts.meetingId || opts.autonomous === true) settings.push(ensureGroupChatSettings(hubDataDir));
+  if (opts.autonomous === true) settings.push(ensureAutonomousPluginSettings(hubDataDir));
   if (fast) settings.push(resolveAsarUnpacked('claude-subscription-fast-settings.json'));
   const { buildClaudeNativeArgs, prepareClaudeSettingsOverlay } = require('./claude-native-launch');
   let cliTheme = null;
@@ -837,7 +837,7 @@ function buildClaudePtyLaunch(id, kind, opts, cwd, env, cv, exe = claudePtyExecu
 // 与 buildClaudePtyLaunch 的区别：
 //   - 它不认 --session-id：新会话和分支都不带身份参数，sessionId 留空，等第一个 hook 上报后绑定；
 //     预先写一个它不会用的 id，会让后续每个 hook 都被当成外来会话丢弃，卡片永远不更新。
-//   - 模型专属 --settings 按 CLI 能力传入；群聊插件隔离、fast、主题 overlay 不传，hook 写在配置目录。
+//   - 模型专属 --settings 按 CLI 能力传入；自动会话的插件开关、fast、主题 overlay 不传，hook 写在配置目录。
 //   - 必须带 --disable-update（否则弹阻塞的升级框）与 --skip-safe-check（信任框）。
 //   - 没有 Claude 的模型目录与 fast 档；思考档只有 low/medium/high/max。
 // 不改动公司电脑只靠说明约束：2026-10-15 公司真机实测 CodeAgent 1.2615 收到 --disallowedTools 照样放行 Write，
@@ -1586,28 +1586,10 @@ function ensureClaudeBypassAndTrust(claudeDir, projectDir) {
   }
 }
 
-// 群聊 CLI 隔离 — 软隔离方案 (2026-05-02 / v2 白名单优化 2026-05-04 maintainer)
-// 目的：群聊成员的 Claude/DeepSeek CLI 启动时,
-//   `--settings <path>`  merge 一份"全 plugin disabled"的 settings.json
-//   （只覆盖 enabledPlugins 字段，不动主目录的 hooks/permissions/statusLine 等）。
-// 不动 CLAUDE_CONFIG_DIR — auto-memory / CLAUDE.md / OAuth 凭证全部继续共享。
-// 仅当 opts.meetingId 存在（即群聊成员）时启用,主桌 Claude 会话不受影响。
-//
-// ⚠ settings 兜底盲区 (v2 修订 · 2026-05-04 maintainer):
-//   `enabledPlugins` 仅对 **plugin 内的 skill** 生效。
-//     ✅ 兜得住: superpowers 全家 (plan/brainstorming/TDD/debugging/SDD/post-refactor-verify/
-//        simplify/review/security-review)、code-review/security-guidance/codex/
-//        feature-dev/skill-creator/claude-md-management 等 23 个 plugin。
-//     ❌ 兜不住: 用户自定义 skill (位于 ~/.claude/skills/),如 init / loop /
-//        schedule / design-review。它们不属于任何 plugin,settings 完全无法禁用。
-//   这部分必须靠 BASE_RULES (core/group-chat-scenes.js) 软约束兜底,详见该文件
-//   "AI 禁止主动调用" 段。
-//
-// 历史 (v1 · 2026-05-02):
-//   原方案另加 `--disable-slash-commands` (CLI 参数) 一刀切禁用所有斜杠命令,
-//   误杀 /model /compact /help /clear /config 等用户基本操作 (用户反馈痛点)。
-//   v2 删除该参数,改靠 settings 禁 plugin + BASE_RULES 软约束自定义 skill 双层兜底。
-const _GROUP_CHAT_DISABLE_PLUGINS = {
+// 无人值守会话（联赛、内置助手等 autonomous）启动时用 `--settings <path>` 关掉下列插件，
+// 免得自动跑批被插件里的流程带偏。只覆盖 enabledPlugins，不动账号目录里的其他设置。
+// 群聊成员不在此列（2026-12-29 起）：用户装了、开了哪些插件，群聊里就能用哪些，Hub 不替他关。
+const _AUTONOMOUS_DISABLE_PLUGINS = {
   'hookify@claude-plugins-official': false,
   'code-review@claude-plugins-official': false,
   'security-guidance@claude-plugins-official': false,
@@ -1633,9 +1615,9 @@ const _GROUP_CHAT_DISABLE_PLUGINS = {
   'ui-ux-pro-max@ui-ux-pro-max-skill': false,
 };
 
-function ensureGroupChatSettings(hubDataDir) {
-  const fp = path.join(hubDataDir, 'group-chat-claude-settings.json');
-  const content = JSON.stringify({ enabledPlugins: _GROUP_CHAT_DISABLE_PLUGINS }, null, 2);
+function ensureAutonomousPluginSettings(hubDataDir) {
+  const fp = path.join(hubDataDir, 'autonomous-claude-settings.json');
+  const content = JSON.stringify({ enabledPlugins: _AUTONOMOUS_DISABLE_PLUGINS }, null, 2);
   try {
     let cur = '';
     try { cur = fs.readFileSync(fp, 'utf8'); } catch {}
@@ -1644,20 +1626,17 @@ function ensureGroupChatSettings(hubDataDir) {
       fs.writeFileSync(fp, content, 'utf8');
     }
   } catch (err) {
-    console.warn('[hub] failed to write group chat settings:', err.message);
+    console.warn('[hub] failed to write autonomous plugin settings:', err.message);
   }
   return fp;
 }
 
-// enabled 早期只是 meetingId（群聊成员），现在 Agent 联赛的 autonomous 会话也
-// 复用同一份"全 plugin disabled"settings：自动跑批的 Agent 不该把 23 个 plugin
-// 的 skill 拉进上下文，更不该在赛程里被 /loop、/schedule 这类命令带偏。
-function buildGroupChatIsolationFlags(enabled) {
+function buildAutonomousPluginFlags(enabled) {
   if (!enabled) return '';
-  const settingsPath = ensureGroupChatSettings(getHubDataDir());
+  const settingsPath = ensureAutonomousPluginSettings(getHubDataDir());
   // settings 路径含反斜杠 — Claude CLI 在 PowerShell 下接受双反斜杠转义
   const escaped = settingsPath.replace(/\\/g, '\\\\');
-  // 这里只隔离群聊里的 skill / plugin。MCP 是否 strict 现在由每位成员自己的
+  // 这里只管插件。MCP 是否 strict 由每位成员自己的
   // mcpProfile 决定，不能再在这里无条件覆盖用户在创建弹窗里的选择。
   return ` --settings "${escaped}"`;
 }
@@ -6858,15 +6837,14 @@ ${treeKill}
     }
     const modelId = require('./session-capabilities').sessionModelId(s.info);
     const meetingId = s.info && s.info.meetingId;
-    // 群聊成员：复用 buildGroupChatIsolationFlags 输出 (v2 后仅 --settings,不含
-    //   --disable-slash-commands;详见该函数注释)。
+    // 只有无人值守会话带插件开关；群聊成员与单人会话一样按用户自己的设置。
     // 用 isClaudeFamily 同时覆盖主 kind 与 *-resume 形态。
     const runtimeKind = (s.info && s.info.transcriptKind) || kind;
     const baseKind = (typeof runtimeKind === 'string') ? runtimeKind.replace(/-resume$/, '') : runtimeKind;
     const isClaudeCli = isClaudeFamily(baseKind);
     const autonomous = !!(s.info && s.info.autonomous);
-    // CodeAgent 的群聊隔离 overlay 不传；模型专属设置由启动器单独处理。
-    let isolation = isClaudeCli && !isCodeAgentKind(baseKind) ? buildGroupChatIsolationFlags(meetingId || autonomous) : '';
+    // CodeAgent 不传自动会话的插件 overlay；模型专属设置由启动器单独处理。
+    let isolation = isClaudeCli && !isCodeAgentKind(baseKind) ? buildAutonomousPluginFlags(autonomous) : '';
     let cmd;
     let relaunchBypass = false;
     let visitorRecheck = null;
@@ -7017,7 +6995,7 @@ ${treeKill}
       if (assistantSettings) {
         const fast = shouldUseClaudeFastSettings(cv, {fastMode:s.info.fastMode,autonomous});
         const settingsFile = require('./claude-native-launch').prepareClaudeSettingsOverlay(
-          [ensureGroupChatSettings(getHubDataDir()),resolveAsarUnpacked(fast?'claude-subscription-fast-settings.json':'claude-subscription-standard-settings.json')],
+          [ensureAutonomousPluginSettings(getHubDataDir()),resolveAsarUnpacked(fast?'claude-subscription-fast-settings.json':'claude-subscription-standard-settings.json')],
           {directory:path.join(getHubDataDir(),'native-agent-settings'),sessionId:sessionId+'-'+require('crypto').randomUUID(),overrides:{skipDangerousModePermissionPrompt:true}});
         fastFlag = ` --settings "${settingsFile.replace(/\\/g, '\\\\')}"`;
       }
@@ -7043,10 +7021,10 @@ ${treeKill}
         require('./claude-connection-settings').assertSettingsSupport(connection, require('./cli-capabilities').filterArgs('claude', ['--settings', 'overlay.json']).args);
         if (connection.notice) this.emit('session-notice', { sessionId, message: connection.notice, level: 'warning', persistent: true });
       }
-      // 接入设置或拦截 hook 任一要写时，合成一份 --settings（群聊隔离文件也并进来），不再另带第二个 --settings。
+      // 接入设置或拦截 hook 任一要写时，合成一份 --settings（自动会话的插件开关也并进来），不再另带第二个 --settings。
       if (connection.env || guard) {
         const files = [];
-        if (meetingId || autonomous) files.push(ensureGroupChatSettings(getHubDataDir()));
+        if (autonomous) files.push(ensureAutonomousPluginSettings(getHubDataDir()));
         if (shouldUseClaudeFastSettings(cv, { fastMode: s.info?.fastMode, autonomous })) files.push(resolveAsarUnpacked('claude-subscription-fast-settings.json'));
         else if (s.info?.fastMode === false || assistantSettings) files.push(resolveAsarUnpacked('claude-subscription-standard-settings.json'));
         const file = require('./claude-native-launch').prepareClaudeSettingsOverlay(files, {
@@ -7758,7 +7736,7 @@ module.exports = {
     kimiCommandPrefix,
     isKimiModelConfigured,
     kimiModelArg,
-    buildGroupChatIsolationFlags,
+    buildAutonomousPluginFlags,
     buildClaudeMeetingMcpArgs,
     listCodexMcpServerNames,
     normalizeCodexMcpProfile,
