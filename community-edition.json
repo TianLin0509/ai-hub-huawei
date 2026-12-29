@@ -42,9 +42,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "【社区】有统计权限时，鼠标移到近 30 天趋势图上的任意一天，即可查看分项人数和合计。历史日期保留原有合计。"
+    "【常规维护】优化内部运行稳定性与兼容性。"
   ],
-  "version": "5.6.419",
+  "version": "5.6.420",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false
