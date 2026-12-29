@@ -8,7 +8,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomBytes } = require('node:crypto');
-const { delegationGuidance, guardGuidance, RECEIPT_FORMAT } = require('./member-guidance');
+const { codingMemberRules, delegationGuidance, guardGuidance, RECEIPT_FORMAT } = require('./member-guidance');
 const { NO_UPDATE_MARK } = require('../../core/team-silent-reply');
 const { formatAbsoluteTime } = require('../../core/beijing-time');
 
@@ -22,6 +22,7 @@ const MISSING_ALERT_MS = 3 * 60 * 1000;
 const RETRY_BACKOFF_MS = [60 * 1000, 3 * 60 * 1000, 10 * 60 * 1000];
 const { PERSONAL_ACCOUNT_ID, PERSONAL_SHARED_NOTE } = require('./codeagent-accounts');
 const TeamBackends = require('./backends');
+const codingSources = require('../../core/coding-team-sources');
 const MemberWorktree = require('./member-worktree');
 const TeamRace = require('./race');
 const TeamTree = require('./tree');
@@ -636,7 +637,9 @@ function createTeamService(deps) {
     return {
       leadSid: team.leadSid, createdAt: team.createdAt, updatedAt: team.updatedAt,
       members: (team.members || []).map(m => ({ memberId: m.memberId, sid: m.sid, role: m.role, kind: m.kind, account: m.account || '', ...(m.account === PERSONAL_ACCOUNT_ID ? { sharedNote: PERSONAL_SHARED_NOTE } : {}), title: m.title, status: m.status, state: m.status === 'dismissed' ? 'dismissed' : sessionState(m.sid), reason: modelWaitFor(m.sid)?.reason || '', ...(m.model ? {model:m.model} : {}), ...(m.manual ? { manual: true } : {}),
-        ...(m.dismissReason ? { dismissReason: m.dismissReason } : {}), ...(m.deliveredAt ? { delivered: true } : {}), ...(m.access === 'read' ? { access: 'read' } : {}) })),
+        ...(m.dismissReason ? { dismissReason: m.dismissReason } : {}), ...(m.replyModel ? { replyModel: m.replyModel } : {}), ...(m.modelMismatch ? { modelMismatch: true } : {}),
+        ...(m.replyModelUnverified ? { replyModelUnverified: true } : {}),
+          ...(m.deliveredAt ? { delivered: true } : {}), ...(m.access === 'read' ? { access: 'read' } : {}) })),
       plans: (team.plans || []).map(p => ({ id: p.id, status: p.status, goal: p.goal, members: p.members, submittedAt: p.submittedAt, decidedAt: p.decidedAt || 0, note: p.note || '',
         ...(p.race ? { race: true, task: p.task || '', raceState: p.raceState || '', ...(p.raceCard ? { raceCard: p.raceCard } : {}) } : {}) })),
       grants: (team.grants || []).slice(),
@@ -681,7 +684,7 @@ function createTeamService(deps) {
       .filter(key => key !== 'model' && Object.hasOwn(raw || {}, key));
     if (fields.length) throw Error(`公司组队计划只支持选择账号和模型，不能指定 ${fields.join(' / ')}；去掉这些字段。如需指定 DeepSeek 模型，请先跑 accounts，从该账号的 models 中选择并填写 model 字段；不要用 effort、fastMode 选模型`);
   }
-  function normalizePlan(args, team, checkCapacity = true) {
+  function normalizePlan(args, team, checkCapacity = true, lead = null) {
     rejectTuning(args);
     const goal = String(args.goal || '').trim();
     const list = Array.isArray(args.members) ? args.members : [];
@@ -693,6 +696,9 @@ function createTeamService(deps) {
     const active = occupiedSlots(team);
     if (checkCapacity && active + list.length > MAX_MEMBERS) throw Error(`每位负责人最多 ${MAX_MEMBERS} 名成员（现有 ${active} 名）`);
     const accountList=listAccounts();
+    const coding = driver.enabled();
+    const inherited = coding ? codingSources.inherited(lead) : '';
+    let sources;
     let backendList=null;
     const backendOf=kind=>(backendList||(backendList=listBackends()||[])).find(b=>b.kind===kind);
     return { goal, ...(race ? { race: true, task: raceTask } : {}), members: list.map((raw, i) => {
@@ -703,12 +709,15 @@ function createTeamService(deps) {
       if (!role || !task) throw Error(`第 ${i + 1} 人要写 role（分工）和 task（开工任务，可写任务书路径）`);
       if (!allowedKinds.includes(kind)) throw Error(`第 ${i + 1} 人的 kind「${String(raw?.kind)}」不可用；可选 ${allowedKinds.join(' / ')}，不写就是 codeagent。DeepSeek、GLM 等模型写在 CodeAgent 成员的 model 里，先跑 accounts 从账号 models 中选`);
       let account = kind === 'codeagent' ? String(raw?.account || accountList.recommendedId || '').trim() : '';
-      let model='';
+      let model='', source='', sourceDefault='';
+      if (coding && kind === 'codeagent' && raw?.source) throw Error('CodeAgent 按账号选择模型。要用部门或免费 API，请选择 DSH、Claude Code 或 Codex。');
       if (kind !== 'codeagent') {
-        // 非 CodeAgent：按启动中心配好的线路启动，不点名账号；模型从这条线路的模型表选。
-        const label = TeamBackends.LABELS[kind] || kind, backend = backendOf(kind);
+        const label = TeamBackends.LABELS[kind] || kind;
+        if (coding) source = String(raw?.source || inherited).trim();
+        const backend = source ? codingSources.forBackend(backendOf(kind), sources ||= codingSources.list(getHubDataDir()), source) : backendOf(kind);
+        if (source) sourceDefault = backend?.defaultModel || '';
         if (String(raw?.account || '').trim()) throw Error(`第 ${i + 1} 人的 ${label} 不点名账号：它按启动中心配好的线路启动；把 account 删掉再提交`);
-        const issue = memberBackendIssue(kind, backendOf);
+        const issue = memberBackendIssue(kind, () => backend);
         if (issue?.code === 'missing') throw Error(`第 ${i + 1} 人的 ${label} 在这台电脑上不可用；先跑 accounts 看 backends，或改用 CodeAgent`);
         if (issue) throw Error(`第 ${i + 1} 人的 ${label} 还不能用：${issue.reason}；先跑 accounts 看 backends，或改用 CodeAgent`);
         model = String(raw?.model || '').trim();
@@ -723,6 +732,13 @@ function createTeamService(deps) {
       } else {
         const rows=accountList.rows || [];
         let row=rows.find(a=>a.id===account);
+        if (coding && raw?.model && !raw?.account) {
+          const match = a => a?.usable && require('../../core/model-name-match').findSame(String(raw.model).trim(), a.models || []);
+          if (!match(row)) {
+            const available = rows.find(match);
+            if (available) { row = available; account = available.id; }
+          }
+        }
         // 点名的号和个人账号（或号池里另一个号）是同一个人：换成那个本尊，单号也能组队，不再报「重复」。
         // 只有号池这份本身已登录、没暂停时才换；暂停或登录过期的按原因拒绝，不借本尊绕过暂停。
         if(row&&!row.usable&&row.sameAs){
@@ -739,7 +755,12 @@ function createTeamService(deps) {
         // Valid model intent is resolved by the shared creation policy after approval.
         // Account availability and model syntax are still checked before approval.
         // 同一模型的不同写法（线路前缀、内部 id、菜单显示名）换成账号清单里的写法（core/model-name-match.js）。
-        if(model)model=require('../../core/model-name-match').findSame(model,row.models || []) || model;
+        if (model) {
+          const same = require('../../core/model-name-match').findSame(model, row.models || []);
+          if (coding && !same && row.modelsAuthoritative && row.models?.length)
+            throw Error(`第 ${i+1} 人的账号没有指定型号 ${model}。请用 hub team accounts 查看可选型号，尚未创建。`);
+          model = same || model;
+        }
       }
       const cwd = String(raw?.cwd || '').trim();
       if (cwd && !fs.existsSync(cwd)) throw Error(`第 ${i + 1} 人的工作目录不存在：${cwd}`);
@@ -752,6 +773,7 @@ function createTeamService(deps) {
       const mcp = raw?.mcp == null || raw.mcp === '' ? '' : String(raw.mcp).trim().toLowerCase();
       if (mcp && mcp !== 'full') throw Error(`第 ${i + 1} 人的 mcp 只能写 full`);
       return { role, task, kind, account, cwd, title: String(raw?.title || role).trim().slice(0, 40), model,
+        ...(source ? { source, sourceDefault } : {}),
         ...(raw?.fresh === true ? { fresh: true } : {}), ...(raw?.worktree === false ? { worktree: false } : {}), ...(access === 'read' ? { access } : {}),
         ...(runMode ? { runMode } : {}), ...(mcp ? { mcp } : {}) };
     }) };
@@ -759,7 +781,8 @@ function createTeamService(deps) {
   function memberPlanKey(spec, callerSid) {
     const cwd = path.resolve(spec.cwd || sessionManager.getSession(callerSid)?.cwd || '.');
     return JSON.stringify([spec.role, spec.task, spec.kind, spec.account, spec.model, spec.title,
-      process.platform === 'win32' ? cwd.toLowerCase() : cwd, spec.fresh === true, spec.worktree !== false]);
+      process.platform === 'win32' ? cwd.toLowerCase() : cwd, spec.fresh === true, spec.worktree !== false,
+      ...(driver.enabled() && (spec.source || spec.access || spec.runMode || spec.mcp) ? [spec.source || '', spec.access || 'write', spec.runMode || '', spec.mcp || ''] : [])]);
   }
   function removeDuplicates(plan, team, callerSid, requestedKeys) {
     const candidates = new Map(), duplicates = [];
@@ -794,17 +817,20 @@ function createTeamService(deps) {
     return duplicates;
   }
   async function propose(callerSid, args) {
-    // 多级树：成员也能招人，招到的人挂在它自己名下，它成为中层；上级收到一行抄送（recruitCopy）。负责人只能是 CodeAgent。
+    // 只读和权限校验在计划去重、审批或创建成员之前完成。
     const midRecruit = teamOfMember(callerSid);
-    if (!/^codeagent(?:-resume)?$/.test(sessionManager.getSession(callerSid)?.kind || '')) {
+    const source = sessionManager.getSession(callerSid);
+    if (midRecruit?.member?.access === 'read' || source?.memberAccess === 'read') throw Error('只读成员不能招人；需要人手请用 send --to lead 向上级提');
+    if (!canLead(source) || (midRecruit && baseKindOf(source) !== 'codeagent')) {
+      if (driver.enabled() && !midRecruit) throw Error('请从本机普通 CodeAgent、DSH、Claude Code 或 Codex 会话发起组队，检查公司模型和会话权限。');
       throw Error(midRecruit ? `只有 CodeAgent 会话能当负责人招人；你是 ${TeamBackends.LABELS[baseKindOf(sessionManager.getSession(callerSid))] || '非 CodeAgent'} 成员，需要人手请用 send --to lead 向上级提` : '组队请从 CodeAgent 会话提交计划');
     }
     // 只读成员（审查）不能招人：招来的成员默认可写，等于绕过只读守卫（与 hub session new 同口径）。
-    if (midRecruit?.member?.access === 'read' || sessionManager.getSession(callerSid)?.memberAccess === 'read') throw Error('只读成员不能招人；需要人手请用 send --to lead 向上级提');
     depthGuard(callerSid, '招人'); // 层数按树实时算：已在最底层就不能再招，不建计划
     let team = teamOfLead(callerSid);
     require('../../core/secret-guard').assertPlanFree(args);
-    const plan = normalizePlan(args, team, false);
+    const plan = normalizePlan(args, team, false, source);
+    const manual = driver.needsPlanApproval(source);
     // 默认选号是用户的 auto 意图；推荐号会随新成员活跃数轮换，不能参与重试指纹。
     const requestedKeys = new Map(plan.members.map((m, i) => [m, memberPlanKey({ ...m,
       account: String(args.members[i]?.account || '').trim() ? m.account : '' }, callerSid)]));
@@ -813,7 +839,8 @@ function createTeamService(deps) {
       note: '10 分钟内相同计划已提交，没有重复招人；先用 status 核对原计划和成员，失败项可单独重交。' };
     if (occupiedSlots(team) + plan.members.length > MAX_MEMBERS) throw Error(`每位负责人最多 ${MAX_MEMBERS} 名成员（现有 ${occupiedSlots(team)} 名）`);
     const recalled = [], hints = [];
-    if (team && antiStall() && !plan.race) {
+    // 待人工批准的组队请求不能在弹出审批前直接叫回老成员。
+    if (team && !manual && antiStall() && !plan.race) {
       const { planRecalls, recallText } = require('./recall-match');
       const sessionInfo = sid => {
         const live = sessionManager.getSession(sid);
@@ -826,8 +853,8 @@ function createTeamService(deps) {
       const keep = [];
       for (const d of planRecalls(plan.members, team, { now: now(), leadCwd: sessionManager.getSession(callerSid)?.cwd, sessionInfo })) {
         const spec = plan.members[d.index];
-        if (d.action === 'recall') {
-          const rec = team.members.find(m => m.memberId === d.memberId);
+        const rec = d.action === 'recall' && team.members.find(m => m.memberId === d.memberId);
+        if (rec && (!driver.enabled() || require('./reply-identity').canRecall(spec, rec))) {
           try {
             send(callerSid, { to: d.memberId, message: recallText(spec, rec) });
             if (rec) { rec.recalledKey = requestedKeys.get(spec); rec.recalledAt = now(); }
@@ -855,9 +882,10 @@ function createTeamService(deps) {
     for (const p of team.plans) if (p.status === 'pending') { p.status = 'withdrawn'; p.decidedAt = now(); p.note = '负责人提交了新版计划'; }
     // 保留请求时的指纹；批准会填写实际模型和 worktree，不能拿变更后的值比对重试。
     const item = { id: newId('plan'), status: 'pending', ...plan, memberKeys: plan.members.map(m => requestedKeys.get(m)), submittedAt: now() };
+    if (manual) item.requiresApproval = true;
     team.plans.push(item);
     save(team);
-    if (autoApproveLeads()) {
+    if (!manual && autoApproveLeads()) {
       // 与界面批准走同一条 decide：账号、模型、成员上限的校验和报错完全一致；校验不过时计划留在待批准。
       let result;
       try { result = await decide({ leadSid: callerSid, planId: item.id, approve: true, note: '', byRule: true }); }
@@ -903,6 +931,18 @@ function createTeamService(deps) {
       enqueue(team, 'hub', LEAD, `${approver}驳回了招人计划 ${plan.id}${note ? '：' + note : ''}。按意见修改后可重新提交。`, { wake: true });
       return { ok: true, status: 'rejected' };
     }
+    // 人工批准前用当前会话复核，计划落盘后即使重开也不能走自动批准。
+    const lead = sessionManager.getSession(leadSid);
+    const manual = driver.needsPlanApproval(lead);
+    if ((plan.requiresApproval || manual) && (byRule || !manual || teamOfMember(leadSid))) {
+      throw Error('此计划需要原 Codex 会话保持「编辑前确认」，并在侧栏人工批准。');
+    }
+    // 提交与人工批准之间，用户可能改成计划模式；未启动的成员不能沿用旧写权限。
+    // 会话刚休眠时也要检查落盘的只读权限，不能用保存的配置代替在线的 Codex 人工确认。
+    if (driver.enabled() && (driver.readOnly(lead || recallableSession(leadSid)) || teamOfMember(leadSid)?.member?.access === 'read' ||
+        (lead && baseKindOf(lead) !== 'codeagent' && !canLead(lead)))) {
+      throw Error('负责人的会话或权限已变化。请回到可组队的原会话确认，或驳回这份计划。');
+    }
     const occupied = occupiedSlots(team);
     if (occupied + plan.members.length > MAX_MEMBERS) throw Error(`每位负责人最多 ${MAX_MEMBERS} 名成员（已有及创建中 ${occupied} 名，本计划 ${plan.members.length} 名），无法批准`);
     // 批准时核对当前账号状态；公司版还允许修改模型，分工和任务保持计划内容。
@@ -920,10 +960,10 @@ function createTeamService(deps) {
     for (const spec of plan.members) {
       spec.memberId = 'm' + (++nextId); spec.status = 'creating';
       team.members.push({ memberId: spec.memberId, sid: null, role: spec.role, kind: spec.kind,
-        account: spec.account, title: spec.title, planId: plan.id, status: 'creating', model: spec.model, ...(spec.access === 'read' ? { access: 'read' } : {}) });
+        account: spec.account, title: spec.title, planId: plan.id, status: 'creating', model: spec.model,
+        ...(driver.enabled() && spec.model ? { requestedModel: spec.model } : {}), ...(spec.access === 'read' ? { access: 'read' } : {}) });
     }
     save(team);
-    const lead = sessionManager.getSession(leadSid);
     const created = [], failed = [], modelFallbacks = [];
     for (const spec of plan.members) {
       if (frozen) break; // 未启动的名额留 creating，重启时转 interrupted 并通知负责人。
@@ -945,6 +985,10 @@ function createTeamService(deps) {
         // memberGuard：启动叠加文件里挂上成员危险动作硬拦（core/workspace-guard.js、main/team/member-guard.js；hook 只对支持的后端生效）。
         const codeagent = spec.kind === 'codeagent';
         const opts = { cwd: worktree?.path || baseCwd, title: spec.title, workspaceLabel: spec.title, openInBackground: true, hubTeamMember: true, memberGuard: true,
+          ...codingSources.launch(spec.source),
+          // 按次确认的负责人批准后，成员仍需确认。只读成员还保留原有的写入限制。
+          ...(manual || (driver.enabled() && spec.access === 'read' && ['codex','deepseek-acp'].includes(spec.kind))
+            ? { permissionMode: 'default' } : {}),
           ...(!codeagent ? {} : spec.account === PERSONAL_ACCOUNT_ID ? { codeagentAccount: 'personal' } : { codeagentAccount: 'pool', codeagentPoolPick: spec.account }),
           // CodeAgent 成员走卡片还是终端：runtime.memberRunMode 与计划里的 runMode（core/codeagent-run-mode.js memberCardOpts）。
           ...require('../../core/codeagent-run-mode').memberCardOpts(spec.kind, getConfig() || {}, { explicit: spec.runMode }),
@@ -956,6 +1000,7 @@ function createTeamService(deps) {
           ...(worktree?.path && baseCwd && worktree.path !== baseCwd ? { memberMcpRoots: [baseCwd] } : {}),
           modelCreationContext: `负责人 ${lead?.title || leadSid} / 新成员 ${spec.title || spec.role}` };
         if (spec.model) { opts.model = spec.model; if (codeagent) opts.codeagentModelPick = true; }
+        else if (spec.source && spec.sourceDefault) opts.model = spec.sourceDefault;
         let session;
         try { session = await createSession({ kind: spec.kind, opts }); }
         catch (error) {
@@ -963,7 +1008,7 @@ function createTeamService(deps) {
           // 只有明确的「模型不可用」才退回默认模型；登录、CLI 启动、目录与权限等错误原样报出。
           // 用户在模型确认里点了取消（或确认界面中途丢失）是明确的「不建」，照旧不建。
           // 退回默认模型只对 CodeAgent：其他后端的模型表来自它这条线路，选不中原样报出。
-          if (!codeagent || !spec.model || frozen || error?.notCreated || error?.stopped || !modelUnavailable(error)) throw error;
+          if (driver.enabled() || !codeagent || !spec.model || frozen || error?.notCreated || error?.stopped || !modelUnavailable(error)) throw error;
           const { model: _model, codeagentModelPick: _pick, ...plain } = opts;
           session = await createSession({ kind: spec.kind, opts: plain });
           modelFallbacks.push(`${spec.title}：模型 ${spec.model} 没选上（${String(error?.message || error).slice(0, 120)}），已用账号默认模型建会话`);
@@ -971,6 +1016,12 @@ function createTeamService(deps) {
           if (session?.id) sendToRenderer('session-notice', { sessionId: session.id, level: 'warning', message: modelFallbacks[modelFallbacks.length - 1] });
         }
         if (!session?.id) throw Error('Hub 没返回新会话');
+        const launched = session.fixedModel || session.currentModel?.id;
+        if (member.requestedModel && require('./reply-identity').changedAtLaunch(member.requestedModel, launched)) {
+          // 会话及新建目录都保留，但不把任务交给其他模型，也不改点名记录。
+          sessionManager.updateSessionMeta?.(session.id, { hubTeamMember: false });
+          throw Error('启动模型与点名的 ' + member.requestedModel + ' 不一致，未发送任务。请核对侧栏会话 ' + shortId(session.id) + '。');
+        }
         // 建会话期间负责人被挂到更深处：落盘前再复核，超过 3 级就不挂（会话留在侧栏顶层，由负责人处理）。
         try { depthGuard(leadSid, '新成员挂入'); }
         catch (error) {
@@ -980,7 +1031,7 @@ function createTeamService(deps) {
           throw error;
         }
         const account = spec.account || session.codeagentPoolAccount;
-        const actualModel = session.fixedModel || session.currentModel?.id || spec.model;
+        const actualModel = member.requestedModel || launched || spec.model;
         if (actualModel) { spec.model = actualModel; member.model = actualModel; }
         Object.assign(member, { sid: session.id, account: account || '', joinedAt: now(), status: 'active' });
         spec.status = 'created'; spec.sid = session.id;
@@ -1019,12 +1070,14 @@ function createTeamService(deps) {
       ...MemberWorktree.kickoffLines(member.worktree),
       ...(plan.race ? TeamRace.kickoffLines({ worktreeReady: !!member.worktree?.path }) : []),
       ...guardGuidance(spec.access, spec.kind),
-      ...teamRules({ kind: spec.kind, depth: tree.depthOf(team.leadSid) + 1 }),
+      ...teamRules({ kind: spec.kind, access: spec.access, depth: tree.depthOf(team.leadSid) + 1 }),
     ].join('\n');
   }
   // kind / depth：成员的后端和它在树上的级数。CodeAgent 成员没到最底层时可以自己招人（成为中层）。
-  function teamRules({ kind = '', depth = TeamTree.MAX_LEVELS } = {}) {
+  function teamRules({ kind = '', access = '', depth = TeamTree.MAX_LEVELS } = {}) {
     const cmd = commandPath();
+    if (driver.enabled()) return codingMemberRules({ cmd, read: access === 'read', deliver: antiStall(), limit: NOTICE_LIMIT,
+      canHire: access !== 'read' && kind === 'codeagent' && depth < TeamTree.MAX_LEVELS });
     return [
       '通信规矩：',
       `- 向负责人汇报：\`"${cmd}" send --to lead --message "结论 + 文件路径"\`。默认留言，攒满 8 条或最老一条超过 20 分钟时负责人空闲就会收到；卡住、失败、要拍板或影响别人判断的发现，加 \`--wake\`。`,
@@ -1047,7 +1100,9 @@ function createTeamService(deps) {
   // 不占个人账号同时干活的名额、不计入每队人数（是用户自己开的会话）。通知负责人；给成员发组队说明，有任务就一并带上。
   // 负责人只能是 CodeAgent；成员后端跟随 R58b 放开，用招人计划同一份判定（memberBackendIssue）。
   const baseKindOf = s => TeamBackends.resolveKind(String(s?.kind || '').replace(/-resume$/, ''));
-  const isCodeAgent = s => baseKindOf(s) === 'codeagent';
+  const driver = require('../../core/coding-driver');
+  const canLead = s => driver.canLead(s) && (!driver.enabled() || driver.active(s));
+  const leadError = driver.enabled() ? '请选本机已打开的普通 CodeAgent、DSH、Claude Code 或 Codex 会话作为负责人' : '负责人只能是 CodeAgent 会话';
   // 启动中心「负责人」下拉旁用：哪些后端建的会话能挂到负责人名下。Kinds the launch center may attach.
   function memberKinds() {
     const backendOf = freshBackendOf();
@@ -1073,7 +1128,7 @@ function createTeamService(deps) {
     if (!lead) throw Error('负责人会话已不在 Hub 里');
     if (!session) throw Error('子会话不存在');
     if (leadSid === sid) throw Error('不能把负责人加成自己的成员');
-    if (!isCodeAgent(lead)) throw Error('负责人只能是 CodeAgent 会话');
+    if (!canLead(lead)) throw Error(leadError);
     const kind = baseKindOf(session);
     const issue = memberBackendIssue(kind, freshBackendOf());
     const label = TeamBackends.LABELS[kind] || kind;
@@ -1121,7 +1176,7 @@ function createTeamService(deps) {
     // 负责人只能是 CodeAgent：非 CodeAgent 成员用 hub 命令建的会话挂到它的上级名下，它自己不变成中层。
     // 离队休眠的调用方不在运行表里，从侧栏持久记录取 kind；退挂不成时不能让非 CodeAgent 当负责人。
     const parentSess = recallableSession(parent);
-    const notLead = !teamOfLead(parent) && !!parentSess?.kind && !isCodeAgent(parentSess);
+    const notLead = !teamOfLead(parent) && !!parentSess?.kind && !canLead(parentSess);
     if (bad?.code === 'depth' || notLead) {
       const up = tree.parentOf(parent);
       if (up && !tree.checkAttach(up, sid)) { target = up; bad = null; }
@@ -1177,7 +1232,7 @@ function createTeamService(deps) {
     const parentSpecial = TreeState.specialSessionReason(parentSess);
     if (parentSpecial) return parentSpecial;
     // 负责人只能是 CodeAgent：没带下级的非 CodeAgent 会话不能当上级。
-    if (!teamOfLead(parentSid) && parentSess.kind && !isCodeAgent(parentSess)) return { code: 'kind', reason: '负责人只能是 CodeAgent 会话' };
+    if (!teamOfLead(parentSid) && parentSess.kind && !canLead(parentSess)) return { code: 'kind', reason: leadError };
     const childSess = recallableSession(sid);
     if (!childSess) return { code: 'missing', reason: '会话不存在或已关闭' };
     const childSpecial = TreeState.specialSessionReason(childSess);
@@ -1647,7 +1702,7 @@ function createTeamService(deps) {
       const pSpecial = TreeState.specialSessionReason(pSess);
       if (pSpecial) throw Error(pSpecial.reason);
       // 上级只能是 CodeAgent（已带队的除外，与 attachCheck 同口径）：先拒，免得建出会话再挂不上、留下孤立顶层。
-      if (!teamOfLead(parentSid) && pSess.kind && !isCodeAgent(pSess)) throw Error('上级只能是 CodeAgent 会话');
+      if (!teamOfLead(parentSid) && pSess.kind && !canLead(pSess)) throw Error(driver.enabled() ? leadError : '上级只能是 CodeAgent 会话');
       if (depth >= TeamTree.MAX_LEVELS) throw Error(`新负责人会在第 ${depth} 级，下面再挂就超过 ${TeamTree.MAX_LEVELS} 级`);
     }
     // 先按「新负责人在第 depth 级」预检，全都挂不上就不建会话。
@@ -1789,7 +1844,8 @@ function createTeamService(deps) {
       `【组队说明 · 来自 Hub】${approver}把你手动加入了负责人「${leadTitle}」的团队，你是成员 ${member.memberId}。`,
       task ? `你的任务：${task}` : `${approver}会在本会话里直接给你布置任务；在那之前只回复一句「已入队，等待任务」，不做别的。`,
       '',
-      ...teamRules({ kind: member.kind, depth: tree.depthOf(member.sid) }),
+      ...(driver.enabled() && member.access === 'read' ? guardGuidance('read', member.kind) : []),
+      ...teamRules({ kind: member.kind, access: member.access, depth: tree.depthOf(member.sid) }),
     ].join('\n');
   }
   // 启动中心「负责人」下拉的选项：现有负责人按最近活动排序；会话已不在 Hub 的、本身是别人成员的不列。
@@ -1799,7 +1855,7 @@ function createTeamService(deps) {
     const activeMembers = sid => (teams.get(sid)?.members || []).filter(m => m.status === 'active').length;
     // 休眠的负责人不列（挂上去也要先叫醒它）；右键菜单同样不给休眠负责人「创建子会话…」。
     const ix = tree.index(); // 多级树：中层也能当负责人选项，最底层（第 3 级）不列
-    return [...teams.keys()].filter(sid => sessionManager.getSession(sid) && sessionManager.getSession(sid).status !== 'dormant' && tree.depthOf(sid, ix) < TeamTree.MAX_LEVELS && isCodeAgent(sessionManager.getSession(sid)))
+    return [...teams.keys()].filter(sid => sessionManager.getSession(sid) && sessionManager.getSession(sid).status !== 'dormant' && tree.depthOf(sid, ix) < TeamTree.MAX_LEVELS && canLead(sessionManager.getSession(sid)))
       .map(sid => ({ sid, title: String(sessionManager.getSession(sid)?.title || sid.slice(0, 8)), lastActive: activity(sid), members: activeMembers(sid) }))
       .sort((a, b) => b.lastActive - a.lastActive);
   }
@@ -1877,8 +1933,12 @@ function createTeamService(deps) {
       found = former;
     }
     const { team, member: caller } = found;
-    const deliver = antiStall() && args.deliver === true;
-    if (deliver && (caller.memberId === LEAD || toId !== LEAD)) throw Error('--deliver 只用于成员向负责人交付结果（send --to lead --deliver）');
+    const requested = antiStall() && args.deliver === true;
+    if (requested && (caller.memberId === LEAD || toId !== LEAD)) throw Error('--deliver 只用于成员向负责人交付结果（send --to lead --deliver）');
+    const proof = requested && driver.enabled()
+      ? require('./reply-identity').compare(caller, precheck?.evidence, sessionManager.getSession(callerSid)) : null;
+    // 指定型号的交卷必须有本轮正向证据，核不到也给负责人送原文，但不能自动收工。
+    const deliver = requested && !proof?.mismatch && !proof?.unverified;
     const rec = caller.memberId === LEAD ? (team.members || []).find(m => m.memberId === toId) : null;
     if (args.note === true && !rec) throw Error(caller.memberId === LEAD ? 'to 写本队成员编号（m1、m2…）' : '--note 只用于负责人给成员留言');
     // 负责人给成员留言（--note，或 wake:false）：只是知会，不算派活/返工——不叫醒、不清交卷标记、
@@ -1903,19 +1963,31 @@ function createTeamService(deps) {
     const peer = caller.memberId !== LEAD && target.memberId !== LEAD;
     if (peer && !(team.grants || []).includes(pair(caller.memberId, target.memberId))) throw Error('成员之间直接交流要负责人先开放；请先发给 lead 说明原因');
     // 回 Hub 自述请求的那一条：模板本身就让写「卡了多久、卡在哪」，不按关键词判紧急，只有显式 --wake 才叫醒。
-    const selfReply = target.memberId === LEAD && !deliver && args.wake !== true && isSelfReportReply(team, caller.memberId);
-    const wake = target.memberId === LEAD ? (deliver || args.wake === true || (args.wake !== false && !selfReply && URGENT_RE.test(text))) : !leadNote;
+    const selfReply = target.memberId === LEAD && !requested && args.wake !== true && isSelfReportReply(team, caller.memberId);
+    const wake = target.memberId === LEAD ? (requested || args.wake === true || (args.wake !== false && !selfReply && URGENT_RE.test(text))) : !leadNote;
     const interrupt = caller.memberId === LEAD && args.interrupt === true;
     // 负责人给已交付的成员正式派新活：交付作废，它重新算在干活，不会被收工；留言（--note）不算。
     if (rec && !leadNote && rec.deliveredAt) for (const key of ['deliveredAt', 'deliverMsgId', 'deliverSentAt']) delete rec[key];
+    if (rec && !leadNote) for (const key of ['replyModel', 'modelMismatch', 'replyModelUnverified']) delete rec[key];
     if (rec && !leadNote && rec.raceDeliveryPath && (team.plans || []).some(p => p.race && p.id === rec.planId && p.raceState !== 'done')) for (const key of ['raceDeliveryPath', 'raceDeliveredAt']) delete rec[key];
     const archived = archiveMessage(team, caller.memberId, target.memberId, text);
     const { id, at, seq, bodyPath } = archived;
     let notice = archived.notice;
+    if (proof) {
+      caller.replyModel = proof.model;
+      caller.modelMismatch = !!proof.mismatch;
+      caller.replyModelUnverified = !!proof.unverified;
+      if (proof.mismatch || proof.unverified) {
+        for (const key of ['deliveredAt', 'deliverMsgId', 'deliverSentAt', 'raceDeliveryPath', 'raceDeliveredAt']) delete caller[key];
+      }
+      if (proof.note) notice = '【模型核对】' + proof.note + '\n' + notice;
+    }
     // 交付自检：只附在送给负责人的那条消息末尾，原文存档不动；自检失败当没查过。
     const check = deliver && precheck?.line ? precheck : null;
     if (check) notice += `\n${check.line}`;
-    const hints = r => (check?.warnings?.length ? { ...r, warnings: check.warnings } : r);
+    const hints = r => ({ ...r, ...(check?.warnings?.length ? { warnings: check.warnings } : {}),
+      ...(proof?.mismatch ? { modelMismatch: true, note: proof.note } : {}),
+      ...(proof?.unverified ? { replyModelUnverified: true, note: proof.note + (r.note || '') } : {}) });
     const racePlan = deliver ? (team.plans || []).find(p => p.race && !p.raceState && p.id === (team.members || []).find(m => m.memberId === caller.memberId)?.planId) : null;
     if (racePlan) {
       const self = team.members.find(m => m.memberId === caller.memberId);
@@ -1933,7 +2005,7 @@ function createTeamService(deps) {
     }
     // 新负责人在等挂接来的子会话自述：普通自述并进接管简报一起送，负责人只叫醒一次；正式交卷（--deliver）不被拖住。
     const briefHold = target.memberId === LEAD ? activeBriefHoldFor(team, caller.memberId) : null;
-    const holdSelfReport = !!briefHold && !deliver;
+    const holdSelfReport = !!briefHold && !requested;
     const item = enqueue(team, caller.memberId, target.memberId, notice, { id, seq, at, wake, interrupt, bodyPath, ...(leadNote ? { passive: true, leadNote: true } : {}), ...(deliver ? { deliver: true } : {}), ...(target.memberId === LEAD && !deliver && args.wake === true ? { ask: true } : {}), ...(holdSelfReport ? { holdBriefId: briefHold.id } : {}) });
     if (briefHold) {
       briefHold.received ||= [];
@@ -2159,6 +2231,18 @@ function createTeamService(deps) {
           if (error) { rec.failures += 1; rec.error = error; setRevive(team, to, rec); } else clearRevive(team, to);
           save(team);
         }
+        continue;
+      }
+      const substitute = target.requestedModel && driver.enabled() &&
+        require('./reply-identity').automaticSubstitute(target, sessionManager.getSession(target.sid));
+      if (substitute) {
+        const reason = `点名 ${target.requestedModel}，恢复时自动换为其他模型 ${substitute}，任务未发送。请核对成员模型后再派。`;
+        for (const item of items) {
+          item.state = 'failed'; item.notSent = true; item.error = reason;
+        }
+        clearRevive(team, to);
+        save(team);
+        enqueue(team, 'hub', LEAD, `${to} · ${reason}`, { wake: true });
         continue;
       }
       if (state === 'running') {
@@ -2612,7 +2696,7 @@ function createTeamService(deps) {
       retryAt: m.state === 'queued' && m.retryAt > now() ? m.retryAt : null };
   }
   // 事项黑板（core/team-board.js）要的结构化字段：交卷、请示标记，成员发给负责人的消息附一句摘要和正文路径。
-  function boardFields(m) {
+  function boardFields(m, sanitizeBrief = null) {
     const out = {};
     if (m.deliver) out.deliver = true;
     if (m.wake) out.wake = true;
@@ -2623,7 +2707,9 @@ function createTeamService(deps) {
       // 长消息的通知是「正文已完整保存…以下仅为预览：<原文开头>」；离队来信多一行「（已离队的 mN 来信…）」。摘要取原文第一行。
       const body = String(m.text || '').replace(/^（已离队的[^\n]*\n/, '').replace(/^正文已完整保存[^\n]*\n以下仅为预览：/, '');
       const first = body.split(/\r?\n/).map(x => x.trim()).find(Boolean) || '';
-      out.brief = clip(first.replace(/^【[^】]{0,40}】\s*/, ''), 80);
+      const brief = first.replace(/^【[^】]{0,40}】\s*/, '');
+      out.brief = clip(sanitizeBrief ? sanitizeBrief(brief) : brief, 80);
+      if (sanitizeBrief) return out; // 命令行不需要附件地址。
       const found = String(m.text || '').match(/[A-Za-z]:[\\/][^\s"'`<>|*?，。；、,;）)\]}]+/);
       const cleanPath = p => String(p).replace(/[.:：]+$/, '');
       if (m.bodyPath || found) out.path = cleanPath(m.bodyPath || found[0]);
@@ -2664,6 +2750,8 @@ function createTeamService(deps) {
       you: member.memberId, leadSid: team.leadSid,
       members: [{ memberId: LEAD, title: sessionManager.getSession(team.leadSid)?.title || '负责人', state: sessionState(team.leadSid), reason: modelWaitFor(team.leadSid)?.reason || '', runtime: runtimeOf(team.leadSid) }]
         .concat((team.members || []).map(m => ({ memberId: m.memberId, title: m.title, role: m.role, kind: m.kind, account: m.account, ...(m.model ? { model: m.model } : {}), runtime: runtimeOf(m.sid), status: m.status, state: m.status === 'dismissed' ? 'dismissed' : sessionState(m.sid), reason: modelWaitFor(m.sid)?.reason || '',
+          ...(m.replyModel ? { replyModel: m.replyModel } : {}), ...(m.modelMismatch ? { modelMismatch: true } : {}),
+          ...(m.replyModelUnverified ? { replyModelUnverified: true } : {}),
           ...(m.deliveredAt ? { delivered: true } : {}), ...(m.dismissReason ? { dismissReason: m.dismissReason } : {}),
           ...memberExtras(m) }))),
       plans: member.memberId === LEAD ? (team.plans || []).map(p => ({ id: p.id, status: p.status, size: p.members.length, note: p.note || '' })) : undefined,
@@ -2729,9 +2817,18 @@ function createTeamService(deps) {
   // 交付自检在发送事务之前异步做完：git 慢也只是这次交卷晚一点回，不卡主进程、不占着团队存档。
   async function deliveryPrecheck(callerSid) {
     if (!antiStall()) return null;
-    const caller = teamOfMember(callerSid)?.member;
-    if (!caller?.worktree?.path || caller.access === 'read') return null;
-    try { return deliveryCheck(await inspectWorktree(caller.worktree)); } catch { return null; }
+    const current = teamOfMember(callerSid)?.member;
+    const caller = current || teamOfFormerMember(callerSid)?.member;
+    let check = null;
+    if (current?.worktree?.path && current.access !== 'read') {
+      try { check = deliveryCheck(await inspectWorktree(current.worktree)); } catch { /* 原自检不阻断交卷 */ }
+    }
+    if (driver.enabled() && caller?.requestedModel && caller.kind === 'codeagent') {
+      const evidence = await require('./reply-identity').evidence(sessionManager.getSession(callerSid), caller,
+        id => sessionManager.sessions?.get(id));
+      return { ...check, evidence };
+    }
+    return check;
   }
   async function invoke(callerSid, action, args = {}) {
     if (!safeSid(callerSid) || !sessionManager.getSession(callerSid)) throw Error('调用者不是本 Hub 的会话（缺 CLAUDE_HUB_SESSION_ID）');
@@ -2746,7 +2843,7 @@ function createTeamService(deps) {
     }
     switch (action) {
       case 'status': return status(callerSid);
-      case 'accounts': return accounts();
+      case 'accounts': return accounts(callerSid);
       case 'propose': return propose(callerSid, args);
       case 'send': {
         // 回执带 Hub 实际收到的字数，发送端（scripts/hub-team.js）拿它和原文核对有没有被截断。
@@ -2845,14 +2942,19 @@ function createTeamService(deps) {
     finalSave();
   }
 
-  function accounts() {
+  function accounts(callerSid) {
     const list = listAccounts();
     let backends = [];
     try { backends = listBackends() || []; } catch (error) { logger.warn?.('[team] 读取其他后端失败', error.message); }
-    return { ...list, backends, recommendedMix: TeamBackends.recommendedMix(backends),
+    const coding = driver.enabled();
+    const sources = coding ? codingSources.list(getHubDataDir()) : [];
+    const inherited = coding && callerSid ? codingSources.inherited(sessionManager.getSession(callerSid)) : '';
+    if (inherited) backends = backends.map(b => codingSources.forBackend(b, sources, inherited));
+    return { ...list, backends, ...(coding ? { sources, memberSource: inherited || null } : {}), recommendedMix: TeamBackends.recommendedMix(backends),
       note: 'rows 是 CodeAgent 号池：id 填进计划 account，model 从该账号 models 清单选择；省略 model 沿用账号设置。'
       + 'backends 是其他后端：计划里写 kind（如 claude），不写 account，model 从该后端 models 选或省略；只招 ready=true 的。'
       + '按 recommendedMix 配队（建议，不强制）。用户在批准时可改账号和模型。'
+      + (coding ? 'DSH、Claude Code、Codex 可按 sources 的 id 填 source，model 从该来源选。省略 source 时优先沿用 memberSource，否则按启动中心配置。点名不符不换型号。' : '')
       + (list.recommendedId === PERSONAL_ACCOUNT_ID ? `号池没有可用号，成员会用个人账号：${PERSONAL_SHARED_NOTE}。` : '') };
   }
   let memberGuard = null;
@@ -2867,6 +2969,12 @@ function createTeamService(deps) {
     return target && target.memberId !== LEAD ? enqueue(team, 'hub', target.memberId, String(text || ''), { wake: true }) : null;
   }
   return { start, stop, invoke, boardRecord, boardClose, attachSessions, detachSession, onSessionDeleted, onSessionRestored, onSessionRenamed, createParent, teamTree, setBriefer, treeDepthOf: sid => tree.depthOf(sid), movedOut: sid => TeamTree.LEFT_REASONS.includes(latestDismissed(sid)?.member.dismissReason), everInTree: sid => !!(teamOfMember(sid) || latestDismissed(sid)), leftDepthOf, treeOf: () => tree, decide, accounts, listTeams, attachMember, adoptHubChild, isHubSeat, releaseHubSeat, leadOptions, memberKinds, teamOfLead, teamOfMember, setMemberGuard, notifyLead, notifyMember, flush: lead => { const t = teamOfLead(lead); return t ? flush(t) : null; },
+    // 只给本进程已鉴权的 hub 命令。按会话归属读取一队，不开放指定团队或全量视图。
+    ...(driver.enabled() ? {
+      readBoard: (sid, args, getCards) => require('../../core/coding-board').read({
+        sid, args, getCards, teamOfLead, teamOfMember, boardFields, sessionState, now: now(),
+      }),
+    } : {}),
     get memberTurnHooks() { return stuck.hooks; }, tick, freeze: () => { frozen = true; }, unfreeze: () => { frozen = false; }, watch: () => { lastWatch = 0; watch(); } };
 }
 

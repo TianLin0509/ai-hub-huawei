@@ -33,7 +33,7 @@ class FakePty extends EventEmitter {
   exit(info) { if (this.exited) return; this.exited = true; this.emit('x', info); }
 }
 
-async function memberSession(t, { acpSid = 'sid-A', extra = {} } = {}) {
+async function memberSession(t, { acpSid = 'sid-A', extra = {}, pinned = false } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gc-dsh-home-'));
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'gc-dsh-cwd-'));
   const spawned = [];
@@ -43,7 +43,7 @@ async function memberSession(t, { acpSid = 'sid-A', extra = {} } = {}) {
   const patchFile = path.join(home, 'cli-route.yaml');
   profile.buildDshCliOptions = (kind, opts) => {
     fs.writeFileSync(patchFile, JSON.stringify([{ id: 'llm-pi-ai', config: {} }, { id: 'dsh-tui', config: { workspace: opts.cwd, sessionId: opts.acpSid } }]));
-    return { ...extra, id: opts.id, kind, cwd: opts.cwd, home, model: 'Glm-5.3', resumeId: opts.acpSid,
+    return { ...extra, id: opts.id, kind, cwd: opts.cwd, home, model: pinned ? opts.model : 'Glm-5.3', resumeId: opts.acpSid,
       launch: { command: process.execPath, args: ['dsh-cli-launch.mjs', '--profile', 'hub-cli', '--patch', patchFile],
         env: opts.acpSid ? { DSH_TUI_RESUME_SESSION: opts.acpSid } : {}, cwd: opts.cwd, secrets: [] } };
   };
@@ -52,7 +52,8 @@ async function memberSession(t, { acpSid = 'sid-A', extra = {} } = {}) {
   const sm = new SessionManager();
   const notices = [];
   sm.on('session-notice', n => notices.push(n));
-  const created = await sm.createSession('deepseek-acp', { meetingId: 'm1', groupChatMember: true, acpSid, cwd, title: 'DSH' });
+  const created = await sm.createSession('deepseek-acp', { meetingId: 'm1', groupChatMember: true, acpSid, cwd, title: 'DSH',
+    ...(pinned ? { companyRoute: 'proxy', model: 'GLM-5.2-WX', cardRunMode: 'pty' } : {}) });
   const native = sm.getNativeSession(created.id);
   native.on('action-error', () => {});
   t.after(() => {
@@ -62,8 +63,17 @@ async function memberSession(t, { acpSid = 'sid-A', extra = {} } = {}) {
   });
   for (let i = 0; i < 400 && !spawned.length; i++) await wait(5);
   assert.ok(spawned.length, '会话创建后 DSH 终端已拉起');
-  return { sm, id: created.id, native, spawned, notices, patchFile, cwd, home };
+  return { sm, id: created.id, native, spawned, notices, patchFile, cwd, home, created };
 }
+
+if (require('../core/coding-driver').enabled()) test('公司群聊的 DSH 成员在首次回答前显示所选型号，不冒充实际回执也不能组队', async t => {
+  const { created } = await memberSession(t, { pinned: true, acpSid: null });
+  assert.equal(created.companyRoute, 'proxy');
+  assert.equal(created.currentModel?.id, 'GLM-5.2-WX');
+  assert.ok(!created.actualModel);
+  assert.equal(require('../core/coding-driver').canLead(created), false);
+  assert.equal(require('../core/team-guide').teamGuideFor(created), null);
+});
 
 test('#904 F2 接回原会话时 DSH 报「会话找不到」：换新会话起来（去掉接回会话号），新会话号写回成员记录，并提示上下文不在了', { timeout: 20000 }, async t => {
   const h = await memberSession(t);

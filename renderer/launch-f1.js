@@ -15,15 +15,15 @@ const hxView = require('./harness-view');
 const { t } = require('../core/i18n');
 const OFF_KEY = 'hub.launch.f1';
 const KIND_META = {
-  claude: { name: 'Claude Code', sub: 'Anthropic 官方 CLI Agent' },
-  codex: { name: 'Codex CLI', sub: 'OpenAI 官方 CLI Agent' },
+  claude: { name: 'Claude Code', sub: 'Anthropic 官方 CLI Agent', compact: 'Anthropic CLI' },
+  codex: { name: 'Codex CLI', sub: 'OpenAI 官方 CLI Agent', compact: 'OpenAI CLI' },
   codeagent: { name: 'CodeAgent', sub: '公司内源 Agent' },
-  deepseek: { name: 'DSH', sub: 'DeepSeek CLI Agent' },
+  deepseek: { name: 'DSH', sub: 'DeepSeek CLI Agent', compact: 'DeepSeek CLI' },
   kimi: { name: 'Kimi Code', sub: '月之暗面 CLI Agent' },
   qwen: { name: 'Qwen Code', sub: '阿里通义 CLI Agent' },
   opencode: { name: 'opencode', sub: 'SST 开源 CLI Agent' },
   pi: { name: 'pi', sub: '开源终端 Agent' },
-  hermes: { name: 'Hermes', sub: 'Nous Research 开源 Agent' },
+  hermes: { name: 'Hermes', sub: 'Nous Research 开源 Agent', compact: 'Nous Research' },
   gemini: { name: 'Antigravity CLI', sub: 'Google CLI Agent' },
   glm: { name: '智谱 ZCode', sub: '智谱 CLI Agent' },
   powershell: { name: 'PowerShell', sub: '系统终端' },
@@ -86,6 +86,7 @@ const MCP_TEXT = {
 const badgeStatus = badge => (badge && badge.dataset && badge.dataset.status) || '';
 
 function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, launchCenter = null, storage = window.localStorage }) {
+  const coding = require('../core/coding-driver').enabled();
   try { if (storage && storage.getItem(OFF_KEY) === 'off') return null; } catch { /* 读不到按默认开启 */ }
   // 对比测试用：环境变量关掉 F1，回到原布局。
   try { if (typeof process !== 'undefined' && process.env && process.env.CLAUDE_HUB_LAUNCH_F1 === 'off') return null; } catch { /* ignore */ }
@@ -151,7 +152,9 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
       if (node.nodeType === 3 && node.textContent.trim()) { const keep = el('span', 'lc-f1-orig'); keep.textContent = node.textContent; node.replaceWith(keep); }
     }
     const text = el('span', 'lc-f1-row-text');
-    text.innerHTML = `<strong>${esc(meta.name)}</strong><small>${esc(meta.sub)}</small>`;
+    // 默认字号下安装按钮与副标题共用一行，右侧工具介绍仍显示完整说明。
+    const caption = (coding && meta.compact) || meta.sub;
+    text.innerHTML = `<strong>${esc(meta.name)}</strong><small>${esc(caption)}</small>`;
     const end = el('span', 'lc-f1-row-end');
     const logo = button.querySelector('.ai-logo');
     if (logo) logo.after(text); else button.prepend(text);
@@ -304,6 +307,27 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   if (mcpField) mcpPop.append(mcpField);
   void hubTools.refresh();
   const morePop = makePop('more', '更多设置');
+  let exampleButton = null, paintExamples = null;
+  if (coding) {
+    exampleButton = el('button', 'lc-f1-examples', { type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': 'false' });
+    exampleButton.id = 'lc-f1-examples'; exampleButton.textContent = '协作示例';
+    exampleButton.hidden = true;
+    titleBar.insertBefore(exampleButton, toToken);
+    paintExamples = require('./coding-launch-examples').mount({
+      el, trigger: exampleButton, pop: makePop('examples', '协作示例'), field: prompt,
+      snapshot: () => {
+        const s = wc().launchSnapshot?.();
+        return s && { ...s, leadSid: $('new-session-lead')?.value || '' };
+      },
+      open: () => openPop('examples', exampleButton), close: closePops,
+      expand: () => {
+        // 在模型和工作目录下编辑同一份草稿，不改变用户上次的“更多设置”选择。
+        state.exampleDraft = true;
+        paintAdvanced(wc().launchSnapshot());
+        main.scrollTop = 0;
+      },
+    });
+  }
   const configSection = $('new-session-config-section');
   const leadSlot = el('div', 'lc-f1-lead-slot'); leadSlot.id = 'lc-f1-lead-slot';
   const setDefault = el('button', isClassic() ? 'lc-f1-pop-link strong' : 'lc-f1-link', { type: 'button' }); setDefault.id = 'lc-f1-setdefault';
@@ -413,15 +437,15 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     pop.style.top = top + 'px';
     pop.style.maxHeight = Math.max(160, box.height - top - 8) + 'px';
   }
-  const popAnchor = key => ({ model: modelButton, dir: dirButton, mcp: mcpButton, more: moreButton }[key]);
+  const popAnchor = key => ({ model: modelButton, dir: dirButton, mcp: mcpButton, more: moreButton, examples: exampleButton }[key]);
   function closePops() {
-    for (const [key, pop] of Object.entries(pops)) { if (!pop.hidden) pop.hidden = true; const anchor = { model: modelButton, dir: dirButton, mcp: mcpButton, more: moreButton }[key]; anchor?.setAttribute('aria-expanded', 'false'); }
+    for (const [key, pop] of Object.entries(pops)) { if (!pop.hidden) pop.hidden = true; popAnchor(key)?.setAttribute('aria-expanded', 'false'); }
     state.pop = '';
   }
   document.addEventListener('mousedown', event => {
     if (!state.pop) return;
     const t = event.target;
-    if (t.closest && (t.closest('.lc-f1-pop') || t.closest('.launch-select-popover') || t.closest('#lc-f1-model, #lc-f1-dir, #lc-f1-mcp, #lc-f1-more') || t.closest('dialog[open]'))) return;
+    if (t.closest && (t.closest('.lc-f1-pop') || t.closest('.launch-select-popover') || t.closest('#lc-f1-model, #lc-f1-dir, #lc-f1-mcp, #lc-f1-more, #lc-f1-examples') || t.closest('dialog[open]'))) return;
     closePops();
   }, true);
 
@@ -570,7 +594,14 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
       const btn = note.querySelector('button[id$="-install"]');
       note.classList.toggle('lc-f1-quiet', !!((missing || repair) && btn && !btn.disabled));
     }
-    const html = `<span class="lc-f1-dot ${tone}"></span><span class="lc-f1-status-text">${esc(text)}</span>${actions ? `<span class="lc-f1-status-acts">${actions}</span>` : ''}`;
+    let message = `<span class="lc-f1-status-text">${esc(text)}</span>`;
+    if (coding && (tone === 'bad' || tone === 'warn') && text.length > 65) {
+      const brief = /(?:没找到|找不到|未找到|未检测到)\s*CodeAgent/i.test(text)
+        ? t('未找到 CodeAgent。请安装并登录，或在连接管理中选择其他可用来源。')
+        : text.split(/[。；\n]/, 1)[0].slice(0, 44) + '…';
+      message = `<details class="lc-f1-status-text lc-f1-reason"><summary>${esc(brief)} <span>${esc(t('详情'))}</span></summary><div>${esc(text)}</div></details>`;
+    }
+    const html = `<span class="lc-f1-dot ${tone}"></span>${message}${actions ? `<span class="lc-f1-status-acts">${actions}</span>` : ''}`;
     if (status.dataset.html !== html) { status.innerHTML = html; status.dataset.html = html; }
     status.dataset.tone = tone;
   }
@@ -607,7 +638,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     sourceButton.disabled = restoreButton.disabled = !!wc().isBusy?.();
     if (cards) {
       const label = snap.modelLabel || '选择模型';
-      const html = `<b>${esc(label)}</b>${snap.modelSource ? `<span class="lc-f1-src" data-src="${esc(snap.modelSource)}">${esc(snap.modelSource)}</span>` : ''}<small>${esc(snap.modelState === 'ready' ? '' : snap.modelTip ? snap.modelTip.slice(0, 40) : '')}</small><span class="lc-f1-chev" aria-hidden="true">▾</span>`;
+      const html = `<b>${esc(label)}</b>${snap.modelSource ? `<span class="lc-f1-src" data-src="${esc(snap.modelSource)}">${esc(snap.modelSource)}</span>` : ''}<small>${esc(snap.modelState === 'ready' || (coding && !status.hidden && ['needs', 'error'].includes(snap.modelState)) ? '' : snap.modelTip ? snap.modelTip.slice(0, 40) : '')}</small><span class="lc-f1-chev" aria-hidden="true">▾</span>`;
       if (modelButton.dataset.html !== html) { modelButton.innerHTML = html; modelButton.dataset.html = html; }
       modelButton.title = snap.modelTip || '';
       if (state.pop === 'model') filterModelPop();
@@ -789,7 +820,19 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     const acct = ['new-session-account', 'new-session-codeagent-account', 'new-session-company-account'].map(id => [$(id), $(id + '-field')])
       .filter(([s, f]) => s && f && !f.hidden && s.selectedOptions && s.selectedOptions[0] && s.value).map(([s]) => s)[0];
     // 正常状态（独立会话）不写；思考深度已是主区一行（收在「高级设置」里，改过会在开关后列出），这里不再重复（2026-12-16 精简）。
-    const parts = ps ? [] : [lead && lead.value ? `负责人：${leadText}` : '', acct ? (acct.selectedOptions[0].textContent || '').split(' · ')[0].slice(0, 24) : ''].filter(Boolean);
+    const option = acct?.selectedOptions[0];
+    const accountText = option?.textContent || '';
+    let accountSummary = accountText.split(' · ')[0], accountTip = '';
+    if (option?.dataset.accountInfo && !ps && snap.taskMode !== 'native') {
+      let info;
+      try { info = JSON.parse(option.dataset.accountInfo); } catch { /* 旧账号项仍使用原文 */ }
+      if (info?.type === 'auto' && Number.isSafeInteger(info.available) && info.available >= 0) {
+        accountSummary = t('自动挑号（{0} 个可用号）', info.available);
+        accountTip = accountText;
+      }
+    }
+    if (summary.title !== accountTip) summary.title = accountTip;
+    const parts = ps ? [] : [lead && lead.value ? `负责人：${leadText}` : '', accountSummary].filter(Boolean);
     const text = snap.taskMode === 'native' ? '本机 CLI 默认账号、模型和权限 · 启动后在终端输入' : parts.join(' · ');
     if (summary.textContent !== text) summary.textContent = text;
     if (submit && !wc().isSubmitting?.()) {
@@ -811,7 +854,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     const folder = !folderRow.r.hidden && folderSel && folderSel.selectedIndex > 0 ? (folderSel.selectedOptions[0]?.textContent || '').trim() : '';
     const mcpShown = !!(mcpField && !mcpField.hidden) && mcpProfiles().length > 0;
     adv.paint(snap, defaultRecord(snap.kind), {
-      prompt: prompt.value, hubTools: hubTools.count(), folder,
+      prompt: prompt.value, exampleDraft: !!state.exampleDraft, hubTools: hubTools.count(), folder,
       // 运行方式的比较基准：CodeAgent 出厂是卡片；其他 Agent 没有出厂值，用这次打开启动中心时看到的值（审查 P1-4）。
       runDefault: snap.kind === 'codeagent' ? 'serve' : runBase(snap), savedDefault: !!readDefaults()[snap.kind],
       effortShown: !effortRow.r.hidden, toolsShown: !toolsRow.r.hidden, runShown: !runRow.r.hidden,
@@ -831,13 +874,14 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     if (!snap) return;
     if (state.lastKind && state.lastKind !== snap.kind) {
       // 初始指令与 PowerShell 启动命令不是一回事：在两者之间切换时清空，免得把一句话当命令执行（审查 P1-1）。
-      if (state.lastKind === 'powershell' || snap.kind === 'powershell') prompt.value = '';
+      if (state.lastKind === 'powershell' || snap.kind === 'powershell') { prompt.value = ''; state.exampleDraft = false; }
       if (state.queued && snap.kind !== state.queuedKind) { unqueue(); setNotice('已切换 Agent，排队的启动已取消'); }
     }
     state.lastKind = snap.kind;
     adoptLead({ mount: false });
     paintKinds(snap);
     paintTitle(snap);
+    paintExamples?.({ ...snap, leadSid: $('new-session-lead')?.value || '' });
     paintStatus(snap);
     paintModel(snap);
     if (snap.taskMode === 'native' && state.pop && !['dir', 'folder'].includes(state.pop)) closePops();
@@ -1377,7 +1421,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     closePops(); setNotice('');
     unqueue();
     // 初始指令不预填、不沿用上次：只有从账号页等处返回（preserveDraft）时保留用户刚填的内容（审查 P1-1）。
-    if (!event?.detail?.preserveDraft) prompt.value = '';
+    if (!event?.detail?.preserveDraft) { prompt.value = ''; state.exampleDraft = false; }
     adoptLead({ mount: false });
     // 连接管理：打开时读一次来源状态，点亮左下角状态灯与右栏状态行（不渲染、不发请求以外的动作）。
     try { const conn = connView(); if (conn && typeof conn.load === 'function') void conn.load().then(st => { state.connStatus = st; schedulePaint(); }).catch(() => {}); } catch { /* 无连接管理 */ }

@@ -9,7 +9,8 @@
 const { createHash } = require('node:crypto');
 
 const GUIDE_LABEL = '组队指路';
-const TEAM_GUIDE = [
+const driver = require('./coding-driver');
+const BASE_GUIDE = [
   '## 组队指路 / Team guide',
   '用户要组队、多开会话并行，或让你当负责人时：',
   '1. 先读内置技能 company-team，按其中步骤办；',
@@ -26,10 +27,15 @@ const TEAM_GUIDE = [
   'Small tasks one session can finish quickly stay with you.',
   'To list or create other sessions, message them or read their progress, use the hub command (team\\hub.cmd under the Hub data directory; start with hub help).',
 ].join('\n');
+const TEAM_GUIDE = driver.enabled() ? driver.guide : BASE_GUIDE;
 const GUIDE_VERSION = createHash('sha256').update(TEAM_GUIDE, 'utf8').digest('hex').slice(0, 12);
 
 // { label, text, version }；不该带时返回 null。Returns null when the session should not carry the guide.
-function teamGuideFor({ kind, purpose, hubTeamMember, meetingId } = {}) {
+function teamGuideFor(session = {}) {
+  const { kind, purpose, hubTeamMember, meetingId } = session;
+  if (driver.enabled()) {
+    return driver.wantsGuide(session) ? { label: GUIDE_LABEL, text: TEAM_GUIDE, version: GUIDE_VERSION } : null;
+  }
   // 负责人只能是 CodeAgent，company-team 技能也只装在 CodeAgent 号池里；成员可用其他后端（R58b）。The lead must be CodeAgent.
   if (!require('./ai-kinds').isCodeAgentKind(String(kind || ''))) return null;
   if (hubTeamMember) return null;
@@ -50,4 +56,12 @@ function joinExtras(list) {
     version: parts.map(p => p.version).join('+') };
 }
 
-module.exports = { TEAM_GUIDE, GUIDE_LABEL, GUIDE_VERSION, teamGuideFor, joinExtras };
+// DSH 和 Codex 不支持追加这份系统提示。复用 Hub 规则的首次送达、续聊、压缩和去重回执。
+function withDriverRules(s, rules) {
+  if (!driver.active(s) || !driver.wantsGuide(s) || !/^(?:codex|deepseek-acp)(?:-resume)?$/.test(s.kind)) return rules;
+  return { ...(rules || {}), label: [rules?.label, GUIDE_LABEL].filter(Boolean).join(' + '),
+    version: [rules?.version, GUIDE_VERSION].filter(Boolean).join('+'),
+    content: [rules?.content, TEAM_GUIDE].filter(Boolean).join('\n\n') };
+}
+
+module.exports = { TEAM_GUIDE, BASE_GUIDE, GUIDE_LABEL, GUIDE_VERSION, teamGuideFor, joinExtras, withDriverRules };

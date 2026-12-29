@@ -7859,7 +7859,10 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   secondaryActions.append(bridgeToolbar);
   const tuningControls = document.createElement('div');
   tuningControls.className = 'composer-tuning-controls';
-  tuningControls.append(secondaryActions, composerAgentTag, modelChip, composerRouteTag, actualModelLabel, thinkingChip, taskChip, nativeChip, speedChip);
+  tuningControls.append(secondaryActions, composerAgentTag, modelChip, composerRouteTag);
+  // 型号独立放进状态行，避免更换工具时被思考档、权限和来源挤出可视范围。
+  statusRow.append(actualModelLabel);
+  tuningControls.append(thinkingChip, taskChip, nativeChip, speedChip);
   const codeagentSkills = require('./composer-codeagent-skills').mountCodeAgentSkillPicker({
     document, window, input: inputBox, host: tuningControls, before: speedChip, sessionId,
     getSession: () => sessions.get(sessionId), ipcRenderer,

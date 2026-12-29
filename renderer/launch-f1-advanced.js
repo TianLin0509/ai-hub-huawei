@@ -126,6 +126,7 @@ function mountAdvanced({ document, storage, rows, rowsByKey, onToggle = () => {}
     // 每次重画都按本地记录走（同一台机器上次展开就展开；读不到按收起）。
     if (!memoryOnly) open = readOpen(storage);
     const promoted = promotedRows({ open, snap, prompt: extra.prompt });
+    if (extra.exampleDraft) promoted.add('prompt');
     place(promoted);
     // 折叠区里一行都不显示（如 PowerShell）就不出开关。
     const anyAdv = !!snap && advRows.some(key => rowsByKey[key] && !promoted.has(key) && !rowsByKey[key].hidden);

@@ -157,11 +157,18 @@ test('恢复链路：会话元数据、重启元数据、分支、休眠恢复�
   assert.equal(calls[2].opts.permissionMode, undefined, 'autonomous 会话恢复后仍旁路');
 });
 
-test('回归守护：组队成员、群聊、后台助理建会话都不带 permissionMode（主进程缺省 bypass 不变）', () => {
+test('组队、群聊和后台助理保留原默认权限，仅按次确认和指定的只读成员使用安全例外', () => {
   const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
   for (const file of ['main/team/service.js', 'main/ipc/meeting-create-handlers.js', 'main/groupchat/loop-engine.js']) {
     if (!fs.existsSync(path.join(__dirname, '..', file))) continue;
     let text = read(file).replace(/\r\n/g, '\n');
+    if (file === 'main/team/service.js') {
+      // 两处例外都只能收紧权限，且不得影响其他组队。卡片走人工批准，DSH / Codex 只读成员以沙箱起步。
+      const confirm = "...(manual || (driver.enabled() && spec.access === 'read' && ['codex','deepseek-acp'].includes(spec.kind))";
+      const mode = "? { permissionMode: 'default' } : {})";
+      assert.ok(text.split(/\s+/).join(' ').includes(confirm + ' ' + mode));
+      text = text.replace(mode, '');
+    }
     // 2026-12-06 群聊成员「详细配置」：只有用户在详细配置里显式选了才带 permissionMode（成员规格的 detail），
     // 不选时建群参数不变（unit-member-detail-config.test.js 逐字段比对）。这三个函数之外仍不许出现。
     if (file.endsWith('meeting-create-handlers.js')) {

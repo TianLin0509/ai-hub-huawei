@@ -209,13 +209,20 @@ function permissionFor(mode) {
   return { mode: normalized, terminalMode: TERMINAL_MODES[normalized] };
 }
 
+// 旧千问列表的占位名仍按默认线路处理。裸名点了 GLM / DeepSeek 时也要保留型号供校验。
+function namedCompanyModel(text, route) {
+  return route?.id === 'company' && !route.gateway && /^(?:glm|deepseek)(?:[-.\s_]|$)/i.test(text);
+}
 // 线路解析（卡片、终端共用）：返回这次用的线路、模型和要并进会话环境的变量。opts：id、model、permissionMode、autonomous。
 function resolveLaunch(opts = {}, config = {}, dataDir, baseEnv = process.env, { trustCwd = null, mode = null } = {}) {
   dataDir = dataDir || require('./data-dir').getHubDataDir();
   let model = String(opts.model || '').trim();
   const routes = availableRoutes(config, baseEnv, { dataDir, sessionId: opts.id, contextWindowOverride: opts.contextWindowOverride });
   // 卡片里 qwen 报回的模型是不带线路的名字（如 mock-model）：恢复、交接时按名字找回它所在的线路，找不到再用默认线路。
-  if (model && !isHubModel(model)) { const hit = routes.find(r => r.models.includes(model)); model = hit ? `${hit.provider}/${model}` : ''; }
+  if (model && !isHubModel(model)) {
+    const hit = routes.find(r => r.models.includes(model)) || (namedCompanyModel(model, routes[0]) && routes[0]);
+    model = hit ? `${hit.provider}/${model}` : '';
+  }
   const problem = model ? savedRouteProblem(model, routes) : null;
   if (problem) throw Object.assign(new Error(problem.message), { code: 'QWEN_ROUTE_MISSING', route: problem });
   if (!routes.length) throw Object.assign(new Error('Qwen Code 要用 Hub 的模型线路，Hub 里还没有可用的：请在设置里接好公司模型、自有接口、DeepSeek API 或 Token Plan 其中一条'), { code: 'QWEN_ROUTE_MISSING' });
@@ -223,7 +230,14 @@ function resolveLaunch(opts = {}, config = {}, dataDir, baseEnv = process.env, {
   let { provider, id } = splitModel(model);
   const route = routes.find(r => r.provider === provider);
   if (!route) throw Object.assign(new Error('这个 Qwen Code 会话的模型线路不可用，请新建会话重新选模型'), { code: 'QWEN_ROUTE_MISSING' });
-  // 公司线路换了上游后存的模型不在表里：改用这条线路的默认模型（和 opencode、Kimi 一致）。
+  if (id && route.id === 'company' && !route.gateway && !route.models.includes(id)) {
+    const match = route.models.find(name => name.toLowerCase() === id.toLowerCase());
+    if (!match) throw Object.assign(new Error('公司模型里没有 ' + id + '，请刷新模型列表或重新选择。'),
+      { code: 'MODEL_NOT_IN_CATALOG', notSent: true });
+    id = match;
+    model = `${provider}/${id}`;
+  }
+  // 其他线路换了上游后，沿用原有的默认值。
   if (id && !route.models.includes(id)) { id = route.defaultModel; model = `${provider}/${id}`; }
   if (route.own && config.dshApiKeyNeedsInput) throw new Error(require('./own-api-secrets').KEY_NEEDED);
   const root = sessionRoot(dataDir, opts.id);
@@ -351,6 +365,7 @@ function groupDefaultModel(model, routes) {
   if (text && isHubModel(text)) return text;   // 点名了 Hub 线路：照点名的走（线路不在了由 resolveLaunch 报清楚）
   if (text && routes.some(r => r.models.includes(text))) return text;
   const route = routes.find(r => r.id !== 'deepseek') || routes[0];
+  if (namedCompanyModel(text, route)) return `${route.provider}/${text}`;
   return route ? `${route.provider}/${route.defaultModel}` : '';
 }
 function buildQwenCliOptions(kind, opts, config = {}, dataDir, baseEnv = process.env) {

@@ -550,14 +550,29 @@ test('cancelling new group creation leaves no empty group or member', async t =>
   assert.equal(h.created.length, 0); assert.equal(h.groups.size, 0);
 });
 
-for (const action of ['auto-switch-notify', 'stop-and-ask', 'cancel']) test(`team propose and approved creation use the shared model policy (${action})`, async t => {
-  const f = fixture(t, { ids: [NEXT], policy: action === 'cancel' ? 'stop-and-ask' : action });
-  const requests = [];
-  const api = creationApi(t, f, async payload => { requests.push(payload); assert.equal(api.created.length, 0); return action === 'cancel' ? null : NEXT; });
+if (require('../core/coding-driver').enabled()) for (const action of ['auto-switch-notify', 'stop-and-ask']) test(`公司小队拒绝已下架的指定模型，不尝试自动改派 (${action})`, async t => {
+  const f = fixture(t, { ids: [NEXT], policy: action });
+  const api = creationApi(t, f, async () => assert.fail('不应先创建再要求用户改型号'));
   const service = require('../main/team/service').createTeamService({
     getHubDataDir: () => f.dataDir, sessionManager: api.manager, createSession: request => api.createSession(request),
     listAccounts: () => ({ recommendedId: 'pool-a', rows: [{ id: 'pool-a', usable: true, models: [NEXT], modelsAuthoritative: true }] }),
-    commandPath: () => 'fixture-team', submitPrompt: async () => ({ ok: true }),
+    commandPath: () => 'fixture-team', submitPrompt: async () => assert.fail('不得派给其他模型'),
+  });
+  t.after(() => { service.freeze(); service.stop(); });
+  await assert.rejects(service.invoke('lead-0001', 'propose', { goal: 'model policy',
+    members: [{ role: '复核', task: '核对启动入口', account: 'pool-a', model: OLD }] }), /没有指定型号.*GLM-5\.2/);
+  assert.equal(api.created.length, 0);
+});
+
+// 提案时原型号尚在清单里。真正创建前下架，仍要覆盖原来的弹窗、取消和自动选择流程。
+for (const action of ['auto-switch-notify', 'stop-and-ask', 'cancel']) test(`team propose and approved creation use the shared model policy (${action})`, async t => {
+  const f = fixture(t, { ids: [NEXT], policy: action === 'cancel' ? 'stop-and-ask' : action });
+  const requests = [], sent = [];
+  const api = creationApi(t, f, async payload => { requests.push(payload); assert.equal(api.created.length, 0); return action === 'cancel' ? null : NEXT; });
+  const service = require('../main/team/service').createTeamService({
+    getHubDataDir: () => f.dataDir, sessionManager: api.manager, createSession: request => api.createSession(request),
+    listAccounts: () => ({ recommendedId: 'pool-a', rows: [{ id: 'pool-a', usable: true, models: [OLD, NEXT], modelsAuthoritative: true }] }),
+    commandPath: () => 'fixture-team', submitPrompt: async (sid, text) => { sent.push({ sid, text }); return { ok: true }; },
   });
   t.after(() => { service.freeze(); service.stop(); });
   const plan = await service.invoke('lead-0001', 'propose', { goal: 'model policy', members: [{ role: '实现', task: '测试', account: 'pool-a', model: OLD }] });
@@ -566,7 +581,14 @@ for (const action of ['auto-switch-notify', 'stop-and-ask', 'cancel']) test(`tea
   if (action === 'cancel') { assert.equal(result.created.length, 0); assert.match(result.failed[0], /取消.*未创建/); }
   else {
     assert.equal(api.created[0].fixedModel, NEXT);
-    assert.equal(service.listTeams()[0].members[0].model, NEXT);
+    if (require('../core/coding-driver').enabled()) {
+      assert.equal(result.created.length, 0);
+      assert.match(result.failed[0], /启动模型与点名的.*不一致，未发送任务/);
+      await service.flush('lead-0001');
+      assert.equal(sent.filter(x => x.sid === api.created[0].id).length, 0);
+    } else {
+      assert.equal(service.listTeams()[0].members[0].model, NEXT);
+    }
     if (action === 'stop-and-ask') assert.match(requests[0].contextLabel, /负责人.*实现/);
     else assert.match(api.notices.at(-1).message, /负责人.*实现.*原模型.*已换成/);
   }
@@ -714,7 +736,7 @@ test('renderer loss releases the team approval queue and the next approval can c
   const api = creationApi(t, f, gate.request);
   const service = require('../main/team/service').createTeamService({ getHubDataDir: () => f.dataDir, sessionManager: api.manager,
     createSession: request => api.createSession(request), submitPrompt: async () => ({ ok: true }), commandPath: () => 'fixture-team',
-    listAccounts: () => ({ recommendedId: 'pool-a', rows: [{ id: 'pool-a', usable: true, models: [NEXT], modelsAuthoritative: true }] }),
+    listAccounts: () => ({ recommendedId: 'pool-a', rows: [{ id: 'pool-a', usable: true, models: [OLD, NEXT], modelsAuthoritative: true }] }),
   });
   t.after(() => { gate.cancelAll(); service.freeze(); service.stop(); });
   const propose = model => service.invoke('lead-0001', 'propose', { goal: 'queue', members: [{ role: '实现', task: '测试', model }] });
@@ -796,7 +818,7 @@ test('team wake cancellation stops its original queued task and never asks again
   f.manager.getSession = id => id === lead.id ? lead : null; f.manager.isAgentTurnActive = () => false;
   store.saveSessionFile('sleeping-member', { kind: 'codeagent', cwd: f.cwd, ccSessionId: NATIVE, fixedModel: OLD, currentModel: { id: OLD } });
   const service = require('../main/team/service').createTeamService({ getHubDataDir: () => f.dataDir, sessionManager: f.manager,
-    listAccounts: () => ({ recommendedId: 'pool-a', rows: [{ id: 'pool-a', usable: true, models: [NEXT], modelsAuthoritative: true }] }),
+    listAccounts: () => ({ recommendedId: 'pool-a', rows: [{ id: 'pool-a', usable: true, models: [OLD, NEXT], modelsAuthoritative: true }] }),
     createSession: async () => ({ id: 'sleeping-member', kind: 'codeagent', fixedModel: OLD }),
     submitPrompt: async () => ({ ok: true }), commandPath: () => 'fixture-team', now: () => clock, logger: { warn() {} },
     wakeSession: async id => { wakes++; return f.resume({ hubId: id }); },
@@ -833,7 +855,7 @@ test('team wake confirmation resumes the saved member and submits its original k
   f.manager.createSession = (kind, opts) => { const session = originalCreate(kind, opts); session.status = 'idle'; active.set(session.id, session); return session; };
   store.saveSessionFile('sleeping-member', { kind: 'codeagent', cwd: f.cwd, ccSessionId: NATIVE, fixedModel: OLD, currentModel: { id: OLD } });
   const service = require('../main/team/service').createTeamService({ getHubDataDir: () => f.dataDir, sessionManager: f.manager,
-    listAccounts: () => ({ recommendedId: 'pool-a', rows: [{ id: 'pool-a', usable: true, models: [NEXT], modelsAuthoritative: true }] }),
+    listAccounts: () => ({ recommendedId: 'pool-a', rows: [{ id: 'pool-a', usable: true, models: [OLD, NEXT], modelsAuthoritative: true }] }),
     createSession: async () => ({ id: 'sleeping-member', kind: 'codeagent', fixedModel: OLD }),
     submitPrompt: async (id, text) => { if (id === 'sleeping-member') sent.push(text); return { ok: true }; },
     commandPath: () => 'fixture-team', wakeSession: id => f.resume({ hubId: id }),
@@ -910,7 +932,7 @@ for (const action of ['confirm', 'cancel']) test(`sleeping team member model con
   f.manager.getSession = id => id === lead.id ? lead : null; f.manager.isAgentTurnActive = () => false;
   store.saveSessionFile('sleeping-member', { kind: 'codeagent', cwd: f.cwd, ccSessionId: NATIVE, fixedModel: OLD, currentModel: { id: OLD } });
   const service = require('../main/team/service').createTeamService({ getHubDataDir: () => f.dataDir, sessionManager: f.manager,
-    listAccounts: () => ({ recommendedId: 'pool-a', rows: [{ id: 'pool-a', usable: true, models: [NEXT], modelsAuthoritative: true }] }),
+    listAccounts: () => ({ recommendedId: 'pool-a', rows: [{ id: 'pool-a', usable: true, models: [OLD, NEXT], modelsAuthoritative: true }] }),
     createSession: async () => ({ id: 'sleeping-member', kind: 'codeagent', fixedModel: OLD }),
     submitPrompt: async (sid, text) => { if (sid === lead.id) notices.push(text); return { ok: true }; },
     commandPath: () => 'fixture-team', now: () => clock, logger: { warn() {} }, wakeSession: id => f.resume({ hubId: id }),

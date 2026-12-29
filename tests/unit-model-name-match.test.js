@@ -184,13 +184,21 @@ test('组队：显示名写法在计划里换成账号清单的写法', async t 
   assert.equal(h.created[0].opts.model, 'maas-glm-5.2-volcengine-codeagent');
 });
 
-test('组队：模型没选上时退回账号默认模型建会话，成员照常出现并给一行说明', async t => {
+test('组队：点名模型未选上时公司版拒绝代换，旧流程才使用账号默认模型并说明', async t => {
   const h = team(t, async request => {
     if (request.opts.model) throw Object.assign(new Error('原模型 X 不可用'), { code: 'SESSION_MODEL_UNAVAILABLE' });
     return { id: 'member-2xxx', kind: request.kind };
   });
   const p = await h.service.invoke('lead-0001', 'propose', plan('maas-glm-5.2-volcengine-codeagent'));
   const approved = await h.service.decide({ leadSid: 'lead-0001', planId: p.planId, approve: true });
+  if (require('../core/coding-driver').enabled()) {
+    assert.equal(approved.created.length, 0);
+    assert.equal(h.created.length, 1, '未请求账号默认模型');
+    assert.match(approved.failed[0], /原模型 X 不可用/);
+    assert.equal(approved.modelFallbacks, undefined);
+    assert.equal(h.notices.some(n => n.channel === 'session-notice' && n.payload.sessionId === 'member-2xxx'), false);
+    return;
+  }
   assert.equal(approved.created.length, 1);
   assert.deepEqual(approved.failed, []);
   assert.equal(h.created.length, 2);
@@ -211,7 +219,7 @@ for (const message of ['号池账号需要重新登录', 'CodeAgent 启动失败
   assert.equal(approved.modelFallbacks, undefined);
 });
 
-test('组队：模型不可用后默认模型也建不成时才算失败', async t => {
+test('组队：指定模型不在时公司版保留原错误，旧流程继续区分默认账号失效', async t => {
   const h = team(t, async request => {
     if (request.opts.model) throw Object.assign(new Error('原模型 X 不可用'), { code: 'SESSION_MODEL_UNAVAILABLE' });
     throw new Error('号池账号需要重新登录');
@@ -219,7 +227,9 @@ test('组队：模型不可用后默认模型也建不成时才算失败', async
   const p = await h.service.invoke('lead-0001', 'propose', plan('maas-glm-5.2-volcengine-codeagent'));
   const approved = await h.service.decide({ leadSid: 'lead-0001', planId: p.planId, approve: true });
   assert.equal(approved.created.length, 0);
-  assert.match(approved.failed[0], /重新登录/);
+  const strict = require('../core/coding-driver').enabled();
+  assert.equal(h.created.length, strict ? 1 : 2);
+  assert.match(approved.failed[0], strict ? /原模型 X 不可用/ : /重新登录/);
 });
 
 // ---- 复审补充：启动前自动换模型不自取第一条、熔断不算模型不可用、同一次回退只发一条提示 ----

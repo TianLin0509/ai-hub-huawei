@@ -86,7 +86,8 @@ test('三级挂接：成环与超过 3 级拒绝（人话），移动、移到�
   assert.match(h.team.attachSessions({ parentSid: 'solo-0001', sids: ['top-0001'] }).rejected[0].reason, /超过 3 级：目标在第 1 级，被挂会话连同下级共 3 级/);
   // 非 CodeAgent 会话不能当上级。
   h.add('cc-0001', { kind: 'claude' });
-  assert.match(h.team.attachSessions({ parentSid: 'cc-0001', sids: ['solo-0001'] }).rejected[0].reason, /负责人只能是 CodeAgent/);
+  assert.match(h.team.attachSessions({ parentSid: 'cc-0001', sids: ['solo-0001'] }).rejected[0].reason,
+    require('../core/coding-driver').enabled() ? /请选本机已打开的普通.*作为负责人/ : /负责人只能是 CodeAgent/);
 
   const nodes = h.team.teamTree();
   assert.deepEqual(nodes.map(n => [n.sid, n.parentSid, n.depth, n.isLead, n.memberId]),

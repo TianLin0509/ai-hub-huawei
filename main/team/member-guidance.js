@@ -31,4 +31,25 @@ function guardGuidance(access, kind = 'codeagent') {
   return [...lines, ''];
 }
 
-module.exports = { delegationGuidance, guardGuidance, RECEIPT_FORMAT };
+// 编码工作台的小队和单次复核分开。只给成员能执行的命令，不让“只读”同时收到招人的要求。
+function codingMemberRules({ cmd, canHire, deliver, limit, read }) {
+  const lines = [
+    '小队协作',
+    '- 普通告知无需回执。任务、变更或阻塞解除只确认一次。不要只发开工进度。要联系同事，先请负责人开放。',
+    '- 结论附证据路径。卡住、失败或需决定时用 hub team send --to lead --wake --message "原因和需要的帮助"。普通留言满 8 条或最早满 20 分钟，在负责人空闲时合并送达。',
+    deliver
+      ? '- 做完并核实后才用 hub team send --to lead --deliver --message "结论和证据" 交卷一次。负责人处理后成员可休眠，返工会被唤醒。'
+      : '- 做完用 hub team send --to lead --message "结论和证据" 汇报。',
+    `- 查状态用 hub team status，读长消息用 hub team read --id 短号。超过约 ${limit} 字的正文自动保存。多行用 --message-file 代替 --message。`,
+    `- PowerShell 找不到 hub 时，将 hub team 换成 & "${cmd}"。结果不明先查状态，不重复投递。`,
+    read ? '- 只读成员不另开会话。汇报优先直接用 --message，勿为交卷改项目文件。' : '',
+    canHire
+      ? '- 通常由负责人用 hub-team propose 创建成员。确需并行时你也可按 hub driver 提案，再用 hub team send --to m编号 派活并验收。'
+      : '- 需要额外人手就向负责人说明，由负责人用 hub-team propose 创建成员。你不能再招 Hub 成员。',
+    '- 工具内部的子任务不算侧栏成员。已审过同一提交时引用原结论。',
+    ...RECEIPT_FORMAT,
+  ];
+  return lines.filter(Boolean);
+}
+
+module.exports = { delegationGuidance, guardGuidance, RECEIPT_FORMAT, codingMemberRules };

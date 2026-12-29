@@ -23,8 +23,22 @@ async function harness() {
       getSession: id => sessions.get(id) || null, isAgentTurnActive: () => false, getGroupChatLastActivity: () => 0,
       suspendSession: id => { sessions.delete(id); resumable.add(id); return { ok: true }; },
     },
-    createSession: async request => { const id = `member-${++n}xx`; const s = { id, kind: 'codeagent', title: request.opts.title, status: 'idle' }; sessions.set(id, s); resumable.add(id); return s; },
-    submitPrompt: async (sessionId, text) => { sent.push({ sessionId, text }); return { ok: true }; },
+    createSession: async request => {
+      const id = `member-${++n}xx`;
+      const s = { id, kind: 'codeagent', title: request.opts.title, status: 'idle',
+        fixedModel: request.opts.model, transcriptPath: path.join(dataDir, id + '.jsonl') };
+      sessions.set(id, s); resumable.add(id); return s;
+    },
+    submitPrompt: async (sessionId, text) => {
+      sent.push({ sessionId, text });
+      const m = sessions.get(sessionId);
+      // 每次派活独立生成模拟的本轮记录。赛马汇总需要有可核实的参赛者和回执。
+      if (m?.transcriptPath) fs.appendFileSync(m.transcriptPath, JSON.stringify({
+        type: 'assistant', timestamp: new Date(clock.t).toISOString(),
+        message: { role: 'assistant', model: m.fixedModel, content: '赛马的离线答卷' },
+      })+'\n');
+      return { ok: true };
+    },
     listAccounts: () => ({ recommendedId: 'acc-a', rows: [
       { id: 'acc-a', usable: true, models: ['GLM-5.2', 'MiniMax-M3'], modelsAuthoritative: true },
       { id: 'acc-b', usable: true, models: ['GLM-5.2', 'MiniMax-M3'], modelsAuthoritative: true },
@@ -33,7 +47,7 @@ async function harness() {
   });
   const settle = async () => { for (let i = 0; i < 8; i++) { await new Promise(r => setImmediate(r)); await service.flush('lead-0001'); } };
   const until = async (pred, label) => { const end = Date.now() + 20000; while (Date.now() < end) { await settle(); if (pred()) return; await new Promise(r => setTimeout(r, 50)); } throw new Error('timeout ' + label); };
-  return { service, sent, clock, settle, until, dataDir, toLead: () => sent.filter(x => x.sessionId === 'lead-0001'),
+  return { service, sessions, sent, clock, settle, until, dataDir, toLead: () => sent.filter(x => x.sessionId === 'lead-0001'),
     close: () => { service.freeze(); service.stop(); fs.rmSync(dataDir, { recursive: true, force: true }); } };
 }
 const racePlan = members => ({ goal: '修登录竞态', race: true, task: '修复 login.js 的竞态并补测试', members });
@@ -45,6 +59,25 @@ test('赛马计划校验：要同一道题、至少 2 人', async () => {
     await assert.rejects(h.service.invoke('lead-0001', 'propose', { goal: 'g', race: true, members: two() }), /要写 task/);
     await assert.rejects(h.service.invoke('lead-0001', 'propose', racePlan([{ account: 'acc-a' }])), /至少 2 位/);
   } finally { h.close(); }
+});
+
+test('点名赛马的参赛者缺少本轮记录时，不计入成绩单也不收工', { skip: !require('../core/coding-driver').enabled() }, async () => {
+  const h = await harness();
+  try {
+    await h.service.invoke('lead-0001','propose',racePlan(two()));
+    await h.settle();
+    const first = h.sessions.get('member-1xx');
+    first.transcriptPath = '';
+    const reply = await h.service.invoke(first.id,'send',{to:'lead',deliver:true,message:'回答已发，暂时缺少型号证据'});
+    assert.ok(reply.replyModelUnverified);
+    await h.service.invoke('member-2xx','send',{to:'lead',deliver:true,message:'已提交记录'});
+    h.clock.t += RELEASE_AFTER_ACK_MS + 1000;
+    h.service.watch(); await h.settle();
+    const row = h.service.listTeams()[0].members.find(m=>m.sid===first.id);
+    assert.ok(!row.delivered && row.status==='active');
+    assert.ok(!h.toLead().some(m=>m.text.includes('【赛马结果')));
+    assert.ok(h.toLead().some(m=>m.text.includes('回答已发')));
+  } finally {h.close();}
 });
 
 test('参赛者同题开工；交付由 Hub 收着，交齐后只叫醒负责人一次并给成绩单', async () => {

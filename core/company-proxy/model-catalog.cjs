@@ -150,7 +150,33 @@ function seesImages(models, id) {
 // 顺序：精确 id → 菜单名 / 显示名 → 同家族同版本 → 同家族（只往新版本换，且要求的版本比目录里最新的还新时报错）→ 默认模型。
 // 不认识的名字（如 Claude Code 后台用的 claude-haiku-*）落到默认模型，和以前一样。
 // 以前任何带 glm 的名字都落到 GLM-5.2-WX：用户要 5.3 也悄悄给 5.2。现在要的版本没有就明说（error.code = MODEL_NOT_IN_CATALOG）。
-function resolveModel(name, models, defaultId) {
+function unavailable(name, ids) {
+  throw Object.assign(new Error('公司模型里没有 ' + name + '（当前可用：' + ids.slice(0, 12).join('、') +
+    (ids.length > 12 ? ' 等' : '') + '）。请刷新模型列表或重新选择。'), { code: 'MODEL_NOT_IN_CATALOG', status: 422, notSent: true });
+}
+
+// 公司 API 的目录按 ID 选取。不要把一次明确的型号选择改成另一个型号。
+// 无目录时保留已配置的 ID 交给上游校验；框架自己的后台别名仍按默认值处理。
+function gatewayChoice(name, ids, fallback) {
+  const value = text(name);
+  if (!value || /^default$/i.test(value)) return fallback;
+  if (!ids.length) return value;
+  const exact = ids.find(id => id.toLowerCase() === value.toLowerCase());
+  if (exact) return exact;
+  if (familyOf(value)) unavailable(value, ids);
+  return fallback;
+}
+
+// 只对没有精确 ID/菜单匹配的简写做此检查。目录里声明的菜单名可直接映射到内部 ID。
+function fitsSelection(name, m) {
+  const version = versionOf(name);
+  if (version && version !== (versionOf(m.id) || versionOf(m.menuId))) return false;
+  const words = value => String(value || '').toLowerCase().split(/[^a-z0-9]+/);
+  const pins = words(name).filter(w => /^(?:flash|pro|air|lite|plus|max|\d{4,8})$/.test(w));
+  const have = new Set([...words(m.id), ...words(m.menuId)]);
+  return pins.every(p => have.has(p));
+}
+function resolveModel(name, models, defaultId, { strict = false } = {}) {
   const want = text(name), lower = want.toLowerCase();
   const list = Array.isArray(models) && models.length ? models : unionModels(null);
   const fallback = (defaultId && list.find(m => m.id === defaultId)) || defaultModel(list);
@@ -162,7 +188,9 @@ function resolveModel(name, models, defaultId) {
   if (byMenu) return { id: byMenu.id, how: 'menu' };
   const family = familyOf(want);
   if (!family) return { id: fallback.id, how: 'default' };
-  const same = list.filter(m => familyOf(m.id) === family || familyOf(m.menuId) === family);
+  const same = list.filter(m => (familyOf(m.id) === family || familyOf(m.menuId) === family)
+    && (!strict || fitsSelection(want, m)));
+  if (strict && !same.length) unavailable(want, list.map(m => m.id));
   const version = versionOf(want);
   if (!same.length) {
     const error = new Error(`公司模型里没有 ${want}（当前可用：${list.map(m => m.id).join('、')}）`);
@@ -197,4 +225,4 @@ function defaultModel(models) {
 }
 
 module.exports = { CATALOG_PATH, CACHE_FILE, BUILTIN, SAFE_ID, parseCatalog, capabilities, familyOf, versionOf, labelOf,
-  cacheFile, readCache, writeCache, unionModels, modelsFor, seesImages, resolveModel, defaultModel };
+  cacheFile, readCache, writeCache, unionModels, modelsFor, seesImages, resolveModel, gatewayChoice, defaultModel };

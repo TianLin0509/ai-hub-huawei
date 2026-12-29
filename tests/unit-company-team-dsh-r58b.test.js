@@ -17,12 +17,30 @@ function sandbox(t) {
   const config = { companyCli: true, dshBackend: 'proxy', dshUpstream: '',
     acp: { nodePath: node, providers: { 'deepseek-acp': { entryPath: entry, bridgePath: bridge } } } };
   const parent = { ...process.env, CLAUDE_HUB_TEAM_TOKEN: 'parent-team', CLAUDE_HUB_SESSION_ID: 'parent-sid', CLAUDE_HUB_TOKEN: 'parent-hook' };
-  return { build: opts => acp.buildAcpOptions('deepseek-acp', { id: 's1', cwd: root, ...opts }, config, data, parent).launch.env };
+  return { root, parent, build: opts => acp.buildAcpOptions('deepseek-acp', { id: 's1', cwd: root, ...opts }, config, data, parent).launch.env };
 }
+
+test('DSH 命令查找顺序以当前实例为先，保留既有工具，不从任意身份字段继承 PATH', t => {
+  const { root, parent, build } = sandbox(t);
+  const bin = path.join(root, 'team', 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, 'hub'), '');
+  const key = Object.keys(parent).find(k => k.toUpperCase() === 'PATH') || 'Path';
+  const git = path.join(root, 'git');
+  parent[key] = [git, bin, git].join(path.delimiter);
+  const env = build({ hubTeamEnv: { CLAUDE_HUB_CLI: path.join(root, 'team', 'hub.cmd'), PATH: 'not-from-identity' } });
+  const entries = env[key].split(path.delimiter);
+  assert.equal(entries[0], bin);
+  assert.equal(entries.filter(p => p === bin).length, 1);
+  assert.ok(entries.includes(git));
+  assert.ok(!entries.includes('not-from-identity'));
+  assert.equal(build({})[key].split(path.delimiter)[0], git);
+});
 
 test('a DSH team member gets back only its own team identity', t => {
   const env = sandbox(t).build({ hubTeamEnv: { CLAUDE_HUB_SESSION_ID: 's1', CLAUDE_HUB_PORT: '4321', CLAUDE_HUB_TOKEN: 'hook', CLAUDE_HUB_TEAM_TOKEN: 'team-s1',
-    CLAUDE_HUB_DATA_DIR: 'D:/hub-data', OPENAI_API_KEY: 'must-not-pass' } });
+    CLAUDE_HUB_DATA_DIR: 'D:/hub-data', CLAUDE_HUB_CLI: 'D:/hub-data/team/hub.cmd', OPENAI_API_KEY: 'must-not-pass' } });
+  assert.equal(env.CLAUDE_HUB_CLI, 'D:/hub-data/team/hub.cmd');
   assert.deepEqual([env.CLAUDE_HUB_SESSION_ID, env.CLAUDE_HUB_PORT, env.CLAUDE_HUB_TOKEN, env.CLAUDE_HUB_TEAM_TOKEN, env.CLAUDE_HUB_DATA_DIR],
     ['s1', '4321', 'hook', 'team-s1', 'D:/hub-data']);
   assert.notEqual(env.OPENAI_API_KEY, 'must-not-pass', '只补回组队身份那几项');

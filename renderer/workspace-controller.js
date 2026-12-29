@@ -492,7 +492,7 @@
         deepseekRoutes = config.deepseekRoutes || null;
       }
     } catch (error) {
-      accountReadError='账号配置读取失败：'+error.message;
+      if (revision === configReadRevision) accountReadError='账号配置读取失败：'+error.message;
     }
     return hubDefaultModels;
   }
@@ -639,9 +639,13 @@
       const id = pickModelOf(kind, companyDefaultPick(kind));
       return modelOptions.some(option => option.id === id) ? id : modelOptions[0]?.id || '';
     };
-    const model = companyApiKind(kind) ? (modelOptions.some(option => option.id === modelId) ? modelId : savedCompanyModel()) : modelOptions.some(option => option.id === modelId)
+    let model = companyApiKind(kind) ? (modelOptions.some(option => option.id === modelId) ? modelId : savedCompanyModel()) : modelOptions.some(option => option.id === modelId)
       ? modelId
       : resolveDefaultModel(kind, defaultModelConfig(), modelOptions.map(option => option.id));
+    if (kind === 'qwen' && companyApi.isCompany()) {
+      if (rawSelection.followDefault === false && /^hub-company\//.test(modelId)) model = modelId;
+      else if (!modelId && !hubDefaultModels[kind] && modelOptions.some(m => m.id === qwenStatus?.defaultModel)) model = qwenStatus.defaultModel;
+    }
     const effortOptions = EFFORT_KINDS.has(kind) ? effortOptionsFor(kind, model) : [];
     const kindDefaultEffort = defaultEffortFor(kind, { companyApi: companyApiKind(kind) });
     const fallbackEffort = effortOptions.some(([value]) => value === kindDefaultEffort)
@@ -738,7 +742,12 @@
       if (!route || (modelId && modelId !== route.id)) throw new Error('所选 ChatGPT 模型已不可用，请重新选择档位');
       return { model: route.id, effort: route.effort, mcpProfile: 'none', codexSpeedTier: 'inherit' };
     }
-    if (tuning.modelOptions.length > 0 && tuning.model) opts.model = tuning.model;
+    if (kind === 'qwen' && companyApi.isCompany() && selection.followDefault === true) {
+      // 建群弹窗打开后清单仍可能更新。仅传用户保存过的偏好，出厂默认留给启动时解析。
+      if (hubDefaultModels[kind]) opts.model = hubDefaultModels[kind];
+    } else if (kind === 'qwen' && selection.followDefault === false && /^hub-company\//.test(modelId)) {
+      opts.model = modelId;
+    } else if (tuning.modelOptions.length > 0 && tuning.model) opts.model = tuning.model;
     // 群聊成员选了某个 API 源的模型（R2）：成员会话直接带源标识，不改写全局接入方式。
     if (companyApiKind(kind) && /^[a-z0-9_]{1,24}$/.test(String(selection.companyGatewayId || ''))) {
       Object.assign(opts, modelCards.sourceLaunchOpts({ source: 'gateway', gatewayId: selection.companyGatewayId, model: opts.model || modelId }));
@@ -762,7 +771,8 @@
       opts.codexAccountPinned = true;
       opts.codexAutoSwitch = false;
     }
-    if (DEEPSEEK_ROUTE_KINDS.has(kind)) opts.deepseekRoute = tuning.deepseekRoute;
+    // 和启动页可见的接入选项保持一致。公司模型卡已记录来源，不再附带未展示的套餐选项。
+    if (DEEPSEEK_ROUTE_KINDS.has(kind) && !companyApiKind(kind)) opts.deepseekRoute = tuning.deepseekRoute;
     if (kind === 'gemini') opts.antigravityProfile = tuning.antigravityProfile;
     if (kind === 'claude' && !companyApiKind(kind) && claudeBackend !== 'api') {
       opts.claudeProfile = selection.claudeProfile || launchClaudeAccountId();
@@ -1262,20 +1272,27 @@
 
   // Recent workspaces are the primary way to pick an existing path; the OS folder
   // dialog stays available as the fallback for directories Hub has never seen.
+  let recentReadRevision = 0;
   async function loadRecent() {
+    const ticket = ++recentReadRevision;
     try {
-      const listing = await ipcRenderer.invoke('workspace:list');
+      const [listing, disk] = await Promise.all([
+        ipcRenderer.invoke('workspace:list'),
+        ipcRenderer.invoke('workspace:root-disk').catch(() => null),
+      ]);
+      if (ticket !== recentReadRevision) return;
       scratchRoot = (listing && listing.scratchRoot) || scratchRoot;
       workspaceRoot = (listing && listing.root) || workspaceRoot;
       flatWorkRoot = !!(listing && listing.flatRoot);
       rootInvalid = listing && listing.configuredRootError ? { error: listing.configuredRootError, missing: listing.configuredRootMissing || '' } : null;
-      rootDisk = await ipcRenderer.invoke('workspace:root-disk').catch(() => null);
+      rootDisk = disk;
       recommendedItems = ((listing && listing.recommended) || [])
         .filter(item => item && item.path);
       recentItems = ((listing && listing.items) || [])
         .filter(item => item && item.path && !item.legacy)
         .slice(0, RECENT_LIMIT);
     } catch (error) {
+      if (ticket !== recentReadRevision) return;
       recommendedItems = [];
       recentItems = [];
       console.warn('[workspace] recent list failed:', error && error.message);
@@ -2697,6 +2714,14 @@
     const option = modelSelect && modelSelect.selectedOptions && modelSelect.selectedOptions[0];
     return { label: option ? option.textContent.trim() : (selectedModel || ''), source: '', state: '', tip: '', text: '', cards: false };
   }
+  function selectedSourceUnsupported(kind) {
+    const pick = companyPick[kind];
+    if (pick?.source !== 'gateway') return false;
+    const provider = companyProvider[kind];
+    const source = pick.gatewayId && pick.gatewayId !== 'default'
+      ? provider?.apiSources?.find(item => item.id === pick.gatewayId) : provider;
+    return !source || !!source.companySourceUnsupported;
+  }
   function launchSnapshot() {
     const runSelect = document.getElementById('new-session-run-mode');
     const runField = document.getElementById('new-session-run-mode-field');
@@ -2716,6 +2741,7 @@
       modelCards: model.cards,
       modelTouched: modelTouchedByUser,
       companyPick: companyPick[selectedKind] ? { ...companyPick[selectedKind] } : null,
+      ...(selectedSourceUnsupported(selectedKind) ? { companySourceUnsupported: true } : {}),
       companyAccount: companyAccountShown() ? companyProxyChoice : '',
       codeagentRoute: selectedKind === 'codeagent' ? { ...selectedCodeagentRoute } : null,
       codeagentFollowCli,
@@ -3117,8 +3143,8 @@
     existingWorkspace = requestedWorkspace || remembered?.workspace || null;
     if (remembered?.mode === 'existing') {
       const rememberedPath = remembered.workspace.path;
-      void loadRecent().then(paint).catch(() => {});
       require('node:fs').promises.access(rememberedPath).catch(() => {
+        if (revision !== modalRevision || existingWorkspace?.path !== rememberedPath) return;
         lastWorkspace.forget(localStorage);
         if (existingWorkspace?.path === rememberedPath && workspaceMode === 'existing') { workspaceMode = 'default'; existingWorkspace = null; paint(); }
       });
@@ -3137,22 +3163,25 @@
     // 默认」来推断：同步那次 paint 可能已经把值换成了 options[0]（出厂默认不在
     // 当前清单里时就会这样），判据直接落空、用户设的默认值被丢掉；反过来，用户
     // 手选的模型若恰好等于出厂默认，又会被这次回读悄悄改掉。
-    void loadHubDefaultModels().then(async () => {
-      if (revision !== modalRevision) return;
-      const kind = selectedKind;
+    const openingKind = selectedKind;
+    const stillOpening = () => revision === modalRevision && openingKind === selectedKind && menuEl.style.display !== 'none';
+    // 先恢复用户的默认模型，再据此选中公司卡。目录和账号池仍在同一轮并行读取。
+    void loadHubDefaultModels().then(() => {
+      if (!stillOpening()) return;
       prepareLaunchAuth();
-      await loadModelCatalog(kind);
-      if (revision !== modalRevision || kind !== selectedKind) return;
+      return loadModelCatalog(openingKind);
+    }).then(() => {
+      if (!stillOpening()) return;
       if (!tuningTouchedByUser) applyTuningMemory(selectedKind);
       paint();
-    }).catch(() => {});
+    }).catch(() => { if (stillOpening()) showCatalogReadError(); });
     setError('');
     renderRecommendations();
     renderRecent();
     paint();
     // 「默认」档的页脚要显示真实的工作根路径，所以打开时就得先拿到 workspace:list，
     // 而不是等用户切到「选择已有路径」才加载 —— 否则默认档一直显示占位文案。
-    void loadRecent().then(() => { renderRecommendations(); renderRecent(); paint(); });
+    void loadRecent().then(() => { if (revision === modalRevision) paint(); });
     // 必须是 flex：.new-session-menu 用 column flex 把 head/footer 固定、中段滚动。
     // 早期这里写的是 'block'，内联样式压过 CSS 的 display:flex，
     // 于是 .session-create-body 拿不到 flex 高度，overflow-y 不生效，
@@ -3164,9 +3193,6 @@
     window.dispatchEvent(new CustomEvent('launch-center:session-opened'));
     const selected = menuEl.querySelector(`.new-session-option[data-kind="${DEEPSEEK_PANEL_KINDS.has(selectedKind) ? 'deepseek' : selectedKind}"]`);
     if (selected) selected.focus();
-    void loadRecent().then(paint);
-    // 每次打开都向当前 CLI 目录服务取一次（main 有短 TTL），不把模型表冻结到 Hub 启动时。
-    void loadModelCatalog(selectedKind).then(paint);
     // opencode、Hermes 的卡片徽标靠各自的状态检查；还没查过就顺手查一次（只查一次，装好后安装流程会重查）。
     if (!opencodeStatus && selectedKind !== 'opencode' && menuEl.querySelector('.new-session-option[data-kind="opencode"]')) void loadModelCatalog('opencode').then(paint);
     if (!hermesStatus && selectedKind !== 'hermes' && menuEl.querySelector('.new-session-option[data-kind="hermes"]')) void loadModelCatalog('hermes').then(paint);
@@ -3247,9 +3273,56 @@
     if (kind === 'codeagent') selectedCodeagentRoute = next.codeagentRoute;
   }
 
-  async function loadCompanyApiCatalog(kind) {
-    const result = await ipcRenderer.invoke('company-api:get');
-    if (!result?.ok) throw new Error('自有 API 配置读取失败');
+  function showCatalogReadError() {
+    setError('暂时读不到模型配置，请重新点选当前工具。', { quiet: true });
+  }
+
+  // 只在同一轮刷新内共用结果。下一次打开、登录或更换来源时始终重新查。
+  let companyReadRevision = 0, appliedCompanyRevision = 0;
+  const latestRead = require('./latest-launch-read').latestLaunchRead();
+  function launchReads() {
+    let config, pool;
+    return {
+      company() {
+        if (!config) {
+          const ticket = ++companyReadRevision;
+          config = ipcRenderer.invoke('company-api:get').then(result => {
+            if (!result?.ok) throw new Error('模型配置读取失败');
+            if (ticket > appliedCompanyRevision && result.proxy !== undefined) {
+              appliedCompanyRevision = ticket;
+              companyProxyStatus = result.proxy;
+            }
+            return result;
+          });
+        }
+        return config;
+      },
+      pool() {
+        if (!pool) {
+          pool = latestRead('pool', async current => {
+            const status = await ipcRenderer.invoke('codeagent-pool:list').catch(() => null);
+            if (!current()) return;
+            if (status && status.ok !== false) { codeagentPool = status; codeagentPoolError = ''; }
+            else codeagentPoolError = '账号状态暂时读取失败';
+          });
+        }
+        return pool;
+      },
+    };
+  }
+
+  function loadCompanyApiCatalog(kind, reads = launchReads()) {
+    return latestRead(kind, current => readCompanyCatalog(kind, reads, current));
+  }
+
+  async function readCompanyCatalog(kind, reads, current) {
+    if (!current()) return;
+    const [result, codeagentInstalled] = await Promise.all([
+      reads.company(),
+      require('./codeagent-preference').refresh(ipcRenderer).catch(() => null),
+      reads.pool(),
+    ]);
+    if (!current()) return;
     const provider = result.providers?.[kind] || {};
     companyApiBackend[kind] = provider.backend || 'local';
     companyProvider[kind] = provider;
@@ -3258,9 +3331,6 @@
       require('./company-route-view').setSourceLabels(Object.fromEntries([['default', provider?.gatewayLabel || 'API 网关'],
         ...modelCards.apiSources(provider).map(s => [s.id, s.label])]));
     } catch { /* 名字更新失败只影响显示 */ }
-    if (result.proxy !== undefined) companyProxyStatus = result.proxy;
-    // 默认卡、模型清单都要看本机有没有 CodeAgent（没有就不默认公司模型），先等这次检测出结果（已测过时立即返回）。
-    const codeagentInstalled = await require('./codeagent-preference').refresh(ipcRenderer).catch(() => null);
     // 模型清单与模型卡同源（R49）：公司模型 / API 网关 / 自有接口 / 沿用本机 CLI 配置，卡上不显示的这里也不列；每项带 route。
     // 隐藏的模型下拉、会话内切换和群聊成员都读它。一个也没有时存空表，不回落到官方模型清单。
     const models = modelCards.modelOptions(kind, provider, companyProxyStatus, { codeagentInstalled });
@@ -3278,10 +3348,6 @@
       }
     }
     if (selectedKind === kind) selectedModel = companyPickModel(kind);
-    // 账号下拉（公司模型）：和 CodeAgent 同一份号池状态。读不到不挡建会话，自动挑号照常可用。
-    await ipcRenderer.invoke('codeagent-pool:list').then(status => {
-      if (status && status.ok !== false) { codeagentPool = status; codeagentPoolError = ''; } else codeagentPoolError = '账号状态暂时读取失败';
-    }).catch(() => { codeagentPoolError = '账号状态暂时读取失败'; });
     return { ok: true, models, source: 'company-api' };
   }
 
@@ -3344,7 +3410,7 @@
 
   function loadModelCatalog(kind, options = {}) {
     const base = String(kind || '').replace(/-resume$/, '');
-    if (companyApiKind(base)) return loadCompanyApiCatalog(base);
+    if (companyApiKind(base)) return loadCompanyApiCatalog(base, options.reads);
     if (base === 'gemini') {
       const profileId=options.antigravityProfile || antigravityAccountId;
       return ipcRenderer.invoke('antigravity:model-catalog',{profileId}).then(result=>{
@@ -3376,7 +3442,7 @@
     }).catch(error => { console.warn('[zcode-status]', error.message); zcodeStatus = null; return null; });
     // Qwen Code：Hub 模型线路（公司版公司线路排最前）；装没装也在这里拿。没有线路时保留原来的模型清单，由提示说明缺什么。
     if (base === 'qwen') return ipcRenderer.invoke('qwen:status', { background: !!options.background }).then(status => {
-      if (Array.isArray(status?.models) && status.models.length) setRuntimeModelOptions('qwen', status.models.filter(m => m.id));
+      if (Array.isArray(status?.models) && status.models.length) setRuntimeModelOptions('qwen', status.models.filter(m => m.id), { keepEmpty: !!status.companyRoute });
       qwenStatus = status || null;
       return status;
     }).catch(error => { console.warn('[qwen-status]', error.message); qwenStatus = null; return null; });
@@ -3409,24 +3475,24 @@
     if (base === 'codex') return loadCodexTuningCatalog(options);
     if (base === 'claude') return loadClaudeModelCatalog(options);
     // CodeAgent：已知模型 + 本机回答里实际出现过的模型（如公司的 deepseek… 内部名）。
-    if (base === 'codeagent') return ipcRenderer.invoke('codeagent-pool:list').then(status => {
-      if (status && status.ok !== false) { codeagentPool = status; codeagentPoolError = ''; }
-      else codeagentPoolError = '账号状态暂时读取失败';
-    }).catch(() => { codeagentPoolError = '账号状态暂时读取失败'; }).then(() => {
-      const unavailable = codeagentPoolRequested() && (!codeagentUsesPool() || (codeagentAccount === 'pool-manual' && !codeagentManualPick()));
-      if (unavailable) { setRuntimeModelOptions('codeagent', []); return null; }
-      return ipcRenderer.invoke('codeagent:models', { account: codeagentUsesPool() ? 'pool' : 'personal', poolAccount: codeagentManualPick() || undefined });
-    }).then(result => {
-      // 实时读到的可用模型数（R45）：静态兜底清单不算，没读到时为 null。
-      codeagentLiveUsable = result && Array.isArray(result.options) ? result.options.filter(option => !option.unavailable).length : null;
-      if (result && Array.isArray(result.options)) {
-        setRuntimeModelOptions('codeagent', result.options.filter(option => !option.unavailable));
-        codeagentUnavailableOptions = result.options.filter(option => option.unavailable);
-      }
-      codeagentCatalog = result?.catalog || null;
-      codeagentDefaultModel = result && typeof result.defaultModel === 'string' ? result.defaultModel : '';
-      if (codeagentUnavailableOptions.some(option => option.id.toLowerCase() === codeagentDefaultModel.toLowerCase())) codeagentDefaultModel = '';
-      return result;
+    if (base === 'codeagent') return latestRead(base, async current => {
+        if (!current()) return;
+        await (options.reads || launchReads()).pool();
+        if (!current()) return;
+        const unavailable = codeagentPoolRequested() && (!codeagentUsesPool() || (codeagentAccount === 'pool-manual' && !codeagentManualPick()));
+        if (unavailable) setRuntimeModelOptions('codeagent', []);
+        const result = unavailable ? null : await ipcRenderer.invoke('codeagent:models', { account: codeagentUsesPool() ? 'pool' : 'personal', poolAccount: codeagentManualPick() || undefined });
+        if (!current()) return;
+        // 实时读到的可用模型数（R45）：静态兜底清单不算，没读到时为 null。
+        codeagentLiveUsable = result && Array.isArray(result.options) ? result.options.filter(option => !option.unavailable).length : null;
+        if (result && Array.isArray(result.options)) {
+          setRuntimeModelOptions('codeagent', result.options.filter(option => !option.unavailable));
+          codeagentUnavailableOptions = result.options.filter(option => option.unavailable);
+        }
+        codeagentCatalog = result?.catalog || null;
+        codeagentDefaultModel = result && typeof result.defaultModel === 'string' ? result.defaultModel : '';
+        if (codeagentUnavailableOptions.some(option => option.id.toLowerCase() === codeagentDefaultModel.toLowerCase())) codeagentDefaultModel = '';
+        return result;
     }).catch(error => { console.warn('[codeagent-models]', error.message); return null; });
     return Promise.resolve(null);
   }
@@ -3435,7 +3501,8 @@
     if (companyApi.isCompany()) {
       // Hub 线路工具的状态查询可能要等本机反代（最多 15 秒）：单独后台查、各自查完再刷新，不拖慢 CodeAgent / Claude / Codex 的主目录绘制。
       HUB_ROUTE_TOOL_KINDS.forEach(kind => { void loadModelCatalog(kind, { background: true }).then(() => paint()).catch(() => {}); });
-      return Promise.all(['claude', 'codex', 'deepseek-acp', 'codeagent'].map(kind => loadModelCatalog(kind)));
+      const reads = launchReads();
+      return Promise.all(['claude', 'codex', 'deepseek-acp', 'codeagent'].map(kind => loadModelCatalog(kind, { reads })));
     }
     return Promise.all([
       loadClaudeModelCatalog(options),
@@ -3890,7 +3957,8 @@
         const r = await ipcRenderer.invoke('company-proxy:refresh-models');
         if (!r?.ok) text = `没刷新成功：${r?.error || '没取到模型目录'}，先用原来的清单`;
         else {
-          for (const k of Object.keys(companyProvider)) if (companyApiKind(k)) await loadCompanyApiCatalog(k);
+          const reads = launchReads();
+          await Promise.all(Object.keys(companyProvider).filter(companyApiKind).map(k => loadCompanyApiCatalog(k, reads)));
           const now = modelCards.companyModels(companyProvider[kind]), added = now.filter(m => !before.has(m.id)).map(m => m.label || m.id);
           text = `已从 CodeAgent 取到 ${now.length} 个模型${added.length ? '，新增 ' + added.join('、') : '，和原来一样'}${r.catalog?.lastError ? '（有的号没取到，沿用它上次的清单）' : ''}`;
         }
@@ -3977,7 +4045,7 @@
       if (!menuEl || menuEl.style.display === 'none' || (change && change.probing)) return;
       if (selectedKind === 'codeagent') { void loadModelCatalog('codeagent').then(paint).catch(() => {}); return; }
       // 公司模型的账号下拉：号登录完成、暂停或恢复后跟着刷新。
-      if (companyAccountShown()) void ipcRenderer.invoke('codeagent-pool:list').then(status => { if (status && status.ok !== false) { codeagentPool = status; codeagentPoolError = ''; } paint(); }).catch(() => {});
+      if (companyAccountShown()) void launchReads().pool().then(paint);
     });
 
     menuEl.querySelectorAll('.new-session-option').forEach(button => {
@@ -3990,10 +4058,13 @@
         setError('');
         paint();
         prepareLaunchAuth();
-        const kindNow = selectedKind;
+        const kindNow = selectedKind, revision = modalRevision;
         void loadModelCatalog(kindNow).then(() => {
+          if (revision !== modalRevision || kindNow !== selectedKind) return;
           if (kindNow === selectedKind && !tuningTouchedByUser && tuningMemory.has(kindNow)) applyTuningMemory(kindNow);
           paint();
+        }).catch(() => {
+          if (revision === modalRevision && kindNow === selectedKind && menuEl.style.display !== 'none') showCatalogReadError();
         });
       });
     });
@@ -4482,8 +4553,9 @@
   }
   // 打开详细配置前读一次该 AI 的模型目录与号池（与启动中心同一个读取函数）；读不到不挡打开，按已有数据画。
   async function loadMemberLaunchState(kind) {
-    await Promise.all([loadHubDefaultModels(), Promise.resolve(loadModelCatalog(kind)).catch(() => null),
-      ipcRenderer.invoke('codeagent-pool:list').then(status => { if (status && status.ok !== false) codeagentPool = status; }).catch(() => {})]);
+    const reads = launchReads();
+    await loadHubDefaultModels();
+    await Promise.all([Promise.resolve(loadModelCatalog(kind, { reads })).catch(() => null), reads.pool()]);
   }
 
   window.WorkspaceController = {
@@ -4552,7 +4624,10 @@
     loadCodexTuningCatalog,
     loadModelCatalog,
     loadPrimaryModelCatalogs,
-    loadSessionDefaults: () => Promise.all([loadHubDefaultModels(), loadPrimaryModelCatalogs()]),
+    loadSessionDefaults: async () => {
+      const defaults = await loadHubDefaultModels();
+      return [defaults, await loadPrimaryModelCatalogs()];
+    },
     // 建群弹窗与新建面板共用 DeepSeek 接入的记忆与可用性。
     deepseekRouteState: () => ({ route: deepseekRoute, routes: deepseekRoutes }),
     deepseekRouteStatus: route => deepseekRouteStatus(deepseekProfile.normalizeRoute(route) || deepseekRoute),

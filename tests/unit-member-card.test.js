@@ -309,6 +309,16 @@ function teamHarness(t, config) {
   t.after(() => { service.freeze(); service.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
   return { service, created, sent, dir };
 }
+function checkLeadCommands(h, text) {
+  const cmd = path.join(h.dir, 'hub-team.cmd');
+  if (require('../core/coding-driver').enabled()) {
+    assert.ok(text.includes('hub team send --to lead --wake --message'));
+    assert.ok(text.includes('hub team status'));
+    assert.ok(text.includes('& "' + cmd + '"'), '找不到 hub 时仍须提供能在 PowerShell 调用的完整路径');
+  } else {
+    assert.ok(text.includes('"' + cmd + '" send --to lead'));
+  }
+}
 async function recruitOne(h) {
   const plan = await h.service.invoke('lead-0001', 'propose', { goal: '目标', members: [{ role: '实现', task: '做事', account: 'pool-a', model: 'GLM-5.2' }] });
   await h.service.decide({ leadSid: 'lead-0001', planId: plan.planId, approve: true });
@@ -322,7 +332,7 @@ test('组队（开关打开时）：CodeAgent 成员走卡片，开工消息与�
   assert.equal(h.created[0].opts.codeagentMemberCard, true);
   assert.equal(h.created[0].opts.codeagentRunMode, 'serve');
   assert.equal(h.created[0].opts.memberGuard, true, '守卫标记照旧带上（改回终端时 hook 守卫生效）');
-  assert.ok(text.includes(`"${path.join(h.dir, 'hub-team.cmd')}" send --to lead`));
+  checkLeadCommands(h, text);
   assert.ok(!text.includes('卡片方式运行'));
   const status = await h.service.invoke('lead-0001', 'status');
   assert.equal(status.members.find(m => m.memberId === 'm1').runtime.mode, 'card');
@@ -332,7 +342,7 @@ test('开关关（memberRunMode=pty）：成员全部走终端，开工消息用
   const text = await recruitOne(h);
   assert.equal(h.created[0].opts.codeagentMemberCard, undefined);
   assert.equal(h.created[0].opts.codeagentRunMode, 'pty', '显式终端（终审 4：不让主线默认填成共享 serve）');
-  assert.ok(text.includes(`"${path.join(h.dir, 'hub-team.cmd')}" send --to lead`));
+  checkLeadCommands(h, text);
   assert.ok(!text.includes('卡片方式运行'));
 });
 

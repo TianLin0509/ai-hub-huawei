@@ -10,6 +10,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const route = require('../core/api-source-route');
+const coding = require('../core/coding-model-policy').enabled();
+const unavailable = { code: 'MODEL_NOT_IN_CATALOG', notSent: true };
 
 test('companyPinned：只认公司版 + Claude/Codex/DSH + 公司模型线路（没有网关上游、没有源 id）', () => {
   assert.equal(route.companyPinned('claude', { companyRoute: 'proxy' }, true), true);
@@ -35,10 +37,12 @@ test('companyLaunchValues / companyDshConfig：全局是网关时，这一个会
   assert.deepEqual([d.dshBackend, d.dshUpstream, d.dshApiModel], ['proxy', '', 'x']);
 });
 
-test('公司线路认不了网关模型名时回到公司默认模型（固定线路后不会把网关模型名发给 CodeAgent 账号）', () => {
+test('公司线路不把网关独有型号发给 CodeAgent，公司模型会话须明确告知点名不可用', () => {
   const proxy = require('../core/company-model-proxy');
-  const fallback = proxy.launchModel('Qwen/Qwen3-235B-A22B', { gateway: false });
-  assert.ok(fallback && fallback !== 'Qwen/Qwen3-235B-A22B', fallback);
+  const select = () => proxy.launchModel('Qwen/Qwen3-235B-A22B', { gateway: false });
+  if (coding) assert.throws(select, unavailable);
+  else assert.equal(select(), proxy.DEFAULT_MODEL);
+  assert.equal(proxy.launchModel('', { gateway: false }), proxy.DEFAULT_MODEL);
 });
 
 test('carryFields：公司模型会话改建时带回 companyRoute=proxy；网关会话口径不变', () => {
@@ -59,7 +63,10 @@ function dshSandbox(t) {
   fs.mkdirSync(proxy.proxyDir(data), { recursive: true });
   fs.writeFileSync(proxy.endpointFile(data), JSON.stringify({ port: 18080, key: 'a'.repeat(40) }));
   fs.mkdirSync(path.join(data, 'api-gateway'), { recursive: true });
-  fs.writeFileSync(path.join(data, 'api-gateway', 'gateway.json'), JSON.stringify({ encryptedKey: 'x', models: ['Qwen/Qwen3-235B-A22B'], model: 'Qwen/Qwen3-235B-A22B' }));
+  const gateway = require('../core/api-gateway');
+  fs.writeFileSync(gateway.file(data), JSON.stringify({ baseURL: gateway.DEFAULT_BASE_URL, encryptedKey: 'x',
+    models: ['Qwen/Qwen3-235B-A22B'], model: 'Qwen/Qwen3-235B-A22B' }));
+  assert.deepEqual(gateway.read(data).models, ['Qwen/Qwen3-235B-A22B'], '对照来源须由工作台正常识别');
   const entry = path.join(root, 'dsh.js'); fs.writeFileSync(entry, '');
   const node = path.join(root, 'node.exe'); fs.writeFileSync(node, '');
   const bridge = path.join(root, 'bridge'); fs.mkdirSync(bridge); fs.writeFileSync(path.join(bridge, 'package.json'), '{}');
@@ -73,10 +80,18 @@ test('DSH：公司模型会话恢复时全局已是网关 → 仍按公司模型
   const company = proxyDefault();
   const pinned = build({ companyRoute: 'proxy', model: company });
   assert.equal(pinned.model, company);
-  const drifted = build({ model: company });
-  assert.equal(drifted.model, 'Qwen/Qwen3-235B-A22B', '对照：没有线路记录的会话照旧跟全局（网关）');
-  const pinnedGatewayName = build({ companyRoute: 'proxy', model: 'Qwen/Qwen3-235B-A22B' });
-  assert.notEqual(pinnedGatewayName.model, 'Qwen/Qwen3-235B-A22B', '固定公司线路时网关模型名不会被带去公司线路');
+  const gatewayOnly = 'Qwen/Qwen3-235B-A22B';
+  assert.equal(build({}).model, gatewayOnly, '未选线路和型号才沿用全局默认值');
+  assert.equal(build({ model: gatewayOnly }).model, gatewayOnly);
+  const drifted = () => build({ model: company });
+  const pinnedGatewayName = () => build({ companyRoute: 'proxy', model: gatewayOnly });
+  if (coding) {
+    assert.throws(drifted, unavailable);
+    assert.throws(pinnedGatewayName, unavailable);
+  } else {
+    assert.equal(drifted().model, gatewayOnly);
+    assert.equal(pinnedGatewayName().model, company);
+  }
 });
 function proxyDefault() { return require('../core/company-model-proxy').DEFAULT_MODEL; }
 

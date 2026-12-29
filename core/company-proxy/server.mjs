@@ -27,7 +27,7 @@ import { createAccountRouter, PERSONAL } from './account-router.mjs';
 import { resolveUpstreamProfile, loadSigner, ProfileError, STRUCTURAL_FALLBACK_CODES, zoneFromLetter } from './upstream-profile.mjs';
 import { spawnRecoveredSignerWorker } from './signer-worker.mjs';
 import { KIND, createClaudeAdapter, createCodexAdapter, createDshAdapter, collectAnthropicMessage } from './adapters.mjs';
-import { createGatewayProvider, NATIVE_MESSAGES, NATIVE_AUTO, NATIVE_FALLBACK_HEADER } from './gateway-provider.mjs';
+import { createGatewayProvider, normalizeStream, NATIVE_MESSAGES, NATIVE_AUTO, NATIVE_FALLBACK_HEADER } from './gateway-provider.mjs';
 import { createNativeProbe, nativeProbeKey, nativeUnsupported, ENDPOINT_STATUS } from './native-probe.mjs';
 // 自动直通的回落（只在本文件内用）：TO_CHAT = 把同一条 Claude 请求转成 chat 的函数；FELL_BACK = 实际重发出去的 chat 请求体。
 const TO_CHAT = Symbol('gateway-native-to-chat');
@@ -165,7 +165,8 @@ export function hasMedia(body) {
   return Array.isArray(body?.messages) && body.messages.some(m => scan(m?.content));
 }
 // 网关会话的模型名：网关表里有就原样用；别的名字（Claude Code 后台的 haiku 名、旧的公司模型名）落到默认模型。
-export function gatewayModel(gateway, name) {
+export function gatewayModel(gateway, name, strict = false) {
+  if (strict) return modelCatalog.gatewayChoice(name, gateway.models, gateway.defaultModel);
   const value = typeof name === 'string' ? name.trim() : '';
   if (value && (gateway.models.includes(value) || !gateway.models.length)) return value;
   return gateway.defaultModel;
@@ -450,6 +451,9 @@ const uuidFrom = value => {
 
 export async function main(argv = process.argv.slice(2), { env = process.env } = {}) {
   const opts = parseArgs(argv);
+  const strict = env.AI_HUB_STRICT_MODEL_SELECTION === '1';
+  // 公司目录才按指定版本严格校验。独立的自有地址仍允许用上游别名。
+  const strictGateway = config => strict && hubModule('../coding-model-policy.js').trustedGateway(config.baseURL);
   const key = env.AI_HUB_COMPANY_PROXY_KEY || '';
   if (!/^[A-Za-z0-9]{32,128}$/.test(key)) throw new Error('AI_HUB_COMPANY_PROXY_KEY is missing or invalid');
   const workDir = join(opts.dataDir, 'company-model-proxy');
@@ -793,7 +797,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
       return store.visionModel;
     }
     try {
-      const hit = modelCatalog.resolveModel(name, catalog.models);
+      const hit = modelCatalog.resolveModel(name, catalog.models, '', { strict });
       if (hit.how === 'retired-upgrade') log(`model ${String(name).slice(0, 80)} not in catalog any more; using newer ${hit.id}`);
       return hit.id;
     } catch (error) {
@@ -868,7 +872,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
   const configureGateway = (config, why = 'start', id = DEFAULT_GATEWAY_ID) => {
     if (!config) { if (gateways.delete(id) && why !== 'start') log(`API gateway ${id} cleared (${why})`); return; }
     const provider = createGatewayProvider({ baseURL: config.baseURL, apiKey: config.apiKey, headerAuth: config.headerAuth, protocol: config.protocol, bearer: config.bearer, headerTimeoutMs: config.headerTimeoutMs,
-      firstTokenMs: config.firstTokenMs, models: config.models, group: config.group, noThinking: config.noThinking,
+      firstTokenMs: config.firstTokenMs, models: config.models, group: config.group, noThinking: config.noThinking, strict: strictGateway(config),
       ownError: (...args) => errorResponse(...args), log,
       onWait: ({ request, sessionTag, waiting, since, attempt }) => { if (waiting) gatewayWaiting.set(request, { tag: sessionTag, since, attempt }); else gatewayWaiting.delete(request); } });
     gateways.set(id, { config, provider });
@@ -981,9 +985,15 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
         if (response.ok) stats.ok++; else { stats.failed++; stats.lastError = `upstream HTTP ${response.status}`; }
         log(`${kind} ${body.model} -> HTTP ${response.status} via ${router.accountFor(sessionTag) || '-'} in ${Date.now() - started}ms`);
         if (!response.body) return response;
+        // 此处已经拿到上游响应，型号冲突直接传给客户端，不进入首包重试或换号。
+        const checked = strict && response.ok && /^text\/event-stream/i.test(response.headers.get('content-type') || '')
+          ? new Response(normalizeStream(response.body, body.model, { strict, passthrough: true,
+            onMismatch() { stats.lastError = 'MODEL_MISMATCH'; log('company MODEL_MISMATCH'); } }),
+            { status: response.status, headers: response.headers })
+          : response;
         handedOff = true; // the body now releases the slot
         const headersMs = Date.now() - started;
-        return releaseOnEnd(response, timing => {
+        return releaseOnEnd(checked, timing => {
           done();
           if (response.ok && timing?.chunks) log(`${kind} ${body.model} stream: ${timing.chunks} chunks, first +${timing.firstMs}ms, last +${timing.lastMs}ms after headers (${headersMs}ms)`);
         });
@@ -1005,7 +1015,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
   // ---------- HTTP ----------
   const common = { maxTokensCap: opts.maxTokensCap, defaultModel: modelCatalog.defaultModel(catalog.models).id,
     // 网关会话但源不在（已删、没配 key）：模型名原样放过去，到 gated.complete 再说人话，不当成公司模型名校验失败。
-    resolve: name => { if (!als.getStore()?.gateway) return resolveCompanyModel(name); const g = gatewayConfigNow(); return g ? gatewayModel(g, name) : (String(name || '').trim() || 'unknown'); } };
+    resolve: name => { if (!als.getStore()?.gateway) return resolveCompanyModel(name); const g = gatewayConfigNow(); return g ? gatewayModel(g, name, strictGateway(g)) : (String(name || '').trim() || 'unknown'); } };
   const imagesFor = model => keepsImages(catalog.models, model, { gateway: !!als.getStore()?.gateway, baseURL: gatewayConfigNow()?.baseURL || '' });
   const claude = createClaudeAdapter({ ...common, companyImages: imagesFor, onStreamFailure: line => log(`[claude] stream failed ${line}`) }), codex = createCodexAdapter({ ...common, companyImages: true,
     keepImages: imagesFor, onStreamFailure: line => log(`[codex] stream failed ${line}`), onModelAlias: ({ requested, upstream }) => log(`[codex] upstream-model-alias requested=${requested} upstream=${upstream}`) }), dsh = createDshAdapter({ ...common, keepTemplateKwargs: () => !!gatewayConfigNow(), companyImages: imagesFor,
@@ -1018,7 +1028,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
       // 后台轻任务改用源配的快模型（R2）：在转换之前改，后面的直通与思考判断都按快模型算。
       const fast = fastRoute(gatewayConfig, body, { kind: 'claude', sessionTag: als.getStore()?.sessionTag || '' });
       if (fast) { log(`claude background request ${body.model} -> fast model ${fast}`); body = { ...body, model: fast }; }
-      const model = gatewayModel(gatewayConfig, body.model);
+      const model = gatewayModel(gatewayConfig, body.model, strictGateway(gatewayConfig));
       // 直通的三种情况：目录声明了（老规则）；或自动直通开着、这个模型没被认定「不支持」（第一次试，或之前试过可以）。
       // 用户在能力表对这个模型点了「改回转 chat」（chatOnly）一律转 chat。
       const nativeOnly = gatewayConfig.protocol === 'anthropic';
@@ -1101,7 +1111,8 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
   const status = () => ({ ok: true, ready: startup.ready, code: startup.code, message: startup.message, missing: startup.missing, diagnostics: startup.diagnostics || null,
     zone: startup.zone, firstInit: startup.firstInit, fallback: startup.firstInit?.fallback?.active ? startup.firstInit.fallback : null,
     version: VERSION, mock: opts.mock, pid: process.pid, workerPid: upstream?.signer?.workerPid || null, port: opts.port, models: catalog.models.map(m => m.id),
-    modelCatalog: { source: catalog.source, refreshedAt: catalog.refreshedAt, lastError: catalog.lastError, models: catalog.models.map(m => ({ id: m.id, label: m.label })) }, systemCa, stats, router: router.snapshot(),
+    modelCatalog: { source: catalog.source, refreshedAt: catalog.refreshedAt, lastError: catalog.lastError,
+      initializing: !!catalog.running && !catalog.refreshedAt, models: catalog.models.map(m => ({ id: m.id, label: m.label })) }, systemCa, stats, router: router.snapshot(),
     gateway: (() => {
       const def = gateways.get(DEFAULT_GATEWAY_ID)?.config;
       const sources = Object.fromEntries([...gateways].map(([id, { config }]) => [id, { models: config.models, defaultModel: config.defaultModel, fastModel: config.fastModel || '' }]));

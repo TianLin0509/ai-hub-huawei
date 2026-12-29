@@ -121,7 +121,11 @@ test('Hub 侧清单现读反代存的目录；没有目录时是内置的两个'
     assert.equal(proxy.normalizeModel('glm-5.3', dataDir), 'maas-glm-5-3-260814');
     assert.equal(proxy.companyModels(dataDir)[1].label, 'DeepSeek V4.1 Flash', '目录里菜单名就是上游名时沿用以前的好读名字');
     assert.throws(() => proxy.normalizeModel('glm-5.9', dataDir), /没有 glm-5\.9/);
-    assert.equal(proxy.launchModel('glm-5.9', { dataDir }), 'GLM-5.2-WX', '启动时不认识的落到默认、不报错（同以前）');
+    if (require('../core/coding-driver').enabled()) {
+      assert.throws(() => proxy.launchModel('glm-5.9', { dataDir }), { code: 'MODEL_NOT_IN_CATALOG', notSent: true });
+    } else {
+      assert.equal(proxy.launchModel('glm-5.9', { dataDir }), 'GLM-5.2-WX', '启动时不认识的落到默认、不报错（同以前）');
+    }
     const codex = proxy.codexCatalog(proxy.companyModelIds(dataDir), undefined, proxy.companyModels(dataDir));
     assert.equal(codex.models.length, 3);
     assert.equal(codex.models[0].context_window, 128000, '上下文不超过以前的 128000');
@@ -135,7 +139,8 @@ test('Hub 侧清单现读反代存的目录；没有目录时是内置的两个'
 
 function startProxy(dataDir, key) {
   const child = spawn(process.execPath, [path.join(dir, 'server.mjs'), '--data-dir', dataDir, '--port', '0', '--mock-upstream', '--parent-pid', String(process.pid)],
-    { env: { ...process.env, AI_HUB_COMPANY_PROXY_KEY: key, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    { env: { ...process.env, AI_HUB_COMPANY_PROXY_KEY: key, ELECTRON_RUN_AS_NODE: '1',
+      AI_HUB_STRICT_MODEL_SELECTION: require('../core/coding-driver').enabled() ? '1' : '0' }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = '';
   child.stdout.on('data', d => { log += d; }); child.stderr.on('data', d => { log += d; });
   const stateFile = path.join(dataDir, 'company-model-proxy', 'proxy-state.json');
@@ -168,11 +173,21 @@ test('反代进程：按目录列模型、新模型直接可用、Qwen 去掉思
     r = await claude('glm-5.9');
     assert.equal(r.status, 422);
     assert.match((await r.json()).error.message, /没有 glm-5\.9/);
+    if (require('../core/coding-driver').enabled()) {
+      const model = 'deepseek-v4.1-flash-1214';
+      for (const [url, payload] of [['/v1/messages', { max_tokens: 64 }], ['/v1/chat/completions', {}], ['/v1/responses', { input: 'hi' }]]) {
+        const res = await fetch(base + url, { method: 'POST', headers: auth, body: JSON.stringify({
+          model, stream: true, ...(payload.input ? {} : { messages: [{ role: 'user', content: 'hi' }] }), ...payload }) });
+        assert.equal(res.status, 422, url);
+        assert.match(await res.text(), /1214/);
+      }
+    }
     const status = await (await fetch(base + '/admin/status', { headers: { authorization: `Bearer ${key}` } })).json();
     assert.equal(status.mockUpstream.byModel['maas-glm-5-3-260814'], 1);
     assert.equal(status.mockUpstream.byModel['Qwen3.6-27B-CodeAgent-VL'], 1);
     assert.equal(status.mockUpstream.byModel['GLM-5.2-WX'], undefined, '没有一条被悄悄换成 5.2');
     assert.equal(status.mockUpstream.thinkingRequests, 1, '只有 GLM 那条带思考');
+    assert.equal(status.mockUpstream.byModel['deepseek-v4.1-flash-1017'], undefined, '未请求另一个版本');
     assert.equal(status.modelCatalog.source, 'catalog');
     const manual = await (await fetch(base + '/admin/refresh-models', { method: 'POST', headers: { authorization: `Bearer ${key}` } })).json();
     assert.equal(manual.ok, true, '启动中心「刷新模型列表」走的接口');

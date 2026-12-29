@@ -8,7 +8,7 @@ const path = require('node:path');
 const { createTeamService } = require('../../main/team/service');
 const { createHubCliService } = require('../../core/hub-cli/service');
 
-function harness(t, { briefWaitMs } = {}) {
+function harness(t, { briefWaitMs, autoApproveLeads = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-tree-r1-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const clock = 1_800_000_000_000;
@@ -24,10 +24,10 @@ function harness(t, { briefWaitMs } = {}) {
     suspendSession: () => ({ ok: true }),
   };
   const team = createTeamService({
-    company: true, getHubDataDir: () => dir, getConfig: () => ({}), now: () => clock, sessionManager,
+    company: true, getHubDataDir: () => dir, getConfig: () => ({ team: { autoApproveLeads } }), now: () => clock, sessionManager,
     listAccounts: () => ({ recommendedId: 'pool-a', rows: [{ id: 'pool-a', usable: true, models: ['GLM-5.2'], modelsAuthoritative: true }] }),
     commandPath: () => path.join(dir, 'hub-team.cmd'),
-    createSession: async ({ kind, opts }) => { if (gate) await gate; created++; return add(opts.id || `new-${++made}-xxxx`, { kind, title: opts.title, cwd: opts.cwd || dir }); },
+    createSession: async ({ kind, opts }) => { if (gate) await gate; created++; return add(opts.id || `new-${++made}-xxxx`, { kind, title: opts.title, ...(opts.permissionMode ? { permissionMode: opts.permissionMode } : {}), cwd: opts.cwd || dir }); },
     submitPrompt: async (sid, text) => { sent.push({ sid, text }); return { ok: true }; },
     ...(briefWaitMs !== undefined ? { briefWaitMs } : {}),
   });

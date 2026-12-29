@@ -110,12 +110,22 @@ function tokenPlanModels() {
 }
 // 每个模型都写 input（反馈 03243735）：pi 读模型时直接调 model.input.includes("image")，registerProvider 这条路不补默认值，缺了就报 reading 'includes'。
 // 本次可用的线路，按默认优先顺序。company 只在公司版、且反代端点在时出现。
+// 这里只借用 DSH 的首选项列出共用线路。旧偏好下架时仍可从当前目录选型号。
+// 不改保存的设置，不处理用户这次点名的型号，不改变网关的校验。
+function catalogRoute(config, options) {
+  const { dshRoute } = require('./company-model-proxy');
+  try { return dshRoute({ ...options, model: config.dshApiModel }); }
+  catch (error) {
+    if (options.gateway || !config.dshApiModel || error.code !== 'MODEL_NOT_IN_CATALOG') throw error;
+    return dshRoute({ ...options, model: '' });
+  }
+}
 // 公司线路这次为什么算不出来（反代端点没有等），给提示用；算得出来返回空串。
 function companyRouteProblem(config = {}, { dataDir, sessionId } = {}) {
   if (!config.companyCli) return '';
   try {
     const gateway = config.dshBackend === 'proxy' && config.dshUpstream === 'gateway';
-    require('./company-model-proxy').dshRoute({ dataDir, sessionId: sessionId || 'pi-catalog', model: config.dshApiModel, gateway });
+    catalogRoute(config, { dataDir, sessionId: sessionId || 'pi-catalog', gateway });
     return '';
   } catch (error) { return String(error?.message || error || '').replace(/[。.]\s*$/, ''); }
 }
@@ -127,7 +137,7 @@ function availableRoutes(config = {}, env = process.env, { dataDir, sessionId, c
       // 部门 API key 用户（DSH 选的是反代里的 API 网关上游）：pi 和 DSH 走同一条网关，会话钥匙带网关标记、模型用网关上的模型。
       // 以前这里不看网关设置，一律走 CodeAgent 那条公司上游：没装 CodeAgent 的网关用户一发消息就报错（2026-11-20 同事反馈）。
       const gateway = config.dshBackend === 'proxy' && config.dshUpstream === 'gateway';
-      const route = require('./company-model-proxy').dshRoute({ dataDir, sessionId: sessionId || 'pi-catalog', model: config.dshApiModel, gateway, contextWindowOverride: window });
+      const route = catalogRoute(config, { dataDir, sessionId: sessionId || 'pi-catalog', gateway, contextWindowOverride: window });
       // pi 读图工具和 Kimi 共用。公司模型与部门网关都由代理送图，按上游实际响应处理。
       const imageModels = route.providerConfig.models.map(m => m.id);
       routes.push({ id: 'company', imageModels, provider: route.providerId, keyEnv: route.keyEnv, key: route.key, gateway,

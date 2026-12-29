@@ -87,7 +87,7 @@ async function routeFor({ source, model, feature, signal, noWait = false }) {
 const stripThink = s => String(s || '').replace(/<think>[\s\S]*?<\/think>\s*/g, '');
 
 // 一次请求：流式读完，返回 { content, reasoning, toolCalls, finish, usage, ms, firstByteMs }。失败抛已分类错误。
-async function chat({ baseURL, key, model, messages, tools, maxTokens = 4096, temperature = 0.2, thinking, signal, timeoutMs = 120000, firstByteMs: firstLimit, onText, forbidRedirect = false }) {
+async function chat({ baseURL, key, model, messages, tools, maxTokens = 4096, temperature = 0.2, thinking, signal, timeoutMs = 120000, firstByteMs: firstLimit, onText, forbidRedirect = false, verifyReplyModel = false }) {
   const ctrl = new AbortController();
   let why = '';
   const stop = reason => { if (!ctrl.signal.aborted) { why = reason; ctrl.abort(); } };
@@ -127,18 +127,30 @@ async function chat({ baseURL, key, model, messages, tools, maxTokens = 4096, te
       throw Object.assign(new Error(msg || `HTTP ${status}`), { status });
     }
     const ctype = String(res.headers?.get?.('content-type') || '').toLowerCase();
-    // 实际调用的模型：代理响应头最准（代理日志里记的就是它），其次上游流里自报的 model，都没有才用请求时的名字。
-    let actualModel = String(res.headers?.get?.('x-company-proxy-model') || '').trim();
+    // 响应头是代理调度的型号，不能证明实际作答者。独立复核只采信返回正文里的型号。
+    const routed = String(res.headers?.get?.('x-company-proxy-model') || '').trim();
+    let actualModel = verifyReplyModel ? '' : routed;
+    const mismatch = () => Object.assign(new Error('未确认作答模型'), { status: 422, code: 'MODEL_MISMATCH' });
+    if (verifyReplyModel && routed && routed.toLowerCase() !== model.toLowerCase()) {
+      await res.body?.cancel().catch(() => {});
+      throw mismatch();
+    }
+    const observe = id => {
+      if (!id || id === actualModel) return;
+      if (verifyReplyModel && require('../company-proxy/reply-model.cjs').compareReply(model, id) !== 'match') throw mismatch();
+      if (!actualModel && typeof id === 'string') actualModel = id;
+    };
+    const reported = () => verifyReplyModel ? actualModel : actualModel || model;
     if (!ctype.includes('event-stream')) {
       let j;
       try { j = await res.json(); } catch (e) { throw mapError(e); }
       firstMs = Date.now() - started;
       if (j.error) throw Object.assign(new Error(j.error.message || 'upstream error'), { status: errorFrameStatus(j.error) || 502 });
+      observe(j.model);
       const m = j.choices?.[0]?.message || {};
       const content = stripThink(m.content || '');
       if (content && onText) { emitted = true; onText(content); }
-      if (!actualModel && typeof j.model === 'string') actualModel = j.model;
-      return { content, reasoning: m.reasoning_content || '', toolCalls: (m.tool_calls || []).map(normCall), finish: j.choices?.[0]?.finish_reason || null, usage: j.usage || null, ms: Date.now() - started, firstByteMs: firstMs, model: actualModel || model };
+      return { content, reasoning: m.reasoning_content || '', toolCalls: (m.tool_calls || []).map(normCall), finish: j.choices?.[0]?.finish_reason || null, usage: j.usage || null, ms: Date.now() - started, firstByteMs: firstMs, model: reported() };
     }
     const dec = new TextDecoder();
     let buf = '', content = '', reasoning = '', finish = null, usage = null;
@@ -146,11 +158,12 @@ async function chat({ baseURL, key, model, messages, tools, maxTokens = 4096, te
     const handle = data => {
       let j; try { j = JSON.parse(data); } catch { return; }
       if (j.error) {
+        if (verifyReplyModel && j.error.code === 'MODEL_MISMATCH') throw mismatch();
         const status = errorFrameStatus(j.error);
         throw Object.assign(new Error(String(j.error.message || 'stream error').slice(0, 300)), status ? { status } : { code: 'STREAM_BROKEN' });
       }
       if (j.usage) usage = j.usage;
-      if (!actualModel && typeof j.model === 'string' && j.model) actualModel = j.model;
+      observe(j.model);
       const ch = j.choices?.[0]; if (!ch) return;
       const d = ch.delta || ch.message || {};
       if (typeof d.content === 'string' && d.content) { content += d.content; if (onText) { emitted = true; onText(d.content); } }
@@ -186,7 +199,7 @@ async function chat({ baseURL, key, model, messages, tools, maxTokens = 4096, te
     }
     if (why) throw mapError(new Error(why));
     const toolCalls = calls.filter(Boolean).map((c, i) => normCall({ id: c.id || `call_${i}_${started}`, type: 'function', function: { name: c.name, arguments: c.args || '{}' } }));
-    return { content: stripThink(content), reasoning, toolCalls, finish, usage, ms: Date.now() - started, firstByteMs: firstMs, model: actualModel || model };
+    return { content: stripThink(content), reasoning, toolCalls, finish, usage, ms: Date.now() - started, firstByteMs: firstMs, model: reported() };
   } finally {
     clearTimeout(timer); if (firstTimer) clearTimeout(firstTimer);
     if (signal) signal.removeEventListener('abort', onAbort);

@@ -1032,10 +1032,10 @@ function buildCodeAgentPtyLaunch(id, kind, opts, cwd, env, config, auth = null, 
     const cached = require('./codeagent-market-mcp').disableFlagSupport(config.command);
     if (cached !== null) return cached;
     try {
-      const opts = { encoding: 'utf8', windowsHide: true, timeout: 4000, maxBuffer: 1024 * 1024 };
+      const spawnOpts = { encoding: 'utf8', windowsHide: true, timeout: 4000, maxBuffer: 1024 * 1024 };
       const r = process.platform === 'win32'
-        ? require('child_process').spawnSync(require('./windows-powershell').windowsPowerShellPath(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', require('./codeagent-config').commandHead(config.command) + ' --help'], opts)
-        : require('child_process').spawnSync(config.command, ['--help'], opts);
+        ? require('child_process').spawnSync(require('./windows-powershell').windowsPowerShellPath(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', require('./codeagent-config').commandHead(config.command) + ' --help'], spawnOpts)
+        : require('child_process').spawnSync(config.command, ['--help'], spawnOpts);
       return !r.error && r.status === 0 && /(?:^|\s)--disabled-mcp-servers(?:[\s=,]|$)/m.test(String(r.stdout || ''));
     } catch { return false; }
   };
@@ -1412,7 +1412,7 @@ function scheduleNativeMcpLearn(manager, id, rootPid, learn, delayMs = NATIVE_MC
 // DSH 卡片试点：同线路、同模型的会话共用一个 ACP 进程（core/dsh-card-host.js）。
 // 群聊卡片成员（2026-12-06）：每人一个宿主进程（单独的池、单独的反代 Key）——
 // 一个成员的进程出事不连累其他成员的在途回答；反代按 Key 粘号限流，各成员分到不同的号；并带增量帧旁路，整段返回前卡片也有字。
-function createDshCardDriver({ id, kind, opts, cwd, env, scope }) {
+function createDshCardDriver({ id, kind, opts, cwd, env, scope, hubTeamEnv }) {
   const hosts = require('./dsh-card-host');
   const group = !!opts.meetingId && opts.groupChatMember === true;
   // 共享进程按「家目录作用域 + 当前权限档」分池：作用域（对话历史目录）建会话时定下、终身不变；
@@ -1422,10 +1422,12 @@ function createDshCardDriver({ id, kind, opts, cwd, env, scope }) {
   const dataDir = getHubDataDir();
   const assistantSessionId = opts.assistantMcpServers ? id : '';
   const host = group ? hosts.acquireDshCardHost(hosts.groupChatHostScope(scope) + permission, { dataDir, assistantSessionId, capacity: 1, tagFor: index => `dshcard-${scope}-g${permission ? permission.slice(-1) : ''}${index}` })
-    : hosts.acquireDshCardHost(scope + permission, { dataDir, assistantSessionId, tagFor: index => `dshcard-${scope}-${permission ? permission.slice(-1) : ''}${index}` });
+    : hosts.acquireDshCardHost(scope + permission, { dataDir, assistantSessionId, commandSessionId: hubTeamEnv ? id : '',
+      tagFor: index => `dshcard-${scope}-${permission ? permission.slice(-1) : ''}${index}` });
   try {
     const tap = group ? path.join(dataDir, 'acp', 'card-' + scope, `stream-${host.tag.replace(/[^\w.-]/g, '_')}.jsonl`) : null;
-    const built = require('./dsh-cli-profile').buildDshCliOptions(kind, { ...opts, id, cwd, dshCardAcp: true, dshCardScope: scope, dshCardKeyTag: host.tag,
+    const built = require('./dsh-cli-profile').buildDshCliOptions(kind, { ...opts, id, cwd, hubTeamEnv: group ? undefined : hubTeamEnv,
+      dshCardAcp: true, dshCardScope: scope, dshCardKeyTag: host.tag,
       ...(tap ? { dshStreamTap: tap } : {}) }, getConfig(), dataDir, env);
     host.setLaunch({ ...built.launch, cwd: built.home });
     // 原生 ACP 没有「权限模式」配置项；和终端方式一样的完全权限，由 permissionPolicy=bypass 逐次确认工具请求。
@@ -2897,7 +2899,25 @@ class SessionManager extends EventEmitter {
     // <pasted_content> 并标注「未必是用户本人写的」，约束力打折扣（2026-10-12 真实 Haiku 实测）。
     // 已带其他系统提示文件的会话（DeepSeek 记忆等）不改，仍随第一条消息送。
     // CodeAgent 同样支持（2026-10-13 公司真机 1.2615.02.01 实测：-p 下 --append-system-prompt-file 生效）。
-    const hubRulesSystem = (kind === 'claude' || kind === 'claude-resume' || isCodeAgentKind(kind) || deepseekClaude.isDeepSeekClaudeKind(kind)) ? this.hubRulesSystemPrompt(opts, opts.purpose, kind) : null;
+    // 指路、会话命令与侧栏共用接口资格。只记录是否支持，不把端点或凭据传到会话。
+    let teamSource;
+    const checkTeamSource = fields => {
+      if (fields.companyUpstream !== 'gateway' || fields.companyRoute !== 'proxy') return fields;
+      if (!teamSource) {
+        const view = require('./api-sources').get(getHubDataDir(), fields.companyGatewayId || 'default');
+        teamSource = require('./coding-team-sources').restrictions(view);
+      }
+      return { ...fields, ...teamSource };
+    };
+    const claudeGuide = () => {
+      const cv = getLaunchValues();
+      const route = apiSource ? require('./api-source-route').sessionFields(apiSource)
+        : { companyRoute: cv.COMPANY_CLI ? cv.CLAUDE_BACKEND : '', companyUpstream: cv.CLAUDE_UPSTREAM };
+      return { ...opts, ...checkTeamSource(route) };
+    };
+    const hubRulesSystem = (kind === 'claude' || kind === 'claude-resume' || isCodeAgentKind(kind) || deepseekClaude.isDeepSeekClaudeKind(kind)) ? this.hubRulesSystemPrompt(
+      /^claude(?:-resume)?$/.test(kind) ? claudeGuide() : opts,
+      opts.purpose, kind) : null;
     if (hubRulesSystem) opts = { ...opts, appendSystemPromptFile: hubRulesSystem.file };
     else if (this.memoryService?.hubRules?.isSystemPromptFile(opts.appendSystemPromptFile)) opts = { ...opts, appendSystemPromptFile: undefined };
     const id = opts.id || uuid();
@@ -3117,12 +3137,15 @@ class SessionManager extends EventEmitter {
       const cv = getLaunchValues();
       if (!cv.COMPANY_CLI) return {};
       // 点名了 API 源的会话：线路、源 id 原样记下（恢复、侧栏标签、会话内切模型都按这个源）。
-      if (apiSource) return require('./api-source-route').sessionFields(apiSource);
+      if (apiSource) return checkTeamSource(require('./api-source-route').sessionFields(apiSource));
       const route = isClaude ? cv.CLAUDE_BACKEND : isCodex ? cv.CODEX_BACKEND : isDshCli ? (['proxy', 'api'].includes(dshLaunchConfig().dshBackend) ? dshLaunchConfig().dshBackend : null) : null;
       const upstream = route === 'proxy' ? (isClaude ? cv.CLAUDE_UPSTREAM : isCodex ? cv.CODEX_UPSTREAM : dshLaunchConfig().dshUpstream) : '';
-      return ['proxy', 'api', 'local'].includes(route) ? { companyRoute: route, ...(upstream === 'gateway' ? { companyUpstream: 'gateway' } : {}),
-        ...(route === 'proxy' && companyProxyPin ? { companyProxyAccount: companyProxyPin.id, companyProxyLabel: companyProxyPin.label } : {}) } : {};
+      return ['proxy', 'api', 'local'].includes(route) ? checkTeamSource({ companyRoute: route, ...(upstream === 'gateway' ? { companyUpstream: 'gateway' } : {}),
+        ...(route === 'proxy' && companyProxyPin ? { companyProxyAccount: companyProxyPin.id, companyProxyLabel: companyProxyPin.label } : {}) }) : {};
     };
+    if (isDshCli && opts.deepseekRoute === 'tokenplan') {
+      opts = require('./coding-model-policy').dshLaunchOptions(kind, opts, companyRouteFields());
+    }
     // DSH 家目录范围：号已固定，按它算（指定不同 CodeAgent 账号的会话不串同一个共享宿主）。
     if (isCardSession && isDshCli) dshCardScope = opts.cardScope || cardRunMode.dshCardScope(dshLaunchConfig(), opts);
     if (structuredDsh) {
@@ -3736,9 +3759,12 @@ class SessionManager extends EventEmitter {
 
       for (const key of ['CODEX_THREAD_ID','CODEX_SESSION_ID','CLAUDE_HUB_SESSION_ID',
         'CLAUDE_HUB_PORT','CLAUDE_HUB_TOKEN','CLAUDE_HUB_TEAM_TOKEN','AI_TEAM_HUB_CALLBACK_URL']) delete sessionEnv[key];
-      if (!isNativeCodex) {
+      // 公司版卡片 Codex 使用独立 app-server。保留本会话的命令身份，原生协议仍跳过 PTY hook。
+      const codingCommand = require('./coding-driver').supports({ ...opts, kind, ...companyRouteFields() });
+      if (!isNativeCodex || codingCommand) {
         // PTY Codex 的状态与卡片绑定都靠 hook：session-hub-hook.py 只认这三个变量。
         this._applyHubSessionEnv(sessionEnv, id);
+        if (isNativeCodex) sessionEnv.CLAUDE_HUB_NATIVE_PROTOCOL = '1';
         if (process.env.CLAUDE_HUB_DATA_DIR) sessionEnv.CLAUDE_HUB_DATA_DIR = process.env.CLAUDE_HUB_DATA_DIR;
       }
     }
@@ -3897,6 +3923,11 @@ class SessionManager extends EventEmitter {
     // （core/company-network-env.js applySessionNpmNoProxy）；所有会话类型的新建与恢复都经这里，环境定稿后才交给各驱动。
     try { require('./company-network-env').applySessionNpmNoProxy(sessionEnv); }
     catch (error) { console.warn('[company-network] npm 免代理没补上：', error.message); }
+    // DSH 清理继承环境，按本次会话补回身份。带身份的卡片独占宿主，不改变历史、权限和技能目录。
+    // 仅在启动时传给进程，不写入 opts 或会话存档。
+    const codingDsh = isDshCli && require('./coding-driver').supports({ ...opts, kind, ...companyRouteFields() });
+    const dshIdentity = isDshCli && !opts.meetingId && (codingDsh || (opts.hubTeamMember && !isDshCard && !structuredDsh))
+      ? this._hubTeamEnv(id) : undefined;
     let ptyProcess;
     try { ptyProcess = isCodeAgentServe
       ? createCodeAgentServeDriver({ id, opts, cwd: spawnCwd, env: sessionEnv, config: codeagentConfig, launch: codeagentLaunch, ptyModule: pty, dataDir: getHubDataDir(), freshLaunch, identityTaken: nativeId => this._nativeIdTakenElsewhere(id, nativeId),
@@ -3916,19 +3947,19 @@ class SessionManager extends EventEmitter {
         {...opts,id,cwd:spawnCwd},getConfig(),getHubDataDir(),sessionEnv))
       : structuredDshCard
       ? require('./channel/registry').structuredFactory(kind)({ scope: dshScopeLaunch.dshScope, dataDir: getHubDataDir(), terminalLog: dshTerminalLog || undefined,
-        assistantSessionId: opts.assistantMcpServers ? id : '',
+        assistantSessionId: opts.assistantMcpServers ? id : '', commandSessionId: dshIdentity ? id : '',
         // 宿主按权限档分池（与旧卡片试点 createDshCardDriver 同口径；自动会话不按所选档）。
         permissionMode: opts.autonomous === true ? null : opts.permissionMode,
-        buildOptions: extra => require('./dsh-cli-profile').buildDshCliOptions(kind, { ...opts, id, cwd: spawnCwd, ...extra }, dshLaunchConfig(), getHubDataDir(), sessionEnv) })
+        buildOptions: extra => require('./dsh-cli-profile').buildDshCliOptions(kind, { ...opts, id, cwd: spawnCwd, ...extra, hubTeamEnv: dshIdentity }, dshLaunchConfig(), getHubDataDir(), sessionEnv) })
       : structuredDsh
       ? new (require('./dsh-cli-session').DshCliSession)({ ...require('./dsh-cli-profile').buildDshCliOptions(kind,
-        { ...opts, id, cwd: spawnCwd, dshCardScope: dshScopeLaunch.dshScope }, dshLaunchConfig(), getHubDataDir(), sessionEnv),
+        { ...opts, id, cwd: spawnCwd, dshCardScope: dshScopeLaunch.dshScope, hubTeamEnv: dshIdentity }, dshLaunchConfig(), getHubDataDir(), sessionEnv),
         ...require('./channel/adapters/dsh').terminalSessionOptions(), ...(opts.channelDsh || {}) })
       : isDshCard
-      ? createDshCardDriver({ id, kind, opts, cwd: spawnCwd, env: sessionEnv, scope: dshCardScope })
+      ? createDshCardDriver({ id, kind, opts, cwd: spawnCwd, env: sessionEnv, scope: dshCardScope, hubTeamEnv: dshIdentity })
       : isDshCli
       ? new (require('./dsh-cli-session').DshCliSession)({...require('./dsh-cli-profile').buildDshCliOptions(kind,
-        {...opts,id,cwd:spawnCwd,...(dshCardScope ? {dshCardScope} : {}),...(opts.hubTeamMember ? {hubTeamEnv:this._hubTeamEnv(id)} : {})},dshLaunchConfig(),getHubDataDir(),sessionEnv),
+        {...opts,id,cwd:spawnCwd,...(dshCardScope ? {dshCardScope} : {}),hubTeamEnv:dshIdentity},dshLaunchConfig(),getHubDataDir(),sessionEnv),
         // 群聊成员（含 Hub 重启后恢复）：首句保护、撞写锁快败、启动失败按没发出退回（core/dsh-cli-session.js groupTerminal）。
         ...(opts.meetingId ? {groupTerminal:true} : {})})
       : isAcp
@@ -4007,6 +4038,7 @@ class SessionManager extends EventEmitter {
       });
     });
 
+    const routeFields = companyRouteFields();
     let currentModel = null;
     if (isClaude) {
       // 默认走 DEFAULT_MODEL_BY_KIND.claude（当前 Opus 5 1M）；
@@ -4021,8 +4053,16 @@ class SessionManager extends EventEmitter {
       // opts.model（modal/picker 用户选择）必须最高优先级；只有未传时才落到 backend 默认 / DEFAULT_MODEL_BY_KIND.codex。
       // 旧写法 `isCodexApiBackend ? cv.CODEX_API_MODEL : (opts.model || ...)` 在 packy api 模式下
       // 强制覆盖用户选择，AI 群聊选 5.4/5.3 实际跑出来都是 5.5。
+      // 选中的 API 来源须贯穿环境、会话卡和命令行。默认来源可能根本没有这个型号。
       const cmid = resolveCodexLaunchModel(cv, opts.model, apiSourceId);
       currentModel = cmid ? { id: cmid, displayName: webRoute ? webRoute.label : cmid } : null;
+    } else if (codingDsh || (isDshCli && opts.meetingId && opts.groupChatMember === true &&
+        routeFields.companyRoute === 'proxy' && !routeFields.companySourceUnsupported)) {
+      // 群聊不带组队身份，但点名的成员从入群起就应显示本次实际下发的型号。
+      // DSH 的 bound 晚于首条命令时，侧栏和独立复核也要知道启动时选的是谁。
+      // 取已校验的启动配置，不冒充作答回执。后续 bound 仍按运行时的选择更新。
+      const mid = ptyProcess.options?.model;
+      currentModel = mid ? { id: mid, displayName: mid } : null;
     } else if (isDeepSeekClaude) {
       const mid = deepseekClaude.normalizeModel(opts.model);
       currentModel = { id: mid, displayName: deepseekClaude.displayName(mid, deepseekClaudeLaunch.route) };
@@ -4091,7 +4131,6 @@ class SessionManager extends EventEmitter {
       ? resolveCodexSpeedTier(kind, opts.codexSpeedTier)
       : null;
     const normalizedContextMax = normalizeCodexContextWindow(opts.contextMax);
-    const routeFields = companyRouteFields();
     // 代理启动时以本次下发值为准。新模型没有窗口信息时跟随 CLI 默认值，
     // 不能从恢复参数把旧模型的输入预算再带回来。
     const launchWindow = isClaude && routeFields.companyRoute === 'proxy'
@@ -6745,7 +6784,7 @@ ${treeKill}
     // Team guide ignores the Rules-page toggle; team members, group-chat members and auto-dispatch sessions skip it.
     // PowerPoint 底线（core/powerpoint-guard.js，2026-12-11）：所有会话都带，卡片（共享 serve）也读这同一份文件。
     const extra = require('./team-guide').joinExtras([require('./auto-dispatch-rules').autoRuleFor(purpose),
-      require('./team-guide').teamGuideFor({ kind, purpose, hubTeamMember: opts.hubTeamMember, meetingId: opts.meetingId }),
+      opts.skipTeamGuide ? null : require('./team-guide').teamGuideFor({ ...opts, kind, purpose }),
       require('./powerpoint-guard').promptSection(),
       require('./skill-plaza/guide').skillGuideFor({ ...opts, kind, purpose }),
       // 没挂的 Hub 小工具：一行命令行用法（包2 第二版）。
@@ -6768,14 +6807,19 @@ ${treeKill}
   static teamGuideOpts(info) {
     // 原地重拉和恢复也保留与技能安装权限、执行方式有关的标记。
     const flags = {};
-    for (const key of ['memberGuard', 'memberReadOnly', 'readOnly', 'workspaceGuard', 'permissionMode', 'codexSandbox',
+    for (const key of ['memberGuard', 'memberReadOnly', 'memberAccess', 'readOnly', 'workspaceGuard', 'permissionMode', 'codexSandbox',
+      'companyRoute', 'companyUpstream', 'companySourceUnsupported',
       'codeagentRemote', 'visitorAccess', 'hiddenFromSidebar', 'autonomous', 'nativeCodex']) {
       if (info?.[key]) flags[key] = info[key];
     }
-    return { kind: info && info.kind, hubTeamMember: !!(info && info.hubTeamMember), meetingId: (info && info.meetingId) || null,
+    const opts = { kind: info && info.kind, hubTeamMember: !!(info && info.hubTeamMember), meetingId: (info && info.meetingId) || null,
       ...flags,
       ...(info && Array.isArray(info.hubToolsOnDemand) && info.hubToolsOnDemand.length ? { hubToolsOnDemand: info.hubToolsOnDemand } : {}),
       ...(info && info.runtimeBackend ? { runtimeBackend: info.runtimeBackend } : {}) };
+    // 原地重启时仍按完整会话判定计划、只读等限制。仅传判定结果，不复制账号或其他启动参数。
+    const driver = require('./coding-driver');
+    if (driver.wantsGuide(opts) && !driver.wantsGuide(info)) opts.skipTeamGuide = true;
+    return opts;
   }
   // 会话记录里的「启动时写进系统提示的规则」
   static hubRulesRecord(r) {

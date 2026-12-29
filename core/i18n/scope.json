@@ -70,6 +70,7 @@
   ],
   "launch": [
    "renderer/launch-f1.js",
+   "renderer/coding-launch-examples.js",
    "core/harness-locator/verdict.js",
    "core/harness-locator/launch.js",
    "renderer/launch-f3-web.js",

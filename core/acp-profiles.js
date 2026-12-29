@@ -4,7 +4,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 
 const ACP_KINDS = ['qwen', 'deepseek-acp', 'glm'];
-const HUB_TEAM_ENV_KEYS = Object.freeze(['CLAUDE_HUB_SESSION_ID', 'CLAUDE_HUB_PORT', 'CLAUDE_HUB_TOKEN', 'CLAUDE_HUB_TEAM_TOKEN', 'CLAUDE_HUB_DATA_DIR']);
+const HUB_TEAM_ENV_KEYS = Object.freeze(['CLAUDE_HUB_SESSION_ID', 'CLAUDE_HUB_PORT', 'CLAUDE_HUB_TOKEN', 'CLAUDE_HUB_TEAM_TOKEN', 'CLAUDE_HUB_DATA_DIR', 'CLAUDE_HUB_CLI']);
 // DSH 给命令工具起子进程时，会去掉名字像凭据的变量（@deepseek-ai/dsh-subprocess：/KEY|PASSWORD|SECRET|TOKEN/i），
 // 两个令牌到了成员的终端里就没了。另用这两个别名再给一份，scripts/hub-team.js 缺原名时读它们。
 // 只给本会话自己的身份；R58b 真机实测（DSH 0.2.2-rc.5）原名确实被清掉。
@@ -230,6 +230,15 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
   if (kind === 'deepseek-acp' && opts.hubTeamEnv && typeof opts.hubTeamEnv === 'object') {
     for (const name of HUB_TEAM_ENV_KEYS) if (typeof opts.hubTeamEnv[name] === 'string' && opts.hubTeamEnv[name]) env[name] = opts.hubTeamEnv[name];
     for (const [name, alias] of Object.entries(HUB_TEAM_ENV_ALIASES)) if (env[name]) env[alias] = env[name];
+    // _hubTeamEnv 只携带身份，不带 PATH。在宿主环境重组完成后，把本实例的命令目录放在同名外部程序之前。
+    const cli = opts.hubTeamEnv.CLAUDE_HUB_CLI;
+    const bin = typeof cli === 'string' && path.isAbsolute(cli) && path.join(path.dirname(cli), 'bin');
+    if (bin && fs.existsSync(path.join(bin, 'hub'))) {
+      for (const key of Object.keys(env).filter(k => k.toUpperCase() === 'PATH')) {
+        const parts = String(env[key] || '').split(path.delimiter).filter(Boolean);
+        env[key] = [bin, ...parts.filter(p => path.resolve(p).toLowerCase() !== bin.toLowerCase())].join(path.delimiter);
+      }
+    }
   }
   let args = [entry.entryPath];
   let authMethod;

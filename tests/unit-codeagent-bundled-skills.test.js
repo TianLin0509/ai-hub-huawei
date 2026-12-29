@@ -352,7 +352,11 @@ test('shipped instructions match current paths/CLI and contain no workstation or
   assert.match(text, /^---\r?\nname: company-team\r?\ndescription:/);
   assert.match(text, /CLAUDE_HUB_DATA_DIR/);
   assert.match(text, /\.ai-hub-community/);
-  assert.equal(bundled.TEAM_SKILL_VERSION, '1.0.1');
+  assert.equal(bundled.TEAM_SKILL_VERSION, '1.0.3');
+  assert.ok(text.includes('v' + bundled.TEAM_SKILL_VERSION));
+  assert.doesNotMatch(text, /换最接近的|唯一能当负责人|只有 CodeAgent 会话能当/);
+  for (const needle of ['hub driver', 'hub peer models', 'hub peer run --other', 'hub peer run --model', 'hub peer wait --id', '未经同意不换模型或线路'])
+    assert.ok(text.includes(needle), needle);
   assert.match(text, /hub mate ask --to/);
   assert.match(text, /v1\.0/);
   // 三三制多级协作（2026-12-10）：树命令、卡片模式身份、三档消息都写在说明书里。

@@ -85,7 +85,8 @@ test('P1-4 非 CodeAgent 不能当负责人；createParent 预检上级种类；
   assert.equal(h.team.teamOfLead('cc-top'), null);
   // ② createParent 的上级不是 CodeAgent：先拒，不建会话。
   const before = h.created();
-  await assert.rejects(h.team.createParent({ title: '统筹', goal: 'x', sids: ['kid-0001'], parentSid: 'cc-top' }), /上级只能是 CodeAgent/);
+  await assert.rejects(h.team.createParent({ title: '统筹', goal: 'x', sids: ['kid-0001'], parentSid: 'cc-top' }),
+    require('../core/coding-driver').enabled() ? /请选本机已打开的普通.*作为负责人/ : /上级只能是 CodeAgent/);
   assert.equal(h.created(), before, '没建出孤立的负责人会话');
   // ③ 助理、论坛、数字分身、后台 AI、队友来访、群聊成员、无人值守会话都不进树。
   h.add('boss-0001');

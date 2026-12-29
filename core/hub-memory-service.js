@@ -452,6 +452,8 @@ class HubMemoryService {
     const context=checkCompaction(delivered?.peakContext,s.contextUsed);
     // 未报告用量的客户端无法证明旧规则仍在，切档时保留完整规则。
     const reuseBase = Number.isFinite(s.contextUsed) && s.contextUsed > 0 && !context.compacted;
+    // 组队指引随基础规则一起确认送达。切换精简/标准只需发送新偏好，换会话或压缩后仍补发整份。
+    rules=require('./team-guide').withDriverRules(s,rules);
     rules=require('./task-mode').taskRules(s,rules,reuseBase ? delivered?.baseVersion : undefined);
     if(!rules)return send(prompt);
     // Claude 启动时已把同一版写进系统提示（session-manager 的 hubRulesSystemPrompt），压缩后也还在，不再随消息送。

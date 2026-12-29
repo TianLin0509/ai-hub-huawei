@@ -55,7 +55,10 @@ async function prepareForStatus(kind, config, service, { dataDir, timeoutMs = ST
   let status;
   try { status = await withTimeout(service.ensureRunning(), timeoutMs); }
   catch (error) { return { ok: false, pending: false, message: String(error?.message || error || '本机模型通道启动失败') }; }
-  if (status?.state === 'running') return { ok: true };
+  if (status?.state === 'running') {
+    if (status.catalogPending && !gatewayLine(config)) return { ok: false, pending: true, message: '正在加载公司模型列表…' };
+    return { ok: true };
+  }
   if (status?.state === 'failed' || status?.state === 'stopped') return { ok: false, pending: false, message: status.message || '本机模型通道没有启动' };
   // 网关线路只要本机端点在跑（公司上游没准备好是常态 not-ready，和 main.js 对 Claude/Codex/DSH 网关会话同一口径）。
   if (gatewayLine(config) && status?.state === 'not-ready') return { ok: true };
@@ -72,7 +75,7 @@ async function prepareForLaunch(kind, opts, config, service, { dataDir, readyFai
     return;
   }
   const from = Date.now();
-  const status = await service.ensureReady();
+  const status = await service.ensureReady({ waitForCatalog: true });
   const notReady = typeof readyFailureMessage === 'function' ? readyFailureMessage(status, Date.now() - from)
     : (status?.state === 'running' && status?.upstreamReady !== false ? '' : status?.message || '公司模型通道还没准备好');
   if (notReady) throw new Error(notReady);

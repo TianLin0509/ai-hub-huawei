@@ -114,7 +114,8 @@ test('member backends follow R58b: ready Claude/DSH sessions may join, not-ready
   h.service.attachMember({ leadSid: 'lead-0001', sessionId: 'dsh-0001' });
   assert.throws(() => h.service.attachMember({ leadSid: 'lead-0001', sessionId: 'cx-0001' }), /Codex 在这台电脑上还不能用：本机没找到 Codex/);
   assert.throws(() => h.service.attachMember({ leadSid: 'lead-0001', sessionId: 'shell-0001' }), /只支持 CodeAgent、Claude Code、DSH 会话/);
-  assert.throws(() => h.service.attachMember({ leadSid: 'cc-lead', sessionId: 'cx-0001' }), /负责人只能是 CodeAgent/);
+  assert.throws(() => h.service.attachMember({ leadSid: 'cc-lead', sessionId: 'cx-0001' }),
+    require('../core/coding-driver').enabled() ? /请选本机已打开的普通.*作为负责人/ : /负责人只能是 CodeAgent/);
   assert.equal(h.sessions.get('cc-0001').hubTeamMember, true);
 });
 

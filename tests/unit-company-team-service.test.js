@@ -13,6 +13,182 @@ function harness(t, config={}, submit=null, options={}) {
   t.after(()=>{service.freeze();service.stop();});return {service,rows,created,sent,sessions,deps,dir};
 }
 const member=(account='pool-a',model='GLM-5.2')=>({role:'实现',task:'在临时目录实现',account,model});
+const coding = require('../core/coding-driver').enabled() ? test : test.skip;
+const pinned = 'GLM-5.3', auto = 'GLM-5.3-CodeAgent-Auto', unexpected = 'deepseek-v4.1-flash-1017';
+async function proposedModel(h) {
+  h.rows[0].models = [pinned];
+  const { planId } = await h.service.invoke('lead-0001','propose',{goal:'复核圆桌关窗竞态',members:[member('pool-a',pinned)]});
+  return h.service.decide({leadSid:'lead-0001',planId,approve:true});
+}
+coding('只读的 CodeAgent 成员收到的开工指引不再让它自己招人，能正确交付证据', async t => {
+  const h = harness(t);
+  const plan = await h.service.invoke('lead-0001', 'propose', { goal: '复核群聊重复回复',
+    members: [{ ...member(), role:'观察', access:'read', task:'追踪重复发言，回报结论' }] });
+  await h.service.decide({leadSid:'lead-0001', planId:plan.planId, approve:true});
+  await h.service.flush('lead-0001');
+  const msg=h.sent.find(m=>m.sid==='member-1xxx').text;
+  assert.match(msg, /只读成员/);
+  assert.doesNotMatch(msg, /你也可以自己 propose|由你招人/);
+  assert.match(msg, /不能再招|不能招人/);
+  assert.match(msg, /send --to lead.*--deliver/);
+  await assert.rejects(h.service.invoke('member-1xxx','propose', {goal:'委派',members:[member()]}), /只读/);
+});
+
+coding('成员启动配置与点名不一致，不能把原计划改掉再发开工任务', async t => {
+  const h = harness(t, {}, null, {createSession: async () => {
+    const child = {id:'wrong-0001',kind:'codeagent',fixedModel:unexpected,hubTeamMember:true};
+    h.sessions.set(child.id, child);
+    return child;
+  }});
+  const result = await proposedModel(h);
+  assert.equal(result.created.length, 0);
+  assert.equal(result.failed.length, 1);
+  assert.match(result.failed[0], /模型|型号/);
+  assert.equal(h.service.listTeams()[0].plans[0].members[0].model, pinned);
+  await h.service.flush('lead-0001');
+  assert.equal(h.sent.some(row => row.sid === 'wrong-0001'), false);
+});
+
+coding('选了 GLM，原生作答却是 DeepSeek，交卷转为提醒，校正后可正常交卷', async t => {
+  const h = harness(t);
+  await proposedModel(h);
+  const sid = 'member-1xxx';
+  const file = path.join(h.dir, 'answer.jsonl');
+  // 接收交卷时回合还没结束，旧缓存与本轮实际模型不同。只认该会话绑定文件的新答复。
+  const record = model => fs.writeFileSync(file, JSON.stringify({ type:'assistant', timestamp:new Date(Date.now()+30).toISOString(),
+    message:{role:'assistant',model,content:'原生回答正文不进核对信息'} })+'\n');
+  Object.assign(h.sessions.get(sid), { transcriptPath:file, fixedModel:pinned, codeagentActualModel:'Glm-5.3' });
+  record(unexpected);
+  const deliver = () => h.service.invoke(sid,'send',{to:'lead',deliver:true,message:'对照日志显示首次关闭耗时 335ms'});
+  const wrong = await deliver();
+  assert.ok(wrong.modelMismatch);
+  assert.match(wrong.note,/不一致/);
+  const status = async () => (await h.service.invoke('lead-0001','status',{})).members.find(m => m.memberId==='m1');
+  assert.ok(!(await status()).delivered);
+  assert.equal((await status()).model, pinned);
+  assert.equal((await status()).replyModel, unexpected);
+  await h.service.flush('lead-0001');
+  const alert = h.service.listTeams()[0].messages.find(m => m.from === 'm1' && m.to === 'lead');
+  assert.equal(!!alert.deliver, false);
+  assert.ok(alert.brief.includes('不一致') || h.sent.some(r=>r.text.includes('不一致')));
+  assert.doesNotMatch(JSON.stringify(alert),/原生回答正文/);
+  record('Glm-5.3');
+  assert.equal((await deliver()).status, 'queued');
+  assert.equal((await status()).delivered, true);
+  assert.equal((await status()).replyModel, 'Glm-5.3');
+});
+
+// 卡片工具调用发生时，本轮回复尚未结束。此时会话元数据仍可能是上一轮，原生记录已写入本轮的工具调用。
+async function nativeCard(t, requested) {
+  const h = harness(t);
+  h.rows[0].models = [requested];
+  const { planId } = await h.service.invoke('lead-0001','propose',{goal:'复核群聊重复发送',members:[member('pool-a',requested)]});
+  await h.service.decide({leadSid:'lead-0001',planId,approve:true});
+  const sid = 'member-1xxx', session = h.sessions.get(sid);
+  const id = 'card-round', file = path.join(h.dir,id+'.jsonl');
+  const client = {sessionId:id, locateTranscript:()=>file};
+  Object.assign(session, {codeagentRunMode:'serve',ccSessionId:id,currentModel:{id:requested},fixedModel:requested});
+  h.deps.sessionManager.sessions = new Map([[sid,{info:session,cardDriver:true,pty:{client}}]]);
+  return {h,session,client,
+    record:(model,ts=Date.now()+30)=>fs.writeFileSync(file, JSON.stringify({type:'assistant',timestamp:new Date(ts).toISOString(),
+      message:{role:'assistant',model,content:[{type:'tool_use',name:'Bash',id:'unit',input:{command:'本轮工具正文不进入小队状态'}}]}})+'\n'),
+    deliver:()=>h.service.invoke(sid,'send',{to:'lead',deliver:true,message:'群聊回车只提交了一次，已核对交互记录'}),
+    status:async ()=>(await h.service.invoke('lead-0001','status',{})).members.find(m=>m.memberId==='m1')};
+}
+
+for (const [chosen, other] of [[pinned,unexpected],[unexpected,'Glm-5.3']]) {
+  coding('默认卡片交卷不能采信旧型号，当前点名 '+chosen, async t => {
+    const c = await nativeCard(t,chosen);
+    c.session.codeagentActualModel = chosen;
+    c.record(other);
+    assert.equal((await c.deliver()).modelMismatch,true);
+    const wrong = await c.status();
+    assert.equal(wrong.replyModel,other);
+    assert.ok(!wrong.delivered);
+    c.session.codeagentActualModel = other;
+    c.record(chosen);
+    await c.deliver();
+    const corrected = await c.status();
+    assert.ok(corrected.delivered);
+    assert.equal(corrected.replyModel,chosen);
+    assert.ok(!corrected.modelMismatch && !corrected.replyModelUnverified);
+    assert.doesNotMatch(JSON.stringify(c.h.service.listTeams()),/本轮工具正文/);
+  });
+}
+
+coding('同一成员返工后只计本次派活以后的记录，换任务时正在读的旧回执也失效', async t => {
+  const {evidence,compare} = require('../main/team/reply-identity');
+  const c = await nativeCard(t,pinned);
+  const writerFor = id => c.h.deps.sessionManager.sessions.get(id);
+  const member = {kind:'codeagent',sid:c.session.id,planId:'fix',requestedModel:pinned,joinedAt:10,lastAsk:{id:'a',at:30}};
+  c.record(unexpected,20);
+  assert.equal((await evidence(c.session,member,writerFor)).model,'');
+  c.record(unexpected,40);
+  const proof = await evidence(c.session,member,writerFor);
+  assert.ok(compare(member,proof,c.session).mismatch);
+  member.lastAsk = {id:'b',at:50};
+  assert.ok(compare(member,proof,c.session).unverified);
+  c.record(pinned,60);
+  assert.equal((await evidence(c.session,member,writerFor)).model,pinned);
+});
+
+coding('卡片记录旧、会话不符、定位不到时保留消息并明确标成未核实，不能冒用缓存', async t => {
+  const c = await nativeCard(t,pinned);
+  c.session.codeagentActualModel = unexpected;
+  c.record(unexpected,1);
+  for (const invalid of ['stale','unbound','missing']) {
+    if (invalid==='unbound') { c.record(unexpected); c.client.sessionId='another'; }
+    if (invalid==='missing') { c.client.sessionId=c.session.ccSessionId; c.client.locateTranscript=()=>{throw Error('测试定位失败')}; }
+    const res = await c.deliver();
+    assert.ok(res.replyModelUnverified && !res.modelMismatch, invalid);
+    assert.match(res.note,/未核实/);
+    const row = await c.status();
+    assert.ok(row.replyModelUnverified && !row.replyModel && !row.modelMismatch,invalid);
+    assert.ok(!row.delivered, '未核实不能计为指定成员已交卷 '+invalid);
+    const message = c.h.service.listTeams()[0].messages.find(m=>m.id===res.messageId);
+    assert.ok(message && !message.deliver, '原文应作为进展送达');
+  }
+});
+
+coding('普通对话：Auto 可以分流，保留用户原选择和实际型号，不判切换失败', () => {
+  const {observeModel} = require('../core/codeagent-models');
+  const s = {id:'selected',kind:'codeagent',currentModel:{id:auto},fixedModel:auto};
+  const seen = observeModel(s, unexpected, { followActual:true });
+  assert.ok(!seen.mismatch);
+  assert.equal(seen.fields.codeagentActualModel, unexpected);
+  assert.ok(!seen.fields.fixedModel);
+  assert.ok(!observeModel(s, 'Glm-5.3', { followActual:true })?.mismatch);
+});
+coding('CodeAgent 自动分流凭本轮原生回执收工，向负责人说明实际型号，不能当成指定 GLM 的复核', async t => {
+  const c = await nativeCard(t,auto);
+  c.record(unexpected,1);
+  assert.ok((await c.deliver()).replyModelUnverified);
+  assert.ok(!(await c.status()).delivered);
+  c.record(unexpected);
+  const res = await c.deliver();
+  const row = await c.status();
+  assert.ok(row.delivered && !row.modelMismatch && !row.replyModelUnverified);
+  assert.equal(row.model,auto);
+  assert.equal(row.replyModel,unexpected);
+  const msg = c.h.service.listTeams()[0].messages.find(m => m.id === res.messageId);
+  assert.ok(msg.deliver && msg.brief.includes(unexpected) && msg.brief.includes('自动'));
+  const { canRecall } = require('../main/team/reply-identity');
+  assert.equal(canRecall({kind:'codeagent', model:pinned}, {...row, requestedModel:auto}), false);
+});
+coding('未批计划的负责人切到只读随后休眠，不能通过旧计划创建成员', async t => {
+  const h=harness(t,{},null,{
+    isResumable:id=>id==='lead-0001',
+    getSessionMetadata:id=>({id,kind:'codeagent',permissionMode:'plan',status:'dormant'}),
+  });
+  const key={leadSid:'lead-0001'};
+  const plan=await h.service.invoke(key.leadSid,'propose',{goal:'核对群聊计划',members:[member()]});
+  assert.equal(plan.status,'pending');
+  key.planId=plan.planId;
+  h.sessions.delete(key.leadSid);
+  await assert.rejects(h.service.decide({...key,approve:true}),/权限|只读/);
+  assert.equal(h.created.length,0);
+  assert.equal((await h.service.decide({...key,approve:false})).status,'rejected');
+});
 test('company plans create only CodeAgent, preserve account/model intent, and deliver both ways',async t=>{
   const h=harness(t),plan=await h.service.invoke('lead-0001','propose',{goal:'目标',members:[member(),member('pool-b','MiniMax-M2.7')]});
   assert.equal(h.created.length,0);await assert.rejects(h.service.invoke('lead-0001','decide',{}),/未知动作/);
@@ -52,10 +228,11 @@ test('approval revalidates account/model edits before creating any member',async
   await h.service.decide({leadSid:'lead-0001',planId:p.planId,approve:true,edits:[{account:'pool-b',model:'MiniMax-M2.7'}]});
   assert.equal(h.created[0].opts.model,'MiniMax-M2.7');
 });
-test('company rejects a non-CodeAgent lead and preserves a plan when its account becomes unavailable',async t=>{
+test('company rejects an ordinary shell lead and preserves a plan when its account becomes unavailable',async t=>{
   const h=harness(t);
   h.sessions.set('shell-0001',{id:'shell-0001',kind:'powershell'});
-  await assert.rejects(h.service.invoke('shell-0001','propose',{goal:'目标',members:[member()]}),/CodeAgent 会话/);
+  await assert.rejects(h.service.invoke('shell-0001','propose',{goal:'目标',members:[member()]}),
+    require('../core/coding-driver').enabled() ? /普通 CodeAgent、DSH、Claude Code 或 Codex 会话/ : /CodeAgent 会话/);
   const p=await h.service.invoke('lead-0001','propose',{goal:'目标',members:[member()]});
   h.rows[0].usable=false;
   await assert.rejects(h.service.decide({leadSid:'lead-0001',planId:p.planId,approve:true}),/账号不可用/);

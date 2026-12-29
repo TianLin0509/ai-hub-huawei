@@ -134,24 +134,24 @@ function requireEndpoint(dataDir, { gateway = false } = {}) {
 function normalizeModel(model, dataDir = hubDataDir()) {
   const value = String(model || '').trim();
   const shared = require('./lan-pool').clientCatalog(dataDir);
-  const models = companyModels(dataDir, shared);
+  const models = shared?.length ? companyModels(dataDir, shared) : (dataDir ? modelCatalog.modelsFor(dataDir) : modelCatalog.unionModels(null));
   if (!value) return modelCatalog.defaultModel(models).id;
   if (/^deepseek[-.a-z0-9_]+-\d{4,8}$/i.test(value)) {
     if (shared && !shared.some(id => id.toLowerCase() === value.toLowerCase())) {
       throw Object.assign(new Error('共享主机的模型列表中没有 ' + value + '，请刷新共享状态后重新选择模型'), { code: 'SHARED_MODEL_UNAVAILABLE' });
     }
   }
-  const hit = modelCatalog.resolveModel(value, models);
+  const hit = modelCatalog.resolveModel(value, models, '', { strict: require('./coding-model-policy').enabled() });
   if (hit.how === 'default') throw new Error(`公司模型只支持 ${models.map(m => m.id).join('、')}`);
   return hit.id;
 }
 
-// 会话启动时用：不认识的名字（例如别处带来的默认模型）落到默认的公司模型，不报错。
-// 网关会话：网关模型表里有就原样用，没有落到网关的默认模型（core/api-gateway.js）。
+// 框架后台别名可用公司默认值。公司版明确点名的公司模型在启动与请求时都要校验。
 function launchModel(model, { gateway = false, dataDir = '', gatewayId = '' } = {}) {
   if (gateway) return gatewayConfig().resolveModel(gwScope(dataDir, gatewayId), model);
   try { return normalizeModel(model, dataDir || undefined); } catch (error) {
     if (error.code === 'SHARED_MODEL_UNAVAILABLE') throw error;
+    if (require('./coding-model-policy').enabled() && modelCatalog.familyOf(model)) throw error;
     return companyDefaultModel(dataDir || undefined);
   }
 }

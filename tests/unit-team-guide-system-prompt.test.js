@@ -22,6 +22,34 @@ function manager(t, { rulesOn = true } = {}) {
 }
 const read = r => fs.readFileSync(r.file, 'utf8');
 
+// The original PTY plan mode survives a CLI restart. The team guide must follow it.
+test('公司模型会话：原地重开按本会话的实际身份和权限决定是否给组队指路', {
+  skip: !require('../core/coding-driver').enabled(),
+}, t => {
+  const m = manager(t, { rulesOn: false });
+  const hasGuide = opts => read(m.hubRulesSystemPrompt(opts)).includes('## 组队指路');
+  for (const kind of ['claude', 'claude-resume', 'codeagent', 'codeagent-resume']) {
+    for (const fields of [
+      { permissionMode: 'plan' }, { memberReadOnly: true }, { readOnly: true },
+      { autonomous: true }, { hiddenFromSidebar: true }, { memberAccess: 'read' },
+      { hubTeamMember: true }, { meetingId: 'meeting-1' },
+      { visitorAccess: 'read' }, { codeagentRemote: true }, { apiGatewayRoute: true },
+      { cliApiProfileId: 'fixture' }, { sceneId: 'scene' }, { codexSandbox: 'read-only' },
+    ]) {
+      const info = { kind, companyRoute: 'proxy', ...fields };
+      assert.equal(hasGuide(info), false);
+      assert.equal(hasGuide(SessionManager.teamGuideOpts(info)), false, JSON.stringify(info));
+    }
+    assert.ok(hasGuide(SessionManager.teamGuideOpts({ kind, companyRoute: 'proxy', permissionMode: 'default' })));
+    const free = { kind, companyRoute: 'proxy', companyUpstream: 'gateway', companyGatewayId: 'src_1234abcd' };
+    assert.ok(hasGuide(SessionManager.teamGuideOpts(free)));
+    const plan = SessionManager.teamGuideOpts({ ...free, permissionMode: 'plan', hubToolsOnDemand: ['files'] });
+    assert.deepEqual(plan.hubToolsOnDemand, ['files']);
+    assert.ok(!('companyGatewayId' in plan));
+    assert.equal(hasGuide(plan), false);
+  }
+});
+
 test('用例 1：普通会话的系统提示里带组队指路，且排在通用规则之后', t => {
   const r = manager(t).hubRulesSystemPrompt({ kind: 'codeagent' });
   assert.ok(r && r.file);
@@ -63,10 +91,10 @@ test('用例 4：自带人设的会话（场景、写作）整体跳过，不带
 });
 
 test('用例 5：指路文字有中英两版，中文正文 300 字以内', () => {
-  assert.match(guide.TEAM_GUIDE, /company-team/);
-  assert.match(guide.TEAM_GUIDE, /hub-team/);
-  assert.match(guide.TEAM_GUIDE, /When the user asks to form a team/);
-  const zh = guide.TEAM_GUIDE.split('\n').filter(line => /[一-鿿]/.test(line)).join('');
+  assert.match(guide.BASE_GUIDE, /company-team/);
+  assert.match(guide.BASE_GUIDE, /hub-team/);
+  assert.match(guide.BASE_GUIDE, /When the user asks to form a team/);
+  const zh = guide.BASE_GUIDE.split('\n').filter(line => /[一-鿿]/.test(line)).join('');
   assert.ok([...zh].length <= 300, `中文 ${[...zh].length} 字`);
 });
 

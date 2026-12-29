@@ -21,6 +21,23 @@
   } catch { /* 存储不可用时，本次界面仍可展开和折叠。 */ }
   let modal = null;
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  function modelWarning(m) {
+    if (!m || m.status === 'dismissed') return '';
+    return m.modelMismatch ? 'mismatch' : m.replyModelUnverified ? 'unverified' : '';
+  }
+  function memberIdTag(m) {
+    const warning = modelWarning(m);
+    const id = esc(m.memberId);
+    if (!warning) return `<span class="team-member-tag${m.status === 'dismissed' ? ' dismissed' : ''}" title="${esc(m.role)}${m.status === 'dismissed' ? '（已离队）' : ''}">${id}</span>`;
+    const { t } = require('../core/i18n');
+    const differs = warning === 'mismatch';
+    const label = differs ? t('型号不符') : t('型号待核');
+    const detail = differs
+      ? t('点名 {0}，实际由 {1} 作答。已转给负责人，未计交卷。', m.model, m.replyModel)
+      : t('点名 {0}，本轮型号尚未核实。已转给负责人，未计交卷。', m.model);
+    const title = [m.role, detail].filter(Boolean).join(' · ');
+    return `<span class="team-member-tag" data-team-review="${warning}" title="${esc(title)}">${id} · ${esc(label)}</span>`;
+  }
   const rerender = () => { if (typeof scheduleSessionListRender === 'function') scheduleSessionListRender(); };
 
   let lastTeamSig = '[]';
@@ -176,10 +193,12 @@
       // 树节点的五态、细分与一句话进签名：后端推来新树时侧栏不走「没变化」的捷径。
       const tree = n ? '|T' + [n.state5, n.detail, n.oneLine, n.waitNote, this.treeChildren(id).join(',')].join('|') : '';
       const mine = this.memberInfo(id);
+      const warning = modelWarning(mine);
+      const proof = warning ? '|' + [warning, mine.model, mine.replyModel].join('|') : '';
       if (t) return 'L' + (mine ? mine.memberId + mine.status : '') + t.members.map(m => m.sid + m.status + (m.dismissReason || '')).join(',')
         + ':' + this.membersOf(id, sessionMap, meetings).join(',') + (pendingPlan(id) ? ':P' : '')
-        + (this.isCollapsed(id) ? ':C' : ':E') + tree;
-      return mine ? 'M' + mine.memberId + mine.status + tree : tree;
+        + (this.isCollapsed(id) ? ':C' : ':E') + tree + proof;
+      return mine ? 'M' + mine.memberId + mine.status + tree + proof : tree;
     },
     // 会话栏 S2：折叠键放行首、标签放标题后，所以分开给。负责人不再写「负责人」字样（粗体 + 折叠键表示），待批准照旧。
     rowTagParts(id, sessionMap, meetings) {
@@ -191,7 +210,7 @@
       // 中层负责人：S2 行里同样带它在上级队里的编号（mN）。
       if (count || (teams.get(id)?.members || []).some(m => !left(m))) return { toggle, tags: this.memberTagHtml(id), hidden: count && collapsed ? count : 0 };
       const m = this.memberInfo(id);
-      return { toggle: '', tags: m ? `<span class="team-member-tag${m.status === 'dismissed' ? ' dismissed' : ''}" title="${esc(m.role)}${m.status === 'dismissed' ? '（已离队）' : ''}">${esc(m.memberId)}</span>${m.status === 'dismissed' ? '<span class="team-member-tag dismissed" title="已离队">已离队</span>' : ''}${m.sharedNote && m.status !== 'dismissed' ? `<span class="team-member-tag shared" title="${esc(m.sharedNote)}">共用</span>` : ''}` : '' };
+      return { toggle: '', tags: m ? `${memberIdTag(m)}${m.status === 'dismissed' ? '<span class="team-member-tag dismissed" title="已离队">已离队</span>' : ''}${m.sharedNote && m.status !== 'dismissed' ? `<span class="team-member-tag shared" title="${esc(m.sharedNote)}">共用</span>` : ''}` : '' };
     },
     // 负责人行标题后的标签；成员行标题前的编号。返回 HTML 片段。
     rowTagHtml(id, sessionMap, meetings) {
@@ -208,7 +227,7 @@
     // 成员编号小标签（m1 / m2…）。
     memberTagHtml(id, withShared = false) {
       const m = this.memberInfo(id);
-      return m ? `<span class="team-member-tag${m.status === 'dismissed' ? ' dismissed' : ''}" title="${esc(m.role || '')}${m.status === 'dismissed' ? '（已离队）' : ''}">${esc(m.memberId)}</span>${withShared && m.sharedNote && m.status !== 'dismissed' ? `<span class="team-member-tag shared" title="${esc(m.sharedNote)}">共用</span>` : ''}` : '';
+      return m ? `${memberIdTag(m)}${withShared && m.sharedNote && m.status !== 'dismissed' ? `<span class="team-member-tag shared" title="${esc(m.sharedNote)}">共用</span>` : ''}` : '';
     },
     openApproval,
   };
@@ -229,7 +248,7 @@
   async function accounts() {
     const r = await ipcRenderer.invoke('team:accounts');
     if (!r?.ok) throw Error(r?.error || '号池读取失败');
-    return { rows: r.result.rows || [], backends: r.result.backends || [] };
+    return { rows: r.result.rows || [], backends: r.result.backends || [], sources: r.result.sources || [] };
   }
   // 成员后端的显示名（R58b：公司版组队成员可用 Claude Code、Codex）。
   const KIND_LABELS = { codeagent: 'CodeAgent', claude: 'Claude Code', codex: 'Codex', 'deepseek-acp': 'DSH' };
@@ -253,7 +272,7 @@
       const accountSel = opened.querySelector(`[data-team-account="${sel.dataset.teamModel}"]`);
       const account = accountSel?.value, kind = accountSel?.dataset.teamKind;
       const model = sel.value || (isCodeAgentMember(kind) ? accountOptions.find(a => a.id === account)?.defaultModel || '沿用账号模型'
-        : backends.find(b => b.kind === kind)?.defaultModel || '沿用线路默认模型');
+        : accountSel?.dataset.sourceDefault || backends.find(b => b.kind === kind)?.defaultModel || '沿用线路默认模型');
       models.set(model, (models.get(model) || 0) + 1);
     });
     const items = [...models].map(([model, count]) => `${model} × ${count}`);
@@ -322,20 +341,25 @@
     const opened = modal;
     updatePlanSummary(opened);
     modal.querySelector('[data-team-act="approve"]').disabled=true;
-    accounts().then(({ rows: accountOptions, backends }) => {
+    accounts().then(({ rows: accountOptions, backends, sources }) => {
       if (modal !== opened) return;
       const selects = [...opened.querySelectorAll('select[data-team-account]')];
       if(!accountOptions.length && selects.some(sel => isCodeAgentMember(sel.dataset.teamKind)))throw Error('号池里还没有账号，请先在账号管理里添加账号。');
-      const backendOf = sel => backends.find(b => b.kind === sel.dataset.teamKind);
+      const backendOf = sel => {
+        const backend = backends.find(b => b.kind === sel.dataset.teamKind);
+        const source = plan.members[Number(sel.dataset.teamAccount)]?.source;
+        return source ? require('../core/coding-team-sources').forBackend(backend, sources, source) : backend;
+      };
       const updateApproval = () => {
         opened.querySelector('[data-team-act="approve"]').disabled = selects
           .some(sel => isCodeAgentMember(sel.dataset.teamKind) ? !accountOptions.some(a => a.id === sel.value && a.usable) : !backendOf(sel)?.ready);
         updatePlanSummary(opened, accountOptions, backends);
       };
-      // 非 CodeAgent 成员不点名账号，按启动中心配好的线路启动；模型从这条线路的模型表选。
+      // 负责人选择的来源随计划绑定。普通旧计划照旧显示启动中心的配置。
       selects.filter(sel => !isCodeAgentMember(sel.dataset.teamKind)).forEach(sel => {
         const i = sel.dataset.teamAccount, backend = backendOf(sel), model = opened.querySelector(`[data-team-model="${i}"]`);
         const chosen = model.value;
+        if (plan.members[Number(i)]?.source) sel.dataset.sourceDefault = backend?.defaultModel || '';
         sel.innerHTML = `<option value="">${esc(backend ? '不点名账号 · ' + backend.routeLabel : '这台电脑上不可用')}</option>`;
         sel.value = ''; sel.disabled = true;
         const hint = opened.querySelector(`[data-team-account-hint="${i}"]`);

@@ -349,7 +349,9 @@ body.hub-image-capturing .preview-notice { visibility: hidden !important; }
 .brief-caret, .stage-rollup-caret { flex: none; width: 12px; font-size: 15px; line-height: 1; text-align: center; }
 .brief-detail[open] > summary .brief-caret, .stage-rollup.is-open .stage-rollup-caret { transform: rotate(90deg); }
 .brief-toggle:hover, .brief-always:hover, .stage-rollup-bar:hover, .stage-rollup-bar:hover .stage-rollup-title { color: var(--brand-text); }
-.brief-always { margin-left: auto; flex: none; cursor: pointer; border-radius: 4px; }
+/* 和开合按钮放在一起，右下方留给浮动的「回到最新」。 */
+.brief-always { flex: none; cursor: pointer; border-radius: 4px; }
+.conversation-long-message.brief-detail > summary, .brief-toggle, .brief-always { scroll-margin-block-end: 48px; }
 .brief-always:focus-visible, .stage-rollup-bar:focus-visible, .stage-rollup-head:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .brief-detail:not([open]) .brief-always { display: none; }
 .conversation-full-text.brief-detail-body { margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--border-subtle); }

@@ -196,6 +196,11 @@ function catalogFetch(fetchImpl = globalThis.fetch, signal) {
 function resolveModel(dataDir, model) {
   const view = read(dataDir);
   const value = String(model || '').trim();
+  const policy = require('./coding-model-policy');
+  if (policy.enabled() && view.models.length && policy.trustedGateway(view.baseURL)) {
+    return require('./company-proxy/model-catalog.cjs').gatewayChoice(value,
+      [...view.models, ...view.customModels, ...view.nonChatModels.map(x => x.id)], view.model);
+  }
   if (value && !/^default$/i.test(value) && (view.models.includes(value) || view.customModels.includes(value) || view.nonChatModels.some(x => x.id === value) || !view.models.length)) return value;
   return view.model;
 }

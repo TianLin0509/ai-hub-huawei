@@ -110,13 +110,15 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
   }
 
   // ---- 身份 ----
-  function caller(sid) {
+  function caller(sid, driverAction = false) {
     const s = deps.getSession?.(sid);
     if (!s) throw Error('调用者不是本 Hub 打开的会话（缺 CLAUDE_HUB_SESSION_ID）');
     // 队友来访会话（团队 tab v2）：来信是队友的资料，不能借它再去问别人、操作或读取本机其他会话。
     if (s.purpose === 'teammate-visitor') throw Error('队友来访会话不能使用 hub 命令');
     // CodeAgent 会话都能用；其他 AI 会话（Claude Code、Codex、DSH）在它是组队成员（含 hub 命令建、自动挂到负责人名下的）时能用，好回话。
-    if (!directory.isCodeAgentKind(s.kind) && !(isAiKind(directory.baseKind(s.kind)) && deps.teamOfMember?.(sid))) throw Error('hub 命令只对 CodeAgent 会话和组队成员开放');
+    const driverAllowed = driverAction && require('../coding-driver').active(s);
+    if (!driverAllowed && !directory.isCodeAgentKind(s.kind) && !(isAiKind(directory.baseKind(s.kind)) && deps.teamOfMember?.(sid))) throw Error('hub 命令只对 CodeAgent 会话和组队成员开放' +
+      (require('../coding-model-policy').enabled() ? '。普通公司模型会话可用 hub team、hub peer、hub board。' : ''));
     if (directory.SPECIAL.has(s.purpose) || s.meetingId) throw Error('助理、论坛、群聊成员这类会话不能使用 hub 命令');
     // 无人值守的后台会话（接外部消息代答的数字分身、后台 AI 任务等）不能调用：外部消息里的引导语会借它读走、操控别的会话（审查 m11 阻断 1）。
     if (unattended(s)) throw Error('无人值守的后台会话（数字分身、后台任务等）不能使用 hub 命令');
@@ -844,8 +846,27 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
   }
   try { teamSvc()?.setBriefer?.(briefOf); } catch (error) { logger.warn?.('[hub-cli] tree briefer', error.message); }
 
+  let codingPeer;
   async function invoke(sid, action, args = {}, skillCard) {
     switch (action) {
+      case 'peer': {
+        if (!require('../coding-model-policy').enabled()) throw Error('未知动作');
+        caller(sid, true);
+        if (deps.teamOfMember?.(sid)) throw Error('小队成员请向负责人申请独立复核。');
+        if (args.sub === 'run') forwardGuard(sid);
+        if (!codingPeer) codingPeer = require('./coding-peer').createPeer({ dataDir, now, getSession: id => deps.getSession(id) });
+        return codingPeer.invoke(sid, args);
+      }
+      case 'board': {
+        if (!require('../coding-model-policy').enabled()) throw Error('未知动作');
+        caller(sid, true);
+        const live = deps.getSession(sid);
+        if (live.visitorAccess || live.codeagentRemote || live.purpose || ['closed', 'dormant', 'suspending'].includes(live.status))
+          throw Error('请在本机已打开的普通团队会话中查看黑板');
+        const team = teamSvc();
+        if (!team?.readBoard) throw Error('团队黑板服务未启动');
+        return team.readBoard(sid, args, deps.getCards);
+      }
       // 负责人树：hub tree show / attach / detach / new-parent（只动自己子树）。
       case 'wake-me':
       case 'job': {
@@ -984,9 +1005,13 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
     consumeNotes(notes.map(n => n.id));
   }
   function start() { jobs.start(); if (active()) arm(); }
-  function stop() { disarm(); }
+  function stop() { disarm(); codingPeer?.stop(); codingPeer = null; }
 
-  return { invoke, deliver, start, stop, tick, showJobNotes, stopSession: jobs.stopSession, _state: () => load() };
+  function stopSession(sid) {
+    codingPeer?.stopSession(sid);
+    return jobs.stopSession(sid);
+  }
+  return { invoke, deliver, start, stop, tick, showJobNotes, stopSession, _state: () => load() };
 }
 
 module.exports = { createHubCliService, tagMessage, senderTag, sendMode, projectRootOf, DEFAULTS, NO_FRONT };

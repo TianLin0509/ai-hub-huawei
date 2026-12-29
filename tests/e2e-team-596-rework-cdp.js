@@ -99,8 +99,48 @@ function holdFile(file, seconds) {
         return true;
       })()`);
     }
+    const waitMemberTag = async (want, label) => {
+      const since = Date.now(), samples = [];
+      return wait(async () => {
+        const tag = await cdp.eval(`(() => {
+          const list = document.getElementById('session-list');
+          if (!list) return { state: 'no list' };
+          const area = list.getBoundingClientRect();
+          const rows = [...list.querySelectorAll('.session-item')].filter(el => el.dataset.sessionId === ${JSON.stringify(m1.sid)});
+          const tags = rows.flatMap(row => [...row.querySelectorAll('.team-member-tag')]);
+          for (const tag of tags) {
+            const r = tag.getBoundingClientRect();
+            if (!r.width || !r.height || getComputedStyle(tag).visibility !== 'visible') continue;
+            if (r.left < area.left - 1 || r.right > area.right + 1 || r.top < area.top - 1 || r.bottom > area.bottom + 1) continue;
+            return { state: 'visible', text: tag.textContent.trim(), review:tag.dataset.teamReview || '', width:Math.round(r.width) };
+          }
+          return { state: 'hidden', rows: rows.length, tags: tags.length,
+            rects: [area, ...tags.map(t => t.getBoundingClientRect())].map(r => [r.x,r.y,r.width,r.height].map(Math.round)) };
+        })()`);
+        if (JSON.stringify(samples.at(-1)?.tag) !== JSON.stringify(tag)) samples.push({ atMs: Date.now() - since, tag });
+        return tag.state === 'visible' && tag.review === want && tag;
+      }, label).finally(() => {
+        const record = { ms: Date.now() - since, samples };
+        (evidence.tags ||= {})[label] = record;
+        console.log('MEMBER_TAG', label, JSON.stringify(record));
+      });
+    };
+    // A1 成员交付 → 负责人收到
+    if (require('../core/coding-driver').enabled()) {
+      await wait(() => nativeTexts(m1.sid).length, 'member got task',60000);
+      const unknown = await command(m1.sid, ['send','--to','lead','--deliver','--message','交卷前核对：没有本轮型号记录']);
+      ok('未核实的点名模型只留进展', unknown.replyModelUnverified && !(await teamOf()).members[0].delivered);
+      await wait(() => nativeTexts(lead.id).some(t => t.includes('交卷前核对') && t.includes('未核实')), 'lead got note',60000);
+      const tag = await waitMemberTag('unverified', 'unverified label');
+      ok('真实侧栏在本成员旁标明型号待核',/型号待核/.test(tag.text));
+      fs.writeFileSync(path.join(ART,'20261227-member-unverified-codex.png'),Buffer.from((await cdp.send('Page.captureScreenshot',{format:'png'})).data,'base64'));
+    }
     const d1 = await command(m1.sid, ['send', '--to', 'lead', '--deliver', '--message', '交付 v1：结果在 a.md'], glm);
     ok('成员交付排队', d1.status === 'queued' && !d1.replyModelUnverified && !d1.modelMismatch);
+    if (require('../core/coding-driver').enabled()) {
+      const restored = await waitMemberTag('', 'member tag restored');
+      ok('核实后显示原编号，不再挂旧提醒', restored.text === 'm1');
+    }
     await wait(() => nativeTexts(lead.id).some(t => t.includes('交付 v1')), 'lead got v1', 60000);
     ok('负责人收到交付 v1');
     // A2 Hub 收工（负责人收到 60 秒后）

@@ -91,7 +91,12 @@
 .lc-f1-status[data-tone="bad"] { background: color-mix(in srgb, var(--status-danger, #d14343) 10%, transparent); }
 .lc-f1-status[data-tone="warn"] { background: color-mix(in srgb, var(--status-warning, #d99a1e) 14%, transparent); }
 .lc-f1-status[data-tone="run"] { background: var(--brand-tint); }
-.lc-f1-status-text { flex: 1 1 auto; min-width: 0; }
+.lc-f1-main > .lc-f1-status { flex: none; }
+.lc-f1-status-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; line-height: 1.5; }
+.lc-f1-reason summary { cursor: pointer; }
+.lc-f1-reason summary span { color: var(--brand); font-weight: 600; white-space: nowrap; }
+.lc-f1-reason[open] summary span { display: none; }
+.lc-f1-reason > div { margin-top: 6px; color: var(--fg-muted); user-select: text; }
 .lc-f1-status-acts { display: inline-flex; gap: 6px; }
 .lc-f1-notes:empty { display: none; }
 .lc-f1-notes .session-tuning-note { margin: 0; }
@@ -233,6 +238,19 @@
 /* 返工 12-10：标题栏常驻「管理 Token ›」；账号提示在主区；内存提示条横跨两栏（审查 P1-2 / P1-5）。 */
 .lc-f1-titlebar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .lc-f1-titlebar .lc-f1-token-link { flex: none; width: auto; margin: 0; }
+.lc-f1-examples {
+  margin-left: auto; flex: none; display: inline-flex; align-items: center; gap: 8px; padding: 6px 10px;
+  color: var(--brand); background: color-mix(in srgb, var(--brand) 7%, transparent);
+  font: inherit; font-size: 13px; font-weight: 600; border: 1px solid transparent; border-radius: 8px; cursor: pointer;
+}
+.lc-f1-examples[hidden] { display: none; }
+.lc-f1-examples::after { content: ""; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-1px) rotate(45deg); }
+.lc-f1-examples:is(:hover,:focus-visible,[aria-expanded="true"]) { background: color-mix(in srgb, var(--brand) 13%, transparent); }
+#lc-f1-pop-examples .lc-f1-pop-note { padding: 4px 10px 7px; }
+#lc-f1-pop-examples .lc-f1-pop-link { width: 100%; text-align: left; white-space: normal; }
+#lc-f1-pop-examples .lc-f1-pop-link:disabled { opacity: .58; cursor: default; }
+#lc-f1-pop-examples strong { color: var(--fg-strong); font-size: 14px; }
+#lc-f1-pop-examples small { line-height: 1.55; }
 .lc-f1-acct-notes:empty { display: none; }
 .lc-f1 .lc-f1-body > #mp-bar-launch { grid-column: 1 / -1; }
 .lc-f1-installed { color: var(--brand-text); font-size: 12px; font-weight: 600; }

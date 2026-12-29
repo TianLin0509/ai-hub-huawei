@@ -39,6 +39,10 @@ async function setup(t, options = {}) {
   return { root, sent, metadata, busy, sessions, service, services, deps, invoke, propose, spec, settle, wakes,
     advance: ms => { clock += ms; }, team: () => service.teamOfLead('lead-0001'), count: () => n,
     async release() {
+      const m = sessions.get('member-1xxx');
+      m.transcriptPath = path.join(root, 'member-1xxx.jsonl');
+      fs.writeFileSync(m.transcriptPath, JSON.stringify({ type:'assistant',timestamp:new Date(clock).toISOString(),
+        message:{role:'assistant',model:'GLM-5.2',content:'功能已交付'} })+'\n');
       await invoke('member-1xxx', 'send', { to: 'lead', message: '功能已交付', deliver: true }); await settle();
       clock += MIN + 1; service.watch(); await settle();
       assert.equal(service.teamOfLead('lead-0001').members[0].status, 'dismissed');
@@ -128,6 +132,27 @@ test('真实交付休眠后提返工计划叫回原会话，撤销旧待批单�
   await h.settle(); assert.deepEqual(h.wakes, ['member-1xxx']);
   assert.ok(h.sent.some(m => m.sid === 'member-1xxx' && m.text.includes('按审查意见返工 m1')));
   assert.equal(h.team().members[0].status, 'active'); assert.equal(h.team().members[0].deliveredAt, undefined);
+});
+
+test('公司模型会话点名返工不能复用型号证据不符、只读或来源有变的成员', {skip: !require('../core/coding-driver').enabled()}, async t => {
+  const h = await setup(t); await h.release();
+  const old = h.team().members[0];
+  assert.equal(old.replyModel, h.spec.model);
+  for (const [before, request] of [
+    [{replyModel:'deepseek-v4.1-flash-1017'},{}],
+    [{replyModel:''},{}],
+    [{requestedModel:''},{}],
+    [{access:'read'},{}],
+    [{},{runMode:'pty'}],
+    [{},{access:'read'}],
+    [{},{mcp:'full'}],
+  ]) {
+    Object.assign(old, {replyModel:h.spec.model,requestedModel:h.spec.model,access:undefined}, before);
+    const result = await h.propose([{ ...h.spec, task:'返工 m1 '+JSON.stringify([before,request]), ...request }]);
+    assert.ok(!result.recalled?.length, JSON.stringify([before,request]));
+    assert.equal(old.status,'dismissed');
+  }
+  assert.deepEqual(h.wakes,[]);
 });
 
 test('R47 审查 P2：叫回老成员后 10 分钟内重交同一计划按重复处理，不再新招；过了 10 分钟照常', async t => {

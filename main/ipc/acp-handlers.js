@@ -21,7 +21,11 @@ function registerAcpIpc(ipcMain, {sessionManager, companyProxy = () => null, get
     const route = await hubRoute.prepareForStatus(kind, config, companyProxy(), { dataDir, background, installed });
     const status = before && route.ok && hubRoute.skipBackgroundPull(config, { installed }) ? before : compute(config, dataDir);
     if (route.ok) return status;
-    return { ...status, models: [hubRoute.problemOption(route), ...(status.models || [])], companyRoute: route };
+    // 本机端点先于签名和模型目录可用。不能把内置的临时选项交给建群界面当成用户点名。
+    const models = (status.models || []).filter(m => !m.source?.endsWith('-company') && !/^(?:hub-company|company-proxy)\//.test(m.id));
+    return { ...status, models: [hubRoute.problemOption(route), ...models], companyRoute: route,
+      routes: (status.routes || []).filter(r => r.id !== 'company'),
+      defaultModel: models.some(m => m.id === status.defaultModel) ? status.defaultModel : '' };
   };
   ipcMain.handle('acp:queue', (_event, {sessionId,id,action,epoch,withAttachments} = {}) => {
     const session=sessionManager?.getNativeSession(sessionId);

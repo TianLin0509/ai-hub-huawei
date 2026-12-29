@@ -110,6 +110,7 @@ class CompanyProxyService {
       stats: s?.stats || null, log: this.logPath(), code: s?.code || null, missing: Array.isArray(s?.missing) ? s.missing.slice(0, 10) : [],
       // API 网关：是否配置好、哪些会话首包前在排队（session tag -> { waitedMs, attempt }），给会话里的「网关排队中」提示用。
       gateway: s?.gateway || { configured: false, waiting: {} },
+      catalogPending: s?.modelCatalog?.initializing === true,
       zone: s?.zone || null, chosenZone: this.proxy().chosenZone(this.dataDir), firstInit: s?.firstInit || null,
       sessionAccounts: this.sessionAccounts(s?.router?.assignments),
       // 会话 → 号 id：侧栏额度按反代会话实际用的号显示（renderer/company-route-view.js quotaTarget），不显示在界面文字里。
@@ -194,7 +195,7 @@ class CompanyProxyService {
   // 新建公司模型会话前用：反代刚启动、还在准备上游（含首次签名初始化，约 10–20 秒）时等它准备好，
   // 而不是直接报「创建失败」（2026-11-07 公司真机：首次用公司模型点「创建会话」就失败）。
   // 只等「准备中」；区域未知、登录缺失这类要用户处理的情况立即返回，由调用方报原因。
-  async ensureReady({ timeoutMs = READY_WAIT_MS, stepMs = 500, retryGapMs = 60_000 } = {}) {
+  async ensureReady({ timeoutMs = READY_WAIT_MS, stepMs = 500, retryGapMs = 60_000, waitForCatalog = false } = {}) {
     let status = await this.ensureRunning();
     const deadline = Date.now() + timeoutMs;
     // 首次签名初始化暂时性失败（反代停在「未就绪」）：下一个调用方来时请反代重做一次（每分钟最多一次，反代自己限 2 次），
@@ -206,12 +207,16 @@ class CompanyProxyService {
         if (r?.retrying) { await this.poll(); status = this.status(); }
       } catch { /* 旧版反代没有这个入口：照原样返回 */ }
     }
-    const preparing = s => s.state === 'starting' || (s.state === 'not-ready' && (!s.code || s.code === 'INITIALIZING'));
+    // 签名完成时，首次模型目录可能还没落盘。复用本轮查询和原超时，不另发请求拉目录。
+    const pendingCatalog = s => waitForCatalog && s.state === 'running' && s.catalogPending;
+    const preparing = s => pendingCatalog(s) || s.state === 'starting' || (s.state === 'not-ready' && (!s.code || s.code === 'INITIALIZING'));
     while (preparing(status) && Date.now() < deadline) {
       await new Promise(resolve => setTimeout(resolve, stepMs));
       if (this.child && this.state !== 'starting') await this.poll();
       status = this.status();
     }
+    if (pendingCatalog(status)) return { ...status, state: 'not-ready', code: 'CATALOG_PENDING',
+      message: '公司模型反代还没准备好，模型列表仍在加载，这次没有建会话。请稍后再试。' };
     return status;
   }
 
@@ -232,6 +237,7 @@ class CompanyProxyService {
     fs.mkdirSync(path.dirname(this.logPath()), { recursive: true });
     const stateFile = path.join(this.proxy().proxyDir(this.dataDir), 'proxy-state.json');
     const env = { ...process.env, AI_HUB_COMPANY_PROXY_KEY: endpoint.key };
+    env.AI_HUB_STRICT_MODEL_SELECTION = require('../core/coding-model-policy').enabled() ? '1' : '0';
     // 个人账号目录用 Hub 认定的那一个（AI_HUB_CODEAGENT_CONFIG_DIR / 设置 / 采用的继承值 / 默认 ~/.cac），显式交给反代：
     // 反代读凭据、首次签名探测起的 CodeAgent 都按 CODEAGENT3_CONFIG_DIR 走，原样继承时会落到用户环境变量或默认 ~/.cac，
     // 而不是 Hub 会话实际用的目录（2026-11-28 公司真机：隔离实例的签名探测起的 serve 用了真实 ~/.cac）。

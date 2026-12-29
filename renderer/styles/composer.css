@@ -230,6 +230,11 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.composer-status > .composer-actual-model {
+  margin-inline-start: auto;
+  max-width: min(48%, 32em);
+  color: inherit;
+}
 @media (max-width: 1240px) {
   .composer-actual-model { display: none; }
 }

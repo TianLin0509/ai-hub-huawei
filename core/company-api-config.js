@@ -149,7 +149,7 @@ function apiSourceCards(kind = '') {
       const scope = store.scope(dir, s.id);
       const isNative = kind === 'claude' ? claudeGatewayNative(store, scope, store.read(scope)) : null;
       const choices = [...store.modelChoices(scope), ...(s.customModels || []).map(id => ({ id, label: id, note: '手填 · 已测通' }))];
-      return { id: s.id, label: s.label, ...(s.model ? { model: s.model } : {}), models: choices.map(c => ({ id: c.id, label: c.label, note: c.note, ...(c.ok === false ? { ok: false } : {}),
+      return { id: s.id, label: s.label, ...require('./coding-team-sources').restrictions(s), ...(s.model ? { model: s.model } : {}), models: choices.map(c => ({ id: c.id, label: c.label, note: c.note, ...(c.ok === false ? { ok: false } : {}),
         ...(isNative && isNative(c.id) ? { claudeNative: true } : {}) })) };
     }).filter(s => s.models.length);
   } catch { return []; }
@@ -178,7 +178,7 @@ function settings(raw = {}) {
       ...(kind === 'codex' && own && (own.baseURL || own.apiKey || own.model) ? { ownWireApi: own.wireApi || 'responses' } : {}),
       companyModels: proxyModels().MODELS.map(m => ({ ...m })), own: ownSource(raw, kind),
       // 网关配好了才带：启动中心据此显示「API 网关」模型卡（2026-11-19）。R2：只带勾选展示的模型；默认源停用时不带。
-      ...(gw.keySet && gw.enabled !== false && (!gw.anthropicOnly || kind === 'claude') ? { gatewayModels: gw.choices.map(c => ({ id: c.id, label: c.label, note: c.note, ...(c.ok === false ? { ok: false } : {}),
+      ...(gw.keySet && gw.enabled !== false && (!gw.anthropicOnly || kind === 'claude') ? { ...require('./coding-team-sources').restrictions(gw), gatewayModels: gw.choices.map(c => ({ id: c.id, label: c.label, note: c.note, ...(c.ok === false ? { ok: false } : {}),
         ...(isNative && isNative(c.id) ? { claudeNative: true } : {}) })),
         ...(gw.model ? { gatewayModel: gw.model } : {}), ...(gw.label ? { gatewayLabel: gw.label } : {}) } : {}),
       // 其他已启用的命名 API 源（R2）：启动中心和默认源并排各出一组模型卡。
@@ -323,7 +323,8 @@ function applyCompanyConfig(config, raw) {
   // DSH 自有接口（2026-11-20）：填了接口地址就直连（core/company-model-proxy.js dshOwnRoute），不再一律当「没配」。
   config.dshBackend = dsh.backend === 'proxy' ? 'proxy' : dsh.baseURL ? 'api' : 'local';
   config.dshUpstream = dsh.backend === 'proxy' ? dsh.upstream : '';
-  config.dshApiModel = dsh.backend === 'proxy' ? (suggestedModel(dsh) || (dsh.upstream === 'gateway' ? gatewayStore().PREFERRED_MODEL : proxyModels().DEFAULT_MODEL)) : dsh.model || '';
+  // 启动配置会一直缓存。没选公司型号时保留空值，让 dshRoute 在建会话时取当时的默认值。
+  config.dshApiModel = dsh.backend === 'proxy' ? (suggestedModel(dsh) || (dsh.upstream === 'gateway' ? gatewayStore().PREFERRED_MODEL : '')) : dsh.model || '';
   config.dshApiBaseUrl = config.dshBackend === 'api' ? dsh.baseURL : '';
   config.dshApiKey = config.dshBackend === 'api' ? dsh.apiKey || '' : '';
   config.dshApiKeyNeedsInput = !!dsh.apiKeyNeedsInput;

@@ -14,11 +14,12 @@ const groupDialog = require('../renderer/group-member-dialog');
 const { sessionOptionsForMeetingSlot } = require('../main/ipc/meeting-create-handlers');
 const UNSUPPORTED_TEXT = '这条线路不支持调思考强度';
 
-function loadController({ config = {}, pool = null, companyProviders = null, launchEffort = false } = {}) {
+function loadController({ config = {}, pool = null, companyProviders = null, launchEffort = false, qwenStatus } = {}) {
   const store = new Map();
   const ipcRenderer = {
     invoke: async channel => {
       if (channel === 'get-hub-config') return config;
+      if (channel === 'qwen:status') return qwenStatus;
       if (channel === 'codeagent-pool:list') return pool || { ok: true, usable: 0, accounts: [], personal: {} };
       if (channel === 'company-api:get') return { ok: true, providers: companyProviders || {}, proxy: { state: 'running' } };
       return {};
@@ -60,6 +61,30 @@ const COMPANY_MODELS = [
   { id: 'GLM-5.2-WX', label: 'GLM-5.2-WX', thinking: true },
   { id: 'Qwen3-Coder', label: 'Qwen3-Coder', thinking: false },
 ];
+
+test('公司群聊：千问跟随默认不把列表第一项当成用户点名，手选和设置过的默认值保留', async t => {
+  if (!require('../core/company-api-config').isCompany()) return t.skip('仅公司版路径');
+  const first = 'hub-company/GLM-5.2-WX', saved = 'hub-company/Glm-5.3';
+  const qwenStatus = { defaultModel: saved, models: [first, saved].map(id => ({ id, label: id, source: 'qwen-company' })) };
+  for (const custom of [false, true]) {
+    const { wc, restore } = loadController({ config: { defaultModels: custom ? { qwen: saved } : {} }, qwenStatus });
+    try {
+      await wc.loadSessionDefaults();
+      await wc.loadModelCatalog('qwen');
+      const shown = wc.resolveSessionTuning('qwen', undefined, { followDefault: true });
+      assert.ok(shown.modelOptions.some(m => m.id === first));
+      assert.equal(shown.model, saved);
+      assert.equal(wc.buildSessionTuningOpts('qwen', shown.model, { followDefault: true }).model, custom ? saved : undefined);
+      assert.equal(wc.buildSessionTuningOpts('qwen', first, { followDefault: false }).model, first);
+      const stale = 'hub-company/deepseek-v4.1-flash-9999';
+      assert.equal(wc.resolveSessionTuning('qwen', stale, { followDefault: false }).model, stale);
+      assert.equal(wc.buildSessionTuningOpts('qwen', stale, { followDefault: false }).model, stale);
+    } finally {
+      require('../core/model-options').clearRuntimeModelOptions('qwen');
+      restore();
+    }
+  }
+});
 
 test('公司版群聊成员：能把思考强度传到模型的线路提供 effort 下拉，并按上游能力收窄档位', async t => {
   if (!require('../core/company-api-config').isCompany()) { t.skip('仅公司版路径'); return; }

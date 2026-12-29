@@ -12,6 +12,7 @@
 // Key 只在内存里，日志只记状态码、错误类别与耗时。
 import { IMAGE_REJECTED, includesImages, rejectsImages } from './image-retry.mjs';
 import { createRequire } from 'node:module';
+import replyModel from './reply-model.cjs';
 import { fileURLToPath } from 'node:url';
 // 安装版从 app.asar.unpacked 起这个文件，而 core/api-gateway-*.js 留在 app.asar 里（asarUnpack 只解 core/company-proxy/**）：
 // 同 server.mjs 的 accountModelsReader，先试本目录旁边，再试 asar 内（Electron 的 Node 能读 asar）。
@@ -135,16 +136,33 @@ export function normalizeChunk(chunk, requestedModel) {
 
 // 逐行改写 SSE（按行缓冲，跨块拼接）；解析不了的行原样放过。
 // thinkHint：只对用户看得见的对话回合补「想太久」那句；Claude Code 后台起标题、摘要这类请求的输出会被当成标题写进界面，不能注入。
-export function normalizeStream(body, requestedModel, { thinkHint = true } = {}) {
+export function normalizeStream(body, requestedModel, { thinkHint = true, strict = false, passthrough = false,
+  native = false, keepModel = false, onMismatch = () => {} } = {}) {
   const decoder = new TextDecoder(), encoder = new TextEncoder();
   let buffer = '';
-  let thought = false, answered = false;
+  let thought = false, answered = false, rejected = false, previous = null;
   const rewrite = line => {
+    if (rejected) return '';
     if (!line.startsWith('data:')) return line;
     const payload = line.slice(5).trim();
     if (!payload || payload === '[DONE]') return line;
     let chunk;
-    try { chunk = normalizeChunk(JSON.parse(payload), requestedModel); } catch { return line; }
+    try { chunk = JSON.parse(payload); } catch { return line; }
+    // 检查发生在改写网关别名和转协议之前，绝不把异源正文或工具帧交给下游。
+    const reported = native ? chunk?.message?.model : chunk?.model;
+    if (strict && reported && previous !== reported) {
+      previous = reported;
+      if (replyModel.compareReply(requestedModel, reported) === 'mismatch') {
+        rejected = true;
+        onMismatch();
+        const error = { type: 'invalid_request_error', code: 'MODEL_MISMATCH', status: 422,
+          message: '回答使用的模型与本次选择不一致，已停止。请核对模型和账号。' };
+        return native ? 'event: error\ndata: ' + JSON.stringify({ type: 'error', error }) + '\n\n'
+          : 'data: ' + JSON.stringify({ error }) + '\n\n';
+      }
+    }
+    if (passthrough) return line;
+    chunk = normalizeChunk(chunk, keepModel ? '' : requestedModel);
     let hint = '';
     for (const choice of Array.isArray(chunk?.choices) ? chunk.choices : []) {
       const d = choice?.delta || {};
@@ -163,6 +181,8 @@ export function normalizeStream(body, requestedModel, { thinkHint = true } = {})
       const lines = buffer.split('\n');
       buffer = lines.pop();
       if (lines.length) controller.enqueue(encoder.encode(lines.map(l => rewrite(l.replace(/\r$/, ''))).join('\n') + '\n'));
+      if (rejected) controller.terminate();
+      else if (buffer.length > 16 * 1024 * 1024) throw new Error('Upstream event is too large');
     },
     flush(controller) {
       buffer += decoder.decode();
@@ -182,7 +202,7 @@ export function explainGatewayError(status, text = '', ctx = {}) {
 // headerTimeoutMs：给了就固定用它（测试、或 Hub 用环境变量强制）；不给按模型自适应。
 // firstTokenMs：{ 模型名: 体检测到的首字毫秒 }；models / group：这把 key 能用的模型和所在分组，报错时说具体。
 export function createGatewayProvider({ baseURL, apiKey, headerAuth, protocol, bearer, fetchImpl = globalThis.fetch, headerTimeoutMs = 0, retries = 1,
-  firstTokenMs = {}, models = [], group = '', noThinking = [], ownError, onWait = () => {}, log = () => {}, dispatcher } = {}) {
+  firstTokenMs = {}, models = [], group = '', noThinking = [], ownError, onWait = () => {}, log = () => {}, dispatcher, strict = false } = {}) {
   if (typeof baseURL !== 'string' || !/^https?:\/\//.test(baseURL)) throw new Error('gateway baseURL is required');
   if (typeof apiKey !== 'string' || !apiKey) throw new Error('gateway apiKey is required');
   if (typeof ownError !== 'function') throw new Error('ownError is required');
@@ -314,8 +334,11 @@ export function createGatewayProvider({ baseURL, apiKey, headerAuth, protocol, b
         if (!response.body) return response;
         // 直通：网关回的就是 Anthropic 流，原样交回（模型名、思考块 Claude Code 自己认）。
         // 回包类型照网关原样：不是 SSE（例如 200 的 HTML 拦截页）时交给 transport.mjs 报「上游没给流」。
-        if (native) return new Response(response.body, { status: response.status, headers: { 'content-type': response.headers.get('content-type') || 'application/octet-stream' } });
-        return new Response(normalizeStream(response.body, requestedModel, { thinkHint: track }), { status: response.status, headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
+        const contentType = native ? response.headers.get('content-type') || 'application/octet-stream' : 'text/event-stream; charset=utf-8';
+        const readable = native && (!strict || !/^text\/event-stream/i.test(contentType)) ? response.body
+          : normalizeStream(response.body, requestedModel, { thinkHint: track, strict, native, passthrough: native,
+            keepModel: strict && sessionTag.startsWith('review-'), onMismatch: () => log('gateway MODEL_MISMATCH') });
+        return new Response(readable, { status: response.status, headers: { 'content-type': contentType } });
       } finally { wait({ request, sessionTag, waiting: false, since: started }); }
     },
   };

@@ -6,7 +6,7 @@ const command = '用户要寻找或安装公司技能时，用 hub skill find --
 // 权限按会话当下的身份判断。成员即使能写自己的项目，也不能代用户修改全局技能。
 function roleRestricted(session, member) {
   return !!(member || session.hubTeamMember || session.memberGuard || session.memberReadOnly
-    || session.readOnly || session.workspaceGuard || session.permissionMode === 'plan');
+    || session.readOnly || session.memberAccess === 'read' || session.workspaceGuard || session.permissionMode === 'plan');
 }
 function installRestricted(session, member) {
   return roleRestricted(session, member) || ['read-only', 'workspace-write'].includes(session.codexSandbox);

@@ -67,7 +67,7 @@ function harness(t, backends) {
     },
     submitPrompt: async (sid, text) => { sent.push({ sid, text }); return { ok: true }; } });
   t.after(() => { service.freeze(); service.stop(); });
-  return Object.assign(h, { service, created, sent, sessions, dir });
+  return Object.assign(h, { service, created, sent, sessions, dir, rows });
 }
 const ready = (kind, extra = {}) => ({ kind, label: B.LABELS[kind], ready: true, companyRoute: true, routeLabel: '公司模型（CodeAgent 账号，经本机反代）',
   models: ['GLM-5.2-WX', 'DeepSeek-V4.1-Flash'], defaultModel: 'GLM-5.2-WX', ...extra });
@@ -115,6 +115,69 @@ test('a model the route rejects is not silently replaced for non-CodeAgent membe
   assert.equal(r.failed.length, 1);
 });
 
+const codingTest = require('../core/coding-driver').enabled() ? test : test.skip;
+codingTest('同一小队中 DSH、Claude Code 和 Codex 默认沿用免费来源，不挪用其他源，CodeAgent 保留自己的账号', async t => {
+  const h = harness(t, [ready('deepseek-acp'), ready('claude'), ready('codex')]);
+  const id = 'src_1234abcd', gw = require('../core/api-gateway');
+  const write = { baseURL: gw.DEFAULT_BASE_URL, encryptedKey: 'only-for-test', label: 'private-label', models: ['glm-5.3-flash'] };
+  gw.writeRaw(gw.scope(h.dir, id), { ...write, origin: 'ascend-free' });
+  gw.writeRaw(gw.scope(h.dir, 'src_hidden'), { ...write, enabled: false });
+  gw.writeRaw(gw.scope(h.dir, 'src_gone'), { ...write, baseURL: 'https://example.invalid/v1' });
+  const lead = 'lead-0001';
+  Object.assign(h.sessions.get(lead), { kind: 'codex', companyRoute: 'proxy', companyUpstream: 'gateway', companyGatewayId: id });
+  const accounts = await h.service.invoke(lead, 'accounts');
+  assert.equal(accounts.memberSource, id);
+  assert.deepEqual(accounts.sources.map(s => s.id), ['company', id]);
+  assert.equal(accounts.sources[1].label, '免费 API');
+  assert.doesNotMatch(JSON.stringify(accounts), /only-for-test|private-label|https?:\/\//);
+  assert.ok(accounts.backends.every(b => b.models.length === 1 && b.models[0] === 'glm-5.3-flash'));
+  const members = ['dsh', 'claude', 'codex'].map(kind => ({ kind, task: '复核提交与验证步骤', role: kind, access: 'read' }));
+  members.push({ role: '实现', task: '修改源文件', kind: 'codeagent', model: 'GLM-5.2' });
+  const p = await h.service.invoke(lead, 'propose', { goal: '实现和交叉核查', members });
+  const result = await h.service.decide({ leadSid: lead, planId: p.planId, approve: true });
+  assert.equal(result.created.length, 4);
+  for (const {opts} of h.created.slice(0,3)) {
+    assert.equal(opts.companyGatewayId,id);
+    assert.equal(opts.companyUpstream,'gateway');
+    assert.equal(opts.model,'glm-5.3-flash');
+    assert.equal(opts.codeagentAccount,undefined);
+  }
+  for (const {kind,opts} of h.created)
+    assert.equal(opts.permissionMode,['codex','deepseek-acp'].includes(kind) ? 'default' : undefined);
+  assert.equal(h.created[3].opts.codeagentPoolPick,'pool-a');
+  assert.equal(h.created[3].opts.companyGatewayId,undefined);
+});
+
+codingTest('计划不能夹带任意端点，批准前来源已关闭时不改走其他模型', async t => {
+  const h = harness(t, [ready('codex')]), gw = require('../core/api-gateway');
+  const id = 'src_test', target = gw.scope(h.dir, id), lead = 'lead-0001';
+  const write = { baseURL: gw.DEFAULT_BASE_URL, encryptedKey: 'only-for-test', models: ['glm-5.3-flash'] };
+  gw.writeRaw(target, write);
+  const plan = source => ({ goal: '补测试', members: [{ role: '验证', task: '补充回归用例', kind: 'codex', source, model: 'glm-5.3-flash' }] });
+  await assert.rejects(h.service.invoke(lead, 'propose', plan('unregistered')), /来源不可用/);
+  const r = await h.service.invoke(lead, 'propose', plan(id));
+  gw.writeRaw(target, { ...write, enabled: false });
+  await assert.rejects(h.service.decide({ leadSid: lead, approve: true, planId: r.planId }), /来源不可用/);
+  assert.equal(h.created.length, 0);
+  assert.equal(h.sent.length, 0);
+});
+
+codingTest('点名模型优先选有它的可用号；无型号、权限消失时不能另用默认模型招人', async t => {
+  const h = harness(t, []), lead = 'lead-0001', model = 'deepseek-v4.1-flash-1017';
+  h.rows.push({ id: 'pool-b', usable: true, models: [model], modelsAuthoritative: true });
+  const plan = (patch={}) => ({ goal: '查缺陷', members: [{ role: '验证', task: '只读核实', model, ...patch }] });
+  await assert.rejects(h.service.invoke(lead, 'propose', plan({account:'pool-a'})), /没有指定型号/);
+  await assert.rejects(h.service.invoke(lead, 'propose', plan({account:'pool-b',model:'deepseek-v4.1-flash-1214'})), /没有指定型号/);
+  const p = await h.service.invoke(lead, 'propose', plan());
+  h.fail = Object.assign(new Error('模型不可用'), { code: 'SESSION_MODEL_UNAVAILABLE' });
+  const result = await h.service.decide({ leadSid: lead, approve: true, planId: p.planId });
+  assert.equal(h.created.length, 1);
+  assert.equal(h.created[0].opts.codeagentPoolPick, 'pool-b');
+  assert.equal(h.created[0].opts.model, model);
+  assert.equal(result.failed.length, 1);
+  assert.equal(result.created.length, 0);
+});
+
 test('accounts returns backends and the mix recipe; a non-CodeAgent lead is still rejected', async t => {
   const h = harness(t, [ready('claude')]);
   const a = await h.service.invoke('lead-0001', 'accounts');
@@ -122,7 +185,8 @@ test('accounts returns backends and the mix recipe; a non-CodeAgent lead is stil
   assert.deepEqual(a.recommendedMix.heterogeneous, ['claude']);
   assert.match(a.note, /backends/);
   h.sessions.set('claude-0001', { id: 'claude-0001', kind: 'claude' });
-  await assert.rejects(h.service.invoke('claude-0001', 'propose', { goal: '目标', members: [{ role: 'x', task: 'y' }] }), /CodeAgent 会话/);
+  await assert.rejects(h.service.invoke('claude-0001', 'propose', { goal: '目标', members: [{ role: 'x', task: 'y' }] }),
+    require('../core/coding-driver').enabled() ? /检查公司模型和会话权限/ : /CodeAgent 会话/);
 });
 
 test('team members never join a shared card process', () => {
@@ -149,7 +213,10 @@ test('squad leader prompt asks for a split by default and lists what each backen
 
 test('team guide tells the CodeAgent lead about other backends in both languages', () => {
   const g = require('../core/team-guide');
-  assert.match(g.TEAM_GUIDE, /backends.*recommendedMix/);
-  assert.match(g.TEAM_GUIDE, /Members can be CodeAgent or any ready backend/);
-  assert.equal(g.teamGuideFor({ kind: 'claude' }), null, '只有 CodeAgent 会话能当负责人');
+  assert.match(g.BASE_GUIDE, /backends.*recommendedMix/);
+  assert.match(g.BASE_GUIDE, /Members can be CodeAgent or any ready backend/);
+  if (require('../core/coding-driver').enabled()) {
+    assert.match(g.teamGuideFor({ kind: 'claude', companyRoute: 'proxy' }).text, /hub team accounts/);
+  }
+  assert.equal(g.teamGuideFor({ kind: 'claude' }), null, '自有线路仍不附组队规则');
 });

@@ -371,7 +371,7 @@ for (const action of ['confirm', 'cancel']) test(`team delivery waits for model 
   const f = fixture(t), prompt = ordinaryApi(t, f);
   f.manager.sessions.set('lead-0001', { info: { id: 'lead-0001', kind: 'codeagent', title: '负责人', status: 'idle', cwd: f.root } });
   const service = require('../main/team/service').createTeamService({ getHubDataDir: () => f.root, sessionManager: f.manager,
-    listAccounts: () => ({ recommendedId: 'pool-a', rows: [{ id: 'pool-a', usable: true, models: [NEXT], modelsAuthoritative: true }] }),
+    listAccounts: () => ({ recommendedId: 'pool-a', rows: [{ id: 'pool-a', usable: true, models: [OLD, NEXT], modelsAuthoritative: true }] }),
     // Setup an already-created member with a subsequently lost model permission.
     createSession: async () => f.manager.getSession(f.info.id), commandPath: () => 'fixture-team',
     submitPrompt: (sid, text) => sid === f.info.id ? prompt.submitPrompt(null, { sessionId: sid, text, clientSubmissionId: 'team-kickoff-receipt' }) : Promise.resolve({ ok: true }),
@@ -559,7 +559,7 @@ async function teamModelFixture(t, f, { now = () => Date.now(), injectPrompt = n
   const prompt = ordinaryApi(t, f), leadSends = [];
   f.manager.sessions.set('lead-0001', { info: { id: 'lead-0001', kind: 'codeagent', title: '负责人', status: 'idle', cwd: f.root } });
   const service = require('../main/team/service').createTeamService({ getHubDataDir: () => f.root, now, sessionManager: f.manager,
-    listAccounts: () => ({ recommendedId: 'pool-a', rows: [{ id: 'pool-a', usable: true, models: [NEXT], modelsAuthoritative: true }] }),
+    listAccounts: () => ({ recommendedId: 'pool-a', rows: [{ id: 'pool-a', usable: true, models: [OLD, NEXT], modelsAuthoritative: true }] }),
     createSession: async () => f.manager.getSession(f.info.id), commandPath: () => 'fixture-team', injectPrompt,
     submitPrompt: (sid, text, options) => sid === f.info.id
       ? prompt.submitPrompt(null, { sessionId: sid, text, ...options }) : (leadSends.push(text), Promise.resolve({ ok: true })),

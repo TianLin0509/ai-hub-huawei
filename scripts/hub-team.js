@@ -55,7 +55,14 @@ function buildRequest(argv) {
     case 'status': case 'accounts': return { action, args: {} };
     case 'propose': {
       if (!opt['plan-file']) throw Error('用法：propose --plan-file 计划.json');
-      return { action, args: JSON.parse(readUtf8(opt['plan-file'])) };
+      const value = readUtf8(opt['plan-file']);
+      try { return { action, args: JSON.parse(value) }; }
+      catch (error) {
+        if (!require('../core/coding-driver').enabled()) throw error;
+        const at = /position (\d+)/.exec(String(error.message));
+        const lines = value.slice(0, at ? Number(at[1]) : value.length).split(/\r?\n/);
+        throw Error(`计划文件 JSON 格式有误，未提交。请检查第 ${lines.length} 行第 ${lines.at(-1).length + 1} 列附近的引号、逗号和括号。文件只放一份完整的计划对象。`);
+      }
     }
     case 'send': {
       const message = opt['message-file'] ? readUtf8(opt['message-file']) : opt.message;
