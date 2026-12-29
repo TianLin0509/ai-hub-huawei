@@ -25,7 +25,44 @@ export function resolveModel(name,defaultModel){
   if(lower.includes('deepseek')||lower==='ds')return MODEL_DS;
   return defaultModel; // e.g. claude-haiku-* background calls from Claude Code
 }
-function tag(body,kind){Object.defineProperty(body,KIND,{value:kind,enumerable:false});return body;}
+// chat 要求一次 assistant 发出的所有工具调用先收齐，再接 user。工具回传中
+// 夹带的提醒、工具图片等也会转换成 user。只调整本批 ID 完整匹配的结果；
+// 不跨系统指令或下一条助手消息，不补造缺失结果，也不合并用户消息。
+function groupToolResults(rows) {
+  for (let i = 0; i < rows.length; i++) {
+    const calls = rows[i].role === 'assistant' && rows[i].tool_calls;
+    if (!calls?.length) continue;
+    let end = i + 1, left = calls.length, split = false;
+    while (left && end < rows.length) {
+      if (rows[end].role === 'tool') left--;
+      else if (rows[end].role === 'user') split = true;
+      else break;
+      end++;
+    }
+    if (left || !split) continue;
+    const pending = new Set(calls.map(c => c.id));
+    if (pending.size !== calls.length || calls.some(c => typeof c.id !== 'string' || !c.id.trim())) continue;
+    const tools = [], notes = [];
+    for (let j = i + 1; j < end; j++) {
+      const row = rows[j];
+      if (row.role === 'user') notes.push(row);
+      else if (pending.delete(row.tool_call_id)) tools.push(row);
+      else break;
+    }
+    if (pending.size) continue;
+    let at = i + 1;
+    for (const row of tools) rows[at++] = row;
+    for (const row of notes) rows[at++] = row;
+    i = end - 1;
+  }
+}
+
+function tag(body,kind) {
+  // 三个适配器在此处都已新建 messages，原始输入和原生协议直通不受影响。
+  groupToolResults(body.messages);
+  Object.defineProperty(body,KIND,{value:kind,enumerable:false});
+  return body;
+}
 function capTokens(value,cap){return Number.isSafeInteger(value)&&value>0?Math.min(value,cap):undefined;}
 
 // ---------- Claude Code (Anthropic Messages) ----------
@@ -199,6 +236,20 @@ function normalizeCodexTools(tools){
   }
   return out;
 }
+// chat 出口没有 Responses 的 text.format。只把客户端明确要求的单标题结构
+// 转成固定格式提示，不复制请求里的描述、枚举或任意键名，也不改普通会话和工具列表。
+function applyTitleFormat(format, messages) {
+  const schema = format?.schema;
+  if (format?.type !== 'json_schema' || schema?.type !== 'object' ||
+      !object(schema.properties) || Object.keys(schema.properties).length !== 1 ||
+      schema.properties.title?.type !== 'string' ||
+      !Array.isArray(schema.required) || schema.required.length !== 1 || schema.required[0] !== 'title') return;
+  const hint = '最终只返回一个 JSON 对象，唯一字段 title 的值为字符串，不加代码块或额外说明。';
+  const first = messages[0];
+  if (first?.role === 'system' && typeof first.content === 'string') first.content += '\n' + hint;
+  else messages.unshift({ role: 'system', content: hint });
+}
+
 export function createCodexAdapter({defaultModel,resolve=null,maxTokensCap=32768,maxReasoningItems=4096,maxReasoningBytes=64*1024*1024,onRequest=()=>{},keepImages=false,companyImages=false,requireUpstreamModel=true,failureWho='',onModelAlias=null,onStreamFailure=null}){
   const store=new Map();let bytes=0;
   const toolArgs=new Map(); // call id -> original custom-tool argument text, newest maxReasoningItems kept
@@ -242,6 +293,7 @@ export function createCodexAdapter({defaultModel,resolve=null,maxTokensCap=32768
       for(const t of converted.tools||[])if(t.function&&t.function.strict!==false)delete t.function.strict;
       const maxTokens=capTokens(converted.max_tokens,maxTokensCap);if(maxTokens)converted.max_tokens=maxTokens;else delete converted.max_tokens;
       for(const m of converted.messages)if(m.content===null&&!m.tool_calls)m.content='';
+      applyTitleFormat(body.text?.format, converted.messages);
       onRequest({kind:'codex',model:converted.model,thinking:true});
       return tag(converted,'codex');
     },

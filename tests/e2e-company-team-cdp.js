@@ -68,8 +68,8 @@ async function run() {
   const evidence = { checks: [], root: ROOT, artifacts: ART, entry: ENTRY, entryIdentity: entryIdentity(), navigation: NAV,
     scriptSha256: createHash('sha256').update(fs.readFileSync(__filename)).digest('hex'), model: 'none; local CodeAgent protocol fixture' };
   const ok = (label, condition = true) => { assert(condition, label); evidence.checks.push(label); console.log('PASS ' + label); };
-  // 左栏上看得见的入口是 6 大类，会议室、PPT 都在「办公」里。
-  const navId = NAV.button.slice(1), railEntry = `#rail-cats [data-key="${CATS.find(x => x.items.includes(navId)).id}"]`;
+  // 按实际侧栏取入口。精简侧栏可直接固定 PPT 或从「更多」进入，分类侧栏用「办公」。
+  const navId = NAV.button.slice(1), railGroup = `#rail-cats [data-key="${CATS.find(x => x.items.includes(navId)).id}"]`;
   let hub, cdp, failure, seq = 0;
   const invoke = (channel, args) => cdp.eval(`require('electron').ipcRenderer.invoke(${JSON.stringify(channel)},${JSON.stringify(args)})`);
   const click = async selector => {
@@ -93,6 +93,7 @@ async function run() {
   });
   try {
     hub = await launchIsolatedHub({ entryPath: ENTRY, cwd: ENTRY, dataDir: DATA, port: await freePort(), windowMode: 'hidden', extraEnv: {
+      QINGZHOU_NO_OS_PROXY: '1',
       HUB_SESSION_SEARCH_DISABLE_NATIVE: '1',
       AI_HUB_WORKSPACE_ROOT: WORK, AI_HUB_CODEAGENT_COMMAND: path.join(REPO, 'tests/fixtures/codeagent-pool-fake/codeagent.cmd'),
       AI_HUB_CODEAGENT_CONFIG_DIR: PERSONAL, CODEAGENT_POOL_FAKE_LOG: LOG, CODEAGENT_TEAM_FAKE_CONTROL_DIR: CONTROL,
@@ -121,6 +122,13 @@ async function run() {
         await reopen();
         await wait(() => cdp.eval(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return e&&e.getBoundingClientRect().height>0})()`), kind + ' open');
         await shot(`scrim-${kind}-${viewport.width}`);
+        const railEntry = await cdp.eval('(' + (
+          (targets) => targets.find(key => {
+            const n = document.querySelector(key);
+            return n && n.getBoundingClientRect().width > 0 && n.getBoundingClientRect().height > 0;
+          })
+        ).toString()+')('+JSON.stringify([NAV.button,railGroup,'#btn-hub-more'])+')');
+        assert.ok(railEntry, '未找到可见的办公导航');
         const bounds = await cdp.eval(`(()=>{const e=document.querySelector(${JSON.stringify(selector)}),r=e.getBoundingClientRect(),n=document.querySelector(${JSON.stringify(railEntry)}).getBoundingClientRect();return {left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:innerWidth,height:innerHeight,coversRail:document.elementFromPoint(n.x+n.width/2,n.y+n.height/2)===e}})()`);
         evidence.scrims ||= []; evidence.scrims.push({ kind, ...viewport, ...bounds });
         // 布局取整会留下万分之一像素的浮点误差（如 right=1440.0001），按半像素以内算贴满。
@@ -288,7 +296,27 @@ async function run() {
     await click('#search-query');
     await cdp.send('Input.insertText',{text:'研发成员'});
     await wait(()=>cdp.eval("[...document.querySelectorAll('.session-search-result')].some(e=>e.textContent.includes('研发成员'))"),'collapsed member search hit');
-    await cdp.eval("[...document.querySelectorAll('.session-search-result')].find(e=>e.textContent.includes('研发成员')).focus()");
+    // 本地标题先到、全文稍后替换。用同一搜索的真实索引刷新，避免依赖机器刚好在 160ms 之内按键。
+    const refreshed = await cdp.eval(`(async()=>{
+      const api=window.__hubE2E.globalSessionSearch;
+      const target=()=>[...document.querySelectorAll('#search-results .session-search-result')]
+        .find(row=>row.querySelector('.session-search-result-title')?.textContent==='研发成员');
+      const input=document.getElementById('search-query');
+      input.focus();
+      await api.search();
+      const inputKept=document.activeElement===input;
+      const before=target();
+      if (!before) return {inputKept, found:false};
+      before.focus();
+      const hadFocus=document.activeElement===before;
+      await api.search();
+      const after=target();
+      return {inputKept,found:!!after,hadFocus,rebuilt:!before.isConnected&&!!after,
+        sameRow:!!after&&document.activeElement===after, focusedTag:document.activeElement?.tagName};
+    })()`);
+    console.log('MEMBER_FOCUS', JSON.stringify(refreshed));
+    ok('刷新成员列表不抢输入焦点', refreshed.inputKept);
+    ok('同一个成员刷新后仍能接收键盘操作', refreshed.found && refreshed.hadFocus && refreshed.rebuilt && refreshed.sameRow);
     for(const type of ['keyDown','keyUp']) await cdp.send('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,modifiers:2});
     await wait(()=>cdp.eval(`document.querySelectorAll(${JSON.stringify(children)}).length===2 && activeSessionId===${JSON.stringify(m1)}`),'search reveals member');
     ok('搜索命中折叠成员并自动展开所属团队');

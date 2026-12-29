@@ -249,6 +249,9 @@ function preparePiLaunch(kind, opts, config = {}, dataDir, baseEnv = process.env
     env[r.keyEnv] = r.key;
     if (r.providerConfig) providers[r.provider] = r.providerConfig;
   }
+  // pi honours HTTP_PROXY even for the Hub's local company endpoint. Match the other company clients
+  // without changing the caller's environment or removing the proxy for unrelated traffic.
+  if (route?.id === 'company') require('./company-model-proxy').applyNoProxy(env);
   const permissionMode = piPermissionMode(opts);
   Object.assign(env, { AI_HUB_PI_PROVIDERS: JSON.stringify(providers), PI_SKIP_VERSION_CHECK: '1', PI_TELEMETRY: '0',
     AI_HUB_PI_PERMISSION: card ? 'card' : permissionMode });

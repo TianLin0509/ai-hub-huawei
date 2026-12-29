@@ -64,6 +64,7 @@ const DEFER_POLL_MS = 500;
 // W-B：离开真实终端满 3 分钟、没有回合在跑、没有排队 → 静默交回结构化
 // （热挂接：结束 TUI 客户端）。只切视图永远不收终端、不打断回合。
 const TERMINAL_KEEP_MS = 3 * 60 * 1000;
+const KEEP_RETURN_MAX_FAILURES = 2; // 自动收起终端连续失败几次后不再自己重试
 const TERMINAL_KEEP_CHECK_MS = 10 * 1000;
 // F04：真实终端里的 CLI 被杀 / 崩溃 / /exit 后 PowerShell 还活着、PTY 不退出。按这个间隔看屏幕是否回到 shell 提示符，
 // 连续两次命中且其间没有新输出才算退出（约 3 秒内发现）。
@@ -380,7 +381,7 @@ class ChannelController extends EventEmitter {
 
   /**
    * 原生 id 换绑（/clear、conversation_reset、首次绑定）：同步写锁键。写锁按新旧两键的最大 fence 换代
-   * （不让新键上更早的写入方凭旧 fence 复活），新 fence 立即落盘；落盘失败进拒写态。
+   * （不让新键上更早的写入方凭旧 fence 复活），写权存好才允许发送；落盘失败进拒写态。
    */
   onIdChange(sessionId, newKey) {
     const st = this.states.get(sessionId);
@@ -392,6 +393,22 @@ class ChannelController extends EventEmitter {
     st.key = newKey;
     if (Number.isSafeInteger(fence) && fence !== st.fence) {
       st.fence = fence;
+      if (st.phase === 'active' && st.channel === 'structured' && !st.forcing) {
+        const current = () => this.states.get(sessionId) === st && !st.closed && st.key === newKey && st.fence === fence;
+        const queued = this.host.enqueueBinding?.(sessionId, fence, sameOwner => {
+          if (!current()) return; // 已关闭、重开或再次换绑，不能代新会话落盘
+          if (!sameOwner || !this.lease.check(newKey, this._leaseChannel(st), fence)) throw new Error('会话已变更');
+          this._persistFence(st);
+        });
+        if (queued) {
+          const saving = queued.catch(error => {
+            if (current() && st.phase !== FENCE_PERSIST_FAILED) this._recordPersistFailure(st, error, '写权');
+          }).finally(() => { if (st.binding === saving) st.binding = null; });
+          st.binding = saving;
+          this._fenceAfter(sessionId, saving);
+          return true;
+        }
+      }
       try { this._persistFence(st); } catch { return false; }
     }
     return true;
@@ -525,6 +542,13 @@ class ChannelController extends EventEmitter {
     const send = deliver || ((t, o) => this.host.deliver(sessionId, t, { source, options: o }));
     const st = this.states.get(sessionId);
     if (!st) return send(text, options);
+    if (st.binding) {
+      const fence = st.fence;
+      await st.binding;
+      if (this.states.get(sessionId) !== st || st.closed || st.fence !== fence) {
+        return { ok: false, notSent: true, error: 'session-changed', message: '会话已变更，这句话没有发出' };
+      }
+    }
     if (source === 'user' && st.reason === TURN_INTERRUPTED_REASON) { st.reason = null; this._emit(st); }
     // W-A + W-B 闭环：破坏性 / 换线程斜杠命令（/logout /exit /resume 等）在控制器提交边界统一拦下——
     // 卡片、真实终端视图、代输入（openTerminalAndType）、组队投递都经这里。判定用 W-A 的 blockedForSession（宿主可选加载，W-A 未合入时不拦）。
@@ -938,6 +962,7 @@ class ChannelController extends EventEmitter {
   }
 
   _rejectReason(st) {
+    if (st.binding) return { error: 'channel-binding', message: '正在保存会话，请稍后再试' };
     if (st.phase === 'failed') return { error: 'channel-failed', message: GO_BACKSTAGE_MESSAGE };
     if (st.phase === FENCE_PERSIST_FAILED) return { error: 'fence-persist-failed', message: st.reason || '写权没能落盘，这个会话暂停发送' };
     if (!this.lease.check(st.key, this._leaseChannel(st), st.fence)) return { error: 'channel-fence', message: '写权已经交给另一个通道，本条未发送' };
@@ -1347,7 +1372,7 @@ class ChannelController extends EventEmitter {
     if (!st) return false;
     const now = this.now();
     if (viewing) {
-      st.viewingTerminal = true; st.terminalLeftAt = null;
+      st.viewingTerminal = true; st.terminalLeftAt = null; st.keepReturnFailures = 0;
       // 3 分钟收起碰上回合被登记成「本轮结束后收起」，用户回到终端视图就撤销它。
       if (st.deferred?.byKeep && st.deferred.to === 'structured') this._clearDeferred(st, 'viewing-terminal');
     }
@@ -1376,6 +1401,8 @@ class ChannelController extends EventEmitter {
     if (this.states.get(st.sessionId) !== st || !['pty', 'pty-attached'].includes(st.channel)) return this._stopTerminalKeep(st);
     this._syncTerminalSignals(st);
     if (st.channelPrimary !== 'structured') return;
+    // 自动收起连续失败 2 次就不再自己重试，等用户下次看过终端再说：每次失败都会把终端关掉重开，不停手就会一直循环。
+    if ((st.keepReturnFailures || 0) >= KEEP_RETURN_MAX_FAILURES) return;
     // 离开终端后一直没收起时，诊断里要看得出卡在哪一条（变化时记一次）。
     const wait = why => { if (st.keepWaitWhy !== why) { st.keepWaitWhy = why; if (why) this._diag(st, 'terminal-keep-wait', { why }); } };
     const blockedBy = st.viewingTerminal ? 'viewing' : st.phase !== 'active' ? 'phase' : st.restarting ? 'restarting'
@@ -1392,7 +1419,11 @@ class ChannelController extends EventEmitter {
     wait(null);
     this._stopTerminalKeep(st);
     this._diag(st, 'terminal-keep-return', { idleMs: now - last, channel: st.channel });
-    this.takeover(st.sessionId, 'structured', { reason: null, keep: true }).catch(() => {});
+    const failed = error => { st.keepReturnFailures = (st.keepReturnFailures || 0) + 1; this._diag(st, 'terminal-keep-failed', { times: st.keepReturnFailures, error: error || null }); };
+    this.takeover(st.sessionId, 'structured', { reason: null, keep: true }).then(r => {
+      if (r?.ok) st.keepReturnFailures = 0;
+      else if (r && !r.skipped && !r.busy && !r.superseded && !r.deferred) failed(r.error);
+    }, error => failed(error.message));
   }
 
   // 评审 N5：收回终端后结构化侧这一轮在 returnIdleTimeoutMs 内没收尾——不卡在交接中，也不误判送达：
@@ -1508,6 +1539,7 @@ class ChannelController extends EventEmitter {
 
   async _takeover(sessionId, to, { reason, auto, cold = false, interrupt = false, keep = false }) {
     const st = this.states.get(sessionId);
+    if (st?.binding) return { ok: false, busy: true, error: '正在保存会话，请稍后再切换' };
     if (!st) return { ok: false, error: '会话不在通道控制下' };
     if (!['pty', 'structured'].includes(to)) return { ok: false, error: '未知目标通道：' + to };
     if (st.restarting) return { ok: false, busy: true, error: '会话正在重启（' + st.restarting.reason + '），稍后再切换' };
@@ -1753,6 +1785,7 @@ class ChannelController extends EventEmitter {
    */
   forceTerminal(sessionId, { cols = null, rows = null } = {}) {
     const st = this.states.get(sessionId);
+    if (st?.binding) return Promise.resolve({ ok: false, busy: true, error: '正在保存会话，请稍后再切换' });
     if (!st) return Promise.resolve({ ok: false, error: '会话不在通道控制下' });
     if (st.forcing) return st.forcing;
     const denied = this._terminalRequestError(st);
@@ -2685,12 +2718,16 @@ class ChannelController extends EventEmitter {
   }
 
   _persistFailed(st, error, what) {
+    this._recordPersistFailure(st, error, what);
+    throw Object.assign(new Error(st.reason), { code: 'FENCE_PERSIST', cause: error });
+  }
+
+  _recordPersistFailure(st, error, what) {
     st.phase = FENCE_PERSIST_FAILED; st.step = 0; st.stepTotal = 0; st.etaSec = 0; st.stepDetail = null;
     st.reason = `${what}没能存盘（${String(error.message || error).slice(0, 80)}），为防两个写入方同时写，这个会话暂停发送。` +
       '可以再切换一次，或在「后台」菜单里点「强制用终端打开」';
     this._diag(st, 'fence-persist-failed', { what, channel: st.channel, fence: st.fence, error: error.message });
     this._emit(st);
-    throw Object.assign(new Error(st.reason), { code: 'FENCE_PERSIST', cause: error });
   }
 
   async _waitSettled(st, ms) {
@@ -2712,6 +2749,7 @@ class ChannelController extends EventEmitter {
    */
   inputGate(sessionId, channel = null, data = null) {
     const st = this.states.get(sessionId);
+    if (st?.binding) return { ok: false, reason: '正在保存会话，这次操作没有发出' };
     if (!st) return { ok: true };
     if ((st.channel === 'pty' || st.channel === 'pty-attached') && channel !== 'structured' && channel !== 'pty-attached') st.lastTerminalInputAt = this.now();
     if (st.phase === 'handing-off') return { ok: false, reason: '正在切换，这次按键没有发出' };

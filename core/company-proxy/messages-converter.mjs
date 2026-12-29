@@ -128,6 +128,11 @@ export async function convertChatResponse(response,{signal,onUsage,onStreamFailu
     if(c.finish_reason!==null&&c.finish_reason!==undefined)finish=c.finish_reason;
    }
    if(!done||!started||finish===null)throw fail('Upstream stream ended without DONE and finish_reason',502);
+   // At the output limit an empty argument stream may be a cut before the first token.
+   // Fail before closing any tool block. Normal zero-argument calls still get {} below.
+   if(finish==='length'){
+    for(const state of tools.values())if(!state.args.trim())throw fail('Incomplete tool arguments at output limit',502);
+   }
    for(const state of tools.values()){if(!state.id||!state.name)throw fail('Incomplete upstream tool identity',502);if(state.blockIndex===null)state.blockIndex=start('tool_use',{type:'tool_use',id:state.id,name:state.name,input:{}});if(!state.args.trim()){state.args='{}';emit('content_block_delta',{type:'content_block_delta',index:state.blockIndex,delta:{type:'input_json_delta',partial_json:'{}'}});state.emittedLen=state.args.length;}else if(state.args.length>state.emittedLen){emit('content_block_delta',{type:'content_block_delta',index:state.blockIndex,delta:{type:'input_json_delta',partial_json:state.args.slice(state.emittedLen)}});state.emittedLen=state.args.length;}let input;try{input=JSON.parse(state.args);}catch{throw fail('Invalid upstream tool arguments',502);}if(!input||Array.isArray(input)||typeof input!=='object')throw fail('Upstream tool input must be an object',502);}
    if(thinkingIndex!==null)emit('content_block_delta',{type:'content_block_delta',index:thinkingIndex,delta:{type:'signature_delta',signature:replayMarker}});
    for(const index of blocks.keys())emit('content_block_stop',{type:'content_block_stop',index});

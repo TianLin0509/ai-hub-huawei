@@ -896,6 +896,10 @@ function createGlobalSessionSearch(options) {
 
   function renderResults(source, titles = [], visible = lastRequest?.limit || 50) {
     const response = titles.length ? mergeArchivePage(source, titles, lastRequest, visible) : source;
+    // 标题结果会被稍后到达的全文结果替换。记录实际收到按键的行，不能用高亮或旧行号猜测。
+    const focusedRow = document.activeElement;
+    const focusedHit = !paletteMode && focusedRow?.classList.contains('session-search-result')
+      && resultsRoot.contains(focusedRow) ? results[Number(focusedRow.dataset.resultIndex)] : null;
     const selected=results[activeIndex], previousPreview=activePreview;
     lastResponse=response;
     updateFacets(response);
@@ -987,6 +991,13 @@ function createGlobalSessionSearch(options) {
       const target=activeIndex<0?firstVisibleIndex():activeIndex;
       if(target<0 && paletteMode) {peekSequence+=1;peekMatches=[];peekIndex=0;peekLoading=false;peekRoot.replaceChildren();peekRoot.hidden=true;}
       void selectResult(target);
+    }
+    // 只把按键交还给同一条可见结果。重名、已收起、切回输入框或另有控件接管时不移焦。
+    if (focusedHit && isOpen() && document.activeElement === document.body) {
+      const matches = results.filter(hit => sameSession(hit, focusedHit));
+      const target = matches.length === 1 ? matches[0]
+        : matches.find(hit => focusedHit.sessionKey && hit.sessionKey === focusedHit.sessionKey);
+      if (target) resultsRoot.querySelector(`[data-result-index="${results.indexOf(target)}"]`)?.focus();
     }
     announce(`${partial?'至少':''}${total} 个会话，条件已生效`);
   }

@@ -346,6 +346,18 @@ export async function convertChatToResponses(response, { signal, request, rememb
           emit('response.content_part.done', { item_id: message.id, output_index: messageIndex, content_index: 0, part: message.content[0] });
           emit('response.output_item.done', { output_index: messageIndex, item: message });
         }
+        // A length stop can arrive before the first argument or just after a valid JSON value.
+        // Preserve streamed previews, but never mark a call executable on an unfinished turn.
+        if (finish === 'length' && calls.size) {
+          for (const state of calls.values()) {
+            if (!state.item) continue;
+            state.item.status = 'incomplete';
+            if (!state.custom) state.item.arguments = state.args;
+          }
+          emit('response.incomplete', { response: envelope('incomplete', usage, { reason: 'max_output_tokens' }) });
+          controller.close();
+          return;
+        }
         for (const state of calls.values()) {
           if (!state.id || !state.name || !tools.has(state.name)) throw error('Unknown or incomplete tool identity', 502);
           if (!state.item) openCall(state);
@@ -357,14 +369,21 @@ export async function convertChatToResponses(response, { signal, request, rememb
           let parsed;
           try { parsed = JSON.parse(state.args); } catch { throw error('Invalid upstream tool arguments JSON', 502); }
           if (!object(parsed)) throw error('Tool arguments must be a JSON object', 502);
-          const { item, outputIndex: output_index, custom } = state;
+          const { item, custom } = state;
           if (custom && (typeof parsed.input !== 'string' || Object.keys(parsed).some(key => key !== 'input'))) throw error('Custom tool input must use one string field', 502);
           if (custom) {
             // 边解边发的部分只会是完整值的前缀（解码器遇到看不懂的写法就停发），这里补发剩下的。
             if (!parsed.input.startsWith(item.input)) throw error('Custom tool input stream mismatch', 502);
             const rest = parsed.input.slice(item.input.length);
-            if (rest) emit('response.custom_tool_call_input.delta', { item_id: item.id, output_index, delta: rest });
+            if (rest) emit('response.custom_tool_call_input.delta', { item_id: item.id, output_index: state.outputIndex, delta: rest });
             item.input = parsed.input;
+          }
+        }
+        // Codex 收到 output_item.done 就可能执行。等本轮所有工具的参数都合法，再按原顺序交付。
+        // 参数预览仍沿用上方的流式事件，异常时既不完成前面的工具，也不保存一半的回放。
+        for (const state of calls.values()) {
+          const { item, outputIndex: output_index, custom } = state;
+          if (custom) {
             rememberToolArguments?.(state.id, state.args);
             item.status = 'completed';
             emit('response.custom_tool_call_input.done', { item_id: item.id, output_index, input: item.input });

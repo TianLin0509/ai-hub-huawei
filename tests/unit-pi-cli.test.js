@@ -556,6 +556,8 @@ test('公司线路换了上游（CodeAgent ↔ API 网关）后恢复旧会话�
   const env = baseEnv({ NPM_CONFIG_PREFIX: fakeRuntime() });
   const config = { companyCli: true, dshBackend: 'proxy', dshUpstream: 'gateway' };
   const old = pi.buildPiCliOptions('pi-resume', { id: 'r1', cwd: 'D:\w', model: 'company-proxy/' + proxy.MODEL_IDS[0], piProfileId: 'pi:company' }, config, dir, env);
+  for (const key of ['NO_PROXY', 'no_proxy']) assert.ok(old.launch.env[key].split(',').includes('127.0.0.1'));
+  assert.equal(env.NO_PROXY, undefined);
   assert.deepEqual(old.launch.args.slice(5, 9), ['--provider', 'company-proxy', '--model', 'deepseek-v4.1-flash']);
   const kept = pi.buildPiCliOptions('pi-resume', { id: 'r2', cwd: 'D:\w', model: 'company-proxy/qwen-aw-35b', piProfileId: 'pi:company' }, config, dir, env);
   assert.deepEqual(kept.launch.args.slice(5, 9), ['--provider', 'company-proxy', '--model', 'qwen-aw-35b'], '在网关模型表里的照旧');

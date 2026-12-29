@@ -1,4 +1,10 @@
 {
+  "会话已变更": "The session has changed",
+  "会话已变更，这句话没有发出": "The session changed. Your message was not sent.",
+  "正在保存会话，请稍后再试": "Saving the session. Try again in a moment.",
+  "正在保存会话，请稍后再切换": "Saving the session. Wait a moment before switching.",
+  "正在保存会话，这次操作没有发出": "Saving the session. This action was not sent.",
+  "会话名称已更新，本次记录未保存，请重新打开会话": "The session name has changed. This update could not be saved. Reopen the session.",
   "// note": "Corner notices, paste recovery, CodeAgent install guide, and structured-channel status / decision cards (renderer/ui-feedback.js, paste-text-encoding.js, terminal-input-controller.js, codeagent-setup.js, channel-ui.js, channel-status.js).",
   "这个会话正在另一窗口中使用": "This session is in use in another window",
   "请留意这条提示": "Please note",

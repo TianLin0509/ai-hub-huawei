@@ -66,6 +66,11 @@ module.exports = ({ sessionId, transcript, cwd, fireHook, runHookCommand, prompt
       child.on('error', error => { clearTimeout(timer); respond({ code: -1, out: '', err: '', error: error.message }); });
       return;
     }
+    // 模拟 CLI 交卷时已经写入的本轮工具调用，回执只存在于本测试实例自己的文件。
+    if (req.deliveryModel && req.args[0] === 'send' && req.args.includes('--deliver')) {
+      fs.appendFileSync(transcript, JSON.stringify({type:'assistant',sessionId,cwd,uuid:randomUUID(),timestamp:new Date().toISOString(),
+        message:{role:'assistant',model:req.deliveryModel,content:[{type:'tool_use',id:randomUUID(),name:'Bash',input:{command:'hub team send'}}]}})+'\n');
+    }
     const r = spawnSync(process.execPath, [path.resolve(__dirname, '../../../scripts/hub-team.js'), ...req.args],
       { env: process.env, encoding: 'utf8', timeout: 25000, windowsHide: true });
     respond({ code: r.status, out: r.stdout, err: r.stderr, error: r.error?.message });

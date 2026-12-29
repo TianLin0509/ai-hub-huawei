@@ -138,6 +138,11 @@ function reduceNativeRuntime(previous, event, label = 'Codex') {
     n.turnId = turn.id; n.state = turn.status;
     if (n.cancellation) n.cancellation = null;
     n.completedAt = Number.isFinite(turn.completedAt) ? turn.completedAt * 1000 : now;
+    // Codex 有时只给出整秒的结束时间，而开轮用的是本机毫秒。快速回合会被误判为过期。
+    // 仅修正同一编号、同一秒内的倒序，取本地收到回执的时间，且不越过服务端给出的这一秒。
+    if (p.turnId === turn.id && n.completedAt < n.startedAt && Math.floor(n.startedAt / 1000) === turn.completedAt) {
+      n.completedAt = Math.max(n.startedAt, Math.min(now, n.completedAt + 999));
+    }
     n.requests = []; n.waitingFlags = [];
     n.terminalApprovalPending=false;
     n.reason = turn.error && turn.error.message || null;

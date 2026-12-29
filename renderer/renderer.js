@@ -1352,7 +1352,7 @@ const sessionListRenderer = createSessionListRenderer({
   getResourceUsage: () => systemResourceUsage,
   getProxyInfo: () => hubProxyInfo,
   getNetPassView: () => window.__hubFooterNetPass?.view?.() || null,
-  selectSession: (id, opts) => selectSession(id, opts),
+  selectSession: (id, opts) => selectSession(id, { ...opts, fromSidebar: true }),
   selectMeeting: (id, opts) => selectMeeting(id, opts),
   openContextMenu: (id, x, y) => openContextMenu(id, x, y),
   markAllSessionsRead: () => markAllSessionsRead(),
@@ -9486,6 +9486,7 @@ function requestSessionRename(id) {
 
 // --- Session selection ---
 let sessionOpenIntent = 0;
+let lastSidebarPick = null;
 ipcRenderer.on('session-persistence-error', (_event, error) => {
   require('./ui-feedback').showHubAlert('会话信息未保存：' + error.message);
 });
@@ -9499,6 +9500,9 @@ async function selectSession(id, opts = {}) {
   if (!opts.splitBypass && sessionSplit?.routesSelection()) return sessionSplit.route(id, undefined, opts);
   sessionSplit?.usePrimary();
   const intent = ++sessionOpenIntent;
+  if (opts.fromSidebar && !opts.inspectOnly) {
+    lastSidebarPick = { id, intent, at: Date.now(), forceScrollBottom: !!opts.forceScrollBottom };
+  }
   const reuseCardHistory = activeSessionId === id && !activeMeetingId && currentView === 'card'
     && terminalPanelEl.style.display !== 'none' && !terminalPanelEl.classList.contains('home-active');
   void savePreviewState({ nonBlocking: true });
@@ -13946,6 +13950,14 @@ ipcRenderer.on('session-meta-updated', (_e, ev) => {
 
 // Spec 3 · W13：清理 _cardReloadState 的 session 条目，防 Map 长期累积。
 // session-closed 触发，确保即使 inProgress 异常残留也不影响新生命周期同 sessionId 的 session。
+// 交卷收工先登记、后退出。两者之间点开原成员时，仍按这次侧栏点击唤醒。
+// suspendedAt 是主进程开始收工的时间，不能用收到退出通知的时间代替。
+function pickedDuringTeamRelease(id, session) {
+  return session?.suspendReason === 'team-delivered' && session.suspendedAt > 0
+    && lastSidebarPick?.id === id && lastSidebarPick.intent === sessionOpenIntent
+    && lastSidebarPick.at >= session.suspendedAt && !activeMeetingId && !userLeftSession(id);
+}
+
 ipcRenderer.on('session-suspended', (_e, { sessionId, session }) => {
   composerWaits.drop(sessionId);
   // 休眠、原地重启、换权限重启：旧进程的「收起后回卡片」登记作废，新一代起来的推送不被它切视图（C29 审查 P1-4）。
@@ -14041,6 +14053,11 @@ ipcRenderer.on('session-suspended', (_e, { sessionId, session }) => {
       cardMultiSelectController.setVisible(false);
       showDormantResumePlaceholder(local, null, { switching: serveFallbackKeepOpen && !_restartKeepOpen.has(sessionId) });
     }
+  } else if (activeSessionId === sessionId && pickedDuringTeamRelease(sessionId, session)) {
+    // 复用正常恢复路径，仍检查占用和账号。切走或手动收起时不自动拉回。
+    void selectSession(sessionId, { forceScrollBottom: lastSidebarPick.forceScrollBottom }).catch(error => {
+      if (!userLeftSession(sessionId) && local.status === 'dormant') showDormantResumePlaceholder(local, error);
+    });
   } else if (activeSessionId === sessionId) {
     activeSessionId = null;
     // 和关掉 / 删掉会话同一套回主页（原来手写半套，卡片视图下关会话会留下卡片层和问题目录）。

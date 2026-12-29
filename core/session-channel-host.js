@@ -177,6 +177,15 @@ function createChannelHost(manager) {
       }
       return result;
     },
+    // session/new 可能正好赶上自己的后台备份。不要在主线程同步等自己释放名称锁。
+    // 先让后续快照带上新编号的写权，再排到同一会话已有的写入后面，真正落盘时重读当前 info。
+    enqueueBinding(sessionId, fence, commit) {
+      const store = require('./session-store');
+      const owner = session(sessionId);
+      if (!owner || !store.hasPendingWrite(sessionId)) return null;
+      owner.info.channelFence = fence;
+      return store.withWriteLock(sessionId, () => commit(session(sessionId) === owner));
+    },
     setChannel(sessionId, { channel, fence, channelPrimary, manual, unknownTool = null } = {}) {
       const s = session(sessionId);
       if (!s) return;
@@ -186,7 +195,9 @@ function createChannelHost(manager) {
       if (channel === 'structured') clearTerminalSendNotice(s.info);
       // 热挂接时结构化后端仍在用，改掉 runtimeBackend 会让宿主把它当成已不是结构化会话。
       // fence 持久化必须先于任何新的写入：同步落盘；落盘失败抛给控制器，拒绝这次写权变更，不静默继续。
-      require('./session-store').saveSessionFile(sessionId, { ...s.info, updatedAt: Date.now() });
+      if (require('./session-store').saveSessionFile(sessionId, { ...s.info, updatedAt: Date.now() }) === false) {
+        throw new Error('会话名称已更新，本次记录未保存，请重新打开会话');
+      }
       try { manager.emit('session-updated', manager._toPublic(s.info)); } catch {}
       // 交回结构化：起结构化时补进来的终端轮次发生在界面还当它是终端会话的时候，那次刷新信号被按终端处理。
       const handle = s.pty;
