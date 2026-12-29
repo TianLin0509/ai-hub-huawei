@@ -42,9 +42,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "【常规维护】优化内部运行稳定性与兼容性。"
+    "【群聊】普通和写作讨论不再强加代码排障要求，开发群保留原有工程规则；建群遇到异常工具点「去处理」直接打开对应体检，返回保留草稿且同步更新成员提示。"
   ],
-  "version": "5.6.420",
+  "version": "5.6.421",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

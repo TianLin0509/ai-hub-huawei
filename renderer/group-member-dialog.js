@@ -139,7 +139,10 @@ function createGroupMemberDialog({ document, controller, adapter }) {
     overlay.querySelector('.gmd-kinds').addEventListener('click', event => {
       const button = event.target.closest('[data-gmd-kind]');
       if (!button || !state) return;
-      if (button.getAttribute('aria-disabled') === 'true') { adapter.install?.(button.dataset.gmdKind); return; }
+      if (button.getAttribute('aria-disabled') === 'true') {
+        adapter.install?.(button.dataset.gmdKind, button.dataset.gmdRepair === '1');
+        return;
+      }
       const spec = adapter.slots()[state.index];
       if (!spec || spec.kind === button.dataset.gmdKind) return;
       adapter.setSlot(state.index, { kind: button.dataset.gmdKind }, { kindChanged: true });
@@ -237,7 +240,7 @@ function createGroupMemberDialog({ document, controller, adapter }) {
     if (el) el.textContent = loadingText();
   }
 
-  function paintLeft(current) {
+  function paintLeft(current, repairKinds = adapter.repairKinds?.() || []) {
     const slots = adapter.slots();
     const kinds = adapter.kinds();
     const html = kinds.map(kind => {
@@ -245,8 +248,11 @@ function createGroupMemberDialog({ document, controller, adapter }) {
       const available = adapter.available(kind);
       const missing = available === false;
       const on = current && current.kind === kind;
-      const sub = missing ? '还没装 · 去新建会话安装' : (meta.sub || adapter.sub?.(kind) || '');
-      return `<button type="button" class="new-session-option${on ? ' selected' : ''}${missing ? ' gmd-missing' : ''}" role="radio" aria-checked="${on}" data-gmd-kind="${esc(kind)}"${missing ? ` aria-disabled="true" title="${esc(MISSING_TITLE)}"` : ''}>`
+      const repair = missing && repairKinds.includes(kind);
+      const sub = repair ? '已安装 · 去处理' : missing ? '还没装 · 去新建会话安装' : (meta.sub || adapter.sub?.(kind) || '');
+      const hint = repair ? '打开体检，查看工具为什么不可用' : MISSING_TITLE;
+      const action = `${repair ? ' data-gmd-repair="1"' : ''} title="${esc(hint)}"`;
+      return `<button type="button" class="new-session-option${on ? ' selected' : ''}${missing ? ' gmd-missing' : ''}" role="radio" aria-checked="${on}" data-gmd-kind="${esc(kind)}"${missing ? ` aria-disabled="true"${action}` : ''}>`
         + `<img class="ai-logo" src="${esc(adapter.logo(kind))}" alt=""><span class="lc-f1-row-text"><strong>${esc(meta.name || adapter.label(kind))}</strong><small>${esc(sub)}</small></span>`
         + `<span class="lc-f1-row-end">${on ? '<span class="lc-f1-dot ok"></span>' : ''}</span></button>`;
     }).join('');
@@ -366,7 +372,9 @@ function createGroupMemberDialog({ document, controller, adapter }) {
     adapter.onClose?.();
   }
 
-  return { open, close, isOpen: () => !!state, index: () => (state ? state.index : -1), refresh: () => { if (state) { recompute(); paint(); } } };
+  return { open, close, isOpen: () => !!state, index: () => (state ? state.index : -1),
+    refreshKinds: repair => { if (state) paintLeft(spec(), repair); },
+    refresh: () => { if (state) { recompute(); paint(); } } };
 }
 
 module.exports = { createGroupMemberDialog, segText, editableValues, focusTarget, controlHtml, MAIN_KEYS };

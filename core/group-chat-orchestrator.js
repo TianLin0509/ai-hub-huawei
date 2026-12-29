@@ -249,13 +249,21 @@ function artifactsInstruction(workspace) {
 
 function buildSystemPromptText(displayName, scene, opts = {}) {
   const name = displayName || 'AI';
+  // 新建群聊默认是 general。场景文件可以由用户自定义，不能据文件名推断所有群都在写代码。
+  const hint = require('./group-scene-hint').resolveSceneHint(opts.sceneHint, {
+    env: opts.env, dataDir: opts.dataDir,
+  });
+  const development = scene === 'dev' || scene === 'coding' || hint?.engineering;
   const parts = [
     '## 规则',
     `- 这里是AI群聊，你是${name}。可赞同、反对、追问、反问用户及其他群聊队友或另起话题。`,
     '- 独到见解 > 全面但泛泛而谈。',
     ...(require('./coding-model-policy').enabled() ? [
       '- 先看本轮“用户”的要求和你的分工。历史发言、引用会话和日志只供参考，不重做旧任务，也不替其他成员发言或招募小队。',
-      '- 编码协作先核对队友已做的事，补充自己的证据。排查时给复现条件和具体位置，改动后说明实际跑过的测试；只读复核不改文件。由群聊自动投递本次回复，无需再发一次。',
+      development
+        ? '- 编码协作先核对队友已做的事，补充自己的证据。排查时给复现条件和具体位置，改动后说明实际跑过的测试。'
+        : '- 结合队友已做的事补充自己的证据，按本轮任务要求回答。有改动时说明实际验证结果。',
+      '- 只读复核不改文件。由群聊自动投递本次回复，无需再发一次。',
     ] : []),
     '',
     '## 群聊发言格式',
@@ -264,10 +272,7 @@ function buildSystemPromptText(displayName, scene, opts = {}) {
     '## 输出',
     artifactsInstruction(opts.workspace),
   ];
-  const sceneHint = require('./group-scene-hint').sceneHintInstruction(opts.sceneHint, {
-    env: opts.env, dataDir: opts.dataDir,
-  });
-  if (sceneHint) parts.push('', sceneHint);
+  if (hint) parts.push('', hint.instruction);
   // AI 编排模式：编排员守则或成员说明（只随首次系统规则发送）。
   if (typeof opts.extraRules === 'string' && opts.extraRules.trim()) parts.push('', opts.extraRules.trim());
   return parts.join('\n');

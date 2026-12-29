@@ -99,7 +99,10 @@ function pendingGroupModal(available = {}) {
   const body = { appendChild() {} };
   modal.parentElement = body;
   const document = { body, addEventListener() {}, removeEventListener() {},
-    querySelector: selector => ({ dataset: { installed: available[selector.match(/data-kind="([^"]+)"/)[1]] ? '1' : '0' } }) };
+    querySelector: selector => {
+      const status = available[selector.match(/data-kind="([^"]+)"/)[1]];
+      return { dataset: status === null ? {} : { installed: status ? '1' : '0' } };
+    } };
   const ipcRenderer = { invoke: () => detection };
   let finish;
   const detection = new Promise(resolve => { finish = resolve; });
@@ -116,7 +119,9 @@ function pendingGroupModal(available = {}) {
     _renderSlots = _syncGroupSlotsFromDom = () => {};
     _normalizeSlotSpec = spec => ({ ...spec });
     _bindEvents();
-    window.inspectMembers = () => JSON.parse(JSON.stringify({ slots: _groupSlots, missing: _membersMissing }));
+    window.inspectMembers = () => JSON.parse(JSON.stringify({ slots: _groupSlots,
+      missing: _modalEl.querySelector('#mcm-members-missing').hidden === false }));
+    window.refreshMembersNote = _paintMembersNote;
     window.seedMembers = () => { _groupSlots = [{ kind: 'codex', model: 'custom' }]; };
     window.membersReady = () => _membersReady;
   })();`);
@@ -141,6 +146,31 @@ test('#9 CLI 检测未完成就打开群聊：等待检测再初始化，未安�
   assert.deepEqual(modal.window.inspectMembers(), {
     slots: [{ kind: 'claude' }, { kind: 'codex' }], missing: true,
   });
+});
+
+test('#9 首页直接建群，千问检测晚于成员初始化，提示随工具状态变化且不替用户换人', async () => {
+  const states = { qwen: null };
+  const modal = pendingGroupModal(states);
+  modal.window.openMeetingCreateModal();
+  await modal.settle(false);
+  const notice = modal.node('#mcm-members-missing');
+  const hint = modal.node('#mcm-members-missing span');
+  assert.equal(notice.hidden, true, '还有工具在检测时不抢先说都不可用');
+  states.qwen = false;
+  modal.window.refreshMembersNote();
+  assert.equal(notice.hidden, false, '全部工具确认不可用后必须有提示');
+  assert.match(hint.textContent, /暂时没有可用的群聊工具/);
+  states.deepseek = true;
+  modal.window.refreshMembersNote();
+  assert.equal(notice.hidden, false);
+  assert.match(hint.textContent, /有成员的工具仍不可用/);
+  states.claude = true;
+  modal.window.refreshMembersNote();
+  assert.equal(notice.hidden, false, '仅有一位成员恢复时仍应提示');
+  states.codex = true;
+  modal.window.refreshMembersNote();
+  assert.equal(notice.hidden, true);
+  assert.deepEqual(modal.window.inspectMembers().slots, [{ kind: 'claude' }, { kind: 'codex' }]);
 });
 
 test('#9 检测确认 CodeAgent 已安装：保留原有两名默认成员和模型', async () => {
@@ -170,9 +200,10 @@ for (const action of ['add', 'change', 'remove']) {
     else modal.window.seedMembers();
     if (action === 'change') modal.node('.mcm-slots').listeners.change();
     if (action === 'remove') modal.node('.mcm-slots').listeners.click({ target: { closest: () => ({}) } });
-    const edited = modal.window.inspectMembers();
+    const edited = modal.window.inspectMembers().slots;
     await modal.settle(false);
-    assert.deepEqual(modal.window.inspectMembers(), edited);
+    assert.deepEqual(modal.window.inspectMembers().slots, edited);
+    assert.equal(modal.window.inspectMembers().missing, true, '确认不可用后手动编辑过的成员也应看到提示');
   });
 }
 

@@ -333,18 +333,26 @@ function _probeHarnessKinds() {
     });
   }
 }
-let _membersMissing = false;
 function _defaultGroupMembers() {
-  const kinds = GROUP_MEMBER_KINDS.filter(k => MODEL_KINDS.has(k) && !HIDDEN_CREATE_KINDS.has(k));
-  const picked = require('./codeagent-preference').groupMembersFor(kinds, _kindAvailable, DEFAULT_GROUP_MEMBERS);
-  _membersMissing = picked.missing;
-  return picked.members;
+  const kinds = _groupKinds();
+  return require('./codeagent-preference').groupMembersFor(kinds, _kindAvailable, DEFAULT_GROUP_MEMBERS).members;
 }
-// 一个能用的 AI 都没有：在成员区就地说明，并给「去新建会话」入口（那里点 AI 卡可一键安装，也能粘贴部门 API key）。
+// 直接建群时，工具检测可能晚于默认成员初始化。只按最新结果更新提示，不改用户选的人。
 function _paintMembersNote() {
   const note = _modalEl && _modalEl.querySelector('#mcm-members-missing');
   if (!note) return;
-  note.hidden = !_membersMissing;
+  const states = _groupKinds().map(_kindAvailable);
+  const ready = states.includes(true);
+  const allUnavailable = states.length > 0 && states.every(state => state === false);
+  const needsChange = ready && _groupSlots.some(slot => _kindAvailable(slot.kind) === false);
+  note.hidden = !allUnavailable && !needsChange;
+  if (!note.hidden) {
+    const hint = _modalEl.querySelector('#mcm-members-missing span');
+    const text = ready
+      ? '有成员的工具仍不可用。请点成员卡，换成左侧已装好的工具。'
+      : '暂时没有可用的群聊工具。请按左侧提示处理，或到「新建会话」安装工具、填写部门 API Key。';
+    if (hint && hint.textContent !== text) hint.textContent = text;
+  }
 }
 
 // 上次建成的群聊（renderer/launch-last-group.js）：成员、目录、场景、负责人开关默认沿用。
@@ -389,7 +397,6 @@ async function _loadSceneHints() {
 function _resetMembers() {
   const load = ++_membersLoad;
   _membersEdited = false;
-  _membersMissing = false;
   _restoredMembers = null;
   _groupSlots = [];
   _modelsGaveUp = false;
@@ -403,9 +410,8 @@ function _resetMembers() {
   _membersReady = Promise.all([require('./codeagent-preference').refresh(ipcRenderer), _loadCodeAgentModels()]).then(() => {
     if (load !== _membersLoad) return;
     // 用户已经动过成员（加人、换 AI）：不改他的选择，只把还空着的模型下拉补上。
-    if (_membersEdited) { _refillEmptyModelSelects(); return; }
+    if (_membersEdited) { _paintMembersNote(); _refillEmptyModelSelects(); return; }
     _restoredMembers = _rememberedMembers();
-    if (_restoredMembers) _membersMissing = false;
     _groupSlots = _cloneSlots(_restoredMembers || _defaultGroupMembers());
     _renderSlots();
     _paintMembersNote();
@@ -569,6 +575,7 @@ function _memberDialogApi() {
       slots: () => _groupSlots,
       kinds: () => _groupKinds(),
       available: kind => _kindAvailable(kind),
+      repairKinds: () => _f2Kinds().repair,
       label: kind => _memberLabel(kind),
       sub: kind => KIND_SUB[kind] || '',
       logo: kind => _aiLogo(kind),
@@ -590,7 +597,7 @@ function _memberDialogApi() {
         return i + 1;
       },
       remove: i => _removeMember(i),
-      install: kind => { _memberDialog.close(); _installKind(kind); },
+      install: (kind, repair) => { _memberDialog.close(); _installKind(kind, repair); },
       onClose: () => _renderSlots(),
     },
   });
@@ -653,8 +660,20 @@ function _goSessionTab() {
   else { closeMeetingCreateModal(); window.LaunchCenter?.open?.('session'); }
 }
 const _installingKinds = new Set();
-async function _installKind(kind) {
+async function _installKind(kind, repair = false) {
   const f1Kind = kind === 'deepseek-acp' ? 'deepseek' : kind;
+  // 「去处理」只打开体检。检测结论可能刚好变化，按点击的入口和当前状态双重判断。
+  if (repair || window.LaunchF1?.kindState?.(f1Kind) === 'repair') {
+    const focus = require('./harness-view').KIND_TO_ID[f1Kind];
+    try {
+      if (focus && window.__envCheck?.open) {
+        await window.__envCheck.open({ focus });
+        return;
+      }
+    } catch (error) { console.warn('[meeting-create] 体检打开失败', error.message); }
+    _note('暂时无法打开体检，请从设置中检查工具。');
+    return;
+  }
   const cliId = { claude: 'claude', codex: 'codex', deepseek: 'dsh' }[f1Kind];
   const direct = { kimi: 'installKimiFromLaunch', qwen: 'installQwenFromLaunch', glm: 'installZcodeFromLaunch' }[f1Kind];
   const wc = window.WorkspaceController;
@@ -667,9 +686,9 @@ async function _installKind(kind) {
     try {
       const r = await ipcRenderer.invoke('cli-tools:install', { id: cliId }).catch(e => ({ ok: false, error: e.message }));
       if (r && r.ok !== false) {
-        await ipcRenderer.invoke('harness:locate-all', { fresh: true }).catch(() => {});
-        const opt = document.querySelector(`.new-session-option[data-kind="${f1Kind}"]`);
-        if (opt && opt.dataset) opt.dataset.installed = '1';
+        // 下载成功不能说明工具能运行。卡片与左栏共用定位中心的结果。
+        const check = await ipcRenderer.invoke('harness:locate', { id: cliId, fresh: true }).catch(() => null);
+        if (check?.verdict !== 'ok') _note('安装结束，尚未确认工具可用。请打开体检查看。');
         _paintLeft();
         return;
       }
@@ -679,7 +698,7 @@ async function _installKind(kind) {
     } finally {
       _installingKinds.delete(kind);
       const b2 = _modalEl?.querySelector(`[data-mcm-install-kind="${kind}"] .mcm-f2-install`);
-      if (b2) b2.textContent = '安装';
+      if (b2) b2.textContent = window.LaunchF1?.kindState?.(f1Kind) === 'repair' ? '去处理' : '安装';
     }
   }
   // 回退走「新建会话」页一键安装：切过去，点这个 AI 行上的「安装」（没有就点中这一行）。
@@ -700,6 +719,8 @@ function _paintLeft() {
   if (!readyEl || !missingEl) return;
   _probeHarnessKinds();
   const { ready, repair, missing } = _f2Kinds();
+  _paintMembersNote();
+  _memberDialog?.refreshKinds?.(repair);
   const repairEl = _modalEl.querySelector('#mcm-f2-repair');
   const full = _groupSlots.length >= GROUP_MAX;
   const numbers = kind => _groupSlots.map((slot, i) => (slot.kind === kind ? String(i + 1) : '')).filter(Boolean);
@@ -1002,7 +1023,7 @@ function _ensureModal() {
               <div class="mcm-f2-cell">
                 <div class="mcm-f2-cards"><div class="mcm-slots"></div><button type="button" class="mcm-add-member" id="mcm-add-member"><span aria-hidden="true">＋</span><span class="mcm-f2-add-text">加成员</span></button></div>
                 <div class="mcm-member-caption"><strong>成员配置</strong><span>点成员卡改 AI、模型和设置；同一种 AI 可以加多位。</span></div>
-                <div class="mcm-members-missing" id="mcm-members-missing" role="status" hidden><span>这台电脑上还没有能用的 AI：能进群的几种（CodeAgent、Claude Code、Codex、DSH、千问等）都没装，现在开群会失败。到「新建会话」点一个 AI 按提示一键安装；有部门 API key 的也在那里粘贴。装好后回来就能开群。</span><button type="button" class="mcm-workspace-button" id="mcm-members-missing-go">去新建会话</button></div>
+                <div class="mcm-members-missing" id="mcm-members-missing" role="status" hidden><span></span><button type="button" class="mcm-workspace-button" id="mcm-members-missing-go">去新建会话</button></div>
               </div>
             </div>
             <div class="mcm-f2-row" data-mcm-row="mode">
@@ -1124,7 +1145,7 @@ function _bindEvents() {
     if (_createRunning) { _note('正在开群，完成前不能改配置'); return; }
     if (add) { if (add.getAttribute('aria-disabled') !== 'true') _addMemberOfKind(add.dataset.mcmAddKind); else _note(`最多 ${GROUP_MAX} 位成员`); return; }
     const install = event.target.closest('[data-mcm-install-kind]');
-    if (install) { _installKind(install.dataset.mcmInstallKind); return; }
+    if (install) { _installKind(install.dataset.mcmInstallKind, !!install.closest('#mcm-f2-repair')); return; }
     const tpl = event.target.closest('[data-mcm-template]');
     if (tpl) _applyTemplate(tpl.dataset.mcmTemplate);
   });
@@ -1160,6 +1181,10 @@ function _bindEvents() {
     event.preventDefault();
     event.stopPropagation();
     void _onCreate();
+  });
+  if (typeof window.addEventListener === 'function') window.addEventListener('launch-center:painted', () => {
+    // 体检完只刷新候选工具，保留已经输入的话题、成员和分工。
+    if (_modalEl && _modalEl.style.display !== 'none' && !_createRunning) _paintLeft();
   });
   if (typeof window.addEventListener === 'function') window.addEventListener('launch-center:intent', event => {
     if (event?.detail?.intent !== 'group') _closeMemberDialog();
@@ -1521,7 +1546,7 @@ function _bindEsc() {
   _escListener = null;
   if (!_presentation.embedded) {
     _escListener = (e) => {
-      if (e.key === 'Escape' && _modalEl.style.display !== 'none' && !_memberDialogOpen() && !_memberDetailOpen()) closeMeetingCreateModal();
+      if (e.key === 'Escape' && !e.target?.closest?.('dialog[open]') && _modalEl.style.display !== 'none' && !_memberDialogOpen() && !_memberDetailOpen()) closeMeetingCreateModal();
     };
     document.addEventListener('keydown', _escListener);
   }
