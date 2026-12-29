@@ -60,6 +60,22 @@ test('收件机本机：30 天趋势、版本含「其他」、收件机状态�
   assert.match(html, /data-cmy="host-pause">暂停收集/);
 });
 
+test('仅收件机展示分区曲线，历史合计不假装有分区，缺日期不连线', () => {
+  const data = mock.hostBoard();
+  const sample = { dau: 1693, zones: { yellow: 1110, green: 500, other: 83 } };
+  data.daily = data.daily.map(({ d }, i) => i < 8 ? { d, dau: 900 } : i === 13 ? { d, missing: true, dau: 0 } : { d, ...sample });
+  const chart = pageHtml(viewModel(data)).split('cmy-trend-card')[1].split('cmy-vbar')[0];
+  assert.equal(count(chart, /<path class="cmy-(yellow|green|other)"/g), 3);
+  assert.equal(count(chart, /<i class="cmy-trend-bar"/g), 8);
+  assert.equal(count(chart, /<path [^>]*d="M[^"]* M/g), 3);
+  assert.match(chart, /黄区.*绿区.*其他.*仅有合计/);
+  assert.match(chart, /1,693 人/);
+  assert.doesNotMatch(chart, /日活|当天真正在用|NaN|undefined/);
+  const peer = viewModel({ ...data, isHost: false });
+  assert.deepEqual(peer.daily, []);
+  assert.doesNotMatch(pageHtml(peer), /cmy-trend|cmy-host|仅收件机本机可见/);
+});
+
 test('人数不足、公司外、已关闭、取不到', () => {
   const few = pageHtml(viewModel(mock.STATES.few()));
   assert.match(few, /参与人数不足 5 人，暂不显示排行榜/);

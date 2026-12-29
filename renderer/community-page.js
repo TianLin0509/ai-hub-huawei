@@ -96,7 +96,7 @@ function viewModel(data, board = 'level') {
     me, mePending: pending, hiddenSelf, ranks: BOARDS.map(b => ({ id: b.id, name: b.name, rank: meRanks[b.id] || null })),
     beat: total && meRanks.level ? Math.max(0, total - meRanks.level) : null,
     versions: versions.map(v => ({ ...v, pct: Math.round(v.n / vMax * 100) })),
-    daily: (d.daily || []).slice(-30),
+    daily: d.isHost && Array.isArray(d.daily) ? d.daily.slice(-30) : [],
     host: host ? { paused: !!host.paused, pulsesToday: host.pulsesToday, stored: host.stored } : null,
     // 「等你回复」提醒准不准（只有收件机本机有这份汇总）：几台电脑、有结果的提醒几条、其中回了或标了处理的几条
     awaitAgg: d.awaitAgg && d.awaitAgg.devices > 0 ? { devices: Number(d.awaitAgg.devices) || 0, pushed: Number(d.awaitAgg.pushed) || 0, replied: Number(d.awaitAgg.replied) || 0 } : null,
@@ -108,19 +108,124 @@ function petImg(thumb, nick, cls) {
 }
 const badge = n => `<img src="assets/profile/rank-${Number(n) || 1}.webp" alt="" draggable="false">`;
 
-function trendSvg(daily) {
-  const W = 560, H = 150, P = 24, n = daily.length;
-  if (n < 2) return '<p class="cmy-empty">还没有数据</p>';
-  const d1 = daily.map(x => Number(x.dau) || 0), d2 = daily.map(x => Number(x.act) || 0);
-  const max = Math.max(1, ...d1) * 1.1, x = i => P + i * (W - 2 * P) / (n - 1), y = v => H - P - (v / max) * (H - 2 * P);
-  const path = a => a.map((v, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(v).toFixed(1)).join(' ');
-  const area = path(d1) + ` L${x(n - 1)} ${H - P} L${x(0)} ${H - P} Z`;
-  return `<svg class="cmy-trend-svg" viewBox="0 0 ${W} ${H}" width="100%" height="${H}">
-    <defs><linearGradient id="cmy-g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="cmy-g0"/><stop offset="1" class="cmy-g1"/></linearGradient></defs>
-    ${[0, 0.5, 1].map(t => `<line class="cmy-grid" x1="${P}" x2="${W - P}" y1="${y(max * t / 1.1)}" y2="${y(max * t / 1.1)}"/>`).join('')}
-    <path d="${area}" fill="url(#cmy-g)"/><path class="cmy-l1" d="${path(d1)}"/><path class="cmy-l2" d="${path(d2)}"/>
-    <text class="cmy-ax" x="${P}" y="${H - 6}">${esc(mmdd(daily[0].d))}</text><text class="cmy-ax" x="${W - P - 28}" y="${H - 6}">今天</text>
-    <text class="cmy-last" x="${x(n - 1) - 4}" y="${y(d1[n - 1]) - 8}">${num(d1[n - 1])}</text></svg>`;
+// 曲线只用收件机已汇总的逐日人数。升级前保留原合计，不将缺失分区画成零。
+const SERIES = [['yellow', '黄区'], ['green', '绿区'], ['other', '其他']];
+
+function trendHtml(days) {
+  const n = days.length;
+  const title = '<span title="按匿名安装编号去重，多台设备分别统计">近 30 天</span><span class="cmy-tag">仅收件机本机可见</span>';
+  if (!days.some(d => !d.missing)) return `<h3>${title}</h3><p class="cmy-empty">还没有数据</p>`;
+  const x = i => n === 1 ? 50 : 100 * i / (n - 1);
+  const peak = Math.max(1, ...days.map(d => d.zones ? Math.max(...SERIES.map(([k]) => d.zones[k])) : d.dau));
+  const magnitude = 10 ** Math.max(0, Math.floor(Math.log10(peak / 4)));
+  const step = Math.ceil(peak / 4 / magnitude) * magnitude;
+  const top = v => 100 - 25 * v / step;
+  const grid = Array.from({ length: 5 }, (_, i) =>
+    `<span class="cmy-trend-grid" style="top:${25 * i}%"><span>${num(step * (4 - i))}</span></span>`).join('');
+  const paths = SERIES.map(([key]) => {
+    const parts = [];
+    for (let i = 0; i < n; i++) {
+      if (!days[i].zones) continue;
+      parts.push(`${days[i - 1]?.zones ? 'L' : 'M'}${(10 * x(i)).toFixed(2)} ${top(days[i].zones[key]).toFixed(2)}`);
+    }
+    return parts.length ? `<path class="cmy-${key}" d="${parts.join(' ')}"/>` : '';
+  }).join('');
+  const markers = days.map((day, i) => {
+    if (day.missing) return '';
+    if (!day.zones) return `<i class="cmy-trend-bar" style="left:${x(i)}%;height:${100 - top(day.dau)}%"></i>`;
+    if (days[i + 1]?.zones) return '';
+    return SERIES.map(([key]) => `<i class="cmy-trend-point cmy-${key}" style="left:${x(i)}%;top:${top(day.zones[key])}%"></i>`).join('');
+  }).join('');
+  const ticks = days.map((day, i) => {
+    if (i === n - 1) return `<span class="cmy-trend-date cmy-trend-end"><span>今天</span>${day.missing ? '' : ` <b>${num(day.dau)} 人</b>`}</span>`;
+    return i % 7 === 0 && n - i > 4 ? `<span class="cmy-trend-date" style="left:${x(i)}%">${esc(mmdd(day.d))}</span>` : '';
+  }).join('');
+  const legend = !days.some(d => d.zones) ? '' : SERIES.map(([key, label]) =>
+    `<span class="cmy-${key}" title="${key === 'other' ? '含蓝区和未识别区域' : ''}">${label}</span>`).join('');
+  const old = days.some(d => !d.missing && !d.zones);
+  return `<h3>${title}<span class="cmy-legend">${legend}${old ? '<span class="cmy-past">仅有合计</span>' : ''}</span></h3>
+    <div class="cmy-trend-plot" tabindex="0" role="slider" aria-label="每日人数" aria-valuemin="1" aria-valuemax="${n}" aria-valuenow="${n}" data-max="${4 * step}">
+      ${grid}${markers}
+      <svg class="cmy-trend-svg" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">${paths}</svg>
+      ${ticks}
+      <div class="cmy-trend-guide" hidden>${SERIES.map(([key]) => `<i class="cmy-trend-point cmy-${key}"></i>`).join('')}</div>
+      <div class="cmy-trend-tip" hidden></div>
+    </div>`;
+}
+
+function bindTrend(root, days, selection) {
+  const plot = root.querySelector('.cmy-trend-plot');
+  if (!plot) return;
+  const guide = plot.querySelector('.cmy-trend-guide'), tip = plot.querySelector('.cmy-trend-tip');
+  const last = days.length - 1;
+  let index = last;
+  function show(i) {
+    if (!tip.hidden && index === i) return;
+    index = i;
+    const day = days[i], pct = last ? i / last * 100 : 50;
+    guide.hidden = false;
+    guide.style.left = pct + '%';
+    const weekday = new Date(day.d + 'T00:00:00Z').getUTCDay();
+    const week = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][weekday];
+    let rows = `<strong>${esc(day.d)} · <span>${week || ''}</span></strong>`;
+    SERIES.forEach(([key, label], j) => {
+      const point = guide.children[j];
+      point.hidden = !day.zones;
+      if (!day.zones) return;
+      const v = day.zones[key];
+      point.style.top = (100 - 100 * v / Number(plot.dataset.max)) + '%';
+      rows += `<div><span class="cmy-${key}">${label}</span><b>${num(v)} 人</b></div>`;
+    });
+    if (day.missing) rows += '<div>暂无记录</div>';
+    else {
+      if (!day.zones) rows += '<div>当日未记录分区</div>';
+      rows += `<div class="cmy-trend-total"><span>合计</span><b>${num(day.dau)} 人</b></div>`;
+    }
+    tip.innerHTML = rows;
+    tip.style.left = `clamp(0px, calc(${pct}% ${pct > 50 ? '- var(--tip-width) -' : '+'} 12px), 100% - var(--tip-width))`;
+    tip.hidden = false;
+    plot.setAttribute('aria-valuenow', String(i + 1));
+    plot.setAttribute('aria-valuetext', tip.textContent);
+  }
+  function hide() {
+    tip.hidden = guide.hidden = true;
+    plot.ownerDocument.removeEventListener('pointermove', afterRedraw, true);
+  }
+  // 重画时鼠标下的节点被替换，新节点可能收不到原来的 pointerleave。
+  function afterRedraw(e) {
+    if (!plot.contains(e.target)) hide();
+  }
+  function pointToDay(event) {
+    const rect = plot.getBoundingClientRect();
+    show(Math.max(0, Math.min(last, Math.round((event.clientX - rect.left) / rect.width * last))));
+  }
+  plot.addEventListener('pointermove', pointToDay);
+  plot.addEventListener('pointerdown', pointToDay);
+  plot.addEventListener('pointerleave', e => { if (e.pointerType !== 'touch') hide(); });
+  plot.addEventListener('pointercancel', hide);
+  plot.addEventListener('focus', () => show(index));
+  plot.addEventListener('blur', hide);
+  plot.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { hide(); return; }
+    const next = { ArrowLeft: index - 1, ArrowRight: index + 1, ArrowDown: index - 1, ArrowUp: index + 1, Home: 0, End: last }[e.key];
+    if (typeof next !== 'number') return;
+    e.preventDefault();
+    show(Math.max(0, Math.min(last, next)));
+  });
+  // 仅原本就用键盘操作图表时恢复焦点。
+  if (selection) {
+    const i = days.findIndex(day => day.d === selection.date);
+    if (i >= 0) {
+      show(i);
+      if (selection.focused) plot.focus({ preventScroll: true });
+      plot.ownerDocument.addEventListener('pointermove', afterRedraw, { capture: true, once: true });
+    }
+  }
+  return () => {
+    if (tip.hidden) return null;
+    hide();
+    return { date: days[index].d, focused: plot.ownerDocument.activeElement === plot };
+  };
 }
 
 const OFFLINE_LINE = '已开启纯离线模式，社区页不可用。可在「设置 → 会话与文件 → 组队与隐私 → 隐私」中关闭';
@@ -158,7 +263,7 @@ function hostHtml(vm) {
   const a = vm.awaitAgg;
   const awaitLine = a ? `<div class="cmy-priv cmy-hoststat" title="各台电脑本机统计后只报这两个数，不带会话和内容；按各台最近一次上报的近 7 天统计相加；提醒后 24 小时内结果未定的不算"><span>助理「等你回复」提醒（近 7 天，${num(a.devices)} 台）：有结果的 ${num(a.pushed)} 条，其中随后回了或标了处理 ${num(a.replied)} 条</span></div>` : '';
   return `<div class="cmy-host">
-    <div class="cmy-card"><h3><span>近 30 天</span> <span class="cmy-tag">仅收件机本机可见</span><span class="cmy-legend"><span class="l1">日活</span><span class="l2">当天真正在用</span></span></h3>${trendSvg(vm.daily)}</div>
+    <div class="cmy-card cmy-trend-card">${trendHtml(vm.daily)}</div>
     <div class="cmy-card"><h3><span>近几小时在线的版本</span> <span class="cmy-tag">仅收件机本机可见</span></h3>${vm.versions.map(v => `<div class="cmy-vbar"><span class="n">${esc(v.v)}</span><span class="b"><i style="width:${v.pct}%"></i></span><span class="c">${num(v.n)}</span></div>`).join('')}
       ${status}${awaitLine}</div></div>`;
 }
@@ -306,7 +411,7 @@ const SUBS = [{ id: 'square', name: '广场' }, { id: 'board', name: '排行榜'
 const goTeammates = window => { try { window.__communityHide?.(); window.__teammatesShow?.(); } catch { /* 团队页没启动 */ } };
 
 function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels = () => {} }) {
-  let siteMode = 'dept', sitePage = 0;
+  let siteMode = 'dept', sitePage = 0, dismissTrend = null;
   let page = null, data = null, board = 'level', summary = null, square = null, myPet = null, localNick = '', greetUnseenCount = 0;
   let savedSub = (() => { try { return window.localStorage.getItem('community.sub') || ''; } catch { return ''; } })();
   let sub = SUBS.some(x => x.id === savedSub) ? savedSub : 'board';
@@ -407,6 +512,7 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     if (!SUBS.some(x => x.id === next)) next = 'board';
     // 纯离线：广场和团队都不可用，只显示锁定的一行字（排行榜子页里）。
     if (data && data.state === 'disabled') next = 'board';
+    if (next !== 'board') dismissTrend?.();
     sub = next;
     try { window.localStorage.setItem('community.sub', sub); } catch { /* 不记也行 */ }
     if (!page) return;
@@ -478,7 +584,12 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     const vm = viewModel(shown, board);
     const sv = siteViewModel(shown, { mode: siteMode, page: sitePage });
     sitePage = sv.page;
-    if (host) host.innerHTML = pageHtml(vm) + siteSectionHtml(vm, sv);
+    if (host) {
+      // 榜单收到新摘要会整体重画。用新统计重建正在看的那天，不沿用旧浮层的数字。
+      const selection = dismissTrend?.();
+      host.innerHTML = pageHtml(vm) + siteSectionHtml(vm, sv);
+      dismissTrend = vm.isHost ? bindTrend(host, vm.daily, selection) : null;
+    }
     if (sub === 'square' && square && !page.hidden) square.refresh();
   }
   let loadingBoard = false;
@@ -547,6 +658,7 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
   }
   function close() {
     if (!page || page.hidden) return;
+    dismissTrend?.();
     page.hidden = true; document.body.classList.remove('community-page-open');
     square?.hide();
     document.getElementById('btn-community')?.classList.remove('active');
