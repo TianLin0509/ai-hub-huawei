@@ -344,14 +344,14 @@ function unsupportedInStructured(text) {
 // 每次调用都重新取共享宿主（结构化专用池，与旧卡片试点的宿主进程分开），宿主空闲退出后交回也能拿到活的宿主。
 // permissionMode：会话当前的权限档。宿主的权限档是进程启动参数（DSH_PERMISSION_MODE），同一家目录下不同档各用一个宿主
 // （Issue #1094：换档后按原会话恢复，若回到还没空闲退出的旧档宿主，新档就不生效）。完全放开（或没给）池名、标签与以前一致。
-function createStructuredDshDriver({ scope, dataDir, buildOptions, terminalLog, acquire, permissionMode = null, assistantSessionId = '', commandSessionId = '' } = {}) {
+function createStructuredDshDriver({ scope, dataDir, buildOptions, terminalLog, acquire, permissionMode = null, assistantSessionId = '', commandSessionId = '', skillEnv } = {}) {
   if (!scope) throw new Error('DSH 结构化会话缺少 dshScope');
   if (typeof buildOptions !== 'function') throw new Error('DSH 结构化会话缺少启动参数构建函数');
   const hosts = require('../../dsh-card-host');
   const permission = hosts.hostPermissionKey(permissionMode);
   const code = permission ? permission.slice(-1) : '';
   const host = (acquire || hosts.acquireDshCardHost)(hosts.structuredHostScope(scope) + permission, { dataDir, assistantSessionId,
-    commandSessionId, tagFor: index => `dshcard-${scope}-s${code}${index}` });
+    commandSessionId, skillEnv, tagFor: index => `dshcard-${scope}-s${code}${index}` });
   try {
     const tap = dataDir ? path.join(dataDir, 'acp', 'card-' + scope, `stream-${host.tag.replace(/[^\w.-]/g, '_')}.jsonl`) : null;
     const built = buildOptions({ dshCardAcp: true, dshCardScope: scope, dshCardKeyTag: host.tag, ...(tap ? { dshStreamTap: tap } : {}) });

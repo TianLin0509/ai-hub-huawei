@@ -1912,7 +1912,7 @@ async function selectMeeting(meetingId, opts = {}) {
   if (terminalPanelEl) terminalPanelEl.classList.remove('home-active');
   if (window.__xresearchHide) window.__xresearchHide(); // 2026-07-23 投研面板互斥
   if (window.__studyHide) window.__studyHide(); // 2026-09-01 学习面板互斥
-  if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__qingzhouHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.(); window.__annualBadgesHide?.();
+  if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__qingzhouHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.(); window.__webWorkspaceHide?.(); window.__annualBadgesHide?.();
   if (window.__writingHide) window.__writingHide(); // 2026-09-30 写作面板互斥
   window.__companyRoomsHide?.(); window.__profileHide?.();
   window.__rulesHide?.(); // 独立页面互斥
@@ -3159,7 +3159,7 @@ const APP_TOOLBAR_VIEWS = [
 function getReadingSurface() {
   // Detached full-page tabs are above the session stage. Keep their mounted
   // controls and content instead of copying them into a fullscreen shell.
-  for (const id of ['team-page', 'avatar-page', 'weclaw-page', 'qingzhou-page', 'skill-plaza-page', 'welink-blackboard-page', 'cloud-page', 'assistant-page', 'wireless-page', 'account-page', 'hub-workspace', 'memo-panel', ...APP_TOOLBAR_VIEWS.map(v => v.id)]) {
+  for (const id of ['team-page', 'avatar-page', 'weclaw-page', 'qingzhou-page', 'skill-plaza-page', 'web-workspace-page', 'welink-blackboard-page', 'cloud-page', 'assistant-page', 'wireless-page', 'account-page', 'hub-workspace', 'memo-panel', ...APP_TOOLBAR_VIEWS.map(v => v.id)]) {
     const panel = document.getElementById(id);
     if (panelIsVisible(panel)) return panel;
   }
@@ -3191,7 +3191,7 @@ function paintAppToolbarForView(label) {
   if (label !== 'WeLink') window.__welinkBlackboardHide?.();
   if (label !== '轻舟') window.__qingzhouHide?.();
   if (label !== '技能广场') window.__skillPlazaHide?.();
-  if (label !== 'AI 网页') window.__webSessionHide?.();
+  if (label !== 'AI 网页') { window.__webSessionHide?.(); window.__webWorkspaceHide?.(); }
   if (label !== '网页圆桌') window.__webRoundtableHide?.();
   if (!toolbarCrumbEl || !toolbarActionsEl) return;
   toolbarCrumbEl.dataset.mode = 'view';
@@ -3492,7 +3492,7 @@ function paintCrumbTeammateVisitor(session) {
 }
 
 function currentAppToolbarView() {
-  for (const [id, label] of [['web-session-panel', 'AI 网页'], ['web-roundtable-panel', '网页圆桌'], ['team-page', '团队'], ['avatar-page', '分身'], ['weclaw-page', '员工助手'], ['qingzhou-page', '轻舟'], ['skill-plaza-page', '技能广场'], ['welink-blackboard-page', 'WeLink'], ['cloud-page', '云端'], ['assistant-page', '助理'], ['wireless-page', '无线'], ['account-page', '账号'], ['hub-workspace', '资源与回顾'], ['memo-panel', '速记']]) {
+  for (const [id, label] of [['web-session-panel', 'AI 网页'], ['web-workspace-page', 'AI 网页'], ['web-roundtable-panel', '网页圆桌'], ['team-page', '团队'], ['avatar-page', '分身'], ['weclaw-page', '员工助手'], ['qingzhou-page', '轻舟'], ['skill-plaza-page', '技能广场'], ['welink-blackboard-page', 'WeLink'], ['cloud-page', '云端'], ['assistant-page', '助理'], ['wireless-page', '无线'], ['account-page', '账号'], ['hub-workspace', '资源与回顾'], ['memo-panel', '速记']]) {
     if (panelIsVisible(document.getElementById(id))) return label;
   }
   for (const view of APP_TOOLBAR_VIEWS) {
@@ -3539,7 +3539,7 @@ if (typeof MutationObserver === 'function') {
   // These tabs mount outside app-body. Watch only their own visibility, never
   // streamed text or every descendant mutation.
   const watchReadingTabs = () => {
-    for (const id of ['team-page', 'avatar-page', 'weclaw-page', 'qingzhou-page', 'welink-blackboard-page', 'cloud-page', 'assistant-page', 'wireless-page', 'account-page', 'hub-workspace', 'memo-panel']) {
+    for (const id of ['web-workspace-page', 'team-page', 'avatar-page', 'weclaw-page', 'qingzhou-page', 'welink-blackboard-page', 'cloud-page', 'assistant-page', 'wireless-page', 'account-page', 'hub-workspace', 'memo-panel']) {
       const el = document.getElementById(id);
       if (el) _appToolbarObserver.observe(el, { attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
     }
@@ -4354,6 +4354,7 @@ function scheduleChannelSwapReload(sessionId) {
   if (!entry || entry.gen !== gen) {
     if (_cardHistoryHydratedSid === sessionId) _cardHistoryHydratedSid = null;
     cardHistoryViews.invalidate(sessionId);
+    if (typeof questionHistoryIndex !== 'undefined') questionHistoryIndex.reset(sessionId);
     entry = { gen, state: 'waiting', run: null };
     _channelSwapReloads.set(sessionId, entry);
   }
@@ -4428,7 +4429,10 @@ async function loadSessionHistoryToOverlayUnserialized(sessionId, opts = {}) {
   }
   if (view.hydrated) turnCardRenderer.refoldReturned(sessionId);
   const incremental = opts.incremental === true || view.hydrated;
-  if (view.changed && !view.hydrated && !opts.older) cardHistoryPager.reset(sessionId);
+  if (view.changed && !view.hydrated && !opts.older) {
+    cardHistoryPager.reset(sessionId);
+    if (typeof questionHistoryIndex !== 'undefined') questionHistoryIndex.reset(sessionId);
+  }
   const pageState = cardHistoryPager.get(sessionId);
   const paged = !opts.parseOpts || opts.older;
   const pageLimit = opts.older ? Math.max(pageState.limit + cardHistoryPager.PAGE_CARDS, Number(opts.limitTo) || 0) : cardHistoryPager.INITIAL_CARDS;
@@ -4596,8 +4600,10 @@ async function loadSessionHistoryToOverlayUnserialized(sessionId, opts = {}) {
     return reloadWholePage(optimisticCards());
   }
   container.querySelector(':scope > .card-history-status')?.remove();
+  let transcriptPathChanged = false;
   if (result && result.transcriptPath && session && session.transcriptPath !== result.transcriptPath) {
     session.transcriptPath = result.transcriptPath;
+    transcriptPathChanged = true;
     if (typeof schedulePersist === 'function') schedulePersist();
   }
   if (result && typeof result.parseMs === 'number' && result.parseMs > 150) {
@@ -4806,6 +4812,9 @@ async function loadSessionHistoryToOverlayUnserialized(sessionId, opts = {}) {
     { container, kind: mountKind });
   if(nextPageState)Object.assign(pageState,nextPageState);
   cardHistoryPager.render(sessionId, container);
+  if ((transcriptPathChanged || nextPageState) && sessionId === activeSessionId && typeof cardQuestionNavigator !== 'undefined') {
+    cardQuestionNavigator.scheduleRefresh();
+  }
 
   if (!incremental || opts.older || session?.runtimeBackend === 'claude-stream-json') {
     // Mounting dedups existing concurrent cards but may leave them ahead of old
@@ -5644,6 +5653,16 @@ function forgetViewModeForSession(sessionId) {
 }
 let _terminalRuntimeStatusTicker = null;
 const { createCardQuestionNavigator } = require('./card-question-navigator.js');
+const questionHistoryIndex = require('./question-history-index.js').createQuestionHistoryIndex({
+  activeCardSession: () => (activeMeetingId || currentView !== 'card' || !activeSessionId) ? null : sessions.get(activeSessionId) || null,
+  pager: cardHistoryPager,
+  container: () => document.getElementById('msg-overlay'),
+  invoke: (channel, args) => ipcRenderer.invoke(channel, args),
+  onChange: () => {
+    cardQuestionNavigator.refresh();
+    window.__hubCardViewStyle?.refresh?.();
+  },
+});
 const cardQuestionNavigator = createCardQuestionNavigator({
   document,
   window,
@@ -5654,6 +5673,9 @@ const cardQuestionNavigator = createCardQuestionNavigator({
   getTurnById: (turnId) => window._sessionTurns && window._sessionTurns.get(turnId),
   requestAnimationFrame: callback => requestAnimationFrame(callback),
   cancelAnimationFrame: handle => cancelAnimationFrame(handle),
+  // 长对话分页只挂最近几页时：早期提问从整段索引列出，点到再分页加载定位。
+  getUnloadedQuestions: () => questionHistoryIndex.unloaded(),
+  revealQuestion: question => questionHistoryIndex.reveal(question),
 });
 cardQuestionNavigator.init();
 
@@ -9527,7 +9549,7 @@ async function selectSession(id, opts = {}) {
   }
   if (window.__xresearchHide) window.__xresearchHide(); // 2026-07-23 投研面板互斥
   if (window.__studyHide) window.__studyHide(); // 2026-09-01 学习面板互斥
-  if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__qingzhouHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.(); window.__annualBadgesHide?.();
+  if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__qingzhouHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.(); window.__webWorkspaceHide?.(); window.__annualBadgesHide?.();
   if (window.__writingHide) window.__writingHide(); // 2026-09-30 写作面板互斥
   window.__companyRoomsHide?.(); window.__profileHide?.();
   window.__rulesHide?.(); // 独立页面互斥
@@ -13131,7 +13153,7 @@ function escapeToHome() {
   window.hubWorkspaces?.close();
   if (window.__xresearchHide) window.__xresearchHide();
   if (window.__studyHide) window.__studyHide();
-  if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__qingzhouHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.(); window.__annualBadgesHide?.();
+  if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__qingzhouHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.(); window.__webWorkspaceHide?.(); window.__annualBadgesHide?.();
   if (window.__writingHide) window.__writingHide(); // 2026-09-30 写作面板互斥
   window.__companyRoomsHide?.(); window.__profileHide?.();
   window.__rulesHide?.(); // 独立页面互斥
@@ -13507,6 +13529,33 @@ try {
   window.__webSessionHide = () => hubWebSessionsUi.hidePanel();
   window.__webSessionAfterShow = () => refreshAppToolbar();
   window.__webSessionAfterLeave = () => { setShellNavActive('home'); refreshAppToolbar(); };
+  // 左侧栏「更多」里的「网页」入口（参考 AI HUB-C coding-web.js）：支持固定到主侧栏，打开独立「AI 网页」工作区页。
+  try {
+    const webWorkspacePage = require('./web-workspace-page').createWebWorkspacePage({
+      document,
+      window,
+      webUi: hubWebSessionsUi,
+      roundtableUi: hubWebRoundtableUi,
+      launchCenter,
+      closeOtherPanels: () => {
+        launchCenter.close();
+        window.hubWorkspaces?.close();
+        memoryPanel.close();
+        capabilityPanel.close();
+        accountCenterPanel.close();
+        require('./fullpage-hide').hideOtherFullPages(window, '__webWorkspaceHide');
+      },
+      onShow: () => { setShellNavActive(null); refreshAppToolbar(); },
+      onClose: () => { scheduleAppToolbarRefresh(); },
+      showToast: message => showToast(message),
+    });
+    window.__webWorkspaceHide = () => webWorkspacePage?.close();
+    window.__webWorkspaceShow = () => webWorkspacePage?.open();
+    document.getElementById('btn-web-workspace')?.addEventListener('click', () => {
+      sessionOpenIntent += 1;
+      webWorkspacePage?.open();
+    });
+  } catch (error) { console.warn('[web-workspace] init failed:', error?.message); }
 } catch (error) { console.warn('[web-sessions] AI 网页未启动：', error.message); }
 document.getElementById('btn-team')?.remove();
 // 分身 Beta（2026-11-19 起公开版也带）：只在公司电脑上有服务；问到了才把入口亮出来。
@@ -13518,7 +13567,7 @@ try {
     document, window, ipcRenderer, selectSession: id => selectSession(id, { forceScrollBottom: true }),
     closeOtherPanels: () => {
       window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close();
-      for (const key of ['__teamHide', '__weclawHide', '__qingzhouHide', '__skillPlazaHide', '__cloudHide', '__assistantHide', '__companyAssistantHide', '__companyMeetingHide', '__companyRoomsHide', '__companyForumHide', '__companyAttendanceHide', '__companyPptHide', '__communityHide', '__companyW3Hide', '__profileHide', '__wirelessHide', '__writingHide', '__rulesHide', '__xresearchHide', '__studyHide', '__ranHide', '__webSessionHide', '__webRoundtableHide', '__welinkBlackboardHide', '__teammatesHide']) window[key]?.();
+      for (const key of ['__teamHide', '__weclawHide', '__qingzhouHide', '__skillPlazaHide', '__cloudHide', '__assistantHide', '__companyAssistantHide', '__companyMeetingHide', '__companyRoomsHide', '__companyForumHide', '__companyAttendanceHide', '__companyPptHide', '__communityHide', '__companyW3Hide', '__profileHide', '__wirelessHide', '__writingHide', '__rulesHide', '__xresearchHide', '__studyHide', '__ranHide', '__webSessionHide', '__webRoundtableHide', '__webWorkspaceHide', '__welinkBlackboardHide', '__teammatesHide']) window[key]?.();
     },
     showMessage: message => showToast(message),
   });
@@ -13543,7 +13592,7 @@ try {
     document, window, ipcRenderer, selectSession: id => selectSession(id, { forceScrollBottom: true }),
     closeOtherPanels: () => {
       window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close();
-      for (const key of ['__teamHide', '__avatarHide', '__weclawHide', '__qingzhouHide', '__skillPlazaHide', '__cloudHide', '__assistantHide', '__companyAssistantHide', '__companyMeetingHide', '__companyRoomsHide', '__companyForumHide', '__companyAttendanceHide', '__companyPptHide', '__communityHide', '__companyW3Hide', '__profileHide', '__wirelessHide', '__writingHide', '__rulesHide', '__xresearchHide', '__studyHide', '__ranHide', '__webSessionHide', '__webRoundtableHide', '__welinkBlackboardHide']) window[key]?.();
+      for (const key of ['__teamHide', '__avatarHide', '__weclawHide', '__qingzhouHide', '__skillPlazaHide', '__cloudHide', '__assistantHide', '__companyAssistantHide', '__companyMeetingHide', '__companyRoomsHide', '__companyForumHide', '__companyAttendanceHide', '__companyPptHide', '__communityHide', '__companyW3Hide', '__profileHide', '__wirelessHide', '__writingHide', '__rulesHide', '__xresearchHide', '__studyHide', '__ranHide', '__webSessionHide', '__webRoundtableHide', '__webWorkspaceHide', '__welinkBlackboardHide']) window[key]?.();
     },
     showMessage: message => showToast(message),
   });
@@ -13558,7 +13607,7 @@ try {
     document, window, ipcRenderer,
     closeOtherPanels: () => {
       window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close();
-      for (const key of ['__teamHide', '__avatarHide', '__qingzhouHide', '__skillPlazaHide', '__cloudHide', '__assistantHide', '__companyAssistantHide', '__companyMeetingHide', '__companyRoomsHide', '__companyForumHide', '__companyAttendanceHide', '__companyPptHide', '__communityHide', '__companyW3Hide', '__profileHide', '__wirelessHide', '__writingHide', '__rulesHide', '__xresearchHide', '__studyHide', '__ranHide', '__webSessionHide', '__webRoundtableHide', '__welinkBlackboardHide', '__teammatesHide']) window[key]?.();
+      for (const key of ['__teamHide', '__avatarHide', '__qingzhouHide', '__skillPlazaHide', '__cloudHide', '__assistantHide', '__companyAssistantHide', '__companyMeetingHide', '__companyRoomsHide', '__companyForumHide', '__companyAttendanceHide', '__companyPptHide', '__communityHide', '__companyW3Hide', '__profileHide', '__wirelessHide', '__writingHide', '__rulesHide', '__xresearchHide', '__studyHide', '__ranHide', '__webSessionHide', '__webRoundtableHide', '__webWorkspaceHide', '__welinkBlackboardHide', '__teammatesHide']) window[key]?.();
     },
     showMessage: message => showToast(message),
   });
@@ -13577,7 +13626,7 @@ try {
     document, window, ipcRenderer,
     closeOtherPanels: () => {
       window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close();
-      for (const key of ['__teamHide', '__avatarHide', '__weclawHide', '__qingzhouHide', '__cloudHide', '__assistantHide', '__companyAssistantHide', '__companyMeetingHide', '__companyRoomsHide', '__companyForumHide', '__companyAttendanceHide', '__companyW3Hide', '__companyPptHide', '__profileHide', '__communityHide', '__wirelessHide', '__writingHide', '__rulesHide', '__xresearchHide', '__studyHide', '__ranHide', '__webSessionHide', '__webRoundtableHide', '__welinkBlackboardHide', '__teammatesHide']) window[key]?.();
+      for (const key of ['__teamHide', '__avatarHide', '__weclawHide', '__qingzhouHide', '__cloudHide', '__assistantHide', '__companyAssistantHide', '__companyMeetingHide', '__companyRoomsHide', '__companyForumHide', '__companyAttendanceHide', '__companyW3Hide', '__companyPptHide', '__profileHide', '__communityHide', '__wirelessHide', '__writingHide', '__rulesHide', '__xresearchHide', '__studyHide', '__ranHide', '__webSessionHide', '__webRoundtableHide', '__webWorkspaceHide', '__welinkBlackboardHide', '__teammatesHide']) window[key]?.();
     },
     showMessage: message => showToast(message),
   });
@@ -13893,7 +13942,7 @@ ipcRenderer.on('session-created', async (_e, { session }) => {
   // 2026-09-02：session-created 会直接亮出终端面板，但此前只隐藏了群聊面板。
   // 主区是 flex 容器，学习面板若还开着就会和终端并排各占一半。
   if (window.__studyHide) window.__studyHide();
-  if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__qingzhouHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.(); window.__annualBadgesHide?.();
+  if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__qingzhouHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.(); window.__webWorkspaceHide?.(); window.__annualBadgesHide?.();
   if (window.__writingHide) window.__writingHide(); // 2026-09-30 写作面板互斥
   window.__companyRoomsHide?.(); window.__profileHide?.();
   window.__rulesHide?.(); // 独立页面互斥
@@ -14274,7 +14323,11 @@ ipcRenderer.on('channel-session-swapped', (_e, { session } = {}) => {
 });
 
 ipcRenderer.on('session-updated', (_e, { session }) => {
-  const updateGate = sessionUpdateGate.begin(session && sessions.get(session.id));
+  const localBefore = session && sessions.get(session.id);
+  const qdirKeyBefore = localBefore
+    ? `${localBefore.transcriptPath || ''}|${localBefore.ccSessionId || ''}|${localBefore.codexSid || ''}|${localBefore.acpSid || ''}|${localBefore.kimiSid || ''}`
+    : null;
+  const updateGate = sessionUpdateGate.begin(localBefore);
   try {
   session = require('../core/title-metadata').preserveTitleMetadata(session, sessions.get(session.id));
   queueMicrotask(() => turnCardRenderer.refreshCardActions());
@@ -14504,7 +14557,16 @@ ipcRenderer.on('session-updated', (_e, { session }) => {
     }
     scheduleFloatingBarState();
   }
-  } finally { updateGate.finish(); }
+  } finally {
+    const localAfter = qdirKeyBefore !== null && session && sessions.get(session.id);
+    if (localAfter && typeof activeSessionId !== 'undefined' && session.id === activeSessionId
+        && typeof currentView !== 'undefined' && currentView === 'card'
+        && typeof cardQuestionNavigator !== 'undefined') {
+      const qdirKeyAfter = `${localAfter.transcriptPath || ''}|${localAfter.ccSessionId || ''}|${localAfter.codexSid || ''}|${localAfter.acpSid || ''}|${localAfter.kimiSid || ''}`;
+      if (qdirKeyAfter !== qdirKeyBefore) cardQuestionNavigator.scheduleRefresh();
+    }
+    updateGate.finish();
+  }
 });
 
 // --- Session persistence (dormant restore) ---
@@ -16048,7 +16110,7 @@ if (process && process.env && process.env.CLAUDE_HUB_E2E === '1') {
           currentView = 'card';
           _cardHistoryHydratedSid = sessionId;
           if (window.__studyHide) window.__studyHide();   // 同上：别和学习面板并排
-          if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__qingzhouHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.(); window.__annualBadgesHide?.();
+          if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__qingzhouHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.(); window.__webWorkspaceHide?.(); window.__annualBadgesHide?.();
           if (window.__writingHide) window.__writingHide(); // 2026-09-30 写作面板互斥
           window.__companyRoomsHide?.();
           window.__rulesHide?.(); // 独立页面互斥

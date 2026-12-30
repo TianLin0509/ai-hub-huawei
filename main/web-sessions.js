@@ -778,7 +778,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
         applyAllBounds({ activateId: take ? item.id : null });
         if (take) refocusDock(item.id);
       } else if (cellOf(item.id)) {
-        dockApi().park?.(item.id);
+        dockApi().park?.(item.id, { keepOffscreen: automated.has(item.id) });
       } else if (automated.has(item.id)) {
         dockApi().placeOffscreen?.(item.id);
       } else dockApi().hide(item.id);
@@ -877,7 +877,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
       const shown = isShownAnywhere(otherId);
       if (l.dock) {
         if (!shown) {
-          if (cellOf(otherId) && dockApi()?.park) dockApi().park(otherId);
+          if (cellOf(otherId) && dockApi()?.park) dockApi().park(otherId, { keepOffscreen: automated.has(otherId) });
           else dockApi()?.hide(otherId, { keepOffscreen: automated.has(otherId) });
         }
         continue;

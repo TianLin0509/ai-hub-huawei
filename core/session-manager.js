@@ -1425,8 +1425,9 @@ function createDshCardDriver({ id, kind, opts, cwd, env, scope, hubTeamEnv }) {
   const permission = hosts.hostPermissionKey(opts.autonomous === true ? null : opts.permissionMode);
   const dataDir = getHubDataDir();
   const assistantSessionId = opts.assistantMcpServers ? id : '';
-  const host = group ? hosts.acquireDshCardHost(hosts.groupChatHostScope(scope) + permission, { dataDir, assistantSessionId, capacity: 1, tagFor: index => `dshcard-${scope}-g${permission ? permission.slice(-1) : ''}${index}` })
-    : hosts.acquireDshCardHost(scope + permission, { dataDir, assistantSessionId, commandSessionId: hubTeamEnv ? id : '',
+  const skillEnv = getConfig().companyCli && getConfig().unifiedTools !== false ? env : null;
+  const host = group ? hosts.acquireDshCardHost(hosts.groupChatHostScope(scope) + permission, { dataDir, assistantSessionId, skillEnv, capacity: 1, tagFor: index => `dshcard-${scope}-g${permission ? permission.slice(-1) : ''}${index}` })
+    : hosts.acquireDshCardHost(scope + permission, { dataDir, assistantSessionId, skillEnv, commandSessionId: hubTeamEnv ? id : '',
       tagFor: index => `dshcard-${scope}-${permission ? permission.slice(-1) : ''}${index}` });
   try {
     const tap = group ? path.join(dataDir, 'acp', 'card-' + scope, `stream-${host.tag.replace(/[^\w.-]/g, '_')}.jsonl`) : null;
@@ -3974,6 +3975,7 @@ class SessionManager extends EventEmitter {
         {...opts,id,cwd:spawnCwd},getConfig(),getHubDataDir(),sessionEnv))
       : structuredDshCard
       ? require('./channel/registry').structuredFactory(kind)({ scope: dshScopeLaunch.dshScope, dataDir: getHubDataDir(), terminalLog: dshTerminalLog || undefined,
+        skillEnv: dshLaunchConfig().companyCli && dshLaunchConfig().unifiedTools !== false ? sessionEnv : null,
         assistantSessionId: opts.assistantMcpServers ? id : '', commandSessionId: dshIdentity ? id : '',
         // 宿主按权限档分池（与旧卡片试点 createDshCardDriver 同口径；自动会话不按所选档）。
         permissionMode: opts.autonomous === true ? null : opts.permissionMode,

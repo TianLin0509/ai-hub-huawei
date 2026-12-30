@@ -90,3 +90,7 @@
 .directory-folded .question-directory-unfold { display: flex; flex-direction: column; gap: 2px; height: auto; min-height: 30px; padding: 4px 0; }
 .question-directory-fold-count { font-size: 10px; line-height: 12px; font-weight: 600; color: var(--fg-muted); }
 .question-directory-fold-count:empty { display: none; }
+/* 长对话分页未加载的早期提问也列在目录里，字色稍淡；点开加载时高亮状态文案 */
+.card-question-nav-item.question-unloaded .question-directory-title { opacity: .72; }
+.card-question-nav-item.question-loading { cursor: progress; }
+.card-question-nav-item.question-loading small { color: var(--accent-blue); }

@@ -197,6 +197,7 @@ function getConfig() {
   const codexSubscriptionProfiles = normalizeCodexSubscriptionProfiles(codexProvider.subscription_profiles);
 
   _cachedConfig = {
+    unifiedTools: rawConfig.unifiedTools !== false,
     codeagentPrefixBranch: rawConfig.experiments?.codeagentPrefixBranch !== false,
     sessionModelUnavailablePolicy: require('./session-model-pin').unavailablePolicy(rawConfig.experiments?.sessionModelUnavailablePolicy),
     acp: rawConfig.acp || {},

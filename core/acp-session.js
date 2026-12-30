@@ -226,7 +226,8 @@ class AcpSession extends EventEmitter {
     if (!archive) this.trimHistory();
     this.receipts = new Map(saved.receipts || []);
     if (saved.submission) this.runtime.submission = saved.submission;
-    this.promptQueue.restore(saved.pendingPrompts);
+    if (!this.preservePending) this.promptQueue.restore(saved.pendingPrompts);
+    else this.promptQueue.publish();
   }
   persist({ onlyTurn, metadataOnly = false } = {}) {
     if (!this.storePath || !this.threadId) return;
@@ -576,7 +577,7 @@ class AcpSession extends EventEmitter {
     // 声明了 acceptEditsNeedsPaths 的（Kimi：写、改文件都接受工作目录外的绝对路径）也交卡片确认（审查 P1-3）。
     const autoAllow = this.options.permissionPolicy==='bypass'
       || (this.options.permissionPolicy==='acceptEdits' && toolKind==='edit' && this.editInsideCwd(p.toolCall));
-    if(autoAllow && message.method==='session/request_permission'
+    if(autoAllow && !p.toolCall?._meta?.forceConfirmation && message.method==='session/request_permission'
         && !p.toolCall?._meta?.qwenQuestions) {
       const allow=(p.options || []).find(o=>o.kind==='allow_once') || (p.options || []).find(o=>o.kind==='allow_always');
       if(!allow)throw new Error('原生权限请求没有允许选项，无法按完全权限执行');
@@ -1219,9 +1220,9 @@ class AcpSession extends EventEmitter {
     this.persist();
     return {sessionId,home:this.options.home,history:this.fullHistory()};
   }
-  async reconnect() {
+  async reconnect({ preservePending = false } = {}) {
     if (this.active && this.runtime.connection === 'connected') throw new Error('当前 ACP 仍在执行，不重复启动');
-    this.promptQueue.hold('连接已恢复，请确认后发送');
+    if (!preservePending) this.promptQueue.hold('连接已恢复，请确认后发送');
     // 零轮收紧（setPermissionMode 标的 freshRestart）：原会话还没落盘，记录里也不留它的编号，重启后新开（存盘前清，start 会按存盘接回）。
     const fresh = this.freshRestart === true;
     if (fresh) { this.freshRestart = false; this.freshStart = true; this.threadId = null; this.options.resumeId = undefined; }
@@ -1237,7 +1238,9 @@ class AcpSession extends EventEmitter {
     // 不能用空值覆盖——否则会静默新建一个空会话，丢掉原会话（审查 P1-2）。
     if (!fresh && this.threadId) this.options.resumeId = this.threadId;
     this.ready = null;
-    return this.start();
+    this.preservePending = preservePending;
+    try { return await this.start(); }
+    finally { this.preservePending = false; }
   }
   reviewUnknownSubmission(id, epoch) {
     // 核对的是之前那条结果不明、后面已有新消息发出的旧消息：只收起它的标记，不碰当前这一轮。

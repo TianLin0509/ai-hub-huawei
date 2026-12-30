@@ -2,8 +2,9 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { envGet } = require('../harness-locator/specs');
 
-// 只把明确安装到 DSH 的技能提供给会话，不共享其他工具的用户目录、账号或 MCP 凭据。
+// 市场技能单独保存，用户原生目录只交给技能发现插件。
 function dshSkillRoot(dataDir) {
   return dataDir && path.isAbsolute(dataDir) ? path.join(dataDir, 'skill-plaza', 'dsh', 'skills') : '';
 }
@@ -53,6 +54,34 @@ function marketSkillPatch(runtime, dir, env) {
   // 终端 0.16.1 的 bundle 禁用了默认提供方。两种会话都只额外挂载市场目录，保留原生默认策略。
   return { insert: [{ id: 'hub-market-skills', name: SKILL_PLUGIN,
     config: { providerName: 'hub-market', includeDefaultRoots: false, customSkillDirs: [dir] } }] };
+}
+function sessionSkillPatch(runtime, dataDir, env, unified) {
+  const dir = installedDshRoot(dataDir);
+  const market = dir && marketSkillPatch(runtime, dir, env);
+  if (!unified || marketMode(runtime, fs, env) !== 'default') return market;
+  const roots = personalSkillRoots(env,dir);
+  if (!Object.keys(roots).length) return market;
+  return { id: 'skill-filesystem', config: { ...market?.config, ...roots } };
+}
+function personalSkillRoots(env,dir) {
+  const home = envGet(env, 'USERPROFILE') || envGet(env, 'HOME');
+  const roots = {};
+  // Keep DSH_HOME (history, credentials and model settings) isolated. The
+  // filesystem provider alone resolves its normal user roots and priorities.
+  for (const [key, override, folder] of [
+    ['dshHome', envGet(env, 'DSH_HOME'), '.dsh'], ['agentsHome', envGet(env, 'DSH_AGENTS_HOME'), '.agents'],
+  ]) {
+    const parent = override || (home && path.join(home, folder));
+    if (!parent || !path.isAbsolute(parent)) continue;
+    const skills = path.join(parent, 'skills');
+    if (dir && !path.relative(dir, skills)) continue;
+    try {
+      if (fs.statSync(skills).isDirectory()) roots[key] = parent;
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code)) throw error;
+    }
+  }
+  return roots;
 }
 function dshTarget(dataDir, homeDir, io = fs) {
   const dir = dshSkillRoot(dataDir);
@@ -118,4 +147,4 @@ function adaptStagedName(dir, id, io = fs) {
   return alias;
 }
 
-module.exports = { dshSkillRoot, dshTarget, installedDshRoot, acceptsMarketSkills, marketSkillPatch, adaptStagedName };
+module.exports = { dshSkillRoot, dshTarget, installedDshRoot, acceptsMarketSkills, marketSkillPatch, sessionSkillPatch, personalSkillRoots, adaptStagedName };

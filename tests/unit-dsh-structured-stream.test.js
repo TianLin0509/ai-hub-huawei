@@ -152,11 +152,55 @@ function profileSandbox(t, prepare = () => {}, runtime = {}) {
   const config = { companyCli: true, dshBackend: 'proxy', dshUpstream: 'gateway',
     acp: { nodePath: node, providers: { 'deepseek-acp': { entryPath: entry, bridgePath: bridge } } } };
   return opts => {
-    const built = acp.buildAcpOptions('deepseek-acp', { id: 's1', cwd: root, model: 'm1', dshCardAcp: true, dshCardScope: 'a'.repeat(24), ...opts }, config, data, { ...process.env, ...runtime.env });
+    const built = acp.buildAcpOptions('deepseek-acp', { id: 's1', cwd: root, model: 'm1', dshCardAcp: true, dshCardScope: 'a'.repeat(24), ...opts }, { ...config, ...runtime.config }, data, { ...process.env, HOME:root, USERPROFILE:root, DSH_HOME:'', DSH_AGENTS_HOME:'', ...runtime.env });
     const patch = built.launch.args[built.launch.args.indexOf('--patch') + 1];
-    return { env: built.launch.env, patch: JSON.parse(fs.readFileSync(patch, 'utf8')) };
+    return { env: built.launch.env, patch: JSON.parse(fs.readFileSync(patch, 'utf8')), built };
   };
 }
+
+test('DSH 原生 MCP 只交给对应卡片，未配置、助手、计划模式和关闭入口保持原样', t => {
+  const runtime={env:{},config:{}};
+  const build=profileSandbox(t,data=>{runtime.env.DSH_HOME=path.join(data,'personal');},runtime);
+  const run=(opts={})=>build({dshCliRuntime:{},...opts}).built;
+  assert.equal(run().createSessionTools,undefined);
+  const dir=path.join(runtime.env.DSH_HOME,'profiles','web');
+  fs.mkdirSync(dir,{recursive:true});
+  fs.writeFileSync(path.join(dir,'cordis.patch.yml'),JSON.stringify([{insert:[{
+    id:'mcp-server-example',name:'@deepseek-ai/dsh-mcp-manager/server',
+    config:{serverName:'example',transport:'stdio',command:'node',args:['private-fixture-value']}
+  }]}]));
+  const enabled=run();
+  assert.equal(typeof enabled.createSessionTools,'function');
+  assert.doesNotMatch(JSON.stringify(enabled),/private-fixture-value/);
+  assert.equal(run({permissionMode:'plan'}).createSessionTools,undefined);
+  assert.equal(run({sandbox:'read-only'}).probeSessionTools,undefined);
+  assert.equal(run({purpose:'hub-assistant',assistantMcpServers:[{name:'hub_assistant',command:'node',args:[],
+    env:[{name:'HUB_ASSISTANT_SESSION_ID',value:'s1'}]}]}).createSessionTools,undefined);
+  assert.equal(run({extraAcpMcpServers:[{name:'example',command:'node',args:[],env:[]}]}).createSessionTools,undefined);
+  runtime.config.unifiedTools=false;
+  assert.equal(run().createSessionTools,undefined);
+});
+
+test('DSH 原生技能与市场共存，只改变技能发现，不改变凭据和历史目录', t => {
+  const runtime = { env:{}, config:{} };
+  let market;
+  const build = profileSandbox(t, data => {
+    market = path.join(data, 'skill-plaza', 'dsh', 'skills');
+    runtime.env.DSH_HOME = path.join(data, 'personal');
+    runtime.env.DSH_AGENTS_HOME = path.join(data, 'shared');
+    for (const dir of [market, ...Object.values(runtime.env).map(p => path.join(p, 'skills'))])
+      fs.mkdirSync(dir, {recursive:true});
+  }, runtime);
+  const dshCliRuntime = {inner:{version:'0.4.0-rc.1',nodeArgs:[],env:{}}};
+  const run = () => build({dshCliRuntime});
+  const skill = x => x.patch.find(row => row.id === 'skill-filesystem').config;
+  const enabled = run();
+  assert.notEqual(enabled.env.DSH_HOME, runtime.env.DSH_HOME);
+  assert.deepEqual(skill(enabled), {customSkillDirs:[market], dshHome:runtime.env.DSH_HOME,
+    agentsHome:runtime.env.DSH_AGENTS_HOME});
+  runtime.config.unifiedTools = false;
+  assert.deepEqual(skill(run()), {customSkillDirs:[market]});
+});
 
 test('技能市场仅为已配置的 DSH 会话追加专属根，保留默认目录和原有卡片补丁', t => {
   let dir;

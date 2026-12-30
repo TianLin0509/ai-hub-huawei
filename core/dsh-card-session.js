@@ -22,7 +22,28 @@ class DshCardSession extends AcpSession {
     this.managedByChannel = options.managedByChannel === true;
     this.liveTap = this.managedByChannel || options.liveTap === true;
     this.options.clientFactory = () => {
-      const client = new HostedAcpClient(this.host, { strict: this.managedByChannel });
+      const client = new HostedAcpClient(this.host, { strict: this.managedByChannel,
+        createSessionTools: this.options.createSessionTools, permissionPolicy: this.options.permissionPolicy });
+      const probe = this.options.probeSessionTools;
+      const notify = message => {
+        if (this.client !== client || this.toolWarning === message) return;
+        if (this.toolWarning) this.emit('action-error-cleared',this.toolWarning);
+        this.toolWarning = message;
+        if (message) this.emit('action-error',message);
+      };
+      if (probe) {
+        probe.notify = notify;
+        queueMicrotask(()=>notify(probe.warning || ''));
+      }
+      client.on('tools-unavailable',()=>{
+        if (this.client !== client) return;
+        this.options.createSessionTools = null;
+        notify(probe ? 'DSH 工具入口暂不可用，发送下一条消息时自动重试。' : 'DSH 工具入口暂不可用，请重新连接后重试。');
+      });
+      client.on('tool-approval-expired',requestId=>{
+        if(this.client===client && this.runtime.requests?.some(r=>r.id===requestId))
+          this.apply({type:'resolved',threadId:this.threadId,requestId});
+      });
       if (!this.managedByChannel && this.liveTap) client.on('stream', row => this.liveStream(client, row));
       if (this.managedByChannel) {
         client.on('close-failed', event => this.emit('close-failed', event));
@@ -186,6 +207,35 @@ class DshCardSession extends AcpSession {
   async reconnect() {
     await this.client?.release?.();
     return super.reconnect();
+  }
+
+  // Check at dispatch, including messages queued while a previous turn was
+  // running. An empty profile must have no listener or model-visible tools.
+  async _send(text, options) {
+    if (!this.options.createSessionTools && this.options.probeSessionTools &&
+        this.capabilities?.mcpCapabilities?.http && this.capabilities?.sessionCapabilities?.resume &&
+        this.threadId && !this.closed && !this.active && !this.configuring && !this.fellBack &&
+        this.runtime.connection === 'connected' && !this.storageError) {
+      const factory = this.options.probeSessionTools();
+      if (factory && !this.attachingTools) {
+        const client = this.client;
+        this.attachingTools = (async () => {
+          await client.release();
+          if (this.closed || this.killing || this.fellBack || this.client !== client) throw handoverError();
+          // Already released successfully. Detach before close so a planned
+          // rebind cannot report host loss or mark queued prompts as held.
+          this.client = null;
+          client.close();
+          this.options.createSessionTools = factory;
+          await super.reconnect({ preservePending: true });
+        })().finally(() => { this.attachingTools = null; });
+      }
+    }
+    if (this.attachingTools) {
+      try { await this.attachingTools; }
+      catch (error) { error.notSent = true; throw error; }
+    }
+    return super._send(text, options);
   }
 
   // 结构化 → 终端：严格释放写入锁（设计 v2.1 R2）。

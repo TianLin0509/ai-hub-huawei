@@ -708,20 +708,20 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     return true;
   }
   // 弹层要盖在网页上时：窗口原尺寸挪到屏幕外，网页不重排、照常运行，收起弹层再挪回来。
-  function park(id) {
+  function park(id, { keepOffscreen = false } = {}) {
     const d = docks.get(id), css = activePlacements.get(id);
     if (d?.parked) return;
-    if (!d || !d.shown || d.popped || d.moving || !css) return hide(id);
+    if (!d || !d.shown || d.popped || d.moving || !css) return hide(id, { keepOffscreen, force: true });
     d.shown = false; d.parked = true;
     activePlacements.delete(id);
     fire('placeCss', { key: id, cx: css.css.x - 20000, cy: css.css.y, cw: css.css.width, ch: css.css.height, scale: Number(css.css.dpr) || 0, zoom: css.zoom, show: true, nudge: false, activate: false });
   }
-  function hide(id, { keepOffscreen = false } = {}) {
+  function hide(id, { keepOffscreen = false, force = false } = {}) {
     const d = docks.get(id);
     activePlacements.delete(id);
     if (!d || d.popped || d.moving) return;
     if (keepOffscreen) { placeOffscreen(id); return; }
-    if (!d.shown && !d.parked) return;
+    if (!force && !d.shown && !d.parked) return;
     d.shown = false; d.parked = false;
     noteHidden(d.profile);
     fire('hide', { key: id });

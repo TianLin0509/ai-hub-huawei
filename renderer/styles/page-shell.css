@@ -17,7 +17,7 @@
 :root[data-hw-shell]:not([data-display-mode="phone"]) body :is(
   #company-assistant-page, #company-meeting-page, #company-ppt-page, #company-rooms-page, #company-attendance-page, #company-forum-page,
   #weclaw-page, #qingzhou-page, #teammates-page, #avatar-page, #team-page, #community-page, #welink-blackboard-page, #profile-page,
-  #codeagent-accounts-page, #account-page, #skill-plaza-page, #cloud-page, #wireless-page, #hub-workspace, #assistant-page
+  #codeagent-accounts-page, #account-page, #skill-plaza-page, #web-workspace-page, #cloud-page, #wireless-page, #hub-workspace, #assistant-page
 ):not(.session-immersive) {
   left: max(var(--hw-page-gap), var(--hub-rail-slot)) !important;
   top: calc(var(--hw-top, 44px) + var(--hw-page-gap-y)) !important;

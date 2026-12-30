@@ -526,42 +526,72 @@ async function parseSessionTranscript(args = {}, deps) {
   return { ...result, turns, ...(codeagent ? { codeagentCommandSubmissionIds: submissionIds } : {}) };
 }
 
-// 卡片 Ctrl+F 搜整个会话：和卡片同一条解析路径读全部回合、按卡片的显示合并规则成回合，
-// 按正文检索，只回命中的回合 id 与位置（fromEnd 与界面分页「最近 N 张卡」同一口径）。
+// 卡片 Ctrl+F 与问题目录共用整段会话索引：和卡片同一条解析路径读全部回合、按卡片的显示合并规则成回合，
+// 只回命中的回合 id / 用户提问摘要与位置（fromEnd 与界面分页「最近 N 张卡」同一口径）。
 const transcriptSearchCache = require('../../core/transcript-search-index').createTranscriptSearchCache();
 const transcriptSearchInflight = new Map();
+async function loadTranscriptIndex(args = {}, deps) {
+  const { buildSearchIndex } = require('../../core/transcript-search-index');
+  const { plainWindowsPath } = require('../../core/plain-windows-path');
+  const reqPath = args.transcriptPath ? plainWindowsPath(args.transcriptPath) : null;
+  const key = String(args.hubSessionId || reqPath || '');
+  // 若界面已经传来了新的记录路径（如刚补齐或分叉换文件），缓存命中时校验路径一致；未传时按上次解析实际读到的文件复用。
+  let index = transcriptSearchCache.get(key, reqPath);
+  if (index) return { index, cached: true };
+  const inflightKey = `${key}|${reqPath || ''}|${args.ccSessionId || ''}`;
+  // 连续敲字或同时查目录时上一次整段解析还没完：同 key 共用那一次，不并发重复解析；路径补齐后 key 变了不误复用旧 inflight。
+  let pending = transcriptSearchInflight.get(inflightKey);
+  if (!pending) {
+    const printBefore = reqPath ? transcriptSearchCache.fingerprint(reqPath) : null;
+    pending = (async () => {
+      const result = await parseSessionTranscript({
+        hubSessionId: args.hubSessionId,
+        ccSessionId: args.ccSessionId,
+        transcriptPath: args.transcriptPath,
+        kind: args.kind,
+        opts: { limit: Infinity, fromTail: true, includeBranchHistory: true },
+      }, deps);
+      if (result?.error && !(result.turns || []).length) return { error: result.error };
+      // 结构化会话交接中暂时连不上时给的是「最后已知内容」（可能是空记录）：照常用但不缓存，空的当失败，
+      // 避免把一份空索引当成整段历史长期复用。
+      const transient = !!(result?.lastKnown || result?.connectionError);
+      if (transient && !(result?.turns || []).length) {
+        return { error: result.connectionError || 'history temporarily unavailable' };
+      }
+      const built = buildSearchIndex(require('../../renderer/simple-chat-display').displayChatTurns(result?.turns || []));
+      if (transient) return { index: built };
+      const file = result?.transcriptPath ? plainWindowsPath(result.transcriptPath) : (reqPath || null);
+      transcriptSearchCache.set(key, file, built, file && file === reqPath && printBefore ? printBefore : undefined);
+      return { index: built };
+    })().finally(() => {
+      if (transcriptSearchInflight.get(inflightKey) === pending) transcriptSearchInflight.delete(inflightKey);
+    });
+    if (key) transcriptSearchInflight.set(inflightKey, pending);
+  }
+  const built = await pending;
+  if (built.error) return { error: built.error };
+  return { index: built.index, cached: false };
+}
+
 async function searchSessionTranscript(args = {}, deps) {
-  const { buildSearchIndex, searchIndex } = require('../../core/transcript-search-index');
+  const { searchIndex } = require('../../core/transcript-search-index');
   const query = String(args.query || '').slice(0, 500);
   if (!query.trim()) return { totalTurns: 0, totalMatches: 0, hits: [], truncated: false };
   const started = Date.now();
-  const key = String(args.hubSessionId || args.transcriptPath || '');
-  // 按上次解析实际读到的文件判断是否复用（界面传来的路径可能滞后），不信界面路径。
-  let index = transcriptSearchCache.get(key, null);
-  const cached = !!index;
-  if (!index) {
-    // 连续敲字时上一次整段解析还没完：同一会话共用那一次，不并发重复解析。
-    let pending = transcriptSearchInflight.get(key);
-    if (!pending) {
-      pending = (async () => {
-        const result = await parseSessionTranscript({ hubSessionId: args.hubSessionId, ccSessionId: args.ccSessionId,
-          transcriptPath: args.transcriptPath, kind: args.kind,
-          opts: { limit: Infinity, fromTail: true, includeBranchHistory: true } }, deps);
-        if (result?.error && !(result.turns || []).length) return { error: result.error };
-        const built = buildSearchIndex(require('../../renderer/simple-chat-display').displayChatTurns(result?.turns || []));
-        transcriptSearchCache.set(key, result?.transcriptPath || null, built);
-        return { index: built };
-      })().finally(() => { if (transcriptSearchInflight.get(key) === pending) transcriptSearchInflight.delete(key); });
-      if (key) transcriptSearchInflight.set(key, pending);
-    }
-    const built = await pending;
-    if (built.error) return { error: built.error, totalTurns: 0, totalMatches: 0, hits: [], truncated: false };
-    index = built.index;
-  }
+  const loaded = await loadTranscriptIndex(args, deps);
+  if (loaded.error) return { error: loaded.error, totalTurns: 0, totalMatches: 0, hits: [], truncated: false };
+  const index = loaded.index;
   // 已加载到哪：界面给出页面上最早那张卡的回合 id，换算成离最新一条的位置；找不到就按已挂的卡片数估。
   const oldestAt = args.oldestLoadedId ? index.findIndex(entry => entry.id === String(args.oldestLoadedId)) : -1;
   const loadedFromEnd = oldestAt >= 0 ? index.length - 1 - oldestAt : Math.max(-1, (Number(args.loadedCount) || 0) - 1);
-  return { ...searchIndex(index, query), loadedFromEnd, cached, searchMs: Date.now() - started };
+  return { ...searchIndex(index, query), loadedFromEnd, cached: loaded.cached, searchMs: Date.now() - started };
+}
+
+async function sessionQuestionIndex(args = {}, deps) {
+  const { questionList } = require('../../core/transcript-search-index');
+  const loaded = await loadTranscriptIndex(args, deps);
+  if (loaded.error) return { error: loaded.error, totalTurns: 0, questions: [] };
+  return { ...questionList(loaded.index), cached: loaded.cached };
 }
 
 function registerTranscriptIpc(ipcMain, deps) {
@@ -597,12 +627,14 @@ function registerTranscriptIpc(ipcMain, deps) {
     return parseSessionTranscript(args, deps);
   });
   ipcMain.handle('search-session-transcript', async (_e, args = {}) => searchSessionTranscript(args, deps));
+  ipcMain.handle('session-question-index', async (_e, args = {}) => sessionQuestionIndex(args, deps));
   ipcMain.handle('claude-transcript:tool-result', (_event, reference = {}) => readCompactedToolResult(reference));
 }
 
 module.exports = {
   parseSessionTranscript,
   searchSessionTranscript,
+  sessionQuestionIndex,
   readCompactedToolResult,
   registerTranscriptIpc,
   runTranscriptParser,

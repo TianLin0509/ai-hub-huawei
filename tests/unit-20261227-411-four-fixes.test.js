@@ -239,6 +239,10 @@ function buildRoundtableImmersiveRig({ leaveMs = 60, stateDelayMs = () => 0 } = 
       paint() {},
       report() {},
       ipcRenderer,
+      onExitFullscreen: null,
+      setup: false,
+      view: 'side',
+      native: { syncNow() {} },
     };
     const api = new Function(
       ...Object.keys(env),

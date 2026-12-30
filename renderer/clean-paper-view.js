@@ -198,6 +198,7 @@
     el.innerHTML = html;
     doc.body.appendChild(el);
     pop = { key, el };
+    if (key === 'toc') pop.tocSig = tocSig;
     if (key === 'notes') {
       const bar = activeBar();
       pop.bar = bar;
@@ -449,9 +450,31 @@
     if (e.id === 'answers-only') return el.classList.contains('active') || el.getAttribute('aria-pressed') === 'true' ? '已开启' : '';
     return '';
   }
+  function questionNav() {
+    try {
+      if (typeof cardQuestionNavigator !== 'undefined' && cardQuestionNavigator) return cardQuestionNavigator;
+    } catch { /* 无 */ }
+    return window.__hubCardQuestionNavigator || null;
+  }
   function questionCards() { const ov = $('#msg-overlay'); return ov ? userCards(ov) : []; }
-  function questionTexts() { return questionCards().map(u => ((u.querySelector('.conversation-user-text,.turn-body')?.textContent) || '').replace(/\s+/g, ' ').trim()); }
-  function scrollToQuestion(i) { const card = questionCards()[i]; if (card) card.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
+  function domQuestionTexts() { return questionCards().map(u => ((u.querySelector('.conversation-user-text,.turn-body')?.textContent) || '').replace(/\s+/g, ' ').trim()); }
+  function questionTexts() {
+    const nav = questionNav();
+    if (nav && typeof nav.getState === 'function') {
+      const st = nav.getState();
+      if (st && Array.isArray(st.summaries) && st.summaries.length > 0) return st.summaries;
+    }
+    return domQuestionTexts();
+  }
+  function scrollToQuestion(i) {
+    const nav = questionNav();
+    if (nav && typeof nav.scrollToQuestion === 'function') {
+      const st = typeof nav.getState === 'function' ? nav.getState() : null;
+      if (st && i >= 0 && i < st.count && nav.scrollToQuestion(i)) return;
+    }
+    const card = questionCards()[i];
+    if (card) card.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }
   function onPopClick(e) {
     const nb = e.target.closest('[data-cp-note]');
     if (nb) {
@@ -601,7 +624,7 @@
   }
   function paintOverlayHead(ov) {
     const s = sessionOf(activeId());
-    const qs = userCards(ov).length;
+    const qs = questionTexts().length;
     const title = s ? (s.title || '') : '';
     const kind = s ? (KIND_NAMES[s.kind] || s.kind || '') : '';
     const count = qCount(qs);
@@ -636,7 +659,12 @@
       host.appendChild(toc);
       tocSig = '';
     }
-    const users = userCards(ov);
+    const texts = questionTexts();
+    const sig = texts.length + '|' + texts.join('\u0001');
+    if (pop && pop.key === 'toc' && pop.tocSig !== sig) {
+      pop.tocSig = sig;
+      pop.el.innerHTML = POPS.toc();
+    }
     // 卡片宽度选了「宽」「铺满」：目录按它实际落的位置判断（挂在整个工作区上，中心 + 644px 起占 180px），
     // 必须整段落在主会话右页边里（分屏时不压到右侧会话）；标准档不变。
     let roomy = true;
@@ -646,13 +674,11 @@
       roomy = left >= o.right - pr && left + 180 <= o.right;
     }
     // 右页边放得下 180px 目录才显示（窄窗、分屏下收起，问题目录仍可从「更多」与 Ctrl+K 打开）
-    const visible = !ov.classList.contains('hidden') && users.length > 1 && ov.clientWidth >= 1168 && roomy;
+    const visible = !ov.classList.contains('hidden') && texts.length > 1 && ov.clientWidth >= 1168 && roomy;
     if (toc.hidden !== !visible) toc.hidden = !visible;
     if (!visible) return;
-    const sig = users.length + '|' + users.map(u => u.dataset.turnId || '').join(',');
     if (sig !== tocSig) {
       tocSig = sig;
-      const texts = questionTexts();
       toc.innerHTML = `<h5>${esc(t('本会话目录'))}</h5>` + texts.map((q, i) => `<a data-cp-q="${i}" title="${esc(q)}">${esc(q.length > 30 ? q.slice(0, 30) + '…' : q)}</a>`).join('');
     }
     markTocActive(ov);
@@ -668,7 +694,10 @@
     while (lo <= hi) { const mid = (lo + hi) >> 1; if (users[mid].offsetTop <= line) { cur = mid; lo = mid + 1; } else hi = mid - 1; }
     if (ov.scrollTop + ov.clientHeight >= ov.scrollHeight - 4) cur = users.length - 1;
     const links = toc.children;
-    for (let i = 1; i < links.length; i++) { const on = i - 1 === cur; if (links[i].classList.contains('on') !== on) links[i].classList.toggle('on', on); }
+    const totalCount = Math.max(0, links.length - 1);
+    const offset = Math.max(0, totalCount - users.length);
+    const active = Math.min(totalCount - 1, offset + cur);
+    for (let i = 1; i < links.length; i++) { const on = i - 1 === active; if (links[i].classList.contains('on') !== on) links[i].classList.toggle('on', on); }
   }
   const EXT_COLORS = { pptx: 'pptx', ppt: 'pptx', xlsx: 'xlsx', xls: 'xlsx', csv: 'xlsx', docx: 'docx', doc: 'docx', md: 'md', pdf: 'pdf' };
   function paintCardFiles(card) {
@@ -979,7 +1008,7 @@
       if (model && model.getClientRects().length) add('当前会话', 'spark', cmd('switch-model').label, (model.textContent || '').trim(), () => setTimeout(() => model.click(), 0));
       if (has.has('ask')) add('当前会话', 'ask', cmd('ask').label, cmd('ask').note, moreClick('ask'));
       if (has.has('backstage')) add('当前会话', 'term', cmd('backstage').label, cmd('backstage').note, moreClick('backstage'));
-      add('当前会话', 'list', cmd('toc').label, qCount(questionCards().length), () => setTimeout(() => togglePop('toc', bar.querySelector('.cp-more-btn') || $('#cp-menu-btn')), 0));
+      add('当前会话', 'list', cmd('toc').label, qCount(questionTexts().length), () => setTimeout(() => togglePop('toc', bar.querySelector('.cp-more-btn') || $('#cp-menu-btn')), 0));
       if (has.has('skills')) add('当前会话', 'skill', cmd('skills').label, cmd('skills').note, moreClick('skills'), '/');
       if (has.has('thinking')) add('当前会话', 'brain', cmd('thinking').label, moreRight({ id: 'thinking', selector: '.composer-thinking' }, bar), moreClick('thinking'));
       if (has.has('permission')) add('当前会话', 'shield', cmd('permission').label, moreRight({ id: 'permission', selector: '.composer-permission' }, bar), moreClick('permission'));
@@ -1159,7 +1188,7 @@
     const bar = activeBar();
     const ov = $('#msg-overlay');
     // 目录随卡片层宽度显隐（进出分屏、改窗口宽度时卡片不一定有变动，这里每拍核一次；文字没变不重画）
-    if (ov) { paintAuth(ov, bar); paintToc(ov); }
+    if (ov) { paintOverlayHead(ov); paintAuth(ov, bar); paintToc(ov); }
     paintTight();
     paintNotes(bar);
     paintStatus(bar);
@@ -1180,5 +1209,5 @@
     const sel = [INJECTED, ...CLASSES.map(c => '.' + c), ...ATTRS.map(a => '[' + a + ']')].join(', ');
     return $$(sel).filter(n => !n.closest('#cp-view-toggle')).map(n => n.id || String(n.className)).slice(0, 20);
   }
-  window.__hubCardViewStyle = { settle, residue, get: () => current, set: setStyle, apply, openPalette, functionEntries, moreEntries: () => moreEntries(activeBar()), buildPaletteItems, refresh: () => { markAllDirty(); tick(); refresh(); }, stats };
+  window.__hubCardViewStyle = { settle, residue, get: () => current, set: setStyle, apply, openPalette, functionEntries, moreEntries: () => moreEntries(activeBar()), buildPaletteItems, refresh: () => { if (!isClean()) return; markAllDirty(); tick(); refresh(); }, stats };
 })();

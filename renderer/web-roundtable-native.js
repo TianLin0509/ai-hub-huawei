@@ -4,7 +4,7 @@
 // 屏幕很窄时五个采样点可能都碰不到菜单，单独识别可见的展开层。
 const OVERLAYS = [
   'dialog[open]', '[aria-modal="true"]', '[role="menu"]', '[role="listbox"]',
-  '.wrt-pop', '.wrt-timeline', '.header-overflow-menu', '.rail-group-menu',
+  '.wrt-menu', '.wrt-pop', '.wrt-timeline', '.header-overflow-menu', '.rail-group-menu',
   '.context-menu', '.dropdown-menu', '.popup-menu', '[class$="-menu"]', '[class*="-menu "]',
 ].join(',');
 function hasOverlay(document, boxes) {
@@ -54,7 +54,9 @@ function createNativePages({ window, document, root, slot, call, report, current
     }).filter(c => c.bounds.width > 0 && c.bounds.height > 0);
     const covered = !!cells.length && hasOverlay(document, boxes);
     const key = cells.length ? JSON.stringify([tableId, cells, covered]) : '';
-    if (last === key || (failedKey === key && Date.now() < retryAt)) return;
+    if (last === key) return;
+    // 弹层/菜单打开要立刻让出原生网页层，不被此前布局报错的 1 秒退避挡住。
+    if (!(covered && !parked) && failedKey === key && Date.now() < retryAt) return;
     const mine = ++token;
     // 两条调用按发出顺序执行。截图慢或者失败时，弹层也能立即操作。
     if (last && covered && !parked) {
@@ -76,8 +78,9 @@ function createNativePages({ window, document, root, slot, call, report, current
       if (mine === token) failedKey = '';
     }).catch(error => {
       if (mine !== token) return;
-      // 回滚本轮去重标记，下一次正常测量可重新定位。连续失败不重复打扰。
+      // 回滚本轮去重与让位标记，下一次正常测量可重新定位或立即让位。连续失败不重复打扰。
       last = null;
+      if (covered) parked = false;
       retryAt = Date.now() + 1000;
       if (failedKey !== key) report(error);
       failedKey = key;
@@ -86,8 +89,13 @@ function createNativePages({ window, document, root, slot, call, report, current
   function sync() {
     if (active && !frame) frame = window.requestAnimationFrame(measure);
   }
+  function syncNow() {
+    if (!active) return;
+    if (frame) { window.cancelAnimationFrame(frame); frame = 0; }
+    measure();
+  }
   function visibility() {
-    if (frame) window.cancelAnimationFrame(frame);
+    if (frame) { window.cancelAnimationFrame(frame); frame = 0; }
     measure();
   }
   function start() {
@@ -117,7 +125,7 @@ function createNativePages({ window, document, root, slot, call, report, current
     parked = false; last = ''; failedKey = ''; retryAt = 0;
     removeShots();
   }
-  return { start, sync, stop };
+  return { start, sync, syncNow, stop };
 }
 
 module.exports = { createNativePages, hasOverlay };

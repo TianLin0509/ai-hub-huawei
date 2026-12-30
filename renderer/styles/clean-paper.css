@@ -95,9 +95,9 @@ html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) .cp-
 :root[data-card-style="clean"] body #app-container #scene-rail,
 :root[data-card-style="clean"] body #app-container #rail-edge-trigger { display: none !important; }
 :root[data-card-style="clean"] body #app-container #hub-system-footer { display: none !important; }
-:root[data-card-style="clean"] body.cp-footer-peek #app-container #hub-system-footer { display: flex !important; position: fixed !important; left: 240px !important; right: 8px !important; bottom: 8px !important; z-index: 60 !important; background: var(--cp-bg, #fff) !important; border-radius: 12px !important; box-shadow: var(--cp-e3) !important; }
+:root[data-card-style="clean"] body.cp-footer-peek #app-container #hub-system-footer { display: flex !important; position: fixed !important; left: 240px !important; right: 8px !important; bottom: 8px !important; z-index: 900 !important; background: var(--cp-bg, #fff) !important; border-radius: 12px !important; box-shadow: var(--cp-e3) !important; }
 /* ≡ 菜单里点「主题」「设置」：它们的菜单贴原按钮弹出，原竖栏临时现身在 ≡ 位置（看不见，只给菜单定位） */
-:root[data-card-style="clean"] body.cp-rail-proxy #app-container #scene-rail { display: flex !important; position: fixed !important; left: 0 !important; top: 46px !important; height: calc(100vh - 46px) !important; background: transparent !important; box-shadow: none !important; border: 0 !important; pointer-events: none !important; z-index: 80 !important; visibility: hidden !important; }
+:root[data-card-style="clean"] body.cp-rail-proxy #app-container #scene-rail { display: flex !important; position: fixed !important; left: 0 !important; top: 46px !important; height: calc(100vh - 46px) !important; background: transparent !important; box-shadow: none !important; border: 0 !important; pointer-events: none !important; z-index: 900 !important; visibility: hidden !important; }
 :root[data-card-style="clean"] body.cp-rail-proxy #app-container #scene-rail * { visibility: hidden !important; }
 :root[data-card-style="clean"] body.cp-rail-proxy #app-container #scene-rail :is(#theme-menu, #options-menu, #theme-menu *, #options-menu *) { visibility: visible !important; pointer-events: auto !important; }
 :root[data-card-style="clean"] body #app-container #app-body { padding: 0 !important; margin: 0 !important; gap: 0 !important; top: 0 !important; bottom: 0 !important; height: auto !important; background: var(--cp-bg, #fff) !important; }
@@ -344,7 +344,7 @@ html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) .cp-
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .turn-foot-meta > .sep { margin: 0 -8px !important; }
 
 /* ---------- 本会话目录（右页边） ---------- */
-:root[data-card-style="clean"] body #app-container #cp-toc { contain: layout style; display: block; position: absolute; top: 118px; left: calc(50% + 404px); width: 180px; z-index: 60; font-family: var(--cp-font); }
+:root[data-card-style="clean"] body #app-container #cp-toc { contain: layout style; display: block; position: absolute; top: 118px; left: calc(50% + 404px); width: 180px; max-height: calc(100% - 140px); overflow-y: auto; z-index: 60; font-family: var(--cp-font); }
 :root[data-card-style="clean"] body #app-container #cp-toc[hidden] { display: none; }
 /* 卡片宽度「宽」：目录跟着阅读栏右移（半栏 600 + 44）；右页边不够时 clean-paper-view.js 收起目录 */
 :root[data-card-style="clean"][data-card-width="wide"] body #app-container #cp-toc { left: calc(50% + 644px); }
@@ -391,6 +391,7 @@ html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) .cp-
 /* ---------- 弹层（≡ 全部功能、更多、系统状态） ---------- */
 .cp-pop { position: fixed; z-index: 9000; background: var(--cp-bg, #fff); border-radius: 14px; box-shadow: var(--cp-e3); border: 1px solid var(--cp-line, rgba(24,36,49,.08)); width: 340px; padding: 6px; font-size: 13px; color: var(--cp-t1, #182431); font-family: "Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Segoe UI",sans-serif; }
 .cp-pop-func { width: 420px; }
+.cp-pop-toc { max-height: min(60vh, 460px); overflow-y: auto; }
 .cp-pop button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
 .cp-ph { display: flex; align-items: center; gap: 6px; padding: 6px 8px 8px; font-weight: 700; font-size: 13.5px; }
 .cp-sub { font-weight: 400; color: var(--cp-t3, rgba(24,36,49,.56)); font-size: 12px; margin-left: 4px; }

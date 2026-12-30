@@ -100,7 +100,7 @@ body.web-session-open #terminal-panel { visibility: hidden; }
 .ws-launch-note { margin: 10px 2px 0; font-size: 12px; line-height: 1.6; color: var(--fg-muted); }
 
 /* ── 圆桌群聊主界面（2026-12-22 四种界面：清透阅读 / 并排对照 / 群聊 / 左名册右正文，默认并排）：白底留白、一种强调色；只用 --hw-* 令牌 ── */
-.web-roundtable-panel { position: fixed; z-index: 60; display: flex; flex-direction: column; background: var(--hw-surface); color: var(--hw-text-1); }
+.web-roundtable-panel { position: fixed; z-index: 115; display: flex; flex-direction: column; background: var(--hw-surface); color: var(--hw-text-1); -webkit-app-region: no-drag; }
 .web-roundtable-panel[hidden] { display: none !important; }
 body.web-roundtable-open #terminal-panel { visibility: hidden; }
 .wrt-surface { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; box-sizing: border-box; width: 100%; height: 100%; min-height: 0; overflow: hidden; background: var(--hw-surface); color: var(--hw-text-1); font: 400 var(--hw-fs-14)/1.6 var(--hw-font); }
@@ -130,8 +130,9 @@ body.web-roundtable-open #terminal-panel { visibility: hidden; }
 .wrt-surface select { max-width: 180px; height: 30px; padding: 0 8px; border: 0; border-radius: var(--hw-r-sm); background: var(--hw-surface-3); color: var(--hw-text-1); font: 400 var(--hw-fs-13)/1 var(--hw-font); }
 
 /* 菜单 */
-.wrt-menu { position: absolute; z-index: 12; box-sizing: border-box; display: block; min-width: 176px; padding: 6px; border-radius: var(--hw-r-md); background: var(--hw-surface); box-shadow: var(--hw-e3); font-weight: 400; }
-.wrt-bar > .wrt-menu { right: 12px; top: 50px; }
+.wrt-menu { position: absolute; z-index: 30; box-sizing: border-box; display: block; min-width: 176px; padding: 6px; border-radius: var(--hw-r-md); background: var(--hw-surface); box-shadow: var(--hw-e3); font-weight: 400; -webkit-app-region: no-drag; }
+.wrt-menu > * { -webkit-app-region: no-drag; }
+.wrt-bar > .wrt-menu { right: 12px; top: calc(100% + 4px); }
 .wrt-menu > button, .wrt-menu-row { display: flex; align-items: center; justify-content: flex-start; gap: 10px; box-sizing: border-box; width: 100%; height: 36px; padding: 0 12px; border: 0; border-radius: 9px; background: transparent; color: var(--hw-text-1); font: 400 var(--hw-fs-14)/1 var(--hw-font); text-align: left; white-space: nowrap; cursor: pointer; }
 .wrt-menu > button:hover:not(:disabled) { background: var(--hw-surface-3); }
 .wrt-menu > button.on { color: var(--hw-brand); font-weight: 600; }
@@ -143,7 +144,7 @@ body.web-roundtable-open #terminal-panel { visibility: hidden; }
 .wrt-view-menu { min-width: 290px; }
 
 /* 顶栏 */
-.wrt-bar { position: relative; z-index: 8; flex: none; display: flex; align-items: center; gap: 4px; min-height: 56px; padding: 0 14px; }
+.wrt-bar { position: relative; z-index: 20; flex: none; display: flex; align-items: center; gap: 4px; min-height: 56px; padding: 0 14px; -webkit-app-region: no-drag; }
 .wrt-bar .wrt-caption { min-width: 0; padding: 0 8px; overflow: hidden; font-size: 15px; font-weight: 600; line-height: 1.5; text-overflow: ellipsis; white-space: nowrap; }
 .wrt-handoff-err { overflow: hidden; color: var(--hw-red); font-size: var(--hw-fs-13); text-overflow: ellipsis; white-space: nowrap; }
 .wrt-name { display: inline-flex; align-items: center; gap: 9px; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--hw-text-1); font: 400 15px/1.4 var(--hw-font); white-space: nowrap; }

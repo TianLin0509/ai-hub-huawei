@@ -93,6 +93,7 @@ const FUNCTION_ENTRIES = Object.freeze([
   { id: 'progress', label: '进展', selector: '#btn-progress', group: 'rail', icon: 'bars' },
   { id: 'organizer', label: '整理', selector: '#btn-desktop-organizer', group: 'rail', icon: 'folder' },
   { id: 'skill-plaza', label: '技能', selector: '#btn-skill-plaza', group: 'rail', icon: 'skill' },
+  { id: 'web-workspace', label: '网页', selector: '#btn-web-workspace', group: 'rail', icon: 'open' },
   { id: 'team', label: '团队', selector: '#btn-team', group: 'rail', icon: 'team' },
   { id: 'avatar', label: '分身', selector: '#btn-avatar', group: 'rail', icon: 'user2' },
   { id: 'teammates', label: '队友', selector: '#btn-teammates', group: 'rail', icon: 'team' },

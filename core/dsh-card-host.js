@@ -3,6 +3,7 @@
 // 实测 3 个会话约 350 MB，3 个真实终端约 1060 MB。反代按 Key 粘号，所以一个进程最多放 4 个会话，
 // 再多就开下一个进程、用下一个 Key，账号负载不会全压在一个号上。
 const { EventEmitter } = require('node:events');
+const { randomUUID } = require('node:crypto');
 const { AcpClient } = require('../main/acp-client');
 const { withDshSessionOp } = require('./dsh-session-ops');
 
@@ -14,19 +15,78 @@ const START_TIMEOUT_MS = 150_000;
 // 一个会话看到的连接：接口和 AcpClient 一样，消息按 sessionId 分流，关闭时只释放自己的会话。
 // 释放失败保持原绑定；旧的卡片接力（strict=false）逐字节保持原样。
 class HostedAcpClient extends EventEmitter {
-  constructor(host, { strict = false } = {}) {
+  constructor(host, { strict = false, createSessionTools, permissionPolicy, approvalTimeoutMs=120000 } = {}) {
     super();
     this.host = host;
     this.sessionId = null;
     this.closed = false;
     this.strict = strict === true;
+    this.createSessionTools = createSessionTools;
+    this.permissionPolicy = permissionPolicy;
+    this.toolApprovals = new Map();
+    this.approvalTimeoutMs=approvalTimeoutMs;
     this.bindGeneration = 0;
   }
   get proc() { return this.host.client?.proc || null; }
-  get incoming() { return this.host.client?.incoming || new Set(); }
+  get incoming() {
+    const ids = this.host.client?.incoming || new Set();
+    return this.toolApprovals.size ? new Set([...ids,...this.toolApprovals.keys()]) : ids;
+  }
   async start() {
     if (this.closed) throw new Error('ACP 连接已关闭');
-    return this.host.ensure();
+    const initialized = await this.host.ensure();
+    if (!this.closed && this.createSessionTools && initialized?.agentCapabilities?.mcpCapabilities?.http && !this.tools) {
+      try {
+        this.tools = this.createSessionTools();
+        this.tools.authorize = request => this.approveTool(request);
+        this.endpoint = await this.tools.connect();
+      } catch {
+        // The optional listener can fail before the conversation is bound.
+        // Never forward socket errors or configuration details to the card.
+        try { this.dropTools(); }
+        catch { this.emit('diagnostic','DSH 工具入口关闭失败'); }
+        this.emit('tools-unavailable');
+      }
+    }
+    return initialized;
+  }
+  dropTools() {
+    this.cancelToolApprovals();
+    const tools = this.tools;
+    this.tools = this.endpoint = null;
+    tools?.dispose();
+  }
+  cancelToolApprovals() {
+    for(const pending of this.toolApprovals.values()) pending.cancel();
+  }
+  approveTool({title,kind,rawInput,remember,signal,forceConfirmation}) {
+    if(this.closed || !this.sessionId || !this.tools || this.released || signal?.aborted) return false;
+    if(this.permissionPolicy==='bypass' && !forceConfirmation) return true;
+    if(!this.listenerCount('request'))return false;
+    this.toolApprovalPrefix ??= 'mcp-'+randomUUID()+'-';
+    const id=this.toolApprovalPrefix+randomUUID();
+    return new Promise(resolve=>{
+      const finish=value=>{
+        if(!this.toolApprovals.delete(id))return;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort',cancel);
+        resolve(value);
+      };
+      const cancel=()=>{
+        finish(false);
+        this.emit('tool-approval-expired',id);
+      };
+      const timer=setTimeout(cancel,this.approvalTimeoutMs);
+      timer.unref?.();
+      signal?.addEventListener('abort',cancel,{once:true});
+      this.toolApprovals.set(id,{finish,cancel,remember});
+      this.emit('request',{id,method:'session/request_permission',params:{
+        sessionId:this.sessionId,toolCall:{toolCallId:id,title,kind,rawInput,_meta:{forceConfirmation}},
+        options:[{optionId:'allow',name:'允许一次',kind:'allow_once'},
+          ...(remember?[{optionId:'always',name:'本会话始终允许此工具',kind:'allow_always'}]:[]),
+          {optionId:'deny',name:'拒绝',kind:'reject_once'}]
+      }});
+    });
   }
   bind(sessionId) {
     this.sessionId = sessionId;
@@ -37,6 +97,10 @@ class HostedAcpClient extends EventEmitter {
     if (this.closed) return Promise.reject(Object.assign(new Error('ACP 连接已关闭'), { notSent: true }));
     const client = this.host.client;
     if (!client) return Promise.reject(Object.assign(new Error('DSH 共享进程未就绪'), { notSent: true }));
+    if (this.endpoint && ['session/new','session/load','session/resume'].includes(method)) {
+      params = {...params,mcpServers:[...(params.mcpServers || []),this.endpoint]};
+    }
+    if (method==='session/prompt' && this.tools) this.tools.refresh();
     if (method === 'session/new') {
       return client.request(method, params, timeoutMs).then(result => { this.bind(result.sessionId); return result; });
     }
@@ -55,10 +119,21 @@ class HostedAcpClient extends EventEmitter {
     return client.request(method, params, timeoutMs);
   }
   notify(method, params) {
+    if(method==='session/cancel')this.cancelToolApprovals();
     if (!this.host.client) return Promise.reject(new Error('DSH 共享进程未就绪'));
     return this.host.client.notify(method, params);
   }
   respond(id, result, error, beforeWrite) {
+    const pending = this.toolApprovals.get(id);
+    // A cancelled local request has no matching RPC on the shared host.
+    if (!pending && this.toolApprovalPrefix && String(id).startsWith(this.toolApprovalPrefix))
+      return Promise.resolve();
+    if(pending){
+      const value = !error && (beforeWrite ? beforeWrite(result) : result);
+      const choice=!this.closed && value?.outcome?.outcome==='selected' && value.outcome.optionId;
+      pending.finish(choice==='always' && pending.remember ? 'always' : choice==='allow');
+      return Promise.resolve();
+    }
     if (!this.host.client) return Promise.reject(new Error('DSH 共享进程未就绪'));
     return this.host.client.respond(id, result, error, beforeWrite);
   }
@@ -68,16 +143,23 @@ class HostedAcpClient extends EventEmitter {
     if (this.released) return this.released;
     const sessionId = this.sessionId;
     this.released = sessionId ? this.host.closeSession(sessionId, this) : Promise.resolve();
+    this.dropTools();
     return this.released;
   }
   // 严格释放：按绑定代号区分，同一代号只合并在途或已成功的那次；失败不记住，下一次交接重新发 close。
   releaseStrict(options) {
     const sessionId = this.sessionId;
-    if (!sessionId) return Promise.resolve({ closed: true, noSession: true });
+    if (!sessionId) {
+      this.dropTools();
+      return Promise.resolve({ closed: true, noSession: true });
+    }
     const generation = this.bindGeneration;
     if (this.strictRelease?.generation === generation) return this.strictRelease.promise;
     const promise = this.host.closeSessionStrict(sessionId, this, options).then(result => {
-      if (this.strictRelease?.promise === promise) this.released = promise;
+      if (this.strictRelease?.promise === promise && this.bindGeneration === generation) {
+        this.released = promise;
+        this.dropTools();
+      }
       return result;
     }, error => {
       if (this.strictRelease?.promise === promise) this.strictRelease = null;
@@ -89,6 +171,7 @@ class HostedAcpClient extends EventEmitter {
   disconnected(error) {
     if (this.closed) return;
     this.closed = true;
+    this.dropTools();
     this.emit('disconnect', error);
   }
   fail(error) {
@@ -201,9 +284,11 @@ class DshCardHost extends EventEmitter {
         return { closed: true, hostGone: true };
       }
       const startedAt = Date.now();
+      const generation = member.bindGeneration;
       const request = Promise.resolve().then(() => client.request('session/close', { sessionId }, 0));
       const settle = request.then(result => {
         if (this.members.get(sessionId) === member) this.members.delete(sessionId);
+        if (member.bindGeneration === generation) member.dropTools?.();
         return { closed: true, ms: Date.now() - startedAt, result };
       }, error => {
         // 宿主在 close 途中退出：会话随进程释放，算成功。
@@ -265,6 +350,8 @@ class DshCardHost extends EventEmitter {
     if (this.stopped) return;
     this.stopped = true;
     clearTimeout(this.idleTimer);
+    for (const member of new Set(this.members.values())) member.dropTools?.();
+    this.members.clear();
     this.onStopped?.(this);
     const client = this.client;
     this.streamTail?.close();
@@ -277,13 +364,15 @@ class DshCardHost extends EventEmitter {
 
 const pools = new Map();
 
-function acquireDshCardHost(scope, { tagFor, capacity = CAPACITY, createClient, idleCloseMs, dataDir, assistantSessionId = '', commandSessionId = '' } = {}) {
+function acquireDshCardHost(scope, { tagFor, capacity = CAPACITY, createClient, idleCloseMs, dataDir, assistantSessionId = '', commandSessionId = '', skillEnv } = {}) {
   // 进程只在启动时读目录补丁。首次安装后保留正在用的会话，后续卡片改用已挂载目录的进程。
   const marketDir = dataDir && !assistantSessionId ? require('./skill-plaza/dsh-target').installedDshRoot(dataDir) : '';
+  const skillKey = skillEnv && !assistantSessionId
+    ? JSON.stringify(require('./skill-plaza/dsh-target').personalSkillRoots(skillEnv,marketDir)) : '';
   const pool = pools.get(scope) || [];
   pools.set(scope, pool);
   let host = pool.find(item => !item.stopped && item.refs < capacity &&
-    item.assistantSessionId === assistantSessionId && item.commandSessionId === commandSessionId && item.marketDir === marketDir);
+    item.assistantSessionId === assistantSessionId && item.commandSessionId === commandSessionId && item.marketDir === marketDir && item.skillKey === skillKey);
   if (!host) {
     let index = 0;
     while (pool.some(item => item.index === index)) index += 1;
@@ -295,6 +384,7 @@ function acquireDshCardHost(scope, { tagFor, capacity = CAPACITY, createClient, 
         if (!list.length) pools.delete(scope);
       } });
     host.marketDir = marketDir;
+    host.skillKey = skillKey;
     host.assistantSessionId = assistantSessionId;
     host.commandSessionId = commandSessionId;
     pool.push(host);

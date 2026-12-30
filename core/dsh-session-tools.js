@@ -1,0 +1,309 @@
+'use strict';
+
+const path = require('node:path');
+const {isDeepStrictEqual} = require('node:util');
+const { randomUUID } = require('node:crypto');
+const { McpGateway } = require('./codeagent-mcp-gateway');
+const { readNativeMcp } = require('./dsh-native-mcp');
+const { envGet } = require('./harness-locator/specs');
+
+const result = (id, value) => ({ jsonrpc:'2.0', id, result:value });
+const content = (id, value, isError=false) => result(id, {
+  content:[{ type:'text', text:typeof value === 'string' ? value : JSON.stringify(value) }], isError,
+});
+const invalid = id => ({ jsonrpc:'2.0', id, error:{code:-32601,message:'Method not found'} });
+const server = {type:'string', description:'服务名称，使用查找结果中的原名'};
+const tools = [
+  { name:'discover', description:'传空对象列出 MCP 服务。仅在需要某个服务时传 server 读取工具清单，首次会连接该服务。',
+    inputSchema:{ type:'object', properties:{ server }, additionalProperties:false } },
+  { name:'invoke', description:'没有清单时只传 server 连接服务并返回工具清单。调用工具时传 server、tool 和 args。',
+    inputSchema:{ type:'object', properties:{server, tool:{type:'string'}, args:{type:'object'}},
+      required:['server'], additionalProperties:false } },
+];
+
+function toolEnvironment(env) {
+  // Match the native DSH parent scrub (dsh-subprocess: KEY|PASSWORD|SECRET|TOKEN
+  // and DSH_*) before applying the server's explicit env. The user's own proxy
+  // and credential-file variables stay, exactly as in native DSH. Hub and other
+  // agents' session controls are never part of a native parent.
+  const configDirName=String(envGet(env,'AI_HUB_CODEAGENT_CONFIG_ENV')||'').trim().toLowerCase();
+  const child=Object.fromEntries(Object.entries(env).filter(([key,value])=>
+    value!==undefined && key.toLowerCase()!==configDirName &&
+    !/KEY|PASSWORD|SECRET|TOKEN|^(DSH_|HUB_|AI_HUB_|CLAUDE_HUB_|AI_TEAM_HUB_|ARENA_HUB_|CODEAGENT_HUB_|CODEAGENT3_|CLAUDE_CODE_|CLAUDE_SECURESTORAGE_|ANTIGRAVITY_|CODEX_(?:THREAD|SESSION)|(?:ELECTRON_RUN_AS_NODE|CLAUDECODE|CLAUDE_ENV_FILE)$)/i.test(key)));
+  // A plain object keeps every casing, but a Windows child sees one variable.
+  // Fold No_Proxy, Http_Proxy and so on first, or one spelling hides another.
+  if(process.platform==='win32')for(const name of ['http_proxy','https_proxy','all_proxy','no_proxy']){
+    const upper=name.toUpperCase();
+    const keys=Object.keys(child).filter(k=>k.toLowerCase()===name);
+    if(!keys.some(k=>k!==name && k!==upper))continue;
+    keys.sort((a,b)=>(b===name)-(a===name) || (b===upper)-(a===upper));
+    const values=keys.map(k=>String(child[k]).trim()).filter(Boolean);
+    for(const k of keys)delete child[k];
+    child[upper]=name==='no_proxy'?[...new Set(values)].join(','):values[0]||'';
+  }
+  const read=name=>String(child[name]?.trim() || child[name.toUpperCase()] || '').trim();
+  const supported=value=>{
+    try { return ['http:','https:'].includes(new URL(value).protocol); }
+    catch { return false; }
+  };
+  const fallback=read('all_proxy');
+  const http=read('http_proxy') || (supported(fallback)?fallback:'');
+  const https=read('https_proxy') || (supported(fallback)?fallback:http);
+  if (supported(http) || supported(https)) {
+    for (const [key,value] of [['http_proxy',http],['https_proxy',https]]) {
+      const upper=key.toUpperCase();
+      // DSH snapshots both spellings from process.env. Windows resolves
+      // either spelling even when enumeration returned just one of them.
+      if (process.platform==='win32' && (key in child || upper in child)) {
+        child[key]??=child[upper];
+        child[upper]??=child[key];
+      } else if (!(key in child || upper in child) && supported(value))
+        child[key]=child[key.toUpperCase()]=value;
+    }
+    const bypass=read('no_proxy').split(/[,\s]+/).filter(Boolean);
+    const present=new Set(bypass.map(v=>v.toLowerCase()));
+    child.no_proxy=child.NO_PROXY=present.has('*')?'*':bypass.concat(
+      ['localhost','127.0.0.1','::1','[::1]'].filter(v=>!present.has(v))).join(',');
+    if (['http_proxy','https_proxy','HTTP_PROXY','HTTPS_PROXY'].every(k=>child[k]===undefined || supported(child[k])))
+      child.NODE_USE_ENV_PROXY='1';
+  }
+  return child;
+}
+
+// The DSH process may be shared. Give each ACP binding its own listener and
+// in-memory gateway; command lines, tool schemas and results never go to disk.
+class SessionTools extends McpGateway {
+  envFor(entry) {
+    // Native MCP env is literal after credential resolution. Do not expand
+    // placeholders here or let a case variant defeat an explicit override.
+    const env={...entry.baseEnv};
+    for(const [key,value] of Object.entries(entry.config.env||{})){
+      if(process.platform==='win32')for(const k of Object.keys(env))
+        if(k.toLowerCase()===key.toLowerCase())delete env[k];
+      Object.defineProperty(env,key,{value,enumerable:true,writable:true,configurable:true});
+    }
+    return env;
+  }
+  constructor({load, cwd, env, exclude,consent}) {
+    super({log:()=>{}});
+    this.load = load;
+    this.consent=consent;
+    this.cwd = cwd;
+    this.env = toolEnvironment(env);
+    this.exclude = exclude;
+    this.targets = new Map();
+    this.pendingApprovals = new Set();
+    this.authorize = () => false;
+    this.front = {name:'hubtools',key:randomUUID()};
+    this.entries.set(this.front.key,this.front);
+  }
+  async connect() {
+    await this.start();
+    if (this.closed) { this.server.close(); throw Error('会话已关闭'); }
+    return {type:'http',name:this.front.name,headers:[],url:this.base+'/s/'+this.front.key};
+  }
+  async _handle(req,res) {
+    if (this.closed || req.url !== '/g/'+this.secret+'/s/'+this.front.key) {
+      res.writeHead(404); res.end(); return;
+    }
+    return super._handle(req,res);
+  }
+  refresh() {
+    const {servers,issues}=this.load();
+    const available=new Map();
+    for (const [key,row] of servers) {
+      if (!row.enabled || this.exclude.has(key)) continue;
+      const cfg=row.options;
+      const strings=[cfg.command,...(Array.isArray(cfg.args)?cfg.args:[]),...Object.values(cfg.env||{})];
+      if (cfg.transport!=='stdio' || !cfg.command || (cfg.args!=null && !Array.isArray(cfg.args)) ||
+        (cfg.env!=null && (typeof cfg.env!=='object'||Array.isArray(cfg.env))) ||
+        strings.some(s=>typeof s!=='string'||s.includes('${credential:')) ||
+        (cfg.cwd!=null && typeof cfg.cwd!=='string')) {
+        issues.push({source:row.source,reason:'unsupported'}); continue;
+      }
+      const cwd=cfg.cwd ? path.resolve(this.cwd,cfg.cwd) : this.cwd;
+      const binding=this.register({ name:row.name,config:cfg,cwd,acct:this.front.key+':'+row.source+':'+key,baseEnv:this.env });
+      const entry=this.entries.get(binding.key);
+      entry.startConsent??=this.consent(key,row);
+      available.set(key,{name:row.name,key:binding.key});
+    }
+    const keep=new Set([...available.values()].map(t=>t.key));
+    for (const [key,entry] of this.entries) {
+      if (entry===this.front || keep.has(key)) continue;
+      for(const pending of this.pendingApprovals) if(pending.entry===entry)pending.controller.abort();
+      for(const [id,up] of this.upstreams) if(up.entry===entry) {
+        up.closed=true; up.stop('disabled'); this.upstreams.delete(id);
+      }
+      this.entries.delete(key);
+      this.cache?.delete(key);
+    }
+    this.targets=available;
+    return issues;
+  }
+  describeInvocation(input) {
+    const {server,tool,args}=input||{};
+    if(typeof server!=='string')return null;
+    const target=this.targets.get(server.trim().toLowerCase());
+    const upstream=this.entries.get(target?.key);
+    if(!upstream)return null;
+    const connect=tool===undefined && args===undefined;
+    const definition=upstream.catalog?.find(t=>t.name===tool);
+    if(!connect && (!definition || !args || typeof args!=='object' || Array.isArray(args)))return null;
+    const annotations=definition?.annotations;
+    const destructive=annotations?.destructiveHint===true;
+    const readOnly=annotations?.readOnlyHint===true && !destructive;
+    const title=connect ? '确认启动配置已变化或来自项目的 MCP 服务：'+target.name :
+      target.name+' / '+tool+(destructive?'（可能破坏数据）':readOnly?'（工具声明只读）':'');
+    const forceConfirmation=connect && upstream.startConsent.ask;
+    return {upstream,definition,connect,approved:connect?!forceConfirmation:upstream.allowed?.has(definition),
+      card:{title,kind:readOnly?'read':destructive?'delete':'execute',rawInput:args,remember:!connect,
+        forceConfirmation}};
+  }
+  async _request(entry,sid,message,reply) {
+    const {id,method,params}=message;
+    if (this.closed || entry!==this.front) return invalid(id);
+    if (method==='initialize') {
+      const token=randomUUID();
+      this.sessions.set(token,{key:entry.key,streams:new Set(),at:this.now()});
+      reply.setHeader('Mcp-Session-Id',token);
+      return result(id,{protocolVersion:params.protocolVersion,capabilities:{tools:{}},
+        serverInfo:{name:'hubtools',version:'1'}});
+    }
+    if (method==='ping') return result(id,{});
+    if (method==='tools/list') return result(id,{tools});
+    if (method!=='tools/call' || !this.sessions.has(sid)) return invalid(id);
+    try {
+      const issues=this.refresh();
+      const {server,tool,args}=params.arguments||{};
+      if (params.name==='discover' && !server) {
+        const names=[...this.targets.values()].map(t=>t.name);
+        return content(id,issues.length?{servers:names,warning:'部分服务配置无法读取或暂不支持，请检查原生 DSH 配置。'}:names);
+      }
+      const target=this.targets.get(String(server).trim().toLowerCase());
+      if (!target) return content(id,'服务未启用或已移除，请重新查找。',true);
+      const upstream=this.entries.get(target.key);
+      upstream.isolate=true;
+      if (params.name==='discover'){
+        if(tool!==undefined||args!==undefined)return invalid(id);
+        if(upstream.catalog)return content(id,upstream.catalog);
+        if(upstream.startConsent.ask)return content(id,{server:target.name,action:'尚未连接。仅传 server 给 invoke，确认启动后返回工具清单。'});
+      }else if (params.name!=='invoke')return invalid(id);
+      const intent=this.describeInvocation(params.arguments);
+      if(!intent)return content(id,'请先查找服务当前提供的工具和参数。',true);
+      const {connect,definition,card}=intent;
+      if (connect && upstream.catalog) return content(id,upstream.catalog);
+      const controller=new AbortController();
+      const pending={entry:upstream,controller,sid,id};
+      reply.onAbort(()=>controller.abort());
+      this.pendingApprovals.add(pending);
+      let decision;
+      try {
+        // Third-party annotations are advisory. They cannot grant permission.
+        decision=intent.approved || await this.authorize({...card,signal:controller.signal});
+      } finally { this.pendingApprovals.delete(pending); }
+      if (!decision || controller.signal.aborted || reply.done) return content(id,'本次操作未获允许。',true);
+      if (this.closed || !this.sessions.has(sid))return content(id,'会话已关闭。',true);
+      this.refresh();
+      if (this.entries.get(target.key)!==upstream || this.targets.get(target.name.toLowerCase())?.key!==target.key)
+        return content(id,'服务配置已变化，请重新查找。',true);
+      if (connect) upstream.startConsent.accept();
+      const up=this._upstream(upstream,sid);
+      await up.ensure();
+      if(connect || !up.checkedCatalog || up.checkedCatalog!==upstream.catalog){
+        const before=upstream.catalog;
+        const proc=up.proc;
+        const revision=upstream.catalogRevision;
+        const list=[];
+        let cursor;
+        const seen=new Set();
+        do {
+          if(seen.has(cursor))throw Error('duplicate cursor');
+          seen.add(cursor);
+          const page=await up._call('tools/list',cursor?{cursor}:{},10000);
+          if (!Array.isArray(page.result?.tools)) throw Error('invalid list');
+          list.push(...page.result.tools);
+          cursor=page.result.nextCursor;
+        } while(cursor && !this.closed && !up.closed);
+        if(this.closed || up.closed) return content(id,'服务已停用。',true);
+        if(list.some(t=>typeof t?.name!=='string'||!t.name||/[\x00-\x1f\x7f]/.test(t.name)) ||
+          new Set(list.map(t=>t.name)).size!==list.length)throw Error('invalid tool names');
+        if(!proc || up.proc!==proc || upstream.catalogRevision!==revision || reply.done || !this.sessions.has(sid))
+          return content(id,'工具状态已变化，请重新查找。',true);
+        this.refresh();
+        if(this.entries.get(target.key)!==upstream)return content(id,'服务配置已变化，请重新查找。',true);
+        if(upstream.catalog===before && !isDeepStrictEqual(before,list)){
+          upstream.catalog=list;
+          upstream.allowed=new Set();
+        }
+        if(!isDeepStrictEqual(upstream.catalog,list))
+          return content(id,'工具已变化，请重新查找。',true);
+        up.checkedCatalog=upstream.catalog;
+        if(connect)return content(id,list);
+      }
+      if(!upstream.catalog?.includes(definition))return content(id,'工具已变化，请重新查找。',true);
+      if(decision==='always')upstream.allowed.add(definition);
+      const response=await super._request(upstream,sid,{...message,params:{name:tool,arguments:args}},reply);
+      if (response.error) return content(id,'工具调用失败，请检查服务后重试。',true);
+      return response;
+    } catch {
+      // The native command, its stderr and YAML errors can all contain secrets.
+      return content(id,'无法连接工具，请检查启动命令和所需的环境变量。',true);
+    }
+  }
+  _onNotification(entry,sid,message) {
+    if(message.method==='notifications/cancelled') {
+      for(const p of this.pendingApprovals) if(p.sid===sid && p.id===message.params?.requestId)p.controller.abort();
+      for(const target of this.entries.values()) if(target!==this.front)super._onNotification(target,sid,message);
+    }
+  }
+  _closeSession(sid) {
+    for(const p of this.pendingApprovals) if(p.sid===sid)p.controller.abort();
+    super._closeSession(sid);
+  }
+  _onUpstreamReady(up) {
+    // Restarting a process is not a list change. Revalidate the actual
+    // definitions synchronously before forwarding the first call.
+    this._storeInit(up.entry,up.initResult);
+    up.checkedCatalog=null;
+  }
+  _refreshLists(up,methods) {
+    if(methods.includes('tools/list')){
+      up.entry.catalogRevision=(up.entry.catalogRevision||0)+1;
+      up.entry.catalog=null;
+      up.entry.allowed?.clear();
+    }
+    super._refreshLists(up,methods);
+  }
+  dispose() {
+    if(this.closed)return;
+    this.closed=true;
+    for(const sid of this.sessions.keys())this._closeSession(sid);
+    for(const up of this.upstreams.values()){up.closed=true;up.stop('session-closed');}
+    this.server?.close();
+    this.server?.closeAllConnections?.();
+    this.targets.clear(); this.entries.clear(); this.cache?.clear();
+  }
+}
+
+function sessionFactory(env,cwd,existing,dataDir,notice=()=>{}) {
+  const profile=envGet(env,'USERPROFILE') || envGet(env,'HOME');
+  const home=envGet(env,'DSH_HOME') || (profile && path.join(profile,'.dsh'));
+  const exclude=new Set(existing.map(s=>s.name.toLowerCase()));
+  if(!home || !path.isAbsolute(home) || !cwd || exclude.has('hubtools'))return null;
+  const load=()=>{
+    const result=readNativeMcp(home);
+    const files=result.issues.filter(issue=>issue.reason==='read').map(({source})=>
+      path.join(home,source==='shared'?'':path.join('profiles',source),'cordis.patch.yml'));
+    notice(files.length ? 'DSH 工具配置读取失败：'+files.join('、')+'。修正后发送消息自动重试。' : '');
+    return result;
+  };
+  const {servers}=load();
+  if(![...servers].some(([name,row])=>row.enabled && !exclude.has(name)))return null;
+  const consent=require('./mcp-start-consent').startConsent(dataDir);
+  for(const [name,row] of servers)if(row.enabled){
+    // YAML aliases may form cycles. Ignore invalid entries here, refresh reports them.
+    try {consent(name,row);} catch(error){if(!(error instanceof TypeError || error instanceof RangeError))throw error;}
+  }
+  return ()=>new SessionTools({load,cwd,env,exclude,consent});
+}
+module.exports={sessionFactory};

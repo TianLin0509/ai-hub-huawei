@@ -12,6 +12,38 @@ const ops = require('../core/dsh-session-ops');
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+test('首次出现个人技能目录或关闭入口时，新卡片换宿主，旧会话保留',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'dsh-skill-host-'));
+  const env={USERPROFILE:root};
+  const hosts=new Set();
+  t.after(()=>{ for(const host of hosts)host.stop(); fs.rmSync(root,{recursive:true,force:true}); });
+  const open=skillEnv=>{
+    const host=acquireDshCardHost('personal-skill-test',{skillEnv,capacity:10});
+    hosts.add(host);
+    return host;
+  };
+  const original=open(env);
+  fs.mkdirSync(path.join(root,'.dsh','skills'),{recursive:true});
+  const withSkills=open(env);
+  assert.notEqual(original,withSkills);
+  assert.equal(open(env),withSkills);
+  assert.notEqual(open(null),withSkills);
+  assert.equal(original.stopped,false);
+});
+
+test('宿主关闭回收所有成员的工具且不重复释放',()=>{
+  const host=new DshCardHost({scope:'stop-tools',index:0,tag:'stop-tools'});
+  let disposed=0;
+  const member={dropTools(){disposed++;}};
+  host.members.set('one',member);
+  host.members.set('alias',member);
+  host.members.set('two',{...member});
+  host.stop();
+  host.stop();
+  assert.equal(disposed,2);
+  assert.equal(host.members.size,0);
+});
+
 class FakeAcp extends EventEmitter {
   constructor({ handlers = {}, capabilities = { loadSession: false, sessionCapabilities: { resume: {} } } } = {}) {
     super();
@@ -56,6 +88,42 @@ function deferred() {
 }
 
 test.beforeEach(() => ops._resetDshSessionOps());
+
+test('取消后迟到的 MCP 批准不转发给共享宿主，原生审批仍能回复', async t => {
+  const {host,fake}=newHost();
+  t.after(()=>host.stop());
+  const client=await strictMember(host);
+  client.tools={dispose(){}};
+  let request;
+  client.on('request', msg=>{request=msg;});
+  const approval=client.approveTool({title:'连接工具',kind:'execute'});
+  await client.notify('session/cancel',{sessionId:client.sessionId});
+  assert.equal(await approval,false);
+  await client.respond(request.id,{outcome:{outcome:'selected',optionId:'allow'}});
+  await client.respond('native',{});
+  assert.deepEqual(fake.responses.map(r=>r.id),['native']);
+});
+
+test('空配置添加第一个 MCP 时原会话接回一次，消息只发送一次，权限不变', async t => {
+  const {host,fake}=newHost(new FakeAcp({capabilities:{sessionCapabilities:{resume:{}},mcpCapabilities:{http:true}},
+    handlers:{'session/prompt':()=>({stopReason:'end_turn'})}}));
+  let added=false;
+  const endpoint={type:'http',name:'fixture',url:'http://127.0.0.1:1',headers:[]};
+  const session=cardSession(host,{managedByChannel:true,permissionPolicy:'ask',
+    probeSessionTools:()=>added?()=>({connect:async()=>endpoint,refresh(){},dispose(){}}):null});
+  t.after(()=>{session.kill();host.stop();});
+  await session.start();
+  const id=session.threadId;
+  assert.equal(session.client.endpoint,undefined);
+  added=true;
+  await session.send('使用刚添加的工具');
+  assert.equal(session.threadId,id);
+  assert.equal(session.client.permissionPolicy,'ask');
+  assert.deepEqual(fake.closes(),[id]);
+  assert.deepEqual(fake.calls.filter(([m])=>m==='session/resume').map(([,p])=>p.mcpServers),[[endpoint]]);
+  assert.equal(fake.calls.filter(([m])=>m==='session/prompt').length,1);
+  assert.equal(session.promptQueue.records.length,0);
+});
 
 test('严格释放：发 close 前不解绑，close 失败保持原绑定，通知与权限请求仍送到原卡片', async () => {
   const fake = new FakeAcp({ handlers: { 'session/close': () => { throw new Error('session busy'); } } });

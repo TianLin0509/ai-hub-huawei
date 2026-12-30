@@ -509,6 +509,8 @@
   "固定展开问题目录": "Pin question list open",
   "问题 {0} / {1}": "Question {0} / {1}",
   "用户提问": "User question",
+  "较早的提问": "Earlier question",
+  "正在加载这段对话…": "Loading this conversation…",
   "跳转到问题 {0}：{1}": "Go to question {0}: {1}",
   "问题 {0}：{1}": "Question {0}: {1}",
   "长消息 · {0} 字 ·": "Long message · {0} chars ·",

@@ -17,7 +17,7 @@ const CATS = Object.freeze([
   { id: 'office', name: '办公', en: 'Office', icon: 'M4 8h16v11H4zM9 8V5h6v3M4 13h16', items: ['btn-company-meeting', 'btn-company-ppt', 'btn-company-rooms', 'btn-file-library'] },
   { id: 'info', name: '信息', en: 'Info', icon: 'M4 14l3-9h10l3 9v5H4zM4 14h5l1 2h4l1-2h5', items: ['btn-company-attendance', 'btn-company-forum', 'btn-community', 'btn-welink-blackboard'] },
   // 清单里没写到的新入口也归这一类，免得以后加了功能却找不到。
-  { id: 'ability', name: '能力', en: 'Tools', icon: 'M13 3L5 13.5h6L10 21l8-10.5h-6z', items: ['btn-rules', 'btn-rail-capabilities', 'btn-rail-memo', 'btn-skill-plaza', 'btn-team', 'btn-teammates', 'btn-weclaw', 'btn-qingzhou'], rest: true },
+  { id: 'ability', name: '能力', en: 'Tools', icon: 'M13 3L5 13.5h6L10 21l8-10.5h-6z', items: ['btn-rules', 'btn-rail-capabilities', 'btn-rail-memo', 'btn-skill-plaza', 'btn-web-workspace', 'btn-team', 'btn-teammates', 'btn-weclaw', 'btn-qingzhou'], rest: true },
 ]);
 const ME = Object.freeze(['btn-profile', 'btn-rail-accounts']);
 const SKIP = new Set(['btn-hub-more', 'btn-rail-group-rules', 'btn-desktop-organizer', ...ME]);
@@ -98,7 +98,9 @@ function installRailCategories(doc = globalThis.document, { target = require('..
   // 有的入口再点一次会把页面关掉，所以已经开着的不再点；刚点过、页面还没来得及打开的一秒内也不重复点。
   // 选中了却没真打开（比如页面加载失败）的，要能再点一次重试。
   let clickedAt = 0;
-  const settled = id => id === current && (!!button(id)?.classList.contains('cw-current') || win.Date.now() - clickedAt < 1000);
+  const settled = id => id === current
+    && (id !== 'btn-web-workspace' || !!doc.body?.classList?.contains('web-workspace-page-open'))
+    && (!!button(id)?.classList.contains('cw-current') || win.Date.now() - clickedAt < 1000);
   const go = id => { const b = button(id); if (b && (id === 'btn-home' || !settled(id))) { clickedAt = win.Date.now(); mark(id); b.click(); } };
   const catIdFor = id => {
     const hit = groups.find(g => g.buttons.some(b => b.id === id));

@@ -207,7 +207,7 @@ function createWebRoundtableUi({
   // 挂载一套完整的圆桌群聊表面（主面板与右分屏共用同一套逻辑，状态各自独立）
   // 窗口只有一个：owner 是正占着全屏的那块圆桌；界面已还原而窗口没退成时 on 仍为 true、owner 为空，下一块圆桌显示时补退。
   const windowState = { on: false, owner: null };
-  function mountSurface(host, { isSplit = false, initialTableId = null, onRequestClose = null, onNavigate = () => {} } = {}) {
+  function mountSurface(host, { isSplit = false, initialTableId = null, onRequestClose = null, onNavigate = () => {}, onExitFullscreen = null } = {}) {
     let tableId = initialTableId;
     let setup = false, editingTableId = null;
     let pickedSites = new Set(defaultSites), captainSite = 'deepseek';
@@ -223,7 +223,7 @@ function createWebRoundtableUi({
     const pendingActs = new Set();   // 点过还没返回的面板操作：按钮重画出来仍是停用的，不会发第二次。按圆桌分开记，一场停得慢不挡另一场
     const actKey = act => (act === 'start' ? act : `${act}|${tableId}`), isPending = act => pendingActs.has(actKey(act));
     let busyAction = false, pendingPaint = false, paintedWhat = '', navSeq = 0;   // navSeq：用户每换一次圆桌或页面加一，迟到的结果据此不再抢画面
-    let menuOpen = '', jobMenu = '', freshAsk = null;       // freshAsk：null = 第一轮默认开新对话，追问默认接着原对话
+    let menuOpen = '', jobMenu = '', freshAsk = null, hadOverlay = false;       // freshAsk：null = 第一轮默认开新对话，追问默认接着原对话
     let fullscreen = false, fullscreenPending = false, leftWhilePending = false, fullscreenNext = null, disposed = false;
     const jobBusy = new Map();                   // jobId → { act, table }，点下去按钮立刻变「…中」；用对象身份区分先后两次请求
     const drafts = new Map();                    // 圆桌 id → 没发出去的草稿
@@ -262,7 +262,7 @@ function createWebRoundtableUi({
     }
 
     const native = createNativePages({ window, document, root, slot: isSplit ? 'secondary' : 'primary', call, report, currentTable });
-    const sizeWatch = window.ResizeObserver ? new window.ResizeObserver(() => { const w = root.clientWidth; root.classList.toggle('wrt-narrow', w > 0 && w < 860); root.classList.toggle('wrt-tight', w > 0 && w < 1240); }) : null;
+    const sizeWatch = window.ResizeObserver ? new window.ResizeObserver(() => { const w = root.clientWidth; root.classList.toggle('wrt-narrow', w > 0 && w < 860); root.classList.toggle('wrt-tight', w > 0 && w < 1240); positionBarMenu(); }) : null;
     sizeWatch?.observe(root);
 
     const fullscreenTarget = isSplit ? root : host;
@@ -275,7 +275,11 @@ function createWebRoundtableUi({
       if (on) windowState.owner = root; else if (windowState.owner === root) windowState.owner = null;
       fullscreenTarget.classList.toggle('wrt-fullscreen', on);
       document.body.classList.toggle('wrt-fullscreen-active', on);
-      if (!disposed) paint();
+      if (!on && !disposed && !host.hidden && typeof onExitFullscreen === 'function') onExitFullscreen();
+      if (!disposed) {
+        paint();
+        if (!host.hidden && typeof native !== 'undefined' && (typeof setup === 'undefined' || !setup) && (typeof view === 'undefined' || view !== 'chat')) native.syncNow();
+      }
     }
     const strayWindow = () => windowState.on && !windowState.owner;
     async function setFullscreen(on) {
@@ -535,8 +539,8 @@ function createWebRoundtableUi({
       const done = finished(round), zKind = zoomKind(table, round), zVal = activeZoom(zKind);
       const others = table.memberInfo.filter(x => x.exists && !round?.jobs.some(j => j.member === x.id));
       const item = (act, label, extra = '') => `<button type="button" role="menuitem" data-wrt="${act}"${extra}>${label}</button>`;
-      const menu = menuOpen === 'view' ? `<div class="wrt-menu wrt-view-menu" role="menu" aria-label="界面">${VIEWS.map(([id, label, tip]) => `<button type="button" role="menuitemradio" aria-checked="${view === id}" class="${view === id ? 'on' : ''}" data-wrt-view="${id}">${icon('view-' + id)}<span>${label}</span><small>${tip}</small></button>`).join('')}</div>`
-        : menuOpen === 'more' ? '<div class="wrt-menu" role="menu">'
+      const menu = menuOpen === 'view' ? `<div class="wrt-menu wrt-view-menu" data-wrt-menu="view" role="menu" aria-label="界面">${VIEWS.map(([id, label, tip]) => `<button type="button" role="menuitemradio" aria-checked="${view === id}" class="${view === id ? 'on' : ''}" data-wrt-view="${id}">${icon('view-' + id)}<span>${label}</span><small>${tip}</small></button>`).join('')}</div>`
+        : menuOpen === 'more' ? '<div class="wrt-menu" data-wrt-menu="more" role="menu">'
           + (data.tables.length > 1 ? `<label class="wrt-menu-row">圆桌<select class="wrt-pick" aria-label="切换圆桌群聊">${data.tables.map(t => `<option value="${esc(t.id)}"${t.id === tableId ? ' selected' : ''}>${esc(t.title || '新的圆桌')}${t.busy ? ' · 进行中' : ''}</option>`).join('')}</select></label><hr>` : '')
           + others.map(x => `<button type="button" role="menuitem" data-wrt-open-member="${esc(x.id)}">打开 ${esc(x.name)} 网页</button>`).join('')
           + item('edit-members', '编辑成员')
@@ -595,7 +599,7 @@ function createWebRoundtableUi({
       setHtml(actionsEl, `<button type="button" class="wrt-ghost wrt-mode-btn" data-wrt="toggle-mode" aria-haspopup="menu" aria-expanded="${modeMenu}" aria-label="这一轮怎么问" title="这一轮怎么问">${tabs ? icon('tune') : label + icon('down')}</button>
         ${table.busy ? `<button type="button" class="wrt-send wrt-send-stop" data-wrt="stop-all" aria-label="全部停止" title="${isPending('stop-all') ? '正在停止…' : '全部停止'}"${isPending('stop-all') ? ' disabled' : ''}>${icon('stop')}</button>`
           : `<button type="button" class="wrt-send" data-wrt="submit-round" aria-label="发送" title="发送（Ctrl+Enter）"${short ? ' disabled' : ''}>${icon('up')}</button>`}
-        ${modeMenu ? `<div class="wrt-menu wrt-mode-menu" role="menu">${tabs ? '' : MODES.map(x => modeBtn(x)).join('') + '<hr>'}${options}</div>` : ''}`);
+        ${modeMenu ? `<div class="wrt-menu wrt-mode-menu" data-wrt-menu="mode" role="menu">${tabs ? '' : MODES.map(x => modeBtn(x)).join('') + '<hr>'}${options}</div>` : ''}`);
 
       // 弹层：提示词查看与编辑、各家收到的完整内容
       // 正在改的提示词不因别的面板改了设置而重画，否则没保存的字就没了；保存也认打开时的那一条。
@@ -658,6 +662,29 @@ function createWebRoundtableUi({
       }
     }
 
+    function positionBarMenu() {
+      if (menuOpen !== 'view' && menuOpen !== 'more') return;
+      const menu = barEl.querySelector('.wrt-menu');
+      if (!menu) return;
+      const trigger = barEl.querySelector(menuOpen === 'view' ? '[data-wrt="toggle-view"]' : '[data-wrt="toggle-menu"]');
+      const barRect = barEl.getBoundingClientRect?.();
+      const surfRect = root.getBoundingClientRect?.();
+      const btnRect = trigger?.getBoundingClientRect?.();
+      if (!barRect || !barRect.width || !barRect.height || !btnRect || !btnRect.width) return;
+      // 非全屏窄窗顶栏折成两行时，菜单落到整条顶栏下方，不压第二行控件，且右缘对齐触发按钮并夹紧在面板内。
+      const menuTop = Math.max(btnRect.bottom - barRect.top + 4, barRect.height + 4);
+      menu.style.top = Math.round(menuTop) + 'px';
+      const menuW = menu.offsetWidth || 0;
+      const maxRight = surfRect && surfRect.width && menuW ? Math.max(4, barRect.width - menuW - 4) : Math.max(4, barRect.width - 12);
+      const wantRight = Math.max(8, Math.min(maxRight, barRect.right - btnRect.right));
+      menu.style.right = Math.round(wantRight) + 'px';
+      menu.style.left = 'auto';
+      if (surfRect && surfRect.height) {
+        const avail = Math.max(120, Math.floor(surfRect.bottom - (barRect.top + menuTop) - 8));
+        menu.style.maxHeight = Math.min(430, avail) + 'px';
+      }
+    }
+
     function paint() {
       if (disposed) return;
       if (!host.hidden) {
@@ -670,7 +697,7 @@ function createWebRoundtableUi({
         else setup = true;
       }
       const cur = currentTable(), choosing = setup || !cur;
-      if (choosing) { menuOpen = ''; modeMenu = false; }
+      if (choosing) { menuOpen = ''; modeMenu = false; hadOverlay = false; }
       keepScroll();   // 必须在换界面标记之前：样式一变，旧的滚动位置就没了
       root.dataset.view = choosing ? 'setup' : view;
       setupEl.hidden = !choosing;
@@ -690,14 +717,20 @@ function createWebRoundtableUi({
       if (ids.every(id => foldedMembers.has(id)) || ids.filter(id => !foldedMembers.has(id)).length > MAX_COLS) foldedMembers = spare(ids);
       root.classList.toggle('wrt-first', !activeRound);
       paintHeader(cur, activeRound);
+      positionBarMenu();
       paintRoster(cur, activeRound);
       paintTimeline(cur, activeRound);
       paintComposer(cur);
+      const hasMenuOverlay = !!(menuOpen || modeMenu || jobMenu || historyOpen || editingPreset || Array.isArray(previewList));
+      const syncOverlayNow = () => {
+        if (!host.hidden && view !== 'chat' && (hasMenuOverlay || hadOverlay)) native.syncNow();
+        hadOverlay = hasMenuOverlay;
+      };
 
       // 正在回答里选字时先不重画阅读区，松开鼠标再补（见 onMouseUp）。只拦后台刷新：用户换了一家、换了一轮，照常重画。
       const what = JSON.stringify([view, cur.id, roundId, activeMember, [...foldedMembers], leftCols, [...openedJobs], jobMenu, zoom, singleZoom]);
       const sel = window.getSelection?.();
-      if (paintedWhat === what && sel && !sel.isCollapsed && readingEl.contains(sel.anchorNode)) { pendingPaint = true; return; }
+      if (paintedWhat === what && sel && !sel.isCollapsed && readingEl.contains(sel.anchorNode)) { pendingPaint = true; syncOverlayNow(); return; }
       paintedWhat = what;
       const m = memberOf(cur, activeMember);
       const html = activeRound || view === 'side' ? VIEW_BODY[view](cur, activeRound)
@@ -727,6 +760,7 @@ function createWebRoundtableUi({
         const section = [...readingEl.querySelectorAll('[data-wrt-round]')].find(e => e.dataset.wrtRound === roundId);
         if (section) scrollEl.scrollTop += section.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top;
       }
+      syncOverlayNow();
     }
 
     async function submitRound() {
@@ -832,13 +866,13 @@ function createWebRoundtableUi({
       }
       const act = t.closest('[data-wrt]')?.dataset.wrt;
       const hadMenu = menuOpen;
+      if (act === 'toggle-menu') { menuOpen = hadMenu === 'more' ? '' : 'more'; modeMenu = false; paint(); return; }
+      if (act === 'toggle-view') { menuOpen = hadMenu === 'view' ? '' : 'view'; modeMenu = false; paint(); return; }
       if (act && (menuOpen || modeMenu)) { menuOpen = ''; modeMenu = act === 'toggle-mode' ? modeMenu : false; paint(); }
       if (isPending(act)) return;
       const pendingKey = actKey(act);
       if (act === 'close') { onRequestClose?.(); return; }
       if (act === 'fullscreen') { await setFullscreen(!fullscreen); return; }
-      if (act === 'toggle-menu') { menuOpen = hadMenu === 'more' ? '' : 'more'; paint(); return; }
-      if (act === 'toggle-view') { menuOpen = hadMenu === 'view' ? '' : 'view'; paint(); return; }
       if (act === 'toggle-mode') { modeMenu = !modeMenu; paint(); return; }
       if (act === 'gate-allow-all') {
         const b = t.closest('button'); b.disabled = true; b.textContent = '正在放行…';
@@ -1163,7 +1197,7 @@ function createWebRoundtableUi({
       wheelZoom(step, id) {
         if ([...root.querySelectorAll('[data-wrt-native]')].some(e => e.dataset.wrtNative === id)) wheelZoom(step);
       },
-      beforeHide() { closeEditor?.(); hideTip(); native.stop(); keepScroll(); wasHidden = true; },
+      beforeHide() { closeEditor?.(); hideTip(); hadOverlay = false; native.stop(); keepScroll(); wasHidden = true; },
       exitFullscreen: () => setFullscreen(false),
       // 收起时退出全屏；重新显示时，上次没退成的窗口再退一次。
       settleFullscreen: visible => { if (!visible ? fullscreen : strayWindow()) void setFullscreen(false); },
@@ -1239,6 +1273,7 @@ function createWebRoundtableUi({
     isSplit: false,
     onNavigate: () => { openSeq += 1; },   // 在面板里换了圆桌：别处还没建完的那场不再自动打开
     onRequestClose: () => leave(),
+    onExitFullscreen: () => place(),
   });
 
   function place() {
@@ -1247,8 +1282,9 @@ function createWebRoundtableUi({
     const r = host && host.getBoundingClientRect();
     if (r && r.width > 0 && r.height > 0) Object.assign(panel.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
     else {
-      const bar = document.getElementById('app-toolbar'), side = document.getElementById('sidebar');
-      const left = side ? side.getBoundingClientRect().right : 0, top = bar ? bar.getBoundingClientRect().bottom : 0;
+      const bar = document.getElementById('app-toolbar'), side = document.getElementById('session-sidebar') || document.getElementById('sidebar');
+      const rail = document.getElementById('scene-rail');
+      const left = Math.max(side?.getBoundingClientRect().right || 0, rail?.getBoundingClientRect().right || 0), top = bar ? bar.getBoundingClientRect().bottom : 0;
       Object.assign(panel.style, { left: left + 'px', top: top + 'px', width: (window.innerWidth - left) + 'px', height: (window.innerHeight - top) + 'px' });
     }
   }

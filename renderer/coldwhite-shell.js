@@ -22,11 +22,11 @@ function installColdwhiteShell(doc = globalThis.document) {
   app.append(footer);
   require('./status-footer-layout').installStatusFooterLayout(doc);
   installHwShell(doc);
-  const panelIds = ['team-page', 'teammates-page', 'avatar-page', 'weclaw-page', 'qingzhou-page', 'skill-plaza-page', 'cloud-page', 'hub-workspace', 'rules-panel', 'writing-panel', 'account-page', 'codeagent-accounts-page', 'xresearch-panel', 'study-panel', 'progress-panel', 'community-page', 'welink-blackboard-page'];
+  const panelIds = ['team-page', 'teammates-page', 'avatar-page', 'weclaw-page', 'qingzhou-page', 'skill-plaza-page', 'web-workspace-page', 'cloud-page', 'hub-workspace', 'rules-panel', 'writing-panel', 'account-page', 'codeagent-accounts-page', 'xresearch-panel', 'study-panel', 'progress-panel', 'community-page', 'welink-blackboard-page'];
   const watched = new Set();
   const navigation = ['btn-home','btn-file-library','btn-rules','btn-assistant','btn-company-assistant','btn-annual-badges','btn-company-meeting','btn-company-ppt',
     'btn-company-rooms',
-    'btn-company-forum','btn-company-attendance','btn-profile','btn-community','btn-welink-blackboard','btn-research','btn-study','btn-progress','btn-wireless','btn-rail-memo','btn-rail-capabilities','btn-cloud','btn-team','btn-teammates','btn-avatar','btn-weclaw','btn-qingzhou','btn-skill-plaza','btn-rail-accounts','btn-writing'];
+    'btn-company-forum','btn-company-attendance','btn-profile','btn-community','btn-welink-blackboard','btn-research','btn-study','btn-progress','btn-wireless','btn-rail-memo','btn-rail-capabilities','btn-cloud','btn-team','btn-teammates','btn-avatar','btn-weclaw','btn-qingzhou','btn-skill-plaza','btn-web-workspace','btn-rail-accounts','btn-writing'];
   let scheduled = false;
   const sync = () => {
     scheduled = false;
@@ -52,6 +52,8 @@ function installColdwhiteShell(doc = globalThis.document) {
       current = 'btn-qingzhou';
     } else if (isVisible('skill-plaza-page')) {
       current = 'btn-skill-plaza';
+    } else if (isVisible('web-workspace-page')) {
+      current = 'btn-web-workspace';
     } else if (isVisible('cloud-page')) {
       current = 'btn-cloud';
     } else if (isVisible('hub-workspace')) {
@@ -80,6 +82,8 @@ function installColdwhiteShell(doc = globalThis.document) {
       if (current === 'btn-home' && doc.body.classList.contains('community-page-open')) current = 'btn-community';
       // 「WeLink (Beta)」公共黑板页（renderer/welink-blackboard-page.js）
       if (current === 'btn-home' && doc.body.classList.contains('welink-blackboard-page-open')) current = 'btn-welink-blackboard';
+      // 左侧栏「网页」工作区、AI 网页会话与网页圆桌共用「网页」高亮
+      if (current === 'btn-home' && (doc.body.classList.contains('web-workspace-page-open') || doc.body.classList.contains('web-roundtable-open') || doc.body.classList.contains('web-session-open'))) current = 'btn-web-workspace';
       if (current === 'btn-home' && (doc.body.classList.contains('assistant-session-active') || doc.body.classList.contains('assistant-page-open'))) current = 'btn-assistant';
     }
     for (const id of navigation) {

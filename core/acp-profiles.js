@@ -358,8 +358,8 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
     // 进展卡提醒（2026-10-24）：DSH 没有 shell 钩子，用插件做和 Claude / Codex 钩子相同的两条提醒。
     if (!opts.assistantMcpServers) {
       const market = require('./skill-plaza/dsh-target');
-      const dir = market.installedDshRoot(dataDir);
-      const overlay = dir && market.marketSkillPatch({ ...opts.dshCliRuntime, entryPath: entry.entryPath }, dir, baseEnv);
+      const overlay = market.sessionSkillPatch({ ...opts.dshCliRuntime, entryPath: entry.entryPath },
+        dataDir, baseEnv, config.companyCli && config.unifiedTools !== false);
       if (overlay) routePatches.push(overlay);
     }
     if (!opts.dshCardAcp) routePatches.push({ insert: [{ id: 'hub-card-reminder', name: dshRuntimeFile('dsh-card-reminder.mjs') }] });
@@ -385,7 +385,27 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
   // DeepSeek 线路只提供 high / max；套餐 flash 档的 low 等档位换线路后不存在，交给外壳默认，免得启动时被拒。
   const effort = deepseekRoute && !['high', 'max'].includes(opts.effort) ? undefined : opts.effort;
   const dshPermOut = kind === 'deepseek-acp' ? require('./permission-modes').dshPermission(opts.autonomous === true ? null : opts.permissionMode) : null;
+  // DSH normalizes unsupported launch modes to full access. Keep an explicit
+  // read-only request from acquiring a tool endpoint during that fallback.
+  const probeSessionTools = dshPermOut && opts.permissionMode !== 'plan' && opts.sandbox !== 'read-only' &&
+    dshPermOut.mode !== 'plan' && config.companyCli &&
+    config.unifiedTools !== false && opts.dshCardAcp && opts.dshCliRuntime && !opts.assistantMcpServers &&
+    (() => {
+      try {
+        return require('./dsh-session-tools').sessionFactory(baseEnv,opts.cwd,mcpServers,dataDir,message=>{
+          probeSessionTools.warning = message;
+          probeSessionTools.notify?.(message);
+        });
+      } catch {
+        probeSessionTools.warning = 'DSH 工具入口暂不可用，发送下一条消息时自动重试。';
+        probeSessionTools.notify?.(probeSessionTools.warning);
+        return null;
+      }
+    });
+  const createSessionTools = probeSessionTools && probeSessionTools();
   return { id: opts.id, kind, cwd: opts.cwd, profileId, tokenPlanRoute: route.route,
+    ...(createSessionTools ? {createSessionTools} : {}),
+    ...(probeSessionTools ? {probeSessionTools} : {}),
     // 公司代理 / 网关 / 自有接口的模型名可带 / : ( )（与 dshModelNameOk 放宽口径一致），卡片里换模型时同样放行（审查 W2 P1-2）
     ...(companyRoute ? { relaxedModelNames: true } : {}),
     userContextWarning: userContext?.warning || null,

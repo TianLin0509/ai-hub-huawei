@@ -368,8 +368,8 @@ function createCardQuestionNavigator(options = {}) {
   function scrollToQuestion(index, { focusMarker = false } = {}) {
     const entry = entries[index];
     if (!entry || !overlay) return false;
-    // 还没加载的旧问题：交给调用方先加载那一轮再定位（加载会整面重画、目录随之重建）。
-    if (!entry.card) { heldActive = null; return typeof entry.reveal === 'function' ? entry.reveal() !== false : false; }
+    // 还没加载的旧问题：先加载那一轮再定位。
+    if (!entry.card) { heldActive = null; return typeof entry.reveal === 'function' ? entry.reveal({ focusMarker }) !== false : !!(entry.virtual && typeof options.revealQuestion === 'function' && (void revealQuestion(entry, { focusMarker }), true)); }
     heldActive = null;
     overlay._cardFollowController?.pause();
     rememberNavigation(entry.card);
@@ -416,10 +416,10 @@ function createCardQuestionNavigator(options = {}) {
     return skip ? skip.withCardsRendered([card], read) : read();
   }
 
-  function buildEntry(index, card, summary, meta) {
+  function buildEntry(index, card, summary, meta, { unloaded = false } = {}) {
     const button = doc.createElement('button');
     button.type = 'button';
-    button.className = 'card-question-nav-item';
+    button.className = 'card-question-nav-item' + (unloaded ? ' question-unloaded' : '');
     button.tabIndex = -1;
     button.dataset.questionIndex = String(index);
     button.setAttribute('aria-label', `跳转到问题 ${index + 1}：${summary}`);
@@ -433,9 +433,9 @@ function createCardQuestionNavigator(options = {}) {
     const title = doc.createElement('span'); title.className = 'question-directory-title'; title.textContent = summary;
     const detail = doc.createElement('small'); detail.textContent = meta; title.appendChild(detail);
     button.append(dot, label, title);
-    const entry = { index, card, button, summary, meta };
-    button.addEventListener('click', () => scrollToQuestion(index));
-    button.addEventListener('keydown', event => markerKeydown(event, index));
+    const entry = { index, card, button, summary, meta, unloaded };
+    button.addEventListener('click', () => scrollToQuestion(entry.index));
+    button.addEventListener('keydown', event => markerKeydown(event, entry.index));
     button.addEventListener('mouseenter', () => showTooltip(entry, button));
     button.addEventListener('mouseleave', hideTooltip);
     button.addEventListener('focus', () => showTooltip(entry, button));
@@ -450,6 +450,41 @@ function createCardQuestionNavigator(options = {}) {
     if (!disposed) updateActive();
   }
 
+  // 点到还没加载的早期提问：先暂停跟随并分页加载卡片到该条附近，再滚动定位。
+  async function revealQuestion(entry, { focusMarker = false } = {}) {
+    if (!options.revealQuestion || !entry?.virtual || entry.revealing) return false;
+    entry.revealing = true;
+    heldActive = null;
+    overlay._cardFollowController?.pause();
+    entry.button.classList.add('question-loading');
+    const detail = entry.button.querySelector('small');
+    const before = detail ? detail.textContent : '';
+    if (detail) detail.textContent = '正在加载这段对话…';
+    let card = null;
+    try { card = await options.revealQuestion(entry.virtual); }
+    catch (error) { console.warn('[question-directory] reveal failed:', error); }
+    finally {
+      entry.revealing = false;
+      entry.button.classList.remove('question-loading');
+      if (detail && detail.isConnected) detail.textContent = before;
+    }
+    if (disposed) return false;
+    refresh();
+    let target = card ? entries.findIndex(item => item.card === card) : -1;
+    if (target < 0 && entry.virtual.id) {
+      target = entries.findIndex(item => item.card && item.card.dataset.turnId === String(entry.virtual.id));
+    }
+    // id 对不上（显示层合并过回合）：取时间上不早于它的第一条已加载提问。
+    if (target < 0 && entry.virtual.ts) {
+      const at = Date.parse(entry.virtual.ts) || Number(entry.virtual.ts);
+      if (Number.isFinite(at) && at > 0) {
+        target = entries.findIndex(item => item.card && (Date.parse(getTurnById(item.card.dataset.turnId || '')?.ts) || 0) >= at);
+      }
+    }
+    if (target >= 0 && entries[target].card) return scrollToQuestion(target, { focusMarker });
+    return false;
+  }
+
   function refresh() {
     if (disposed || !root || !track || !overlay) return { count: 0, activeIndex: -1, visible: false };
     // 直接调用时取消已排队的那次（init 排了一次、调用方紧接着又同步刷了一次，结果一样，白量一遍位置）。
@@ -460,40 +495,96 @@ function createCardQuestionNavigator(options = {}) {
     const customEntries = cardViewVisible && options.getEntries ? options.getEntries() : null;
     const bridgeMessageKind = () => null;
     const { isTeamMessage } = require('./team-notice-identity');
-    const cards = customEntries ? customEntries.map(entry => entry.card) : cardViewVisible
+    const { peerCardFold } = require('./queued-prompt-summary');
+    const allSessionUserCards = cardViewVisible && !customEntries
       ? Array.from(overlay.querySelectorAll(':scope > .turn-card.user')).filter(card => (
-        (!card.dataset.sessionId || card.dataset.sessionId === sessionId) && !bridgeMessageKind(questionTextForCard(card))
-        && !isTeamMessage(questionTextForCard(card)) && !card.dataset.noticeKind
+        !card.dataset.sessionId || card.dataset.sessionId === sessionId
+      ))
+      : [];
+    const cards = customEntries ? customEntries.map(entry => entry.card) : cardViewVisible
+      ? allSessionUserCards.filter(card => (
+        !bridgeMessageKind(questionTextForCard(card))
+        && !isTeamMessage(questionTextForCard(card))
+        && !card.dataset.noticeKind
       ))
       : [];
 
-    root.classList.toggle('dense', cards.length > 12);
-    root.classList.toggle('very-dense', cards.length > 28);
-    if (cards.length < 1) {
+    // 长对话分页只挂最近几页时：更早的提问从整段索引补在前面（不提前加载卡片，点到再按需分页加载）。
+    const loadedTurnIds = new Set(allSessionUserCards.map(card => card.dataset.turnId).filter(Boolean));
+    const rawUnloaded = cardViewVisible && !customEntries && typeof options.getUnloadedQuestions === 'function'
+      ? (options.getUnloadedQuestions() || [])
+      : [];
+    const firstLoadedAt = loadedTurnIds.size
+      ? rawUnloaded.findIndex(q => q && loadedTurnIds.has(String(q.id)))
+      : -1;
+    const earlierPool = firstLoadedAt >= 0 ? rawUnloaded.slice(0, firstLoadedAt) : rawUnloaded;
+    const virtual = earlierPool.filter(q => (
+      q
+      && !q.systemNotice
+      && String(q.text || '').trim()
+      && !loadedTurnIds.has(String(q.id))
+      && !bridgeMessageKind(q.text)
+      && !isTeamMessage(q.text)
+      && !peerCardFold(q.text)
+      && !/^soft-compact-/.test(String(q.clientSubmissionId || ''))
+    ));
+
+    const total = virtual.length + cards.length;
+    root.classList.toggle('dense', total > 12);
+    root.classList.toggle('very-dense', total > 28);
+    if (total < 1) {
       track.replaceChildren();
       entries = [];
       activeIndex = -1;
       heldActive = null; clearTimeout(heldTimer); heldTimer = null;
       setVisible(false);
-      return { count: cards.length, activeIndex, visible: false };
+      return { count: total, activeIndex, visible: false };
     }
 
-    // 群聊里 AI 思考时每次局部更新都会走到这里：问题列表没变就不动目录的 DOM，只换卡片引用，
-    // 变了也只换变了的那几条——整表清空重建会让列表滚回顶部、标题栏和高亮跟着重画（2026-12-04 群聊目录闪烁）。
+    // 群聊与单聊局部更新时：问题列表没变就不动目录 DOM，只换卡片引用；变了也只换变了的那几条，
+    // 避免整表清空重建让列表回顶、标题栏和高亮跟着重画。
     const fresh = entries.length === 0;
     const previous = entries;
-    const next = cards.map((card, index) => {
-      const raw = customEntries?.[index]?.text ?? questionTextForCard(card);
-      const summary = normalizeQuestionSummary(raw);
-      const turn = card ? getTurnById(card.dataset.turnId || '') : null;
-      const timestamp = customEntries?.[index]?.timestamp || turn?.ts || turn?.timestamp;
-      const time = timestamp ? require('../core/beijing-time').formatBeijingClock(timestamp) : '';
-      const meta = customEntries?.[index]?.meta || time || '用户提问';
+    const { formatBeijingClock } = require('../core/beijing-time');
+    const items = [
+      ...virtual.map(q => {
+        const time = q.ts ? formatBeijingClock(q.ts) : '';
+        return {
+          card: null,
+          virtual: q,
+          unloaded: true,
+          summary: normalizeQuestionSummary(q.text),
+          meta: time || '较早的提问',
+          reveal: null,
+        };
+      }),
+      ...cards.map((card, cardIndex) => {
+        const raw = customEntries?.[cardIndex]?.text ?? questionTextForCard(card);
+        const turn = card ? getTurnById(card.dataset.turnId || '') : null;
+        const timestamp = customEntries?.[cardIndex]?.timestamp || turn?.ts || turn?.timestamp;
+        const time = timestamp ? formatBeijingClock(timestamp) : '';
+        return {
+          card,
+          virtual: null,
+          unloaded: !card,
+          summary: normalizeQuestionSummary(raw),
+          meta: customEntries?.[cardIndex]?.meta || time || '用户提问',
+          reveal: customEntries?.[cardIndex]?.reveal || null,
+        };
+      }),
+    ];
+    const next = items.map((item, index) => {
       const old = previous[index];
-      const reveal = customEntries?.[index]?.reveal;
-      if (old && old.summary === summary && old.meta === meta) { old.card = card; old.reveal = reveal; return old; }
-      const entry = buildEntry(index, card, summary, meta);
-      entry.reveal = reveal;
+      if (old && old.summary === item.summary && old.meta === item.meta && !!old.unloaded === !!item.unloaded) {
+        old.index = index;
+        old.card = item.card;
+        old.virtual = item.virtual;
+        old.reveal = item.reveal;
+        return old;
+      }
+      const entry = buildEntry(index, item.card, item.summary, item.meta, { unloaded: item.unloaded });
+      entry.virtual = item.virtual;
+      entry.reveal = item.reveal;
       return entry;
     });
     entries = next;

@@ -70,6 +70,7 @@
   <link rel="stylesheet" href="styles/skill-plaza.css">
   <link rel="stylesheet" href="styles/pet-settings-tab.css">
   <link rel="stylesheet" href="styles/web-sessions.css">
+  <link rel="stylesheet" href="styles/web-workspace-page.css">
   <link rel="stylesheet" href="file-manager-panel.css">
   <link rel="stylesheet" href="vendor/katex/katex.min.css">
   <link rel="stylesheet" href="../node_modules/prismjs/themes/prism-tomorrow.css">
@@ -243,6 +244,8 @@
       <!-- 技能 Tab（2026-12-11，B15）：一级入口，排在「规则」下方；打开技能广场页（skill-plaza-page.js）。公开版、公司版都有。
            12-08 曾收进规则组并隐藏；社区里的「公司 Skill 角」照常保留，两处共用 renderer/skill-catalog.js。 -->
       <button type="button" class="btn-shell-nav" id="btn-skill-plaza" title="技能 · 员工助手、官方市场、CodeAgent 专家和本机各家 AI 的技能，一处找、一处装" aria-label="技能" aria-controls="skill-plaza-page"><span class="btn-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16l1.5 4.5a3 3 0 0 1-5.5 1.6 3 3 0 0 1-4 1.2 3 3 0 0 1-4-1.2 3 3 0 0 1-5.5-1.6z"/><path d="M5 12v8h14v-8M10 20v-5h4v5"/></svg></span><span class="btn-label">技能</span></button>
+      <!-- 网页 Tab（2026-12-30，参考 AI HUB-C）：默认收在精简侧栏「更多」中，支持固定到侧栏；直达网页圆桌与常用 AI 官网。 -->
+      <button type="button" class="btn-shell-nav" id="btn-web-workspace" title="网页 · AI 网页会话与网页圆桌" aria-label="网页" aria-controls="web-workspace-page"><span class="btn-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c-3 3.5-3 14.5 0 18M12 3c3 3.5 3 14.5 0 18"/></svg></span><span class="btn-label">网页</span></button>
       <button type="button" class="btn-shell-nav" id="btn-assistant" title="助理 · 进展与下一步" aria-label="助理" aria-controls="terminal-panel"><span class="btn-icon" aria-hidden="true"><img src="assets/assistant/penguin.png" alt="" /></span><span class="btn-label">助理</span></button>
       <!-- 进展 Tab（2026-10-27，取代「开发」）：各长任务进展卡里的白话进展，等你拍板的事排在最前。 -->
       <button type="button" class="btn-shell-nav" id="btn-progress" data-progress-entry title="进展 · 各长任务的白话进展" aria-label="进展" aria-controls="progress-panel"><span class="btn-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21V4M4 4h11l-2 4 2 4H4"/><path d="M8 16h12M16 13l3 3-3 3"/></svg></span><span class="btn-label">进展</span></button>
