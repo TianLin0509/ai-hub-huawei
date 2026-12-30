@@ -626,6 +626,9 @@
     return no;
   }
 
+  // Qwen Code 没单独「设为默认」时，用公司线路里配置的默认模型（不一定是清单第一项）。界面、提交、恢复默认都用这一处。
+  const qwenConfiguredModel = (kind, options) => (kind === 'qwen' && companyApi.isCompany() && !hubDefaultModels[kind]
+    && options.some(option => option.id === qwenStatus?.defaultModel) ? qwenStatus.defaultModel : '');
   // 新建 Session 与群聊成员共用这一份纯计算结果。群聊不能复制一套静态枚举：
   // Codex 的 effort / fast 支持会随模型目录变化，复制后迟早与单会话弹窗漂移。
   function resolveSessionTuning(kind, modelId, selection = {}) {
@@ -644,7 +647,7 @@
       : resolveDefaultModel(kind, defaultModelConfig(), modelOptions.map(option => option.id));
     if (kind === 'qwen' && companyApi.isCompany()) {
       if (rawSelection.followDefault === false && /^hub-company\//.test(modelId)) model = modelId;
-      else if (!modelId && !hubDefaultModels[kind] && modelOptions.some(m => m.id === qwenStatus?.defaultModel)) model = qwenStatus.defaultModel;
+      else if (!modelOptions.some(option => option.id === modelId)) model = qwenConfiguredModel(kind, modelOptions) || model;
     }
     const effortOptions = EFFORT_KINDS.has(kind) ? effortOptionsFor(kind, model) : [];
     const kindDefaultEffort = defaultEffortFor(kind, { companyApi: companyApiKind(kind) });
@@ -1987,9 +1990,11 @@
     // 异步加载后的旧调参记忆可能覆盖卡片默认值；卡片存在时，它就是本次启动的选择。
     if (companyApiKind(selectedKind) && companyPick[selectedKind]) selectedModel = companyPickModel(selectedKind);
     const hasModels = options.length > 0 || selectedKind === 'codeagent';
+    // 没有模型但有模型卡（没配 Key 的 DSH）：照样显示，「用部门 API key」引导卡就在里面。
+    const useCards = companyApiKind(selectedKind) && !!companyProvider[selectedKind];
     const section = document.getElementById('new-session-config-section');
-    if (section) section.hidden = !hasModels;
-    if (label) label.hidden = !hasModels;
+    if (section) section.hidden = !hasModels && !useCards;
+    if (label) label.hidden = !hasModels && !useCards;
     grid.hidden = !hasModels;
     if (!hasModels) {
       // PowerShell 之类没有模型的 kind 整块 grid 隐藏。但提示条在 grid 外面，
@@ -2011,13 +2016,17 @@
         const field = document.getElementById(id);
         if (field) field.hidden = true;
       }
+      paintModelCards(useCards); // 不留上一个工具的模型卡
       return;
     }
 
     // 明确选了「跟随 CodeAgent」：保持空，不被 Hub 默认补回来（否则「改回跟随 CodeAgent」按钮出不来）。
+    // Qwen Code 没点选过、也没有上次的选择：跟着配置的默认模型走，清单先到、默认模型后到时也不停在第一项。
+    const qwenDefault = selectedKind === 'qwen' ? qwenConfiguredModel(selectedKind, options) : '';
     if (selectedKind === 'codeagent' && codeagentFollowCli && !modelTouchedByUser) selectedModel = '';
+    else if (qwenDefault && !modelTouchedByUser && !tuningMemory.get(selectedKind)?.model) selectedModel = qwenDefault;
     else if (!options.some(option => option.id === selectedModel)) {
-      selectedModel = companyApiKind(selectedKind) ? (options[0]?.id || '') : resolveDefaultModel(selectedKind, defaultModelConfig(), options.map(option => option.id));
+      selectedModel = companyApiKind(selectedKind) ? (options[0]?.id || '') : qwenDefault || resolveDefaultModel(selectedKind, defaultModelConfig(), options.map(option => option.id));
     }
     if (selectedKind === 'codeagent' && !options.length) selectedModel = '';
     // CodeAgent：「沿用」一项（值为空，不切换模型）知道所选账号的默认模型时就写成它，清单里不再重复列它。
@@ -2062,7 +2071,6 @@
     // CodeAgent 的模型选项（2026-10-20 隐藏，2026-10-29 用户要恢复）：默认一项是这个号启动会用的模型（main codeagent:models 的
     // defaultModel，和启动判断同一口径），不切换、不等；选别的模型启动时开一次 /model，选中的留作默认，下次就不用再等。
     const modelField = document.getElementById('new-session-model-field');
-    const useCards = companyApiKind(selectedKind) && !!companyProvider[selectedKind];
     if (modelField) modelField.hidden = useCards;
     // 选了服务器：模型由服务器上的 CodeAgent 自己定，本机模型清单对它没意义——下拉换成只读一句。
     const remoteModel = codeagentRemoteSelected();
@@ -3287,7 +3295,7 @@
         if (!config) {
           const ticket = ++companyReadRevision;
           config = ipcRenderer.invoke('company-api:get').then(result => {
-            if (!result?.ok) throw new Error('模型配置读取失败');
+            if (!result?.ok) throw new Error('没读到模型和线路设置，请稍后重试');
             if (ticket > appliedCompanyRevision && result.proxy !== undefined) {
               appliedCompanyRevision = ticket;
               companyProxyStatus = result.proxy;
@@ -3435,38 +3443,44 @@
       });
     }
     // ZCode（公司版）：公司线路的模型；装没装也在这里拿。
+    const statusReadFailed = (tag, clear, error) => {
+      console.warn(tag, error.message);
+      clear();
+      if (!options.background) throw new Error(error?.message || '没读到模型和线路设置，请稍后重试');
+      return null;
+    };
     if (base === 'glm' && ZCODE_ON) return ipcRenderer.invoke('zcode:status', { background: !!options.background }).then(status => {
       if (Array.isArray(status?.models) && status.models.length) setRuntimeModelOptions('glm', status.models.filter(m => m.id));
       zcodeStatus = status?.enabled ? status : null;
       return status;
-    }).catch(error => { console.warn('[zcode-status]', error.message); zcodeStatus = null; return null; });
+    }).catch(error => statusReadFailed('[zcode-status]', () => { zcodeStatus = null; }, error));
     // Qwen Code：Hub 模型线路（公司版公司线路排最前）；装没装也在这里拿。没有线路时保留原来的模型清单，由提示说明缺什么。
     if (base === 'qwen') return ipcRenderer.invoke('qwen:status', { background: !!options.background }).then(status => {
       if (Array.isArray(status?.models) && status.models.length) setRuntimeModelOptions('qwen', status.models.filter(m => m.id), { keepEmpty: !!status.companyRoute });
       qwenStatus = status || null;
       return status;
-    }).catch(error => { console.warn('[qwen-status]', error.message); qwenStatus = null; return null; });
+    }).catch(error => statusReadFailed('[qwen-status]', () => { qwenStatus = null; }, error));
     // Kimi Code：Kimi 自己的模型 + Hub 模型线路（公司版公司线路排最前）；装没装也在这里拿。
     if (base === 'kimi') return ipcRenderer.invoke('kimi:status', { background: !!options.background }).then(status => {
       if (Array.isArray(status?.models) && status.models.length) setRuntimeModelOptions('kimi', status.models.filter(m => m.id));
       kimiStatus = status || null;
       return status;
-    }).catch(error => { console.warn('[kimi-status]', error.message); kimiStatus = null; return null; });
+    }).catch(error => statusReadFailed('[kimi-status]', () => { kimiStatus = null; }, error));
     if (base === 'hermes') return ipcRenderer.invoke('hermes:status', { background: !!options.background }).then(status => {
       setRuntimeModelOptions('hermes', (status?.models || []).filter(m => m.id));
       hermesStatus = status || null;
       return status;
-    }).catch(error => { console.warn('[hermes-status]', error.message); hermesStatus = null; return null; });
+    }).catch(error => statusReadFailed('[hermes-status]', () => { hermesStatus = null; }, error));
     if (base === 'opencode') return ipcRenderer.invoke('opencode:status', { background: !!options.background }).then(status => {
       setRuntimeModelOptions('opencode', (status?.models || []).filter(m => m.id));
       opencodeStatus = status || null;
       return status;
-    }).catch(error => { console.warn('[opencode-status]', error.message); opencodeStatus = null; return null; });
+    }).catch(error => statusReadFailed('[opencode-status]', () => { opencodeStatus = null; }, error));
     if (base === 'pi') return ipcRenderer.invoke('pi:status', { background: !!options.background }).then(status => {
       setRuntimeModelOptions('pi', (status?.models || []).filter(m => m.id));
       piStatus = status || null;
       return status;
-    }).catch(error => { console.warn('[pi-status]', error.message); piStatus = null; return null; });
+    }).catch(error => statusReadFailed('[pi-status]', () => { piStatus = null; }, error));
     if (require('../core/acp-profiles').isAcpKind(base)) return ipcRenderer.invoke('acp:settings:get').then(settings=>{
       const model=settings.providers?.[base]?.model;
       setRuntimeModelOptions(base,require('../core/acp-model-catalog').acpModelOptions(base,model));
@@ -3567,6 +3581,8 @@
       codexSpeedTier: c.codexSpeedTier,
       claudeProfile: c.claudeProfile,
     });
+    // 这次亲手点的公司型号：没有就报错说明可选的，不换别的。沿用默认或记住的不算，下架了直接换成可用的并提示。
+    if (c.modelTouched && opts.model && ['claude', 'codex', 'deepseek-acp', 'qwen'].includes(kind)) opts.strictModel = true;
     if (c.taskMode) opts.taskMode = c.taskMode;
     if (DEEPSEEK_ROUTE_KINDS.has(kind) && !companyApiKind(kind)) opts.deepseekRoute = c.deepseekRoute;
     if (kind === 'codeagent') opts.codeagentModelPick = c.modelTouched;
@@ -3643,9 +3659,11 @@
     if (company && plan.companyPick) plan.model = pickModelOf(kind, plan.companyPick);
     const options = launchModelOptions(kind);
     if (!options.length && kind !== 'codeagent') return;
+    const qwenDefault = kind === 'qwen' ? qwenConfiguredModel(kind, options) : '';
     if (kind === 'codeagent' && plan.codeagentFollowCli && !plan.modelTouched) plan.model = '';
-    else if (!options.some(option => option.id === plan.model)) {
-      plan.model = company ? (options[0]?.id || '') : resolveDefaultModel(kind, defaultModelConfig(), options.map(option => option.id));
+    else if (qwenDefault && !plan.modelTouched && !plan.savedTuning?.model) plan.model = qwenDefault;
+    else if (!options.some(option => option.id === plan.model) && !(plan.modelTouched && plan.model)) {
+      plan.model = company ? (options[0]?.id || '') : qwenDefault || resolveDefaultModel(kind, defaultModelConfig(), options.map(option => option.id));
     }
     if (kind === 'codeagent' && !options.length) plan.model = '';
     if (kind === 'codeagent') {
@@ -3810,6 +3828,26 @@
       const showStep = text => { if (submit) submit.textContent = text; };
       showStep(native ? '准备原生终端…' : '读取模型…');
       progress = startCreateProgress(submit, ownWindow);
+      // 顺序不能换：先读完模型和线路设置、补齐这次的选择，再校验登录、保存来源，最后建会话。
+      // 打开启动中心就点「启动」时，点下那一刻还没有选中的来源；先保存会漏掉它，会话就带着公司模型名走本机线路。
+      // 与群聊成员同一条准确性门：提交前等真实 Codex 模型目录并重新归一化，
+      // 避免快速点击把 fallback 中该模型不支持的 effort 送进 PTY。
+      // Antigravity 的清单只增加可选模型，默认模型始终有效；`agy models` 要起完整服务、
+      // 刷新登录（5–15 秒），创建会话不等它。
+      // 原生档不读模型清单、不核对模型与账号：它沿用 CLI 自己的账号、模型和权限。
+      // 清单一直没有回音时停下说明，不让「创建」一直占着（2026-12-22）。
+      if (!native && plan.kind !== 'gemini') await withinLimit(loadModelCatalog(plan.kind), CATALOG_LIMIT_MS, '读取模型清单超过 60 秒没有回应，请检查网络后重试');
+      // 清单刚到：按真清单核对这次的模型那一组（只改 plan）。窗口还是这一次、工具也没换时，界面跟着显示核对后的这组（与以前一致）。
+      if (plan.companyPick?.once && !sourceAvailable(plan.kind, plan.companyPick)) throw new Error('来源已变更，请重新选择模型。');
+      if (!native) {
+        settleCreatePlan(plan);
+        plan.companyProxyChoice = plan.companyPick?.personalOnly ? 'personal' : companyProxyAccountView.effectiveChoice(plan.companyAccountWanted, companyProxyStatus);
+      }
+      if (plan.companyPick?.once && plan.model !== plan.companyPick.model) throw new Error('该模型已不可用，请重新选择。');
+      if (!native && ownWindow() && selectedKind === plan.kind && !tuningTouchedByUser && tuningMemory.has(plan.kind)) applyTuningMemory(plan.kind);
+      if (!native && codeagentSelectionUnavailable(plan.kind, plan.codeagentAccount, plan.codeagentPoolPick) && !plan.remote) throw new Error('所选账号当前不可用，请到「Token」页登录或恢复使用后再试');
+      const companyAccount = !native && companyAccountShown(plan.kind, plan.companyPick) ? companyAccountState(plan.kind, plan.companyPick, plan.companyProxyChoice) : null;
+      if (companyAccount?.unavailable) throw new Error(companyAccount.note);
       // 模型卡选的来源和保存的不同：先写回「自有 API」里这个工具的设置（反代随之启动），下次打开默认就是它。
       if (companyApiKind(plan.kind)) {
         if (plan.companyPick?.personalOnly && (companyProxyStatus?.shared || companyProxyAccountView.personalLoginFailed(companyProxyStatus))) {
@@ -3823,21 +3861,6 @@
           if (!saved || !saved.ok) throw new Error((saved && saved.error) || '模型来源保存失败');
         }
       }
-      // 与群聊成员同一条准确性门：提交前等真实 Codex 模型目录并重新归一化，
-      // 避免快速点击把 fallback 中该模型不支持的 effort 送进 PTY。
-      // Antigravity 的清单只增加可选模型，默认模型始终有效；`agy models` 要起完整服务、
-      // 刷新登录（5–15 秒），创建会话不等它。
-      // 原生档不读模型清单、不核对模型与账号：它沿用 CLI 自己的账号、模型和权限。
-      // 清单一直没有回音时停下说明，不让「创建」一直占着（2026-12-22）。
-      if (!native && plan.kind !== 'gemini') await withinLimit(loadModelCatalog(plan.kind), CATALOG_LIMIT_MS, '读取模型清单超过 60 秒没有回应，请检查网络后重试');
-      // 清单刚到：按真清单核对这次的模型那一组（只改 plan）。窗口还是这一次、工具也没换时，界面跟着显示核对后的这组（与以前一致）。
-      if (plan.companyPick?.once && !sourceAvailable(plan.kind, plan.companyPick)) throw new Error('来源已变更，请重新选择模型。');
-      if (!native) settleCreatePlan(plan);
-      if (plan.companyPick?.once && plan.model !== plan.companyPick.model) throw new Error('该模型已不可用，请重新选择。');
-      if (!native && ownWindow() && selectedKind === plan.kind && !tuningTouchedByUser && tuningMemory.has(plan.kind)) applyTuningMemory(plan.kind);
-      if (!native && codeagentSelectionUnavailable(plan.kind, plan.codeagentAccount, plan.codeagentPoolPick) && !plan.remote) throw new Error('所选账号当前不可用，请到「Token」页登录或恢复使用后再试');
-      const companyAccount = !native && companyAccountShown(plan.kind, plan.companyPick) ? companyAccountState(plan.kind, plan.companyPick, plan.companyProxyChoice) : null;
-      if (companyAccount?.unavailable) throw new Error(companyAccount.note);
       if (ownWindow()) paintTuning();
       showStep('准备目录…');
       if (plan.workspaceMode === 'scratch') plan.workspace = await createScratch('未命名任务');
@@ -3972,6 +3995,7 @@
         const shown = () => { const { state, text, tip } = selectedModelView(); return [state, text, tip].join('\n'); };
         const open = menuEl && menuEl.style.display !== 'none' && companyApiKind(selectedKind), before = open ? shown() : '';
         companyProxyStatus = status || null;
+        appliedCompanyRevision = ++companyReadRevision; // 推送比在途的读取新，晚到的旧状态不再盖回来
         if (!open) return;
         paintModelCards(); paintCompanyAccount();
         // 选中模型的可用状态变了（例如刚选好所在区域）：启动窗口的状态行跟着刷新。

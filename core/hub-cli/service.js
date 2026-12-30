@@ -277,7 +277,7 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
       const title = oneLine(args.title, 60) || oneLine(task, 30) || '经 hub 新建的会话';
       const opts = { cwd, title, workspaceLabel: title, openInBackground: true, modelCreationContext: `hub 命令 / 来自 ${me.title}`,
         ...(!codeagent ? {} : row.id === PERSONAL ? { codeagentAccount: 'personal' } : { codeagentAccount: 'pool', codeagentPoolPick: row.id }),
-        ...(model ? { model, ...(codeagent ? { codeagentModelPick: true } : {}) } : {}),
+        ...(model ? { model, ...(codeagent ? { codeagentModelPick: true } : { strictModel: true }) } : {}),
         ...(v.effort ? { effort: v.effort } : {}),
         ...(memberAccess ? { memberGuard: true, hubTeamMember: true } : {}) };
       let created;

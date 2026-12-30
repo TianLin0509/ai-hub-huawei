@@ -318,7 +318,7 @@ test('复核 r2 P1-3：批量删除不认「助理」页里的副本和常驻占
 test('复核 r2 P0-1：删除收尾的进程退出不再写回会话文件、不登记禁写；恢复后这个旧进程迟到的退出也一样', async () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'core', 'session-manager.js'), 'utf8');
   assert.match(src, /markSessionDeleted\(sessionId\) \{[\s\S]{0,400}entry\.deletedAt = Date\.now\(\)/);
-  assert.match(src, /if \(entry\.deletedAt && this\.openLeases\?\.has\(sessionId\) && !entry\.openReleaseReady\) entry\.openReleaseReady = true;\s*\n\s*if \(this\.openLeases\?\.has\(sessionId\) && !entry\.openReleaseReady\) \{\s*\n\s*return require\('\.\/session-store'\)\.flushSessionForRelease/);
+  assert.match(src, /if \(\(entry\.deletedAt \|\| entry\.abortedCreate\) && this\.openLeases\?\.has\(sessionId\) && !entry\.openReleaseReady\) entry\.openReleaseReady = true;[\s\S]{0,360}if \(this\.openLeases\?\.has\(sessionId\) && !entry\.openReleaseReady\) \{\s*\r?\n\s*return require\('\.\/session-store'\)\.flushSessionForRelease/);
   // 恢复：先等旧进程退净，等不到就拒绝
   const mh = fs.readFileSync(path.join(__dirname, '..', 'main', 'ipc', 'meeting-handlers.js'), 'utf8');
   assert.match(mh, /waitForSessionGone\(sessionManager, sid, \{ timeoutMs: 8000 \}\);\s*\n\s*if \(!gone\) return \{ ok: false/);

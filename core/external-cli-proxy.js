@@ -773,7 +773,8 @@ function applySyncInternal(dataDir, { env = process.env, homeDir = '', endpoint 
 
   const chosenAccount = account ? (account === 'personal' ? 'personal' : 'auto') : prevState.account;
   const pin = chosenAccount === 'personal' ? 'personal' : '';
-  const chosenModel = pm.launchModel(model || prevState.model, { dataDir });
+  // 这次点名了型号才严格核对；只是重新同步时，存着的旧型号下架了就换成可用的，外部终端不停在旧端口上。
+  const chosenModel = model ? pm.launchModel(model, { dataDir, strict: true }) : pm.launchModel(prevState.model, { dataDir });
   const originUrl = `http://127.0.0.1:${ep.port}`;
   const claudeToken = pm.sessionKey(ep, 'ext_claude', pin);
   const codexToken = pm.sessionKey(ep, 'ext_codex', pin);

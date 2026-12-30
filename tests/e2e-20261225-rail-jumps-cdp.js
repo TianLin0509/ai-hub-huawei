@@ -37,11 +37,14 @@ const catOf = id => CATS.find(c => c.items.includes(id))?.id || (['btn-profile',
     const lands = async (name, id) => {
       const cat = catOf(id);
       // 这一类有几个功能就该有页签条，并且当前页签就是它；只有一个功能的不该有页签条。
-      let w, ok = false; for (const end = Date.now() + 5000; Date.now() < end && !ok; await sleep(100)) { w = await where(); ok = w.page === id && w.cat === cat && (['office', 'info', 'ability'].includes(cat) ? w.tab === id : !w.tab); }
+      let w, ok = false; for (const end = Date.now() + 5000; Date.now() < end && !ok; await sleep(100)) {
+        w = await c.eval(`(()=>{const g=require('./'+'rail-categories').CATS.find(x=>x.id===${j(cat)}),n=g?g.items.map(i=>document.getElementById(i)).filter(b=>b&&!b.hidden&&b.style.display!=='none').length:0;return{cat:document.querySelector('#rail-cats .rail-cat.on')?.dataset.key||(document.getElementById('rail-me').classList.contains('on')?'me':''),tab:document.querySelector('#cat-tabs .cat-tab.on')?.dataset.key||'',page:document.querySelector('#scene-rail .cw-current')?.id||'',many:n>1}})()`);
+        ok = w.page === id && w.cat === cat && (w.many ? w.tab === id : !w.tab);
+      }
       check(name, ok, w);
     };
     const goHome = async () => { await click('#rail-cats [data-key="chat"]'); await until(`document.querySelector('#scene-rail .cw-current')?.id==='btn-home'`, '回到主页'); };
-    await until(`document.querySelectorAll('#rail-cats .rail-cat').length===6&&!document.querySelector('.boot-splash-layer')&&typeof themeController==='object'`, '界面就绪', 60000);
+    await until(`document.querySelectorAll('#rail-cats .rail-cat:not([data-seasonal])').length===6&&!document.querySelector('.boot-splash-layer')&&typeof themeController==='object'`, '界面就绪', 60000);
     await sleep(2000); await c.eval(`document.querySelectorAll('dialog[open]').forEach(d=>d.close())`);
 
     for (const [page, id] of [['rooms', 'btn-company-rooms'], ['meeting', 'btn-company-meeting'], ['attendance', 'btn-company-attendance'], ['forum', 'btn-company-forum'], ['assistant', 'btn-company-assistant']]) {
@@ -82,7 +85,9 @@ const catOf = id => CATS.find(c => c.items.includes(id))?.id || (['btn-profile',
     }
     await click('#rail-me'); await sleep(300); const menu = await c.eval(`document.querySelector('.rail-me-menu').innerText`); check('英文头像菜单不漏中文', !/[\u4e00-\u9fff]/.test(menu), menu); await shot('英文-头像菜单'); await click('#rail-me');
     await c.eval(`require('electron').ipcRenderer.invoke('i18n:set-language','zh')`); await sleep(1200);
-    const back = await c.eval(`[...document.querySelectorAll('.rail-cat-name')].map(e=>e.textContent)`); check('切回中文，大类名还原', j(back) === j(CATS.map(x => x.name)), back);
+    const back = await c.eval(`[...document.querySelectorAll('#rail-cats .rail-cat')].map(e=>e.querySelector('.rail-cat-name').textContent)`);
+    const shownCats = await c.eval(`[...document.querySelectorAll('#rail-cats .rail-cat')].map(e=>e.dataset.key)`);
+    check('切回中文，大类名还原', j(back) === j(CATS.filter(x => shownCats.includes(x.id)).map(x => x.name)), back);
 
     const style = await c.eval(`document.documentElement.dataset.cardStyle||''`);
     await c.eval(`void(document.documentElement.dataset.cardStyle='clean')`); await sleep(300);
@@ -110,11 +115,11 @@ const catOf = id => CATS.find(c => c.items.includes(id))?.id || (['btn-profile',
     // 老用户升级：开着精简侧栏的，新侧栏要有完整底板；提示出现一次。用清爽界面的先不提示，切到经典界面再提示。
     const base = await c.eval(`(()=>{const s=getComputedStyle(document.getElementById('scene-rail'));return s.backgroundColor})()`);
     const reload = async js => { await c.eval(`void(()=>{localStorage.removeItem('hub.railGroups.v1');localStorage.setItem('hub.navigationExpanded','true');${js}})()`); await c.send('Page.reload'); await sleep(1500);
-      await until(`document.querySelectorAll('#rail-cats .rail-cat').length===6&&!document.querySelector('.boot-splash-layer')&&typeof themeController==='object'`, '重新载入', 60000); };
+      await until(`document.querySelectorAll('#rail-cats .rail-cat:not([data-seasonal])').length===6&&!document.querySelector('.boot-splash-layer')&&typeof themeController==='object'`, '重新载入', 60000); };
     const tip = () => c.eval(`[...document.querySelectorAll('body *')].some(e=>e.children.length===0&&/左侧功能归成了 6 类/.test(e.textContent)&&e.getClientRects().length>0)`);
     await reload(`localStorage.setItem('hub.compactRail.v1',JSON.stringify({enabled:true,pins:[]}))`);
     let seen = false; for (let i = 0; i < 70 && !seen; i++) { seen = await tip(); if (!seen) await sleep(100); }
-    const now = await c.eval(`(()=>{const s=getComputedStyle(document.getElementById('scene-rail'));return{bg:s.backgroundColor,compact:document.documentElement.hasAttribute('data-hub-compact'),n:[...document.querySelectorAll('#rail-cats .rail-cat')].length}})()`);
+    const now = await c.eval(`(()=>{const s=getComputedStyle(document.getElementById('scene-rail'));return{bg:s.backgroundColor,compact:document.documentElement.hasAttribute('data-hub-compact'),n:[...document.querySelectorAll('#rail-cats .rail-cat:not([data-seasonal])')].length}})()`);
     check('开着精简侧栏的老用户：底板完整、6 类都在', now.compact && now.bg === base && now.n === 6, { ...now, 平时: base }); check('老用户看到一次切换提示', seen); await shot('精简侧栏');
     await reload(`localStorage.removeItem('hub.compactRail.v1');const s=require('../core/card-view-style');localStorage.setItem(s.STORAGE_KEY,JSON.stringify(s.userRecord('clean')))`);
     await sleep(6500); check('清爽界面不出现侧栏提示，也不记成已读', await c.eval(`document.documentElement.dataset.cardStyle==='clean'`) && !await tip() && !await c.eval(`JSON.parse(localStorage.getItem('hub.railGroups.v1')||'{}').told`));

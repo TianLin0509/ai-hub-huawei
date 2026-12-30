@@ -257,26 +257,33 @@ function sumTokens(a, b) {
   return a + b;
 }
 
-async function personalChat({ messages, signal, check, progress, maxTokens = 4096, timeoutMs = 145000 }) {
+const fastModel = id => /flash|lite|mini|turbo/i.test(id);
+function personalModels(dataDir) {
+  return require('../company-proxy/model-catalog.cjs').readCache(dataDir)?.accounts?.personal?.models;
+}
+
+async function personalChat({ dataDir = require('../data-dir').getHubDataDir(), messages, signal, check, progress, maxTokens = 4096, timeoutMs = 145000, model: want = '', fast = true, onText }) {
   const client = require('../feature-runtime/client');
   const proxy = require('../company-model-proxy');
-  const dataDir = require('../data-dir').getHubDataDir();
   if (require('../lan-pool').read(dataDir).client?.enabled) throw Error('shared');
   // 复用按需启动与目录等待。普通功能路由允许轮换账号，不直接拿它发送私聊。
-  await client.routeFor({ source: 'company', feature: 'annual-badges', signal });
+  await client.routeFor({ dataDir, source: 'company', feature: 'annual-badges', signal });
   signal.throwIfAborted();
-  const catalog = require('../company-proxy/model-catalog.cjs');
-  const models = catalog.readCache(dataDir)?.accounts?.personal?.models;
-  const model = models?.find(x => /flash|lite|mini|turbo/i.test(x.id)) || models?.[0];
   const release = await require('../feature-runtime/scheduler').acquire({ signal, maxWaitMs: 15000 });
   try {
+    // 排队期间本人权限和共享设置都可能变化，在真正发送前按本人的最新清单核对。
+    if (require('../lan-pool').read(dataDir).client?.enabled) throw Error('shared');
+    const models = personalModels(dataDir);
+    const model = want ? models?.find(x => x.id === want) : (fast && models?.find(x => fastModel(x.id))) || models?.[0];
+    if (want && !model) throw Object.assign(Error('所选模型已不在本人 CodeAgent 的目录里，请重新选择'), { code: 'MODEL_SELECTION_CHANGED', user: true });
     const route = proxy.dshRoute({ dataDir, sessionId: 'annual-badges', account: 'personal', model: model?.id });
     if (!/^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(route.baseURL) || !route.key.endsWith('.annual-badges__pin_personal')) throw Error('shared');
+    if (want && route.model !== want) throw Object.assign(Error('所选公司模型已经变化，请重新选择'), { code: 'MODEL_SELECTION_CHANGED', user: true });
     check();
     signal.throwIfAborted();
     progress('model');
     return await client.chat({ ...route, messages, signal, forbidRedirect: true, maxTokens,
-      timeoutMs, thinking: false, onText: () => progress('writing') });
+      timeoutMs, thinking: false, onText: t => { progress('writing'); onText?.(t); } });
   } finally { release(); }
 }
 
@@ -288,23 +295,26 @@ async function pool(list, limit, fn) {
     while (next < list.length) { const k = next++; await fn(list[k], k); }
   }));
 }
-const DEADLINE_MS = 420000, PERSON_MS = 120000, SELF_MS = 150000;
+const DEADLINE = 420000, PERSON = 120000, SELF = 150000;
 
-async function enrich(result, materials, { signal, check: alive, progress, chat = personalChat, issues, concurrency = 2 }) {
+// self=false：只写伙伴卡，不写自画像（单独分析某个人）。onPerson(序号, {state, chars, card})：每位的实时进展。
+// limits / agent：后端不同，时限和报错里的称呼不同（命令行外壳比接口慢）。
+async function enrich(result, materials, { signal, check: alive, progress, chat = personalChat, issues, concurrency = 2, self: wantSelf = true, onPerson, limits = {}, agent = '个人 CodeAgent' }) {
+  const { deadline: DEADLINE_MS = DEADLINE, person: PERSON_MS = PERSON, self: SELF_MS = SELF } = limits;
   if (!materials.some(m => m?.segs?.length)) return { fallback: '没有适合分析的文字样本' };
   const timeout = AbortSignal.timeout(DEADLINE_MS);
   const combined = AbortSignal.any([signal, timeout]);
   const started = Date.now();
   let tokens = null, done = 0, lastError = null, fatal = null, badReply = false;
-  const total = result.people.length + 1;
-  const ask = async (messages, maxTokens, timeoutMs) => {
+  const total = result.people.length + (wantSelf ? 1 : 0);
+  const ask = async (messages, maxTokens, timeoutMs, onText) => {
     alive(); combined.throwIfAborted();
-    const reply = await chat({ messages, signal: combined, check: alive, progress: () => {}, maxTokens, timeoutMs: Math.max(1000, Math.min(timeoutMs, DEADLINE_MS - (Date.now() - started))) });
+    const reply = await chat({ messages, signal: combined, check: alive, progress: () => {}, onText, maxTokens, timeoutMs: Math.max(1000, Math.min(timeoutMs, DEADLINE_MS - (Date.now() - started))) });
     combined.throwIfAborted(); alive();
     tokens = sumTokens(tokens, usageTokens(reply?.usage));
     return reply?.content;
   };
-  const isFatal = e => timeout.aborted || e?.message === 'shared' || ['auth', 'rate'].includes(require('../feature-runtime/failure').classify(e, { source: 'company' }).kind);
+  const isFatal = e => timeout.aborted || e?.message === 'shared' || e?.code === 'MODEL_SELECTION_CHANGED' || ['auth', 'rate'].includes(require('../feature-runtime/failure').classify(e, { source: 'company' }).kind);
   progress('connecting');
   const cards = Array(result.people.length).fill(null);
   try {
@@ -312,11 +322,13 @@ async function enrich(result, materials, { signal, check: alive, progress, chat 
       const mat = materials[k];
       try {
         if (!mat?.segs?.length) return;
-        progress('model', done, total);
         let raw;
         if (fatal) return;
+        progress('model', done, total);
+        onPerson?.(k, { state: 'running', chars: 0 });
+        let chars = 0;
         let content;
-        try { content = await ask(personMessages(p, mat), 2048, PERSON_MS); }
+        try { content = await ask(personMessages(p, mat), 2048, PERSON_MS, t => { chars += String(t || '').length; onPerson?.(k, { state: 'running', chars }); }); }
         catch (e) {
           if (signal.aborted) throw e;
           issues?.add('person.call'); lastError = e;
@@ -336,11 +348,12 @@ async function enrich(result, materials, { signal, check: alive, progress, chat 
         for (const r of v.other || []) issues?.add('people.blocked.' + r.field + '.' + r.reason);
         if (v.blocked) issues?.add('people.blocked');
         cards[k] = v.card.relation ? v.card : { local: true };
-      } finally { done++; progress('model', done, total); }
+      } finally { done++; onPerson?.(k, { state: cards[k] && !cards[k].local ? 'done' : 'local', card: cards[k] }); progress('model', done, total); }
     });
     let self = null;
-    if (!fatal && cards.some(c => c && !c.local)) {
+    if (wantSelf && !fatal && cards.some(c => c && !c.local)) {
       try {
+        progress('self', done, total);
         const lines = myLines(materials);
         const content = await ask(selfMessages(result, cards, materials, lines), 3072, SELF_MS);
         let raw;
@@ -364,15 +377,16 @@ async function enrich(result, materials, { signal, check: alive, progress, chat 
     });
     if (!self && people.every(p => p.local)) {
       if (fatal || (lastError && !badReply)) throw fatal || lastError;
-      return { fallback: 'CodeAgent 的回答不完整或含不宜展示的内容', tokens };
+      return { fallback: '模型的回答不完整或含不宜展示的内容', tokens };
     }
-    return { people, self, mixed: !self || people.some(p => p.local), tokens, elapsedMs: Date.now() - started };
+    return { people, self, mixed: (wantSelf && !self) || people.some(p => p.local), tokens, elapsedMs: Date.now() - started };
   } catch (e) {
     signal.throwIfAborted();
     const kind = require('../feature-runtime/failure').classify(e, { source: 'company' }).kind;
     const reason = timeout.aborted ? '模型响应超时' : e.message === 'shared' ? '需要本机个人 CodeAgent，不能使用共享通道'
-      : ({ auth: '请重新登录 CodeAgent', rate: '个人额度不足或服务繁忙', timeout: '模型响应超时', stream: '模型回复中断' })[kind];
-    return { fallback: reason || '本机个人 CodeAgent 暂不可用，请检查登录和网络', tokens };
+      : e.code === 'MODEL_SELECTION_CHANGED' ? '所选模型或来源已经变化，请重新选择'
+      : ({ auth: agent === '个人 CodeAgent' ? '请重新登录 CodeAgent' : agent + ' 登录或密钥已失效', rate: '个人额度不足或服务繁忙', timeout: '模型响应超时', stream: '模型回复中断' })[kind];
+    return { fallback: reason || `${agent === '个人 CodeAgent' ? '本机个人 CodeAgent' : agent} 暂不可用，请检查登录和网络`, tokens };
   }
 }
-module.exports = { enrich, personalChat, validateCard, validateSelf, personMessages, selfMessages, myLines, peak, inspectField };
+module.exports = { enrich, personalChat, personalModels, fastModel, validateCard, validateSelf, personMessages, selfMessages, myLines, peak, inspectField };

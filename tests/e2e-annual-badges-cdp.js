@@ -22,6 +22,7 @@ const freePort = () => new Promise(resolve => { const s = net.createServer(); s.
   const shot = async name => { const s = await c.send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(out, name), Buffer.from(s.data, 'base64')); result.checks.push('screenshot ' + name); };
   try {
     hub = await launchIsolatedHub({ entryPath: repo, cwd: repo, dataDir, port: await freePort(), windowMode: 'hidden', label: 'annual-badges', extraEnv: {
+      APPDATA: path.join(root, 'appdata'), // 桌面端 WeLink 的登录文件在这下面，隔离测试不读真的
       AI_HUB_CODEAGENT_COMMAND: path.join(repo, 'tests/fixtures/codeagent-pool-fake/codeagent.cmd'),
       AI_HUB_CODEAGENT_CONFIG_DIR: path.join(root, 'personal'), AI_HUB_CODEAGENT_POOL_SCAN_ROOT: path.join(root, 'scan'),
       CLAUDE_CONFIG_DIR: path.join(root, 'unused-claude'), CODEX_HOME: path.join(root, 'unused-codex'), HUB_SESSION_SEARCH_DISABLE_NATIVE: '1',
@@ -39,10 +40,12 @@ const freePort = () => new Promise(resolve => { const s = net.createServer(); s.
       for (const type of ['mousePressed', 'mouseReleased']) await c.send('Input.dispatchMouseEvent', { type, button: 'left', clickCount: 1, ...point });
     };
 
-    await click('#btn-company-assistant');
+    const { railClick } = require('./helpers/rail-nav');
+    await railClick(c, click, 'btn-company-assistant');
     await until("!!document.querySelector('[data-ca=annual-badges]')");
     await until("require('electron').ipcRenderer.invoke('company-assistant:status').then(x=>x.archive?.available===true)", 45000);
     await shot('20261218-badges-entry.png');
+    await c.eval('delete window.__annualBadgesShow'); // 本脚本只验旧弹窗；新页签见 e2e-annual-badges-tab-cdp.js
     await click('[data-ca=annual-badges]');
     const ui = s => "document.getElementById('annual-badges-host')?.shadowRoot?.querySelector("+JSON.stringify(s)+")";
     const press = async s => {

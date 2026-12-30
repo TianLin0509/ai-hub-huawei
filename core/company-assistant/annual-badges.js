@@ -109,14 +109,23 @@ const SECRET_KEY = String.raw`(?:密码|口令|密钥|秘钥|验证码|校验码
 const SECRET_ASSIGNED = new RegExp(String.raw`((?:${SECRET_KEY}|(?<![A-Za-z])pass(?![A-Za-z]))["']?\s*(?:(?:是|为|改成|改为|设为)\s*[:=]?|[:=])\s*["'“]?\s*)([^\s，。；、,;"'”]+)`, 'gi');
 const SECRET_BARE = new RegExp(String.raw`(${SECRET_KEY}["']?\s*)([A-Za-z0-9!#$%^&*._~+/=@()-]{4,})`, 'gi');
 const SECRET_LONE = [/(?<![A-Za-z0-9-])sk-[A-Za-z0-9_-]{16,}/g, /(\bBearer\s+)[A-Za-z0-9._~+/-]{8,}=*/gi];
-const QUESTION = /^(?:多少|什么|啥|是啥|是什么|忘了|过期|不对|错了|改了|对吗|吗)/;
+// 口语里的说法：「密码就是 X」「密码还是 X」「密码我改成 X 了」「key 是 X」，账号和密码连写，命令行里带的密码。只认像凭据的值，「token 就是贵」这种话不动。
+const SECRET_SAID = new RegExp(String.raw`((?:${SECRET_KEY}|(?<![A-Za-z])key(?![A-Za-z]))["']?\s*(?:我|你|已经|已|现在|都|又|就|还|仍|先|统一|默认|暂时|一直|改|换|设|重置|更新)*(?:是|为|成|叫|用|[:=])\s*(?:了\s*)?["'“]?)([\x21-\x2b\x2d-\x3a\x3c-\x7e]{4,})`, 'gi');
+const SECRET_TALK = new RegExp(String.raw`((?:密码|口令|密钥|秘钥|私钥)(?!页|框|功能|模块|规则|策略|长度|强度|位数|校验|管理|登录|服务)\s*[\u4e00-\u9fa5]{0,6}?(?:是|为|成|叫|用)\s*(?:了\s*)?["'“]?)([\x21-\x2b\x2d-\x3a\x3c-\x7e]{4,})`, 'g'); // 密码类中间夹什么话都算；token、key 只认上面那些词
+const SECRET_PAIR = /((?<![A-Za-z0-9])(?:admin|administrator|root|user(?:name)?|账号|用户名?)\s*[/:]\s*)([\x21-\x2b\x2d-\x3a\x3c-\x7e]{6,})/gi;
+const SECRET_FLAG = /(\bsshpass\s+-p\s*|\s--?(?:password|passwd|token|secret|api[_-]?key)(?:\s+|=))(\S{4,})/gi;
+const SECRET_TOKEN = /(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|xox[abprs]-[\w-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*)/g;
+const strong = v => !v.includes('/') && /\d/.test(v) && (/[!@#$%^&*]/.test(v) || (/[a-z]/.test(v) && /[A-Z]/.test(v)));
+const credential = v => !/^(?:ctrl|alt|shift|cmd|win|fn)\b/i.test(v) && (/[A-Za-z]/.test(v) && /[\d!@#$%^&*]/.test(v) || /^\d{6,}$/.test(v));
+const QUESTION = /^(?:多少|什么|啥|是啥|是什么|忘了|过期|不对|错了|改了|对吗|吗|不是)/;
 // 没有凭据时原样返回（不改全角标点）；有凭据时返回规范化后的打码文本。
 function maskSecrets(text) {
   const out = maskNorm(text);
   return out === norm(text) ? String(text) : out;
 }
 function maskNorm(text) {
-  let t = norm(text).replace(SECRET_LONE[0], MASK).replace(SECRET_LONE[1], '$1' + MASK);
+  let t = norm(text).replace(SECRET_LONE[0], MASK).replace(SECRET_LONE[1], '$1' + MASK).replace(SECRET_TOKEN, MASK).replace(SECRET_FLAG, '$1' + MASK);
+  for (const [re, like] of [[SECRET_TALK, credential], [SECRET_SAID, credential], [SECRET_PAIR, strong]]) t = t.replace(re, (m, key, v) => (!v.startsWith(MASK) && like(v) ? key + MASK : m));
   t = t.replace(SECRET_ASSIGNED, (m, key, v) => QUESTION.test(v) || v === MASK ? m : key + MASK);
   return t.replace(SECRET_BARE, (m, key, v) => {
     if (v.startsWith(MASK)) return m;
@@ -219,46 +228,94 @@ function counter(items) {
   };
 }
 
-async function analyze(archive, owner, settings, { now = Date.now(), signal, onSamples, onAccounts } = {}) {
-  if (!owner || archive.owner() !== owner || settings.archive === false) throw Error('unavailable');
+// 哪些私聊不能读：名字是人事、服务号、机器人之类 → 'name'；在忽略名单里 → 'ignored'；可以读 → ''。
+// 统计、单独补档、展示旧结果都用这一个判断。
+function exclusion(settings) {
   const ignore = ignoreMatcher(settings);
+  return ({ id, name = '', alias = '', group = false }) => {
+    if (!group && (privateName(name) || privateName(alias) || privateName(id))) return 'name'; // 群名里带「助手」「机器人」的照常看
+    if (ignore?.({ id, name }) || ignore?.({ id, name: alias }) ||
+        settings.ignoreConversations?.some(c => c?.id && (sameAccount(id, c.id) || sameAccount(c.id, id)))) return 'ignored';
+    return '';
+  };
+}
+
+// only：只分析这一个会话编号（「单独看看某个人」）；onProgress(已读会话数, 总数, 已读条数)。
+async function analyze(archive, owner, settings, { now = Date.now(), signal, onSamples, onAccounts, only = '', onProgress } = {}) {
+  if (!owner || archive.owner() !== owner || settings.archive === false) throw Error('unavailable');
+  const exclude = exclusion(settings);
   const isMine = account => sameAccount(account, owner) || settings.extraIds?.some(x => sameStrict(account, x)) === true;
-  const start = Date.UTC(new Date(now + ZONE).getUTCFullYear(), 0, 1) - ZONE;
-  const index = JSON.parse(await fs.promises.readFile(path.join(archive.root(owner), 'index.json'), 'utf8'));
+  const { year, start, end } = require('./annual-badges-season').yearRange(now);
+  // 长期档案还没建（新用户先导入了 WeLink 导出）：有导入就按空档案统计，两样都没有照旧报没有档案
+  let index;
+  try { index = JSON.parse(await fs.promises.readFile(path.join(archive.root(owner), 'index.json'), 'utf8')); }
+  catch (e) {
+    if (e.code !== 'ENOENT' || typeof archive.imports !== 'function' || !fs.existsSync(path.join(archive.imports().root(owner), 'index.json'))) throw e;
+    index = { owner, convs: {}, names: {} };
+  }
   if (index.owner !== owner || !index.convs || Array.isArray(index.convs) || typeof index.convs !== 'object') throw Error('account');
   const top = [];
-  let first = Infinity, last = 0, skipped = 0, partial = false, eligible = 0, total = 0, done = 0, convs = 0;
+  let first = Infinity, last = 0, skipped = 0, partial = false, allWhole = true, eligible = 0, total = 0, done = 0, convs = 0, wholeConvs = 0, wholeRows = 0, restFrom = Infinity;
   const excluded = { name: 0, ignored: 0 };
-  for (const [id, meta] of Object.entries(index.convs)) {
+  // 客户端导出补进来的记录另存在 imports/（原档案不改）；只在导出里出现、档案里没有的私聊也一起统计。
+  const imports = typeof archive.imports === 'function' ? archive.imports() : null;
+  const XI = require('./welink-export-import');
+  let imported = { convs: {}, files: {} }, importBroken = false;
+  try { if (imports) imported = imports.loadIndex(owner); } catch { importBroken = true; }
+  // 同一个人的账号大小写写法不同也算一个会话：档案里有的并到档案那一份，档案里没有的多份导出也只算一位；
+  // 旧版无 welink-cli 写成纯数字工号的导入键，若档案里出现唯一同号且同名的人，也并到同一位不重复计。
+  const samePerson = (a, b) => sameStrict(a, b) || String(a).toLowerCase() === String(b).toLowerCase();
+  const plainName = s => String(s || '').normalize('NFKC').replace(/[\s·.,，。()（）]/g, '').toLowerCase();
+  const welinkAcc = require('./welink-account');
+  const archPriv = Object.entries(index.convs || {}).filter(([, m]) => m?.group === false);
+  const digitToArch = new Map();
+  for (const [k, m] of Object.entries(imported.convs || {})) {
+    if (m?.group !== false || !/^\d{5,12}$/.test(k) || archPriv.some(([a]) => samePerson(a, k))) continue;
+    const impNames = new Set([m.name, ...(m.names || [])].map(plainName).filter(Boolean));
+    if (!impNames.size) continue;
+    const hits = archPriv.filter(([aid, am]) => welinkAcc.same(aid, k) && [index.names?.[aid], am?.name].map(plainName).some(n => n && impNames.has(n)));
+    if (hits.length === 1) digitToArch.set(k, hits[0][0]);
+  }
+  const sameConv = (archId, impKey) => samePerson(archId, impKey) || digitToArch.get(impKey) === archId;
+  const merged = { ...index.convs };
+  for (const [id, m] of Object.entries(imported.convs || {})) {
+    if (m?.group !== false || Object.keys(merged).some(k => merged[k]?.group === false && sameConv(k, id))) continue;
+    merged[id] = { name: m.name, group: false, backfill: 'none', count: 0, importOnly: true };
+  }
+  const importKeys = id => Object.keys(imported.convs || {}).filter(k => imported.convs[k]?.group === false && sameConv(id, k));
+  const Report = require('./annual-badges-report'), report = Report.createReport({ keywords: !only });
+  const entries = Object.entries(merged).filter(([id, m]) => m?.group === false && (!only || id === only || sameConv(id, only)));
+  let importedRows = 0, importedConvs = 0, importedFrom = Infinity;
+  let seenConvs = 0;
+  for (const [id, meta] of entries) {
     signal?.throwIfAborted();
+    onProgress?.(seenConvs++, entries.length, total);
     const alias = index.names?.[id];
     if (!valid(id) || meta?.group !== false || isMine(id)) continue;
     // 会话名本身是人事、服务号、机器人之类：整段排除。单条消息碰到敏感词不再连累整个会话（2026-12-20 定因：旧口径把聊得最多的 7 位都剔掉了）。
-    if (privateName(meta.name) || privateName(alias) || privateName(id)) { excluded.name++; continue; }
-    if (ignore?.({ id, name: meta.name }) || ignore?.({ id, name: alias }) ||
-        settings.ignoreConversations?.some(c => c?.id && (sameAccount(id, c.id) || sameAccount(c.id, id)))) { excluded.ignored++; continue; }
+    // 导出里写的名字也核对：和档案里的名字不一样时，忽略其中任何一个都算
+    const keys = imports ? importKeys(id) : [];
+    const why = [meta.name, ...keys.flatMap(k => imported.convs[k].names || [imported.convs[k].name])].map(n => exclude({ id, name: n, alias })).find(Boolean) || '';
+    if (why) { excluded[why]++; continue; }
     convs++;
     if (meta.backfill === 'done') done++;
-    const seen = new Set(), items = [];
+    const seen = new Set(), items = [], kept = [];
     const name = displayName(alias || meta.name, id);
     let lines = 0, mentions = 0;
-    try {
-      const input = fs.createReadStream(archive.file(owner, id), { encoding: 'utf8', signal });
-      const reader = createInterface({ input, crlfDelay: Infinity });
-      try {
-        for await (const line of reader) {
-          if (++lines % 512 === 0) { await yieldLoop(); signal?.throwIfAborted(); }
-          let row;
-          try { row = JSON.parse(line); } catch { skipped++; continue; }
-          if (!Number.isSafeInteger(row?.at) || row.at <= 0) { skipped++; continue; }
-          if (row.at < start || row.at > now) continue;
+    const tally = report.person(id);
+    // 导入校验已核实的备用工号一并算作这位伙伴，避免双工号导入成功却在统计里被丢掉
+    const peerAlts = keys.flatMap(k => imported.convs[k]?.alts || []).filter(a => a && valid(a) && !isMine(a));
+    const isPeer = a => sameAccount(a, id) || peerAlts.some(x => sameAccount(a, x));
+    const take = row => {
+          if (!Number.isSafeInteger(row?.at) || row.at <= 0) { skipped++; return; }
+          if (row.at < start || row.at > end) return;
           const key = String(row.id ?? '');
           // 与分身使用相同的账号写法规则。私聊另一端和本人都匹配时宁可丢弃。
-          const mine = isMine(row.a), other = sameAccount(row.a, id);
+          const mine = isMine(row.a), other = isPeer(row.a);
           if (!key || /^\d+-\d+$/.test(key) || !valid(row.a) || mine === other ||
               (row.m && !mine) || /RECALL|REVOKE|SYSTEM|NOTIFY|NOTICE|ROBOT/i.test(row.ct) ||
-              /撤回了一条消息|消息已撤回/.test(row.t) || isAutoReply(row.t)) { skipped++; continue; }
-          if (seen.has(key)) continue;
+              /撤回了一条消息|消息已撤回/.test(row.t) || isAutoReply(row.t)) { skipped++; return; }
+          if (seen.has(key)) return;
           seen.add(key);
           const item = indicators(row, mine);
           const isText = (!row.ct || /^(?:TEXT|TEXT_MSG|TEXT_MESSAGE)$/i.test(row.ct)) && typeof row.t === 'string';
@@ -276,16 +333,48 @@ async function analyze(archive, owner, settings, { now = Date.now(), signal, onS
               }
             }
           }
+          tally.take(row, mine);
           items.push(item);
+    };
+    let missing = false;
+    if (!meta.importOnly) try {
+      const input = fs.createReadStream(archive.file(owner, id), { encoding: 'utf8', signal });
+      const reader = createInterface({ input, crlfDelay: Infinity });
+      try {
+        for await (const line of reader) {
+          if (++lines % 512 === 0) { await yieldLoop(); signal?.throwIfAborted(); }
+          let row;
+          try { row = JSON.parse(line); } catch { skipped++; continue; }
+          if (imports && Number.isSafeInteger(row?.at)) kept.push({ at: row.at, a: row.a, t: row.t });
+          take(row);
         }
       } finally { reader.close(); input.destroy(); }
     } catch (e) {
       signal?.throwIfAborted();
       if (!['ENOENT', 'EBUSY', 'EACCES', 'EPERM', 'EIO'].includes(e.code)) throw e;
-      partial = true;
-      continue;
+      missing = true;
     }
-    if (meta.backfill !== 'done' || meta.lastError || meta.resume || meta.count > lines) partial = true;
+    let importReadFailed = false;
+    if (keys.length) {
+      let extra = [];
+      // 档案行与导入行都把已核实的对方主/备用工号归到主会话号再去重，避免双工号重复计数或漏算
+      try {
+        const got = keys.map(k => ({ k, ...imports.readChecked(owner, k) }));
+        // 索引登记过有数据、文件却不见了或有坏行：能读的照算，但照实标没补全
+        if (got.some(g => g.broken || (g.missing && (imported.convs[g.k]?.rows || 0) > 0))) importReadFailed = true;
+        const toConv = r => (r.m || !r.a || isMine(r.a) || !isPeer(r.a) ? r : { ...r, a: id });
+        extra = XI.dedupe(kept.map(toConv), got.flatMap(g => g.rows).map(toConv));
+      } catch { extra = []; importReadFailed = true; }
+      const before = items.length;
+      let fed = 0; for (const row of extra) { if (++fed % 512 === 0) { await yieldLoop(); signal?.throwIfAborted(); } take(row); }
+      if (items.length > before) { importedConvs++; importedRows += items.length - before; for (let i = before; i < items.length; i++) if (items[i].at < importedFrom) importedFrom = items[i].at; }
+    }
+    if (missing && !items.length) { partial = true; continue; }
+    // 档案没补完的会话，有客户端导出覆盖到报告年 1 月初的不再算「没补全」；任何一边读不全都照实算没补全。
+    const reached = !importReadFailed && keys.some(k => XI.reached(imported, k, start));
+    if (missing || importReadFailed || importBroken) partial = true;
+    const short = !reached && (meta.importOnly || meta.backfill !== 'done' || !!meta.lastError || !!meta.resume || meta.count > lines);
+    if (short) partial = true;
     if (!items.length) continue;
     items.sort((a, b) => a.at - b.at);
     const p = summarize(items);
@@ -293,6 +382,14 @@ async function analyze(archive, owner, settings, { now = Date.now(), signal, onS
     p.name = name;
     p.acct = id;
     p.mentions = mentions;
+    // 能确认从年初到现在没缺一段，才说「隔了多少天又聊起来」「今年才认识」：档案本身从年初就开始存，
+    // 或者有一份从年初开始的导出、并且和档案接得上（导出的最后一条不早于档案的第一条）
+    const oldest = kept.reduce((t, r) => Math.min(t, r.at), Infinity), early = start + 2 * DAY;
+    const upto = oldest !== Infinity ? oldest : Number.isFinite(index.createdAt) ? index.createdAt - 100 * DAY : now - 7 * DAY; // 档案里没有这位：导出至少要接到档案开始存的时候
+    const joined = reached && (Object.values(imported.files || {}).some(f => keys.some(k => f.conv === XI.h16(k)) && XI.reached({ files: { f } }, keys.find(k => f.conv === XI.h16(k)), start) && f.to >= upto));
+    const whole = !missing && !importReadFailed && !importBroken && (joined || (!short && (oldest < early || (Number.isFinite(index.createdAt) && index.createdAt - 100 * DAY < early))));
+    p.whole = whole; if (whole) { wholeConvs++; wholeRows += p.n; } else { allWhole = false; restFrom = Math.min(restFrom, p.first); }
+    p.tally = tally.done(items, p, { complete: whole });
     if (onSamples) p.items = items;
     top.push(p);
     top.sort((a, b) => b.n - a.n || b.d - a.d);
@@ -300,10 +397,13 @@ async function analyze(archive, owner, settings, { now = Date.now(), signal, onS
   }
   signal?.throwIfAborted();
   if (archive.owner() !== owner) throw Error('account');
-  if (!top.length) return { empty: true, skipped, partial, excluded };
+  onProgress?.(entries.length, entries.length, total);
+  if (!top.length) return { empty: true, year, skipped, partial, excluded };
   const work = profile(top);
   // 账号只交给 IPC 查部门（onAccounts），不进返回给页面的结果。
-  const people = top.map(({ samples, items, first, last, acct, ...p }, i) => ({ ...p, i }));
+  // 徽章名和那句话先按本机统计定，互不重复；有 Agent 时再由它改写。
+  const award = Report.badges(top.map(p => p.tally), start);
+  const people = top.map(({ samples, items, first, last, acct, tally, ...p }, i) => ({ ...p, ...award[i], fun: Report.fun(tally), i }));
   onAccounts?.(top.map(p => p.acct));
   onSamples?.(top.map(p => ({ ...material(p.items), count: counter(p.items) })));
   const runs = Array.isArray(index.runs) ? index.runs : [];
@@ -311,9 +411,15 @@ async function analyze(archive, owner, settings, { now = Date.now(), signal, onS
   // 「同步停了」按档案里最新一条私聊的时间判断：最近一次同步失败、且 36 小时没有新消息才算（个别会话没取全不算停）。
   const newest = Object.values(index.convs).reduce((t, m) => (m?.group === false && Number.isFinite(m.newestAt) && m.newestAt > t ? m.newestAt : t), 0);
   // 统计范围一行要和这里的数字逐项对得上（结果页「统计范围」）。
-  const scope = { from: day(first), to: day(last), convs: eligible, messages: total, backfill: [done, convs], excluded,
+  const scope = { from: day(first), to: day(last), convs: eligible, messages: total, whole: allWhole && !partial, backfill: [done, convs], excluded,
+    imported: importedRows ? { convs: importedConvs, messages: importedRows, from: day(importedFrom) } : null,
+    // 只给一部分人补了全年：有几位是全年的，其余最早从哪天算起，页面要写明，不能让人以为都从年初算
+    part: importedRows && wholeConvs < eligible ? { full: wholeConvs, share: Math.round(wholeRows * 100 / total), from: day(restFrom) } : null,
     archiveFrom: Number.isFinite(index.createdAt) ? day(index.createdAt - 100 * DAY) : null,
     lastOk: newest ? day(newest) : null, failing: !!(lastRun && !lastRun.ok && newest && now - newest > 36 * 3600000) };
-  return { people, work, first: day(first), last: day(last), eligible, skipped, partial, scope };
+  return { year, people, work, ...(only ? {} : { report: report.finish(top.map(p => p.acct), {
+    // 通讯录里认得的所有人（没聊过的、只在群里见过的、忽略名单里的）都不进关键词；忽略词同样
+    names: [...Object.values(index.names || {}), ...Object.values(merged).filter(m => m?.group === false).map(m => m.name), ...(settings.ignoreConversations || []).map(c => c?.name), ...Object.keys(index.names || {}), ...Object.keys(merged)],
+    hide: settings.ignoreKeywords || [] }) }), first: day(first), last: day(last), eligible, skipped, partial, scope };
 }
-module.exports = { analyze, hasTitle, material, holdReason, maskSecrets, hasSecret, isInstruction, spread };
+module.exports = { analyze, exclusion, hasTitle, material, holdReason, maskSecrets, hasSecret, isInstruction, spread };

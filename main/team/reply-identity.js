@@ -29,7 +29,21 @@ async function evidence(session, member, writerFor) {
   const last = await require('../../core/session-actual-model').readActualModel(session, { file });
   if (writerFor?.(session.id) !== writer || epoch !== writer?.modelSubmissionEpoch) return result;
   if (last?.model && (!floor || last.ts >= floor)) result.model = last.model;
+  // 刚在终端里 /model 换过、这一轮还没结束时，会话信息要等回合结束才更新：直接看原生记录里那一行。
+  if (result.model && session.codeagentRunMode !== 'serve') {
+    const since = Math.max(member.joinedAt || 0, session.modelSwitchConfirmedAt || 0, Number(writer?.startedAt) || 0, Number(session.spawnedAt) || 0);
+    const pick = await require('../../core/codeagent-terminal-model-choice').lastChoice(file, since).catch(() => null);
+    const id = pick && last.ts > pick.at ? pick.label.split(/\s+/)[0] : '';
+    // 换成的就是现在所选：那是启动时 Hub 替它选的，不算用户换过。
+    if (id && id.toLowerCase() !== String(session.fixedModel || session.currentModel?.id || '').toLowerCase()) result.terminalPick = id;
+  }
   return result;
+}
+
+// 入队以后用户自己换成了哪个型号：Hub 界面里换的（user）或终端里 /model 换的（cli）。系统自动替换的不算。
+function userPick(member, info, live) {
+  if (info?.terminalPick) return info.terminalPick;
+  return ['user', 'cli'].includes(live?.modelPinSource) && live.modelSwitchConfirmedAt > member.joinedAt ? live.fixedModel || '' : '';
 }
 
 function compare(member, info, live) {
@@ -37,6 +51,19 @@ function compare(member, info, live) {
   const requested = member.requestedModel;
   const model = info?.sid === member.sid && info.planId === member.planId && info.requested === requested &&
     info.askId === member.lastAsk?.id ? info.model : '';
+  const picked = model ? userPick(member, info, live) : '';
+  if (picked) {
+    const pickedCheck = compareReply(picked, model);
+    if (pickedCheck === 'match') return { model, note: '该成员已手动切换模型，本次由 ' + model + ' 作答。' };
+    if (pickedCheck === 'mismatch' && require('../../core/codeagent-models').isAutoModel(picked)) {
+      return { model, note: '该成员已手动切换为自动分流（' + picked + '），本轮实际由 ' + model + ' 作答。请以实际型号核对复核人。' };
+    }
+    if (pickedCheck === 'mismatch') {
+      return { model, mismatch: true,
+        note: '交卷模型不一致。已切换为 ' + picked + '，实际 ' + model + '。仅保留为进展，未计入交付。核对模型后再交卷，请勿重复发送。' };
+    }
+    return { model, unverified: true, note: '已切换为 ' + picked + '，尚未核实本轮实际作答模型。原文保留为进展，成员暂不收工。请先核对本轮记录。' };
+  }
   const check = compareReply(requested, model);
   if (check === 'match') return { model };
   // Auto 约定的是自动分流。只在本轮拿到实际型号、且成员仍使用原 Auto 配置时正常交卷。
@@ -46,9 +73,6 @@ function compare(member, info, live) {
       current && current.toLowerCase() === requested.toLowerCase()) {
     return { model, note: '该成员选择自动分流（' + requested + '），本轮实际由 ' + model + ' 作答。请以实际型号核对复核人。' };
   }
-  const chosen = live?.modelPinSource === 'user' && live.modelSwitchConfirmedAt > member.joinedAt &&
-    compareReply(live.fixedModel, model) === 'match';
-  if (chosen) return { model, note: '该成员已手动切换模型，本次由 ' + model + ' 作答。' };
   if (check === 'mismatch') return { model, mismatch: true,
     note: '交卷模型不一致。点名 ' + requested + '，实际 ' + model + '。仅保留为进展，未计入交付。核对模型后再交卷，请勿重复发送。' };
   return { model, unverified: true, note: '点名 ' + requested + '，尚未核实本轮实际作答模型。原文保留为进展，成员暂不收工。请先核对本轮记录。' };

@@ -37,11 +37,19 @@ test('companyLaunchValues / companyDshConfig：全局是网关时，这一个会
   assert.deepEqual([d.dshBackend, d.dshUpstream, d.dshApiModel], ['proxy', '', 'x']);
 });
 
-test('公司线路不把网关独有型号发给 CodeAgent，公司模型会话须明确告知点名不可用', () => {
+// 本机已有公司模型目录（没有目录时不判断型号在不在，原样往下传）。
+function withCatalog(dataDir) {
+  const catalog = require('../core/company-proxy/model-catalog.cjs');
+  catalog.writeCache(dataDir, { schema: 1, accounts: { personal: { models: catalog.BUILTIN.map(m => ({ ...m })) } } });
+  return dataDir;
+}
+test('公司线路不把网关独有型号发给 CodeAgent：默认换成公司型号，当场点名须明确告知不可用', t => {
   const proxy = require('../core/company-model-proxy');
-  const select = () => proxy.launchModel('Qwen/Qwen3-235B-A22B', { gateway: false });
-  if (coding) assert.throws(select, unavailable);
-  else assert.equal(select(), proxy.DEFAULT_MODEL);
+  const dataDir = withCatalog(fs.mkdtempSync(path.join(os.tmpdir(), 'company-pin-model-')));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const only = 'Qwen/Qwen3-235B-A22B';
+  assert.equal(proxy.launchModel(only, { gateway: false, dataDir }), proxy.companyDefaultModel(dataDir));
+  if (coding) assert.throws(() => proxy.launchModel(only, { gateway: false, dataDir, strict: true }), unavailable);
   assert.equal(proxy.launchModel('', { gateway: false }), proxy.DEFAULT_MODEL);
 });
 
@@ -61,6 +69,7 @@ function dshSandbox(t) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const data = path.join(root, 'data');
   fs.mkdirSync(proxy.proxyDir(data), { recursive: true });
+  withCatalog(data);
   fs.writeFileSync(proxy.endpointFile(data), JSON.stringify({ port: 18080, key: 'a'.repeat(40) }));
   fs.mkdirSync(path.join(data, 'api-gateway'), { recursive: true });
   const gateway = require('../core/api-gateway');
@@ -85,13 +94,8 @@ test('DSH：公司模型会话恢复时全局已是网关 → 仍按公司模型
   assert.equal(build({ model: gatewayOnly }).model, gatewayOnly);
   const drifted = () => build({ model: company });
   const pinnedGatewayName = () => build({ companyRoute: 'proxy', model: gatewayOnly });
-  if (coding) {
-    assert.throws(drifted, unavailable);
-    assert.throws(pinnedGatewayName, unavailable);
-  } else {
-    assert.equal(drifted().model, gatewayOnly);
-    assert.equal(pinnedGatewayName().model, company);
-  }
+  assert.equal(drifted().model, gatewayOnly);
+  assert.equal(pinnedGatewayName().model, company);
 });
 function proxyDefault() { return require('../core/company-model-proxy').DEFAULT_MODEL; }
 
@@ -107,7 +111,7 @@ test('改建（关掉再新建）与休眠恢复都带回公司模型线路；se
   assert.match(sm, /companyPinned\(kind, s\.info \|\| \{\}, !!getConfigValues\(\)\.COMPANY_CLI\) \? require\('\.\/api-source-route'\)\.companyLaunchValues/);
   // 线路记录（companyRoute）和 DSH 的卡片作用域都按固定后的配置算，不按全局
   assert.match(sm, /isDshCli \? \(\['proxy', 'api'\]\.includes\(dshLaunchConfig\(\)\.dshBackend\)/);
-  assert.match(sm, /cardRunMode\.dshCardScope\(dshLaunchConfig\(\), opts\)/);
+  assert.match(sm, /cardRunMode\.dshCardScope\(dshLaunchConfig\(\), \{ \.\.\.opts, \.\.\.scopeModel \}\)/);
 });
 
 test('休眠恢复 meta → overlay 也保留 companyRoute=proxy（原地重建、回落改建）', () => {
@@ -139,7 +143,7 @@ test('P1-1 反代就绪检查：固定公司模型的会话走「等公司上游
   const start = src.indexOf('async function ensureSessionLaunchAuth');
   const fn = src.slice(start, src.indexOf('// Both checks are read-only', start));
   assert.match(fn, /const companyPin = !featureGateway && !apiSource && require\('\.\/core\/api-source-route'\)\.companyPinned\(kind, opts \|\| \{\}, !!getHubConfig\(\)\.companyCli\);/);
-  assert.match(fn, /if \(featureSource === 'company' \|\| companyPin\) \{[\s\S]*?companyProxyService\.ensureReady\(\)/);
+  assert.match(fn, /if \(featureSource === 'company' \|\| companyPin\) \{[\s\S]*?companyProxyService\.ensureReady\(firstCatalogWait\(\)\)/);
   assert.ok(fn.indexOf('companyPin) {') < fn.indexOf('usesGateway(kind'), '公司模型分支在网关分支之前');
 });
 

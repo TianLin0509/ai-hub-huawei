@@ -13,10 +13,25 @@ const fs = require('node:fs');
 const RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 const RETRIES = 20;
 const DELAY_MS = 15;
-const sleepCell = new Int32Array(new SharedArrayBuffer(4));
+let sleepCell = null;
+// 渲染进程（file:// 页面未启用跨源隔离）没有全局 SharedArrayBuffer，主线程也不允许 Atomics.wait：按需惰性初始化并兜底。
+function sleepSync(ms) {
+  if (!(ms > 0)) return;
+  try {
+    if (!sleepCell && typeof SharedArrayBuffer === 'function' && typeof Atomics?.wait === 'function') {
+      sleepCell = new Int32Array(new SharedArrayBuffer(4));
+    }
+    if (sleepCell) {
+      Atomics.wait(sleepCell, 0, 0, ms);
+      return;
+    }
+  } catch { /* 渲染器主线程等受限环境回退到极短等待 */ }
+  const end = Date.now() + Math.min(ms, 50);
+  while (Date.now() < end) { /* 短暂自旋兜底 */ }
+}
 const INSTALLED = Symbol.for('hub.fsRenameRetry');
 
-function wrapSync(original, { retries = RETRIES, delayMs = DELAY_MS, sleep = ms => Atomics.wait(sleepCell, 0, 0, ms) } = {}) {
+function wrapSync(original, { retries = RETRIES, delayMs = DELAY_MS, sleep = sleepSync } = {}) {
   return function renameSyncWithRetry(source, target) {
     for (let attempt = 0; ; attempt += 1) {
       try { return original.call(this, source, target); }
@@ -76,4 +91,4 @@ async function rename(source, target, { fsImpl = fs, platform = process.platform
   return wrapAsync(original, options)(source, target);
 }
 
-module.exports = { install, installed, wrapSync, wrapAsync, renameSync, rename, RETRY_CODES, RETRIES };
+module.exports = { install, installed, wrapSync, wrapAsync, renameSync, rename, sleepSync, RETRY_CODES, RETRIES };

@@ -149,11 +149,11 @@ function groupRuntimeDir(dataDir, groupId) {
   return cwd;
 }
 
-function resolveRuntimePlan(rt, dataDir) {
+function resolveRuntimePlan(rt, dataDir, avatar = false) {
   if (!rt || typeof rt.resolveRuntime !== 'function') return null;
   if (typeof rt.runInterface !== 'function' && typeof rt.runToolLoop !== 'function') return null;
   // core/feature-runtime/catalog.js 中助理类真实功能 ID 为 phone / desk / replyReview；末尾保留 assistant 兼容精简注入。
-  for (const feat of ['phone', 'desk', 'replyReview', 'assistant']) {
+  for (const feat of avatar ? ['avatar'] : ['phone', 'desk', 'replyReview', 'assistant']) {
     try {
       const plan = rt.resolveRuntime(feat, { dataDir });
       if (plan && (plan.source || ['interface', 'toolloop'].includes(plan.mode))) {
@@ -286,10 +286,15 @@ function createWelinkGroupRunner({
     throw new Error(lastError);
   }
 
-  async function answer({ groupId, question, contextPrefix = '', quoteCard = null, history = [], runtime = null, signal = null } = {}) {
-    const built = buildGroupMessages({ question, contextPrefix, quoteCard, history });
+  async function answer({ groupId, question, contextPrefix = '', quoteCard = null, history = [], runtime = null, signal = null, avatar = null } = {}) {
+    // 机器人分身只借用群问答的无工具执行器。它的材料由主进程构造，不走私人助理的模型配置或对话历史。
+    const built = avatar ? {
+      system: GROUP_SYSTEM + '\n' + avatar.instructions,
+      messages: [{ role: 'user', content: avatar.input }],
+      prompt: [GROUP_SYSTEM, avatar.instructions, avatar.input].join('\n\n'),
+    } : buildGroupMessages({ question, contextPrefix, quoteCard, history });
     const rt = pickRuntime(runtime);
-    const plan = resolveRuntimePlan(rt, dataDir);
+    const plan = resolveRuntimePlan(rt, dataDir, !!avatar);
     if (plan) {
       try {
         const res = await runViaInterface(rt, plan, { system: built.system, messages: built.messages, signal });

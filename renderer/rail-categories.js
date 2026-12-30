@@ -10,6 +10,8 @@ const KEY = 'hub.railGroups.v1';
 const OLD_ORDER_KEY = 'hub.navigationOrder.hw.v1';
 const CATS = Object.freeze([
   { id: 'chat', name: '会话', en: 'Chats', icon: 'M4 5h16v11H10l-4 4v-4H4z', items: ['btn-home'] },
+  // 年度徽章年末限定：作为独立高亮限定入口出现在侧栏，不收进助理大类；非季节自动隐藏
+  { id: 'annual-badges', name: '徽章', en: 'Badge', seasonal: true, tag: '限定', enTag: 'Ltd', icon: 'M12 15a5.5 5.5 0 1 0 0-11 5.5 5.5 0 0 0 0 11zM8.5 14.2L7 21l5-2.6L17 21l-1.5-6.8M12 7.2l.8 1.6 1.8.2-1.3 1.2.3 1.8-1.6-.9-1.6.9.3-1.8-1.3-1.2 1.8-.2z', items: ['btn-annual-badges'] },
   { id: 'assistant', name: '助理', en: 'Assist', icon: 'M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9zM18.5 16v4M16.5 18h4', items: ['btn-company-assistant', 'btn-assistant'] },
   { id: 'avatar', name: '分身', en: 'Avatar', icon: 'M8 4h12v12H8zM4 8v12h12M14 9.2a1.6 1.6 0 1 0 0-.1M11 14c.5-2 5.5-2 6 0', items: ['btn-avatar'] },
   { id: 'office', name: '办公', en: 'Office', icon: 'M4 8h16v11H4zM9 8V5h6v3M4 13h16', items: ['btn-company-meeting', 'btn-company-ppt', 'btn-company-rooms', 'btn-file-library'] },
@@ -128,18 +130,28 @@ function installRailCategories(doc = globalThis.document, { target = require('..
   function paint() {
     const active = groups.find(g => g.buttons.some(b => b.id === current));
     sync(nav, groups.map(g => ({ key: g.id, g })), ({ g }) => {
-      const b = el('button', 'rail-cat'); b.type = 'button'; b.setAttribute('data-i18n-skip', ''); b.dataset.hubTipFocus = 'keyboard';
-      b.innerHTML = svg(g.icon); b.append(el('span', 'rail-cat-name'), el('i', 'cat-dot'));
+      const b = el('button', g.seasonal ? 'rail-cat rail-cat-seasonal' : 'rail-cat'); b.type = 'button'; b.setAttribute('data-i18n-skip', ''); b.dataset.hubTipFocus = 'keyboard';
+      if (g.seasonal) b.dataset.seasonal = '1';
+      b.innerHTML = svg(g.icon); b.append(el('span', 'rail-cat-name'), ...(g.seasonal ? [el('em', 'rail-cat-tag', g.tag || '限定')] : []), el('i', 'cat-dot'));
       return b;
     }, (n, { g }) => {
       const on = g === active, badge = badgeOf(g.buttons);
       n.classList.toggle('on', on); set(n, 'aria-current', on ? 'true' : 'false'); setBadge(n, badge);
       const name = n.querySelector('.rail-cat-name'), shown = catName(g), en = i18n.isEnglish();
       if (name.textContent !== shown) name.textContent = shown;
+      if (g.seasonal) {
+        const srcBtn = g.buttons[0], busy = !!srcBtn?.classList.contains('ab-busy');
+        const rawTag = srcBtn?.querySelector('.ab-nav-tag')?.textContent?.trim() || '';
+        const tagEl = n.querySelector('.rail-cat-tag');
+        n.classList.toggle('busy', busy);
+        const tagText = en ? (busy ? (/^\d+\/\d+$/.test(rawTag) ? rawTag : 'Run') : (g.enTag || 'Ltd')) : (rawTag || g.tag || '限定');
+        if (tagEl && tagEl.textContent !== tagText) tagEl.textContent = tagText;
+      }
       const more = badge.on && badge.tone !== 'busy' ? i18n.t(' · 有新消息或需要处理') : '';
       // 一类只有一页：就是原按钮那张卡。有几页：每页一行，写它什么时候用，没有这句的写原来的说明。
-      setTip(n, g.buttons.length === 1 ? tipOf(g.buttons[0]) : [`${shown} · ${i18n.t('什么时候用')}${more}`,
-        ...g.buttons.map(b => `${labelOf(b)}${en ? ': ' : '：'}${whenOf(b) || titleOf(b).split('\n')[0].split(' · ').slice(1).join(' · ') || labelOf(b)}`)].join('\n'));
+      const seasonalTip = g.seasonal && en ? 'Annual Badges · Year-end limited edition' : '';
+      setTip(n, seasonalTip || (g.buttons.length === 1 ? tipOf(g.buttons[0]) : [`${shown} · ${i18n.t('什么时候用')}${more}`,
+        ...g.buttons.map(b => `${labelOf(b)}${en ? ': ' : '：'}${whenOf(b) || titleOf(b).split('\n')[0].split(' · ').slice(1).join(' · ') || labelOf(b)}`)].join('\n')));
     });
     const many = !!active && active.buttons.length > 1;
     if (tabs.hidden === many) tabs.hidden = !many;
@@ -258,7 +270,7 @@ function installRailCategories(doc = globalThis.document, { target = require('..
     if (on === watching) return;
     watching = on;
     if (!on) { watch.disconnect(); return; }
-    watch.observe(list, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'style', 'class', 'title'] });
+    watch.observe(list, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'style', 'class', 'title'] });
     if (tools) watch.observe(tools, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'class', 'title'] });
     watch.observe(root, { attributes: true, attributeFilter: ['data-of-nav-hidden'] });
   }

@@ -129,30 +129,57 @@ function requireEndpoint(dataDir, { gateway = false } = {}) {
   return endpoint;
 }
 
+// 认名字用的清单：本机目录带菜单名，家族和版本有时只写在菜单名里；共享主机只有型号 ID。
+function namedModels(dataDir, shared = require('./lan-pool').clientCatalog(dataDir)) {
+  return shared?.length ? companyModels(dataDir, shared) : (dataDir ? modelCatalog.modelsFor(dataDir) : modelCatalog.unionModels(null));
+}
 // 名字 → 公司模型（规则同反代，model-catalog.cjs resolveModel）：以前带 glm 的一律落到 GLM-5.2-WX，要 5.3 也给 5.2；
-// 现在目录里有就用它，要的版本没有就报错说明可选项。
+// 现在目录里有就用它，要的版本没有就报错说明可选项。会抛错，只给用户当场点名的入口用；启动会话用下面的 chooseLaunchModel / launchModel。
 function normalizeModel(model, dataDir = hubDataDir()) {
   const value = String(model || '').trim();
   const shared = require('./lan-pool').clientCatalog(dataDir);
-  const models = shared?.length ? companyModels(dataDir, shared) : (dataDir ? modelCatalog.modelsFor(dataDir) : modelCatalog.unionModels(null));
+  const models = namedModels(dataDir, shared);
   if (!value) return modelCatalog.defaultModel(models).id;
+  // 首次安装、目录还没拉到（或共享主机还没回清单）：不判断下架，型号原样往下传，由上游核对。
+  if (!(shared ? shared.length : modelCatalog.hasCatalog(dataDir)) && !modelCatalog.isFrameworkName(value) && LAUNCH_NAME.test(value)) {
+    const known = models.find(m => [m.id, m.menuId, m.label].some(x => x && String(x).toLowerCase() === value.toLowerCase()));
+    return known ? known.id : value;
+  }
   if (/^deepseek[-.a-z0-9_]+-\d{4,8}$/i.test(value)) {
     if (shared && !shared.some(id => id.toLowerCase() === value.toLowerCase())) {
       throw Object.assign(new Error('共享主机的模型列表中没有 ' + value + '，请刷新共享状态后重新选择模型'), { code: 'SHARED_MODEL_UNAVAILABLE' });
     }
   }
   const hit = modelCatalog.resolveModel(value, models, '', { strict: require('./coding-model-policy').enabled() });
-  if (hit.how === 'default') throw new Error(`公司模型只支持 ${models.map(m => m.id).join('、')}`);
+  if (hit.how === 'default') throw Object.assign(new Error(`公司模型只支持 ${models.map(m => m.id).join('、')}`), { code: 'MODEL_NAME_UNKNOWN', notSent: true });
   return hit.id;
 }
+const LAUNCH_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/()+@-]{0,127}$/;
 
-// 框架后台别名可用公司默认值。公司版明确点名的公司模型在启动与请求时都要校验。
-function launchModel(model, { gateway = false, dataDir = '', gatewayId = '' } = {}) {
-  if (gateway) return gatewayConfig().resolveModel(gwScope(dataDir, gatewayId), model);
-  try { return normalizeModel(model, dataDir || undefined); } catch (error) {
-    if (error.code === 'SHARED_MODEL_UNAVAILABLE') throw error;
-    if (require('./coding-model-policy').enabled() && modelCatalog.familyOf(model)) throw error;
-    return companyDefaultModel(dataDir || undefined);
+// 会话启动时用哪个型号。永远给得出一个可用的，不因为型号下架抛错（2026-12-30：418–421 改成抛错后，
+// 恢复、重启、终端里重拉这些没有用户在场的路径接不住，会话打不开，甚至整个软件退出）。
+// 返回 { id, retired }：retired 是被换掉的原型号，没换就是空串；调用方据此在会话里提示一行。
+function chooseLaunchModel(model, { gateway = false, dataDir = '', gatewayId = '', recorded = false } = {}) {
+  if (gateway) return gatewayConfig().chooseModel(gwScope(dataDir, gatewayId), model, { recorded });
+  const dir = dataDir || undefined, value = String(model || '').trim();
+  try { return { id: normalizeModel(value, dir), retired: '' }; }
+  catch (error) {
+    if (!['MODEL_NOT_IN_CATALOG', 'SHARED_MODEL_UNAVAILABLE', 'MODEL_NAME_UNKNOWN'].includes(error.code)) throw error;
+    const isPlaceholder = /^(?:default|auto|inherit)$/i.test(value);
+    const ignoreNotice = isPlaceholder || (!recorded && modelCatalog.isFrameworkName(value));
+    return { id: modelCatalog.closestModel(value, namedModels(dir ?? hubDataDir())), retired: ignoreNotice ? '' : value };
+  }
+}
+// strict 只给用户当场点名型号的入口（点名新建、当场切换、小队招募、独立复核）：没有就抛错，由那个入口接住并提示可选型号。
+function launchModel(model, { strict = false, ...route } = {}) {
+  if (!strict) return chooseLaunchModel(model, route).id;
+  if (route.gateway) return gatewayConfig().resolveModel(gwScope(route.dataDir, route.gatewayId), model, { strict: true });
+  try { return normalizeModel(model, route.dataDir || undefined); }
+  catch (error) {
+    if (error.code !== 'MODEL_NAME_UNKNOWN') throw error;
+    // strict 是用户当场显式点名：只有纯默认占位词才落默认，点名不存在的 GPT / Claude / 内部型号一律明确报错列可选项。
+    if (/^(?:default|auto|inherit)$/i.test(String(model || '').trim())) return companyDefaultModel(route.dataDir || undefined);
+    return modelCatalog.unavailable(String(model).trim(), companyModelIds(route.dataDir || undefined));
   }
 }
 // 网关模型表含手填测通的模型（R45-3 审查 P1-1）：DSH / Codex 走网关选手填模型时，模型定义里要有它，会话内也能切到它。
@@ -287,6 +314,8 @@ function codexCatalog(ids = companyModelIds(), description = 'Company model via 
     node_repl_auto_review_required: false, node_repl_disabled: true, tool_mode: null, multi_agent_version: null, multi_agent_reasoning_effort: null });
   return { models: ids.map(entry) };
 }
+// 目录还没拉到时型号原样往下传，它可能不在内置清单里：给工具的模型表要带上它，否则工具按未知模型处理或拒收。
+const withModel = (ids, id) => (!id || ids.includes(id) ? ids : [...ids, id]);
 const tomlString = value => JSON.stringify(String(value || ''));
 
 // 网关会话用独立的 Codex home，免得和同时开着的公司模型会话互相改写 config.toml。
@@ -308,11 +337,12 @@ function ensureCodexHome(dataDir, { model, projectDir, gateway = false, gatewayI
   fs.mkdirSync(home, { recursive: true });
   const catalog = path.join(home, 'company-model-catalog.json');
   const limits = { cap: Infinity, contextWindowOverride };
-  fs.writeFileSync(catalog, JSON.stringify(gateway ? codexCatalog(gatewayModelIds(dataDir, gatewayId), 'API gateway model via local proxy', gatewayModels(dataDir, gatewayId), limits) : codexCatalog(companyModelIds(dataDir), undefined, companyModels(dataDir), limits), null, 2), 'utf8');
+  const chosen = launchModel(model, { gateway, dataDir, gatewayId });
+  fs.writeFileSync(catalog, JSON.stringify(gateway ? codexCatalog(withModel(gatewayModelIds(dataDir, gatewayId), chosen), 'API gateway model via local proxy', gatewayModels(dataDir, gatewayId), limits) : codexCatalog(withModel(companyModelIds(dataDir), chosen), undefined, companyModels(dataDir), limits), null, 2), 'utf8');
   const projectKey = path.resolve(projectDir || require('node:os').homedir());
   require('./codex-managed-config').writeHubManagedCodexConfig(path.join(home, 'config.toml'), [
     'disable_response_storage = true',
-    `model = ${tomlString(launchModel(model, { gateway, dataDir, gatewayId }))}`,
+    `model = ${tomlString(chosen)}`,
     `model_provider = ${tomlString(PROVIDER_ID)}`,
     `model_catalog_json = ${tomlString(catalog.replace(/\\/g, '/'))}`,
     `model_reasoning_effort = ${tomlString(CODEX_EFFORTS.has(effort) ? effort : 'low')}`,
@@ -382,15 +412,16 @@ function dshContextOf(models, id) {
   const value = m ? m.input : 0;
   return Number.isInteger(value) && value > DSH_CONTEXT_FALLBACK ? value : DSH_CONTEXT_FALLBACK;
 }
-function dshRoute({ dataDir, sessionId, model, account, gateway = false, gatewayId = '', midStreamRetry = false, contextWindowOverride }) {
+function dshRoute({ dataDir, sessionId, model, account, gateway = false, gatewayId = '', midStreamRetry = false, contextWindowOverride, strict = false }) {
   const endpoint = requireEndpoint(dataDir, { gateway });
-  const ids = gateway ? gatewayModelIds(dataDir, gatewayId) : companyModelIds(dataDir);
+  const chosen = launchModel(model, { gateway, dataDir, gatewayId, strict });
+  const ids = withModel(gateway ? gatewayModelIds(dataDir, gatewayId) : companyModelIds(dataDir), chosen);
   const known = gateway ? null : companyModels(dataDir);
   const contextOf = id => require('./agent-context-windows').valid(contextWindowOverride) ? contextWindowOverride
     : (gateway ? gatewayConfig().contextOf(gwScope(dataDir, gatewayId), id) : dshContextOf(known, id));
   return {
     providerId: PROVIDER_ID, keyEnv: KEY_ENV, key: sessionKey(endpoint, sessionId, account, { gateway, gatewayId }), baseURL: origin(endpoint) + '/v1',
-    model: launchModel(model, { gateway, dataDir, gatewayId }),
+    model: chosen,
     // 重试分两层（2026-11-24）：还没出字前的短暂失败只由反代自己重试（core/company-proxy/upstream-retry.mjs），
     // 用完仍失败时反代回 DSH 不会再重试的状态码；已经出字后中途断流 / 超时，反代的错误帧带英文标记，
     // 由 DSH 自带重试在同一轮里重跑这一步，最多 2 次。以前这里是 0 次：公司上游偶发一次断流就直接变成一轮报错。
@@ -496,7 +527,7 @@ function chosenZone(dataDir) {
 module.exports = {
   ZONE_CHOICES, upstreamFile, readUpstreamConfig, setUpstreamZone, chosenZone,
   companyModels, companyModelIds, companyDefaultModel, DEFAULT_PORT, KEY_ENV, PROVIDER_ID, LABEL, GATEWAY_LABEL, GATEWAY_SUFFIX, usesGateway, gatewayModelIds, gatewayShownIds, gatewayModels, gatewayIdOf, CODEX_WINDOWS_SANDBOX_DEFAULT, codexWindowsSandbox,
-  proxyDir, endpointFile, readEndpoint, noteLiveEndpoint, ensureEndpoint, setEndpointPort, rotateEndpointKey, sessionTag, sessionKey, normalizePin, normalizeModel, launchModel,
+  proxyDir, endpointFile, readEndpoint, noteLiveEndpoint, ensureEndpoint, setEndpointPort, rotateEndpointKey, sessionTag, sessionKey, normalizePin, normalizeModel, chooseLaunchModel, launchModel,
   applyNoProxy, applyEndpointNoProxy, applyOwnEndpointNoProxy, usesProxy, applyClaudeEnv, claudeContextOf, codexCatalog, codexHome, ensureCodexHome, applyCodexEnv, dshRoute, dshContextOf, dshOwnRoute, findNodeOnPath,
 };
 // 现取的清单（旧代码按常量读，名字保留）。

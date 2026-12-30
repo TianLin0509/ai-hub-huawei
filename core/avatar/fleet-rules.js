@@ -79,18 +79,21 @@ function customRulesOf(list) {
   })).filter(r => r.title || r.desc).slice(0, 30);
 }
 
-function qaCardsOf(list) {
+function qaCardsOf(list, { robot = false } = {}) {
   return (Array.isArray(list) ? list : []).map((q, i) => ({
     id: oneLine(q?.id || `qa-${i + 1}`, 40),
     q: oneLine(q?.q, 200),
     a: text(q?.a, 500).trim(),
     src: oneLine(q?.src || '手动添加', 30),
     on: q?.on !== false,
-  })).filter(q => q.q && q.a && !R.sensitiveHit(q.q) && !R.sensitiveHit(q.a) && !LEAK.test(q.a)).slice(0, 100);
+  })).filter(q => q.q && q.a && (robot
+    ? (!unsafeRobotText(q.q) && !unsafeRobotText(q.a))
+    : (!R.sensitiveHit(q.q) && !R.sensitiveHit(q.a) && !LEAK.test(q.a)))).slice(0, 100);
 }
 
 // 页面传来的改动只取认识的字段，其余丢掉。
 function applyPatch(current, patch = {}) {
+  if ('identity' in patch && patch.identity !== (current.identity || 'personal')) throw new Error('创建后不能切换发言身份，请新建分身');
   const next = { ...current };
   if ('name' in patch) next.name = oneLine(patch.name, 30) || current.name;
   if ('enabled' in patch) next.enabled = patch.enabled !== false;
@@ -124,7 +127,7 @@ function applyPatch(current, patch = {}) {
   if ('roleBg' in patch) next.roleBg = oneLine(patch.roleBg, 400);
   if ('windowCount' in patch && WINDOW_COUNTS.includes(Number(patch.windowCount))) next.windowCount = Number(patch.windowCount);
   if ('schedule' in patch && SCHEDULES.includes(patch.schedule)) next.schedule = patch.schedule;
-  if ('qaCards' in patch) next.qaCards = qaCardsOf(patch.qaCards);
+  if ('qaCards' in patch) next.qaCards = qaCardsOf(patch.qaCards, { robot: current.identity === 'bot' });
   // 排除与选中同处时的消歧：单独改 skip 时以排除为准（顺手从 targets 移除）；显式改 targets 时以选中为准（从 skip 移除）。
   if (next.kind === 'pick' || next.kind === 'dm_pick') {
     if ('skip' in patch && !('targets' in patch) && next.skip?.length && next.targets?.length) {
@@ -135,12 +138,39 @@ function applyPatch(current, patch = {}) {
       next.skip = next.skip.filter(x => !ids.has(x.id));
     }
   }
+  if (current.identity === 'bot') {
+    if ('kind' in patch && patch.kind !== 'pick') throw new Error('机器人只支持指定的群');
+    if ('targets' in patch && (!Array.isArray(patch.targets) || patch.targets.some(t => t?.type !== 'group' || !t.id))) throw new Error('机器人只能选择明确的群聊');
+    if ('botAudience' in patch) {
+      if (!['owner', 'selected', 'all'].includes(patch.botAudience)) throw new Error('请选择允许向机器人提问的人');
+      next.botAudience = patch.botAudience;
+    }
+    if ('botMembers' in patch) next.botMembers = people(patch.botMembers).filter(m => m.type === 'user');
+    next.kind = 'pick';
+    next.atOnly = true;
+    next.targets = next.targets.map(t => ({ ...t, atOnly: true }));
+    next.syncCalendar = false;
+    next.authorities = []; next.only = []; next.convOverrides = [];
+    next.permissions = { ...permissionsOf(next), readSkills: false, attachReview: true };
+    next.hideModel = true;
+    if (next.tone === '本人原声') next.tone = '干练专业';
+    if (next.schedule === 'busy') next.schedule = 'all';
+  }
   return next;
 }
 
 function newAvatar({ id, tpl, now, persona = '', prefix = '我的数字分身', backend = null }, input = {}) {
+  if ('identity' in input && !['personal', 'bot'].includes(input.identity)) throw new Error('请选择个人号或机器人身份');
+  if (input.identity === 'bot') {
+    const base = { id, identity: 'bot', tpl: 'blank', name: '机器人分身', enabled: true, kind: 'pick', action: 'draft',
+      atOnly: true, targets: [], only: [], skip: [], persona: '', notes: '', authorities: [], sources: [], prefix: '',
+      botAudience: 'owner', botMembers: [], tone: '干练专业', backend: { account: 'auto', model: '' }, createdAt: now };
+    const out = applyPatch(base, input);
+    out.targets = out.targets.map((t, i) => ({ ...t, action: input.targets[i]?.action ? t.action : out.action }));
+    return out;
+  }
   const t = TEMPLATES[tpl] || TEMPLATES.blank;
-  const base = { id, tpl: TEMPLATES[tpl] ? tpl : 'blank', name: t.name, enabled: true, kind: t.kind, action: t.action, atOnly: t.atOnly, targets: [], only: [], skip: [], persona, notes: '',
+  const base = { id, identity: 'personal', tpl: TEMPLATES[tpl] ? tpl : 'blank', name: t.name, enabled: true, kind: t.kind, action: t.action, atOnly: t.atOnly, targets: [], only: [], skip: [], persona, notes: '',
     authorities: [], sources: [], prefix, backend: backend || { account: 'auto', model: '' }, hideModel: true, createdAt: now };
   const out = applyPatch(base, input);
   if (Array.isArray(input.targets) && !input.targets.some(x => x?.action)) out.targets = out.targets.map(x => ({ ...x, action: t.action }));
@@ -160,6 +190,7 @@ const isOwnOutput = s => String(s || '').trimStart().startsWith(MARK) || R.isAut
 const has = (list, id) => (list || []).some(x => x.id === id);
 // 这条消息和这个分身的匹配度：指定的人 3 > 指定的群 2 > 全部类 1；0 表示不归它。
 function matchAvatar(av, m) {
+  if (av.identity === 'bot') return null; // 只接收机器人网关的事件，永远不认领个人号的消息。
   if (!av.enabled || has(av.skip, m.conv) || has(av.skip, m.account)) return null;
   if (av.only?.length && !has(av.only, m.account)) return null;
   const useTargets = av.kind === 'pick' || av.kind === 'dm_pick';
@@ -188,7 +219,7 @@ function routeMessage(avatars, m) {
 }
 // 给页面用：这个目标现在归谁。
 function ownerOf(avatars, av, target) {
-  const others = (avatars || []).filter(x => x.id !== av.id && x.enabled);
+  const others = (avatars || []).filter(x => x.id !== av.id && x.enabled && (x.identity === 'bot') === (av.identity === 'bot'));
   const same = others.find(x => (x.kind === 'pick' || x.kind === 'dm_pick') && (x.targets || []).some(t => t.id === target.id));
   if (same) return { state: 'conflict', text: `和「${same.name}」重复，先建的优先` };
   const broad = others.find(x => x.kind === 'all' || (x.kind === 'groups' && target.type === 'group') || ((x.kind === 'dm' || x.kind === 'dm_pick') && target.type === 'user'));
@@ -313,7 +344,8 @@ function gate(item, roster) {
 }
 
 const SELF_ID = /Anthropic|Claude|Sonnet|Opus|ChatGPT|(?:我|分身)(?:是|用的?|基于|跑在).{0,8}(?:GPT|DeepSeek|GLM|大模型|模型)/i;
-const LEAK = /[A-Za-z]:\\[^\s]|\\\\[\w.-]+\\|\/(?:Users|home)\/\w|BEGIN [A-Z ]*PRIVATE KEY|(?:token|secret|password|密钥|口令)\s*[:：=]\s*\S+/i;
+const LEAK = /(?:[A-Za-z]:\\[^\s]|(?<![A-Za-z0-9_])[A-Za-z]:\/[^\s/])|\\\\[\w.-]+\\|\/(?:Users|home)\/\w|BEGIN [A-Z ]*PRIVATE KEY|(?:token|secret|password|密码|密钥|口令)\s*[:：=]\s*\S+/i;
+const ACTIVE_CONTENT = /!\[[\s\S]*?\]\(|<\s*(?:img|iframe|script|object|embed|svg)\b|\bjavascript\s*:\S|\bdata\s*:(?:[a-z0-9.+-]+\/[a-z0-9.+-]+|;base64|,|\/\/)|\bfile\s*:\//i;
 function parseResults(raw) {
   const s = String(raw || '').replace(/```(?:json)?/gi, ''), a = s.indexOf('['), b = s.lastIndexOf(']');
   if (a < 0 || b <= a) throw new Error('结果里没有 JSON');
@@ -323,11 +355,22 @@ function parseResults(raw) {
 }
 // 模型的结果 → 这条事项的下一状态。程序校验不过的不进草稿，转成提醒交给本人。
 const EMPTY_DRAFT = '分身没写出可用的草稿';
+// 机器人分身只拦真安全底线（本机路径、密钥凭据键值、恶意 HTML/脚本/外链图片标签），不对业务词汇一刀切。
+function unsafeRobotText(value) {
+  const raw = String(value || '');
+  return !!(LEAK.test(raw) || ACTIVE_CONTENT.test(raw));
+}
+function unsafeSharedText(value, { rule = false } = {}) {
+  const raw = String(value || '');
+  // 创建者的规则里可写“不做审批、不聊薪酬”等边界，仍拦截实际凭据、路径和活动内容。
+  return !!((!rule && R.sensitiveHit(raw)) || unsafeRobotText(raw));
+}
 function applyResult(item, r, av) {
+  const isBot = av?.identity === 'bot' || item?.identity === 'bot';
   const check = reply => !reply ? EMPTY_DRAFT
     : av.hideModel && SELF_ID.test(reply) ? '草稿提到了底层模型，已拦下'
-      : LEAK.test(reply) ? '草稿里出现了路径或密钥样式的内容，已拦下' : '';
-  const reply = text(r?.reply, 800).trim(), conf = Math.max(0, Math.min(100, Number(r?.confidence) || 0));
+      : (isBot ? unsafeRobotText(reply) : LEAK.test(reply)) ? '草稿里出现了路径或密钥样式的内容，已拦下' : '';
+  const reply = text(r?.reply, isBot ? 1500 : 800).trim(), conf = Math.max(0, Math.min(100, Number(r?.confidence) || 0));
   const out = { confidence: conf, basis: oneLine(r?.basis, 200), why: oneLine(r?.why, 200), draft: '', lowConfidenceFallback: false, flags: (item.flags || []).filter(f => f !== 'commit') };
   const remind = why => ({ ...out, state: 'remind', why: why || out.why || '需要你看一下' });
   const unsupported = () => ({ ...remind('依据不足，转你处理'), lowConfidenceFallback: true, ...(item.asked ? { asked: false } : {}) });
@@ -441,7 +484,9 @@ function autoSendBlock(av, item, { sentToday = 0, flags: fresh = null, lastGroup
   const flags = [...(item.flags || []), ...(fresh || [])];
   if (perms.leaderDraft && (flags.includes('leader') || flags.includes('leader-present'))) return '回上级（或群里有上级）的不自动发';
   if (perms.commitHold && (flags.includes('commit') || R.commitRisk(item.draft))) return '草稿在应承事情，留给你确认';
-  if (item.sensitive || R.sensitiveHit(item.draft) || R.sensitiveHit(item.text)) return '涉及敏感内容，留给你确认';
+  const isBot = av?.identity === 'bot' || item?.identity === 'bot';
+  if (isBot ? (item.sensitive || unsafeRobotText(item.draft) || unsafeRobotText(item.text))
+    : (item.sensitive || R.sensitiveHit(item.draft) || R.sensitiveHit(item.text))) return '涉及敏感内容，留给你确认';
   if (perms.antiBot && (item.auto || R.isAutoReply(item.text))) return '对方是自动回复或另一个分身，不自动接话';
   if (item.lowConfidenceFallback || (Number(item.confidence) || 0) < perms.minConf) return `分身把握不足 ${perms.minConf} 分，留给你确认`;
   if (sentToday >= perms.dailyCap) return `今天已自动发了 ${perms.dailyCap} 条，到上限了，其余留给你确认`;
@@ -461,10 +506,12 @@ const safeText = (s, n) => {
 };
 const bigrams = s => { const t = clean(s).replace(/[\s\p{P}]/gu, ''), set = new Set(); for (let i = 0; i + 1 < t.length; i += 1) set.add(t.slice(i, i + 2)); return set; };
 // 按字的二元组从资料行里找最相关的几条；少见的词权重高。
-function related(lines, query, k = 12) {
-  const q = bigrams(query); if (!q.size || R.sensitiveHit(query)) return [];
-  const rows = lines.filter(line => !R.sensitiveHit(line)).map(line => safeText(line, 500))
-    .filter(line => line && line !== '［这条涉及敏感内容，已略去］').map(line => ({ line, g: bigrams(line) })), df = new Map();
+function related(lines, query, k = 12, { robot = false } = {}) {
+  const q = bigrams(query); if (!q.size || (robot ? unsafeRobotText(query) : R.sensitiveHit(query))) return [];
+  const rows = (robot
+    ? lines.filter(line => !unsafeRobotText(line)).map(line => R.normalizeUmMedia(line, '[图片]').text.slice(0, 500)).filter(Boolean)
+    : lines.filter(line => !R.sensitiveHit(line)).map(line => safeText(line, 500)).filter(line => line && line !== '［这条涉及敏感内容，已略去］'))
+    .map(line => ({ line, g: bigrams(line) })), df = new Map();
   for (const { g } of rows) for (const w of g) if (q.has(w)) df.set(w, (df.get(w) || 0) + 1);
   const idf = w => Math.log(1 + rows.length / (1 + (df.get(w) || 0)));
   return rows.map(r => { let s = 0; for (const w of q) if (r.g.has(w)) s += idf(w); return { line: r.line, s: s / (r.g.size ** 0.3 + 1) }; })
@@ -563,4 +610,4 @@ function rulesMarkdown(av, { memoryLines = 0, sources: known = [], self = null, 
     'draft = 写好草稿等本人确认；remind = 需要本人亲自处理或你没把握；skip = 不用处理。allowed 只有 remind 时不要写 draft。', 'ownerAsked 为 true 的事项是本人点名要草稿：必须给 draft；资料不足就写一句稳妥的回复（如说明需要确认后答复），why 里写清缺什么。'].join('\n');
 }
 
-module.exports = { MARK, ACTIONS, LEVEL, KINDS, TONES, SCHEDULES, WINDOW_COUNTS, DEFAULT_PERMISSIONS, TEMPLATES, AUTO_SCOPES, AUTO_MIN_CONFIDENCE, AUTO_DAILY, AUTO_GROUP_COOLDOWN_MS, RECENT_SELF_GROUP_MS, permissionsOf, customRulesOf, qaCardsOf, isTargetAuto, isBusyLiveStatus, inWorkHours, recentSelfInGroup, autoSendOf, autoSendBlock, applyPatch, newAvatar, suggestTargets, prefixOf, isOwnOutput, matchAvatar, routeMessage, ownerOf, noise, groupWorth, extractQuote, candidates, answeredAfter, maybeAnswered, gate, parseResults, applyResult, safeText, related, minePairs, rulesMarkdown };
+module.exports = { unsafeRobotText, unsafeSharedText, MARK, ACTIONS, LEVEL, KINDS, TONES, SCHEDULES, WINDOW_COUNTS, DEFAULT_PERMISSIONS, TEMPLATES, AUTO_SCOPES, AUTO_MIN_CONFIDENCE, AUTO_DAILY, AUTO_GROUP_COOLDOWN_MS, RECENT_SELF_GROUP_MS, permissionsOf, customRulesOf, qaCardsOf, isTargetAuto, isBusyLiveStatus, inWorkHours, recentSelfInGroup, autoSendOf, autoSendBlock, applyPatch, newAvatar, suggestTargets, prefixOf, isOwnOutput, matchAvatar, routeMessage, ownerOf, noise, groupWorth, extractQuote, candidates, answeredAfter, maybeAnswered, gate, parseResults, applyResult, safeText, related, minePairs, rulesMarkdown };

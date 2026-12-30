@@ -151,6 +151,10 @@ test('恢复瞬间：私聊助理刚连上、巡检还没切回，提醒已按�
   await f.run(3 * 60000);
   assert.equal(f.phone.status().channel, 'group-fallback');
   f.setPhase('ready');                                  // 刚恢复，还没轮到巡检
+  // 补齐本人已建立的私聊路由。仅恢复连接还不能向身份不明的会话推送。
+  await f.phone.send('未建立本人私聊，不能推送', 'done');
+  assert.deepEqual(f.botSent, []);
+  f.a.bot.state = () => ({ owner: 'me01', last: 'direct:me01', routes: { 'direct:me01': { kind: 'direct', tsid: 'me' } } });
   const before = f.sent.length;
   await f.phone.send('「写周报」这一轮答完了', 'done');
   assert.equal(f.sent.length, before, '不再发群');

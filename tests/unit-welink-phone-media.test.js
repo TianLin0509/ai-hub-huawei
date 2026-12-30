@@ -187,6 +187,7 @@ function makeServiceFixture(t, opts = {}) {
 
 test('本人 1v1 私聊纯图片与图文混发：成功落盘随机安全文件名、自动补默认提问、连发两张不去重并送达多模态助理会话', async t => {
   const f = makeServiceFixture(t);
+  f.a.bot.save({ bindingId: 'bound-media', boundOwner: 'a00111111' });
   const imgTag1 = '/:um_begin{https://clouddrive.example.com/f/shot01|Img|33|报错截图 (1).png|0|1080;720;SECRET_CODE_1|isOriginalImg:0;md5:aaa111}/:um_end';
   const imgTag2 = '/:um_begin{https://clouddrive.example.com/f/shot02|Img|33|第二张.png|0|1080;720;SECRET_CODE_2|isOriginalImg:0;md5:bbb222}/:um_end';
 

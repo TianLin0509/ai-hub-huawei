@@ -18,6 +18,7 @@ const { migrateLegacyBranchSessionMeta } = require('./session-title-guards');
 const { positiveTimestamp, preserveLatestInteraction } = require('./session-recency');
 const { preserveTitleMetadata } = require('./title-metadata');
 const { withTitleBackupWrite, withTitleBackupWriteAsync } = require('./title-backup-write');
+const { isBusy, parseRecord, setAsideCorrupt, sleepSync } = require('./safe-read');
 const _activityHighWater = new Map();
 
 function preserveActivity(hubId, data) {
@@ -297,7 +298,9 @@ function saveSessionFile(hubId, data, { ownAsyncOk = false } = {}) {
   const tmp = _tempPath(hubId);
   try {
     fs.writeFileSync(tmp, JSON.stringify(payload));
-    return withTitleBackupWrite(sessionFilePath(hubId), Object.hasOwn(data, 'titleRevision') ? data.titleRevision : payload.titleRevision, () => fs.renameSync(tmp, sessionFilePath(hubId)), { ownAsyncOk });
+    const res = withTitleBackupWrite(sessionFilePath(hubId), Object.hasOwn(data, 'titleRevision') ? data.titleRevision : payload.titleRevision, () => fs.renameSync(tmp, sessionFilePath(hubId)), { ownAsyncOk, schemaVersion: SCHEMA_VERSION });
+    if (!_isRemoved(hubId)) _getStateStore()?.clearDeletedSession?.(hubId);
+    return res;
   } finally {
     try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
   }
@@ -323,24 +326,26 @@ async function saveSessionFileAsync(hubId, data) {
       // 写的途中会话被删了（删群聊等）：不再改名发布，免得把刚删掉的 sessions/<sid>.json 写回来（负责人 #1109 P1-1）。
       if (_isRemoved(hubId) || _releasedWrites.has(hubId)) { superseded = true; return SUPERSEDED; }
       await fs.promises.rename(tmp, sessionFilePath(hubId));
+      _getStateStore()?.clearDeletedSession?.(hubId);
       // 只用比这个写晚开始的那次落盘留下的快照（代次更大），更早的快照可能比这个写还旧。
       const final = _finalTexts.get(hubId);
       if (generation !== _flushGeneration && final && final.generation > generation) {
         try { fs.writeFileSync(sessionFilePath(hubId), final.text); } catch (e) { console.warn(`[session-store] restore final ${hubId} failed:`, e.message); }
       }
-    });
+    }, { schemaVersion: SCHEMA_VERSION });
     return superseded ? SUPERSEDED : result;
   } finally {
     try { await fs.promises.unlink(tmp); } catch {}
   }
 }
 
-function loadSessionFile(hubId, {strict = false, raw = false} = {}) {
+// repairFrom（配合 strict）：文件内容坏了时，取一份好的记录（总表或内存里的）来修，见 repairCorruptSessionFile。
+function loadSessionFile(hubId, {strict = false, raw = false, repairFrom = null} = {}) {
   try {
     const contents = fs.readFileSync(sessionFilePath(hubId), 'utf-8');
-    const obj = JSON.parse(contents);
+    const obj = parseRecord(contents);
     if (obj.schemaVersion !== SCHEMA_VERSION) {
-      if(strict)throw Error('不支持的会话记录版本：' + obj.schemaVersion);
+      if(strict)throw Object.assign(Error('不支持的会话记录版本：' + obj.schemaVersion), { code: 'RECORD_VERSION' });
       console.warn(`[session-store] schema mismatch for ${hubId}: ${obj.schemaVersion}`);
       return null;
     }
@@ -349,16 +354,28 @@ function loadSessionFile(hubId, {strict = false, raw = false} = {}) {
     if (!raw && 'memberReadOnly' in obj) delete obj.memberReadOnly;
     return raw ? obj : migrateLegacyBranchSessionMeta(obj);
   } catch (e) {
+    if (strict && repairFrom && e instanceof SyntaxError) {
+      repairCorruptSessionFile(hubId, repairFrom(hubId));
+      return loadSessionFile(hubId, { strict, raw });
+    }
     if(strict && e.code!=='ENOENT')throw e;
     if (e.code !== 'ENOENT') console.warn(`[session-store] load ${hubId} failed:`, e.message);
     return null;
   }
 }
 
+// 单个会话文件内容坏了（断电、蓝屏留下的空文件或半截 JSON）：坏文件改名另存，再把好的那份写回原处（2026-12-30）。
+// 没有好的可写时只另存，按「没有这份文件」处理。只影响这一条会话。
+function repairCorruptSessionFile(hubId, good) {
+  const kept = setAsideCorrupt(sessionFilePath(hubId));
+  if (kept && good) saveSessionFile(hubId, good);
+  return kept;
+}
+
 // loadSessionFile 的异步版本：读盘交给后台线程，解析与校验规则相同（非严格模式）。
 async function loadSessionFileAsync(hubId) {
   try {
-    const obj = JSON.parse(await fs.promises.readFile(sessionFilePath(hubId), 'utf-8'));
+    const obj = parseRecord(await fs.promises.readFile(sessionFilePath(hubId), 'utf-8'));
     if (obj.schemaVersion !== SCHEMA_VERSION) {
       console.warn(`[session-store] schema mismatch for ${hubId}: ${obj.schemaVersion}`);
       return null;
@@ -379,23 +396,33 @@ function listSessionFiles() {
   } catch { return []; }
 }
 
-function listSessionFilesWithData() {
+// onCorrupt(id)：内容坏了的文件逐个告诉调用方（启动自愈用总表里的那条修）。
+function listSessionFilesWithData({ onCorrupt } = {}) {
   const out = [];
   for (const id of listSessionFiles()) {
-    const data = loadSessionFile(id);
-    if (data) out.push(data);
+    try {
+      const data = loadSessionFile(id, { strict: true });
+      if (data) out.push(data);
+    } catch (e) {
+      console.warn(`[session-store] load ${id} failed:`, e.message);
+      if (e instanceof SyntaxError) onCorrupt?.(id);
+    }
   }
   return out;
 }
 
 function deleteSessionFile(hubId) {
   _activityHighWater.delete(hubId);
-  // 2026-05-07 多方审查 fix：原版吞所有错误。ENOENT（文件本就不存在）静默 OK；
-  //   EPERM/EBUSY（杀软/同步盘锁住）记 warn 让运维可见，下次 boot self-heal 才有
-  //   线索查为什么有"僵尸"per-session JSON 残留。
-  try { fs.unlinkSync(sessionFilePath(hubId)); }
-  catch (e) {
-    if (e.code !== 'ENOENT') console.warn(`[session-store] delete ${hubId} failed:`, e.message);
+  const file = sessionFilePath(hubId);
+  for (let left = 60; ; left -= 15) {
+    try { fs.unlinkSync(file); return; }
+    catch (e) {
+      if (e.code === 'ENOENT') return;
+      if (isBusy(e) && left > 0) { sleepSync(Math.min(15, left)); continue; }
+      _getStateStore()?.recordDeletedSession?.(hubId);
+      console.warn(`[session-store] delete ${hubId} failed:`, e.message);
+      return;
+    }
   }
 }
 
@@ -479,6 +506,7 @@ function markDirtyImmediate(hubId, data) {
 // 没有在途写时整个过程同步完成，老调用方不 await 也照旧。
 const FLUSH_WAIT_MS = 3000;
 function _flushDirtySync() {
+  const failed = [];
   for (const [id, snap] of [..._dirty]) {
     if (_isRemoved(id)) { _dirty.delete(id); continue; }  // 退出时也别复活已删条目
     try {
@@ -487,20 +515,28 @@ function _flushDirtySync() {
       try { _finalTexts.set(id, { text: fs.readFileSync(sessionFilePath(id), 'utf-8'), generation: _flushGeneration }); } catch { /* 读不到就不做补写 */ }
       if (_dirty.get(id) === snap) _dirty.delete(id);
     }
-    catch (e) { console.warn(`[session-store] flushAll ${id} failed:`, e.message); }
+    catch (e) { failed.push(e); console.warn(`[session-store] flushAll ${id} failed:`, e.message); }
   }
+  return failed;
 }
-function flushAll() {
+// strict：有没写成的就在全部试完后报错（退出收尾要如实知道）。
+function flushAll({ strict = false } = {}) {
+  const settle = failed => {
+    if (strict && failed.length) throw new Error(`${failed.length} 个会话没能保存：${failed[0].message}`);
+  };
   for (const [, t] of _timers) clearTimeout(t);
   _timers.clear();
   _flushGeneration += 1;
-  if (!_writeChains.size) { _flushDirtySync(); return Promise.resolve(); }
+  if (!_writeChains.size) {
+    const failed = _flushDirtySync();
+    return strict ? Promise.resolve(failed).then(settle) : Promise.resolve();
+  }
   let timer;
   const waited = Promise.race([
     Promise.allSettled([..._writeChains.values()]),
     new Promise(resolve => { timer = setTimeout(resolve, FLUSH_WAIT_MS); }),
   ]).finally(() => clearTimeout(timer));
-  return waited.then(() => { _flushDirtySync(); });
+  return waited.then(() => settle(_flushDirtySync()));
 }
 
 // Confirmation boundary: wait behind older writes and propagate actual I/O
@@ -546,7 +582,11 @@ async function flushSessionForRelease(hubId, data) {
   // snapshot is written and another Hub is allowed to resume.
   while (_writeChains.has(hubId)) await _writeChains.get(hubId);
   cancelDirty(hubId);
-  if (!_isRemoved(hubId)) saveSessionFile(hubId, {...data, updatedAt:Date.now()});
+  if (!_isRemoved(hubId)) {
+    const snap = { ...data, updatedAt: Date.now() };
+    try { saveSessionFile(hubId, snap); }
+    catch (error) { _dirty.set(hubId, snap); throw error; }
+  }
 }
 
 module.exports = {
@@ -561,6 +601,7 @@ module.exports = {
   flushDirtySync,
   saveSessionFile,
   loadSessionFile,
+  repairCorruptSessionFile,
   listSessionFiles,
   listSessionFilesWithData,
   deleteSessionFile,

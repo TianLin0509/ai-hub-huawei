@@ -3,6 +3,7 @@
 // 启动时 state.json（会话和群聊的总表）读坏的提示文案（负责人 #1075）。info 来自主进程 core/state-store.js lastLoadRecovery()。
 function message(info) {
   if (!info || typeof info !== 'object') return '';
+  if (info.tailRestored) return `上个版本漏加载的 ${info.tailRestored} 个历史会话已经找回，左侧可以照常打开。`;
   const when = info.backupAt ? new Date(info.backupAt).toLocaleString('zh-CN', { hour12: false }) : '';
   const kept = info.corruptCopy ? `读坏的那份已另存为 ${info.corruptCopy}，没有删。` : '';
   if (info.restored) {

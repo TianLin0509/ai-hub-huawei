@@ -67,6 +67,12 @@ function supportsRecoverableSession(session) {
   return ['claude', 'codex', 'gemini', 'kimi'].includes(sessionProviderFamily(session));
 }
 
+// 进程意外退出后，会话要不要留在左侧（休眠，可再点开）：正在唤醒的、能恢复的、已有原生会话号的都留。
+// 卡片会话连上之前没有能力表（acpCapabilities），只看 supportsRecoverableSession 会把唤醒失败的会话当成没用的删掉。
+function keepsRecordOnExit(session) {
+  return !!session && (session.status === 'dormant' || supportsRecoverableSession(session) || !!nativeSessionIdentity(session));
+}
+
 function supportsForkSession(session) {
   if (!session || session.purpose === 'xresearch-research') return false;
   // 关开关或启动中心选终端直建的 Qwen 终端没有 channelPrimary，按 acpProfileId（qwen: 开头）认。
@@ -81,7 +87,26 @@ function supportsForkSession(session) {
   return ['claude', 'codex'].includes(sessionProviderFamily(session));
 }
 
-function sessionModelId(session) {
+// 这里只是读会话记着的模型。型号下架后照原名返回，能不能用由启动时校验并提示；
+// 在这里抛错会中断历史会话的加载，在这里按目录替换则会在未唤醒时静默改写用户的历史记录。
+// strict 只给启动时的备份核对用（core/state-store.js）：旧版真会抛错中断的那种型号才抛错。
+function recordedCompanyModel(candidate, options, strict) {
+  if (!strict) {
+    const clean = require('./company-api-config').optionalText(candidate, '模型名称');
+    if (!clean) return null;
+    if (/^(?:default|auto|inherit)$/i.test(clean)) {
+      try { return require('./company-model-proxy').launchModel(clean, options); } catch { return clean; }
+    }
+    return clean;
+  }
+  try { return require('./company-model-proxy').launchModel(candidate, { ...options, strict: true }); }
+  catch (error) {
+    // 备份核对只认旧版真会中断的那种：认得出家族的型号。别的名字旧版会落到默认，不算中断。
+    if (strict && (error.code === 'SHARED_MODEL_UNAVAILABLE' || require('./company-proxy/model-catalog.cjs').familyOf(candidate))) throw error;
+    return candidate;
+  }
+}
+function sessionModelId(session, { strict = false } = {}) {
   if (!session) return null;
   let candidate = null;
   if (require('./codeagent-models').isSafeModelId(session.fixedModel)) candidate = session.fixedModel;
@@ -104,10 +129,10 @@ function sessionModelId(session) {
     // 公司模型（经本机反代）的 Codex 会话用 GLM / DeepSeek：按 GPT 目录归一会被换成默认 GPT，分支就换了模型。
     // API 网关会话（2026-11-19）：模型名按网关模型表，不换成公司模型。
     if (session.companyUpstream === 'gateway' || /[\\/]codex-api-gateway(?:-[a-z0-9_]{1,24})?[\\/]sessions[\\/]?$/.test(session.codexSessionsRoot || '')) {
-      return require('./company-model-proxy').launchModel(candidate, { gateway: true, dataDir: require('./data-dir').getHubDataDir(), gatewayId: session.companyGatewayId || '' });
+      return recordedCompanyModel(candidate, { gateway: true, dataDir: require('./data-dir').getHubDataDir(), gatewayId: session.companyGatewayId || '' }, strict);
     }
     if (session.companyRoute === 'proxy' || /[\\/]codex-company-proxy[\\/]sessions[\\/]?$/.test(session.codexSessionsRoot || '')) {
-      return require('./company-model-proxy').launchModel(candidate);
+      return recordedCompanyModel(candidate, undefined, strict);
     }
     return normalizeCodexSessionModel(candidate);
   }
@@ -287,6 +312,7 @@ module.exports = {
   runtimeKindForSession,
   sessionProviderFamily,
   nativeSessionIdentity,
+  keepsRecordOnExit,
   supportsRecoverableSession,
   supportsForkSession,
   sessionModelId,

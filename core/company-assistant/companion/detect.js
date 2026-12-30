@@ -49,27 +49,62 @@ function meetingCandidates(entries) {
 }
 function activeMeeting(entries) { return meetingCandidates(entries)[0] || null; }
 
+// reg、tasklist 在中文 Windows 上按 GBK 输出：先当 UTF-8 严格解，解不开再按 GB18030
+function text(v) {
+  if (!Buffer.isBuffer(v)) return String(v || '');
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(v); } catch { return new TextDecoder('gb18030').decode(v); }
+}
+function listProcesses({ run = execFile } = {}) {
+  return new Promise(resolve => {
+    try {
+      run(sys32('tasklist.exe'), ['/NH', '/FO', 'CSV'], { windowsHide: true, timeout: 6000, encoding: 'buffer', maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
+        const names = [...text(stdout).matchAll(/^"([^"]+)"/gm)].map(m => m[1]);
+        resolve(error || !names.length ? null : names);
+      });
+    } catch { resolve(null); }
+  });
+}
+
+// 会议软件有没有开着（静音旁听、只看共享屏幕时不占麦克风）。true / false / null＝查不出来
+async function meetingOpen({ run = execFile, names } = {}) {
+  if (names === undefined) names = await listProcesses({ run });
+  if (!Array.isArray(names) || !names.length) return null;
+  const hit = [...new Set(names.filter(n => MEETING_EXE.test(n) || /^wemeetapp\.exe$/i.test(n)).map(n => n.replace(/\.exe$/i, '')))];
+  if (!hit.length) return false;
+  // 会议程序不开会时也常驻后台（窗口全隐藏）：有看得见的窗口（含最小化）才算开着
+  const cmd = `@(Get-Process -Name ${hit.join(',')} -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }).Count`;
+  return new Promise(resolve => {
+    try {
+      run(sys32('WindowsPowerShell\\v1.0\\powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', cmd], { windowsHide: true, timeout: 8000, encoding: 'buffer' }, (error, stdout) => {
+        const n = text(stdout).trim(); resolve(error || !/^\d+$/.test(n) ? null : Number(n) > 0);
+      });
+    } catch { resolve(null); }
+  });
+}
+
 function readOnce({ run = execFile, timeoutMs = 4000 } = {}) {
   return new Promise(resolve => {
     try {
-      run(sys32('reg.exe'), ['query', KEY, '/s'], { windowsHide: true, timeout: timeoutMs, encoding: 'utf8', maxBuffer: 1024 * 1024 }, (error, stdout) => {
-        if (!error) return resolve({ ok: true, entries: parseRegOutput(stdout) });
+      run(sys32('reg.exe'), ['query', KEY, '/s'], { windowsHide: true, timeout: timeoutMs, encoding: 'buffer', maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+        if (!error) return resolve({ ok: true, entries: parseRegOutput(text(stdout)) });
         // 只有「reg 正常跑完、退出码 1、没有输出」才是「这台电脑还没有任何程序用过麦克风」；
         // 超时被杀、被信号结束、其他退出码、有半截输出，一律当「这次没读成」，由调用方沿用上次结论。
-        const clean = error.code === 1 && !error.killed && !error.signal && !String(stdout || '').trim();
-        resolve(clean ? { ok: true, entries: [] } : { ok: false, entries: [], error: String(error.message || error).slice(0, 200) });
+        const clean = error.code === 1 && !error.killed && !error.signal && !text(stdout).trim(), denied = clean && !/^\s*$|unable to find|找不到/i.test(text(stderr)); // 拒绝访问也是退出码 1：会议伴侣照旧按没人用处理（不然离会后一直算在会），自动导出看 denied 当「看不出」
+        resolve(clean ? { ok: true, entries: [], ...(denied ? { denied } : {}) } : { ok: false, entries: [], error: String(error.message || error).slice(0, 200) });
       });
     } catch (error) { resolve({ ok: false, entries: [], error: error.message }); }
   });
 }
 
 // 进程还在不在（会议程序崩溃时那一项的 Stop 会一直停在 0，不能据此一直录下去）。
-function processAlive(exe, { run = execFile } = {}) {
+function processAlive(exe, { run = execFile, names } = {}) {
+  if (names !== undefined) return Promise.resolve(Array.isArray(names) && names.length
+    ? names.some(n => n.toLowerCase() === String(exe).toLowerCase()) : null);
   return new Promise(resolve => {
     try {
-      run(sys32('tasklist.exe'), ['/FI', `IMAGENAME eq ${exe}`, '/NH', '/FO', 'CSV'], { windowsHide: true, timeout: 4000, encoding: 'utf8' }, (error, stdout) => {
+      run(sys32('tasklist.exe'), ['/FI', `IMAGENAME eq ${exe}`, '/NH', '/FO', 'CSV'], { windowsHide: true, timeout: 4000, encoding: 'buffer' }, (error, stdout) => {
         if (error) return resolve(null); // 查不出来不下结论
-        resolve(String(stdout || '').toLowerCase().includes(`"${String(exe).toLowerCase()}"`));
+        resolve(text(stdout).toLowerCase().includes(`"${String(exe).toLowerCase()}"`));
       });
     } catch { resolve(null); }
   });
@@ -119,4 +154,4 @@ function createMeetingDetector({ onChange, read = readOnce, alive = processAlive
   };
 }
 
-module.exports = { KEY, MEETING_EXE, POLL_MS, parseRegOutput, activeMeeting, meetingCandidates, filetimeMs, readOnce, processAlive, createMeetingDetector };
+module.exports = { KEY, MEETING_EXE, POLL_MS, parseRegOutput, activeMeeting, meetingCandidates, filetimeMs, readOnce, listProcesses, processAlive, meetingOpen, createMeetingDetector };

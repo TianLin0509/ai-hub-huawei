@@ -786,4 +786,4 @@ async function customCodeAgentModel(dataDir, id, model, { run = require('./featu
 }
 module.exports = { setInterface, ifaceSourceName, DEFAULT_CARD_FEATURES, defaultCardOpts, setMode, FEATURES, LABELS, GATEWAY, STATS_ONLY, HARNESS, HARNESS_SOURCES, SESSION_KINDS: SESSION, PRESETS, catalog, resolve, set, setFromUi, choiceFromUi, session, stale, state,
   assertSessionKind, applyPreset, inheritsAssistantChoice, setRuntime, ensureProxy, proxyStatus, harnessInUse, harnessDefault, featureOptions, workKind, customCodeAgentModel,
-  bumpBackends, backendsVersion: backendsVersionNow };
+  interfaceGroups, parseIfaceValue, bumpBackends, backendsVersion: backendsVersionNow };

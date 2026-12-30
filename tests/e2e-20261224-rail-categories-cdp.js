@@ -40,7 +40,8 @@ const freePort = () => new Promise((resolve, reject) => { const s = net.createSe
     await sleep(3000);
     await c.eval(`document.querySelectorAll('dialog[open]').forEach(d=>d.close())`);
     const first = await state(); result.first = first;
-    check('左栏是 6 个大类', first.cats.length === 6, first.cats.map(x => x.id));
+    const baseCats = first.cats.filter(x => x.id !== 'annual-badges');
+    check('左栏是 6 个常驻大类（年末季另带独立限定徽章入口）', baseCats.length === 6, first.cats.map(x => x.id));
     const lefts = [], tabsLeft = () => c.eval(`Math.round(document.getElementById('cat-tabs').getBoundingClientRect().left)`);
     for (const cat of first.cats) {
       try {

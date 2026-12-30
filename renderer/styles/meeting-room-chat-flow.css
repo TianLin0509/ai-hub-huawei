@@ -681,6 +681,11 @@
   background: rgba(var(--rgb-success), 0.12);
   border-color: rgba(var(--rgb-success), 0.32);
 }
+.mr-gc-member.is-lost {
+  background: transparent;
+  color: var(--mr-gc-muted);
+  cursor: default;
+}
 .mr-gc-member-remove {
   flex: 0 0 auto;
   width: 42px;

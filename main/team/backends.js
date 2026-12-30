@@ -85,10 +85,15 @@ function listTeamBackends({ config = {}, dataDir = '', kinds = TEAM_MEMBER_KINDS
     const ready = install.installed && configured;
     // 公司线路（公司模型或 API 网关）不花用户自己的钱，只有它才进混编推荐。Only company routes are recommended.
     const companyRoute = route.backend === 'proxy';
+    // 保存的默认型号已不在这条线路上时，列实际会用的那个。
+    let defaultModel = route.model || (companyRoute && models[0]) || '';
+    if (companyRoute && models.length && !models.includes(defaultModel)) {
+      try { defaultModel = proxy.launchModel(route.model, { gateway: route.upstream === 'gateway', dataDir }); } catch { defaultModel = models[0]; }
+    }
     return {
       kind, label: LABELS[kind], use: USES[kind], installed: install.installed, ...(install.unverified ? { installUnverified: true } : {}),
       route: route.backend, ...(route.upstream ? { upstream: route.upstream } : {}), routeLabel: routeLabel(route), companyRoute,
-      ready, models, defaultModel: route.model || (companyRoute && models[0]) || '',
+      ready, models, defaultModel,
       unavailableReason: !install.installed ? install.reason : !configured ? configReason : '',
     };
   });

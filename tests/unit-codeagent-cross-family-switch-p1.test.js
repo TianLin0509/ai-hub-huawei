@@ -11,11 +11,12 @@ const models = require('../core/codeagent-models');
 const typed = model => ({ at: Date.now() - 1000, model }); // 会话记录里写着用户在终端里换成了它（12-24 起没有这个依据不改所选）
 const session = () => ({ id: 'x678-' + Math.random().toString(36).slice(2), kind: 'codeagent', fixedModel: 'DeepSeek-V4.1', currentModel: { id: 'DeepSeek-V4.1' }, codeagentActualModel: 'maas-DeepSeek-V4.1' });
 
-test('#678：后台跨家族换到 GLM，对不回清单：所选不动，旁边写明实际在用的，不报没生效（399 起，负责人 #4947）', () => {
+test('#678：后台跨家族换到 GLM，对不回清单：所选不动，保留底层 actualModel 记录且不展示「实际在用」，不报没生效', () => {
   const s = session();
   const r = models.observeModel(s, 'maas-glm-5-3-260814', { at: Date.now(), followActual: true, terminalChoice: { ...typed(''), label: 'GLM-5.3' }, resolveSwitch: () => '' });
   assert.deepEqual([r.fields.currentModel, r.fields.fixedModel, r.mismatch], [undefined, undefined, null]);
-  assert.match(require('../core/session-actual-model').actualModelStatus({ ...s, ...r.fields }), /^实际在用：maas-glm-5-3-260814/);
+  assert.equal(r.fields.actualModel?.id, 'maas-glm-5-3-260814');
+  assert.equal(require('../core/session-actual-model').actualModelStatus({ ...s, ...r.fields }), '');
 });
 
 test('#678：对得回清单（GLM-5.3-WX）时卡片与固定模型都换成清单里的那一项', () => {

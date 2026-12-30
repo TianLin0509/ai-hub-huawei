@@ -16,7 +16,7 @@ const D = require('./data');
 const Identity = require('./identity');
 const welinkMedia = require('./welink-media');
 const sendMedia = require('./welink-send-media');
-const { extractAndFormatRichMedia, richMediaPlaceholder } = require('./welink-bot-group');
+const { extractAndFormatRichMedia, richMediaPlaceholder, extractCreatorAccountFromAssistant, matchesBotBinding, matchesBotGroupOwner } = require('./welink-bot-group');
 const { FALLBACK_POLL_MS, OFFLINE_TEXT, RECOVERED_TEXT, quietGapMs } = require('../welink-native/fallback');
 const BOT_DOWN_MS = 2 * 60000, BOT_QUEUE_MAX = 20, BOT_QUEUE_TTL_MS = 2 * 3600000, SESSION_LIST_TTL_MS = 30 * 60000;
 
@@ -175,11 +175,56 @@ class PhoneChannel {
   // 收问时的接通方式与群号（#2602）：迟到答复补发前核对还是同一套，关了或换了群就不发。
   bindKey(p = this.settings()) { return p.enabled ? (this.viaBot(p) ? 'bot' : 'group|' + (p.groupId || '')) : ''; }
   origin(p = this.settings(), me = '') { return { bind: this.bindKey(p), ...(me ? { me } : {}) }; } // me：收问时核对过发件人的那个账号，回答只用它发
+  // 连接可以由群分身维持。私聊授权必须独立检查，不能凭连接在线、旧登录缓存或最近的会话来推定。
+  botOwner() {
+    const auth = this.a.auth?.status?.();
+    if (auth) return isVerifiedOnlineAuth(auth) ? String(auth.login.uid) : '';
+    const login = this.a.snapshot?.()?.login;
+    return login?.ok && !login.unverified ? String(login.uid || '') : '';
+  }
+  matchesBotOwner(uid, bs = this.a.bot?.state?.() || {}) {
+    return matchesBotGroupOwner(uid, bs);
+  }
+  // 1v1 私聊入站归属校验：新版已绑定归属（boundOwner）或路由含他人助手创建者时严拒换号接管；
+  // 旧版未记录 boundOwner（仅有历史缓存 owner）且无他人创建者证据时，允许经 meStrict+isOwnAccount 实时核实的当前登录本人首条私聊。
+  canReceiveDirectBot(uid, bs = this.a.bot?.state?.() || {}) {
+    return matchesBotBinding(uid, bs);
+  }
+  isBotGroupEntry(entry, bs) {
+    if (typeof entry === 'string') return entry.startsWith('group:') || bs.routes?.[entry]?.kind === 'group';
+    return entry?.kind === 'group' || !!entry?.groupId;
+  }
+  botOrigin(entry, uid = this.botOwner()) {
+    if (!entry) return {};
+    return { entry, botBinding: this.a.bot?.state?.()?.bindingId || '', botOwner: uid };
+  }
+  canReplyBot(expected, entry) {
+    if (!this.viaBot() || !this.active()) return false;
+    const uid = this.botOwner(), bs = this.a.bot?.state?.() || {};
+    if (!uid || (expected && !welinkAccount.same(uid, expected))) return false;
+    const group = this.isBotGroupEntry(entry, bs);
+    if (this.a.bot?.allowPhone?.(group ? 'group' : 'direct') === false) return false;
+    if (group) return this.matchesBotOwner(uid, bs);
+    if (!this.canReceiveDirectBot(uid, bs) || (bs.owner && !welinkAccount.same(bs.owner, uid))) return false;
+    // 旧绑定以第一次通过身份核实的私聊为准。未验证过的会话不能接收主动推送。
+    return !!entry || !!(bs.last && bs.owner && welinkAccount.same(bs.owner, uid));
+  }
+  // 登录续期不等于换号。只允许已核实过的同一人、同一私聊在本机暂存，不凭缓存授权发送。
+  deferredDirectOwner(expected, entry) {
+    const auth = this.a.auth?.status?.();
+    if (!(['renewing', 'checking'].includes(auth?.state) || (auth?.state === 'online' && auth.login?.unverified))) return '';
+    const bs = this.a.bot?.state?.() || {};
+    if (!this.active() || !this.viaBot() || this.isBotGroupEntry(entry, bs) || this.a.bot?.allowPhone?.('direct') === false) return '';
+    const uid = expected || bs.owner;
+    if (!uid || !this.canReceiveDirectBot(uid, bs) || !bs.owner || !welinkAccount.same(bs.owner, uid) ||
+        (auth.login?.uid && !welinkAccount.same(auth.login.uid, uid)) || (!entry && !bs.last)) return '';
+    return uid;
+  }
   peekChannel(p = this.settings()) {
     if (!this.active()) return 'off';
     if (!this.viaBot(p)) return 'group';
     // 私聊助理此刻已经连上，就算巡检还没来得及切回，也按私聊算（不再执行群里的话、提醒不再发群）。
-    return this.fallingBack && p.groupId && this.a.bot?.status?.().phase !== 'ready' ? 'group-fallback' : 'bot';
+    return p.botFallback !== false && this.fallingBack && p.groupId && this.a.bot?.status?.().phase !== 'ready' ? 'group-fallback' : 'bot';
   }
   // 巡检（poll 每 6 秒调一次）：更新「私聊助理从什么时候起不在线」，满 2 分钟切入回落、恢复切回；切换时往群里推一行，
   // 恢复时补发排队的私聊消息。有写盘和推群，所以只在巡检里调，状态页用 peekChannel。
@@ -188,28 +233,32 @@ class PhoneChannel {
     if (!this.viaBot(p)) { this.fallingBack = false; return 'group'; }
     const ready = this.a.bot?.status?.().phase === 'ready';
     if (ready) this.botDownSince = 0; else if (!this.botDownSince) this.botDownSince = this.now();
-    const fallback = !!p.groupId && !ready && this.now() - this.botDownSince >= BOT_DOWN_MS;
+    const fallback = p.botFallback !== false && !!p.groupId && !ready && this.now() - this.botDownSince >= BOT_DOWN_MS;
     if (fallback !== this.fallingBack) {
       this.fallingBack = fallback;
       // 切入回落：从「现在」起收，只执行这之后发到群里的话（离线前和私聊期间群里的旧消息不补执行）。
       if (fallback) { this.fallbackSince = this.now(); this.save({ cursor: '', cursorGroup: '' }); }
-      if (p.groupId) void this.send(fallback ? OFFLINE_TEXT : RECOVERED_TEXT, 'info', p.groupId);
+      if (p.botFallback !== false && p.groupId) void this.send(fallback ? OFFLINE_TEXT : RECOVERED_TEXT, 'info', p.groupId);
     }
     if (ready && (this.state().botQueue || []).length) this.flushBotQueue();
     return fallback ? 'group-fallback' : 'bot';
   }
   // 私聊助理离线时没发出去的消息：排队等它恢复再发。
   // 丢弃策略：最多留 20 条、超过 2 小时的不再发（过时的回答和提醒发出去反而误导），丢掉的在往来里记一行。
-  queueBot(body, kind, entry, opts = null) {
+  queueBot(body, kind, entry, opts = null, botOwner = this.botOwner()) {
     const now = this.now();
-    this.update(cur => ({ botQueue: [...(cur.botQueue || []), { body, kind, entry: entry || null, ...(opts && Object.keys(opts).length ? { opts } : {}), at: now }].slice(-BOT_QUEUE_MAX) }));
+    const bindingId = this.a.bot?.state?.()?.bindingId;
+    this.update(cur => ({ botQueue: [...(cur.botQueue || []), { body, kind, entry: entry || null, botOwner, ...(bindingId ? { bindingId } : {}), ...(opts && Object.keys(opts).length ? { opts } : {}), at: now }].slice(-BOT_QUEUE_MAX) }));
   }
   flushBotQueue() {
     const now = this.now(), all = this.state().botQueue || [];
+    if (!this.botOwner()) return;
     this.save({ botQueue: [] });
-    const fresh = all.filter(x => now - x.at <= BOT_QUEUE_TTL_MS);
-    if (all.length > fresh.length) this.note('out', `私聊助理离线期间有 ${all.length - fresh.length} 条超过 2 小时，没再发`, 'stale');
-    for (const x of fresh) void this.sendBot(x.body, x.kind, x.entry, x.opts || {});
+    const bindingId = this.a.bot?.state?.()?.bindingId;
+    const fresh = all.filter(x => now - x.at <= BOT_QUEUE_TTL_MS && (x.bindingId || '') === (bindingId || '') &&
+      this.canReplyBot(x.botOwner || this.a.bot?.state?.()?.owner, x.entry));
+    if (all.length > fresh.length) this.note('out', `私聊助理离线期间有 ${all.length - fresh.length} 条超过 2 小时或已换绑定，没再发`, 'stale');
+    for (const x of fresh) void this.sendBot(x.body, x.kind, x.entry, x.opts || {}, x.botOwner || '');
   }
   state() { return { cursor: '', cursorGroup: '', me: '', meAt: 0, sent: [], seen: [], inbound: [], log: [], watches: {}, stuck: {}, pending: {}, lastPollAt: null, lastOkAt: null, lastError: '', groupCheck: null, ...this.a.read('phone.json', {}) }; }
   save(patch) { const s = { ...this.state(), ...patch }; this.a.write('phone.json', s); return s; }
@@ -416,22 +465,28 @@ class PhoneChannel {
   resumeAfterLogin() { this.backoffUntil = 0; this.lastPollStartAt = 0; if (this.started && this.pollTimer) void this.poll().catch(() => {}); }
   // 本人退出登录：掉线期间攒下的提问和回答都不要了，免得下次登录（可能是别的账号）时补出来。
   // 退出之前发的消息（含 /ok）马上重新登录也不再处理；等 /ok 的动作一并取消。
-  signedOut() { this.save({ lostFrom: 0, lostOut: [], ignoreBefore: this.now(), dropUntimed: true }); this.a.declinePhoneActions?.(); }
+  signedOut() { this.save({ lostFrom: 0, lostOut: [], botQueue: [], ignoreBefore: this.now(), dropUntimed: true }); this.a.declinePhoneActions?.(); }
   // 登录账号确认为另一个人：上一个人对小微助手的确认作废，换回来也要重新点。掉线后同一账号恢复不受影响。
   // 同时一次清掉上一个人留下的全部手机积压：待答、盯着的会话、卡住提醒、补发队列、会话清单、往来记录，停掉他从手机发起的任务，
   // 没推出去的会议室通知也不再推。之后产生的内容才算新账号的（在途的由 welink-owner-guard.js 在发送前拦）。
   accountSeen(uid) {
     if (!uid) return;
-    const pin = this.settings().assistantPin, st = this.state(), prev = st.owner || st.groupCheck?.owner || st.me || ''; // 旧版没记归属：用本机记着的账号判断
+    const pin = this.settings().assistantPin, st = this.state(), bot = this.a.bot, bs = bot?.state?.() || {};
+    const prev = st.owner || st.groupCheck?.owner || st.me || bs.owner || bs.boundOwner || '';
     if (pin && !welinkAccount.same(pin.owner, uid)) this.a.setPhoneAssistantPin?.(null);
     if (prev && welinkAccount.same(prev, uid)) { if (!st.owner) this.save({ owner: uid }); return; }
     if (!prev) { this.save({ owner: uid }); return; }
     // 先清别处的，成功了才记新账号：中途写盘失败时归属仍是上一个人，手机发送照旧被拦，下次核对登录再清。
     try { this.a.dropPhoneBacklog?.(); } catch (e) { console.warn('[company-phone] 换账号后清理积压失败，下次核对登录时再清：', e.message); return; }
     this.lateRoutes.clear();
+    this.transientConfirmBindings.clear();
+    if (bot?.save && (bs.last || Object.keys(bs.routes || {}).length)) {
+      // 不把上个人的私聊交给下一个登录账号。共享连接只保留群路由，由各自的授权逻辑核验。
+      bot.save({ last: '', routes: Object.fromEntries(Object.entries(bs.routes || {}).filter(([, r]) => r?.kind === 'group')) });
+    }
     // 此刻已经卡住的会话是上一个人留下的：记成已提醒，等它解除后再卡住才提醒。
     const stuck = {}; try { for (const r of this.a.tools?.rows?.({ closed: 0 }) || []) if (r.state === 'stuck') stuck[r.id] = this.now(); } catch { /* 会话列表读不到 */ }
-    this.save({ owner: uid, ownerSince: this.now(), pending: {}, watches: {}, stuck, lostOut: [], lostFrom: 0, sessionList: null, groupCheck: null,
+    this.save({ owner: uid, ownerSince: this.now(), pending: {}, watches: {}, stuck, botQueue: [], botSeen: [], lostOut: [], lostFrom: 0, sessionList: null, groupCheck: null,
       log: [{ at: this.now(), dir: 'out', kind: 'stale', text: '换了 WeLink 登录账号：上一个账号没发出的内容已丢弃' }] });
   }
   flushLost() {
@@ -472,7 +527,7 @@ class PhoneChannel {
     const body = String(text || '').trim();
     const hasRawAtts = Array.isArray(rawAtts) && rawAtts.length > 0;
     if (!body && !nonText && !hasRawAtts) return;
-    const bot = this.a.bot, gen = bot.gen;
+    const bot = this.a.bot, gen = bot.gen, bindingId = bot.state().bindingId;
     // 路由在第一次等待之前就记下：连着两条消息时，各自的回答回到各自那一轮。
     const r0 = entry && bot.state().routes[entry], route = r0 ? { tsid: r0.tsid, wsid: r0.wsid } : null;
     const dedupId = messageId || msg.businessMessageId || '';
@@ -525,7 +580,7 @@ class PhoneChannel {
         login = '';
         transientAuthFail = Boolean(err && err.transient);
       }
-      if (bot.gen !== gen || !this.active() || !this.viaBot()) return; // 查身份期间关掉了：这条不再执行
+      if (bot.gen !== gen || bot.state().bindingId !== bindingId || !this.active() || !this.viaBot() || bot.allowPhone?.('direct') === false) return;
       if (!login && transientAuthFail) {
         this.note('in', `${safePreview}（${sender || '未知账号'} 发的，WeLink 登录复核暂时未确认，待恢复后重发可重试）`, 'other');
         return;
@@ -533,7 +588,12 @@ class PhoneChannel {
       persistSeen();
       const bs = bot.state();
       const owner = login || '';
-      if (login && bs.owner !== login) bot.save({ owner: login });
+      // 等待登录复核时 accountSeen 可能已清掉私聊路由，仍须校验收到的这一帧。
+      const creator = extractCreatorAccountFromAssistant(msg.assistantAccount || r0?.assistantAccount);
+      if (login && (!this.canReceiveDirectBot(login, bs) || (creator && !welinkAccount.same(creator, login)))) {
+        this.note('in', '当前登录账号与私聊机器人不匹配，请在助理页重新绑定', 'other');
+        return;
+      }
       const desktopAccount = owner ? this.desktopAccountFor(owner) : '';
       if (!owner || !isOwnAccount(sender, owner, this.ownIds(owner, desktopAccount), { desktopAccount })) {
         if (dedupId) this.transientConfirmBindings.delete(dedupId);
@@ -555,7 +615,26 @@ class PhoneChannel {
         }
       }
       const isDirectEntry = msg.kind !== 'group' && r0?.kind !== 'group' && msg.route?.kind !== 'group' && !String(entry || '').startsWith('group:');
-      if (entry && isDirectEntry) bot.save({ last: entry });
+      // 旧版无 boundOwner 且从另一账号换号而来时，保留原归属证据至 legacyOwner、不把 boundOwner 授予新账号，防止绕过群机器人归属阻断。
+      if (entry && isDirectEntry) {
+        const legacyEvidence = bs.legacyOwner || (!bs.boundOwner ? bs.owner : '');
+        const hasForeignLegacyOwner = !!(legacyEvidence && !welinkAccount.same(legacyEvidence, owner));
+        const patch = { last: entry, owner };
+        // 首条私聊触发换号时，仅恢复已核对发送人和会话的当前路由，不带回之前的地址。
+        if (!bs.routes?.[entry] && r0?.kind === 'direct' && r0.tsid && r0.tsid === msg.route?.tsid &&
+            r0.sender && welinkAccount.same(r0.sender, sender)) {
+          patch.routes = { ...bs.routes, [entry]: r0 };
+        }
+        if (!bs.boundOwner) {
+          if (hasForeignLegacyOwner) {
+            if (!bs.legacyOwner) patch.legacyOwner = legacyEvidence;
+          } else {
+            patch.boundOwner = owner;
+            patch.legacyOwner = '';
+          }
+        }
+        bot.save(patch);
+      }
       const now = this.now(), st = this.state();
       const inbound = st.inbound.filter(t => now - t < 60000);
       if (inbound.length >= RATE_PER_MIN) { this.note('in', body.includes('/:um_begin{') ? '（含富媒体）' : (body || '（含附件）'), 'throttled'); void this.sendBot(`一分钟内超过 ${RATE_PER_MIN} 条，先歇一下，这条没处理。`, 'info', entry); return; }
@@ -587,7 +666,7 @@ class PhoneChannel {
             welinkGate: this.a.welinkGate || null,
             ...(this.deps.welinkMedia || {}),
           });
-          if (bot.gen !== gen || !this.active() || !this.viaBot()) return;
+          if (bot.gen !== gen || bot.state().bindingId !== bindingId || !this.canReplyBot(owner, route || entry)) return;
           if (!media.items.length) {
             const hint = welinkMedia.formatMediaFailureHint(media);
             const replyText = userText
@@ -604,17 +683,17 @@ class PhoneChannel {
           const question = userText || welinkMedia.defaultPromptForAttachments(media.items);
           this.note('in', userText ? `${short(userText, 240)}（附 ${media.items.length} 个附件）` : `（发来 ${media.items.length} 个附件）`);
           const item = this.a.ask(question, { via: 'phone', attachments: media.items });
-          this.update(cur => ({ pending: { ...cur.pending, [item.id]: { at: now, acked: false, ...(route ? { entry: route } : {}) } } }));
+          this.update(cur => ({ pending: { ...cur.pending, [item.id]: { at: now, acked: false, ...this.botOrigin(route || entry, owner) } } }));
           return;
         }
       }
 
       if (!body) { this.note('in', '（不是文字）', 'unsupported'); void this.sendBot(NON_TEXT_HINT, 'info', route || entry); return; }
       this.note('in', body);
-      if (this.command(body, reply => this.sendBot(reply, 'info', route || entry), { route })) return;
+      if (this.command(body, reply => this.sendBot(reply, 'info', route || entry), { route: route || entry, me: owner })) return;
       const item = this.a.ask(body, { via: 'phone' });
       // 记下这一问从哪个对话来：回答回到原对话，不跟着「最近私聊」跑。
-      this.update(cur => ({ pending: { ...cur.pending, [item.id]: { at: now, acked: false, ...(route ? { entry: route } : {}) } } }));
+      this.update(cur => ({ pending: { ...cur.pending, [item.id]: { at: now, acked: false, ...this.botOrigin(route || entry, owner) } } }));
     } finally {
       if (dedupId) this.inFlightBotSeen.delete(dedupId);
     }
@@ -682,7 +761,7 @@ class PhoneChannel {
         [item.id]: {
           at: now,
           acked: false,
-          entry: target,
+          ...this.botOrigin(target),
           botGroup: true,
           groupId,
           quoteMessageId: quoteId,
@@ -789,7 +868,7 @@ class PhoneChannel {
     // 接续交给助理用会话工具办（推进、盯着、做完推回手机），和直接说「让某某会话接着做」走同一条路。
     const item = this.a.ask(`请让会话「${r.title || r.id}」（会话编号 ${r.id}）接着做下面这件事，做完或卡住时告诉我：\n${n[2].trim()}`, { via: 'phone' });
     const now = this.now();
-    this.update(cur => ({ pending: { ...cur.pending, [item.id]: { at: now, acked: false, ...this.origin(undefined, me), ...(route ? { entry: route } : {}), ...(group ? { group } : {}) } } }));
+    this.update(cur => ({ pending: { ...cur.pending, [item.id]: { at: now, acked: false, ...this.origin(undefined, me), ...this.botOrigin(route, me || this.botOwner()), ...(group ? { group } : {}) } } }));
     return true;
   }
 
@@ -797,7 +876,7 @@ class PhoneChannel {
   // owner：这条是替谁发的（提问人）；不传按入队时的登录账号。排队、掉线补发期间换了人，执行前会核对出来、不发。
   send(text, kind = 'answer', targetGroup = '', owner = '', tries = 0) {
     const p = this.settings(), expectUid = owner || this.state().owner || this.a.senderUid?.() || '';
-    if (!targetGroup && this.viaBot(p)) { if (this.peekChannel(p) === 'group-fallback') targetGroup = p.groupId; else return this.sendBot(text, kind); }
+    if (!targetGroup && this.viaBot(p)) { if (this.peekChannel(p) === 'group-fallback') targetGroup = p.groupId; else return this.sendBot(text, kind, null, {}, expectUid); }
     if (targetGroup) p.groupId = targetGroup;
     if (!p.groupId) return Promise.resolve(false);
     const parts = chunks(plain(text));
@@ -988,10 +1067,24 @@ class PhoneChannel {
     return sendResult;
   }
   // 专属助手：私聊里的消息天然分得清谁发的，不用加「【助理】」前缀。助手只能回到对应对话，没说过话之前发不出去。
-  sendBot(text, kind, entry = null, opts = {}) {
-    const parts = chunks(plain(text));
+  sendBot(text, kind, entry = null, opts = {}, expected = '') {
+    const binding = this.a.bot?.state?.()?.bindingId;
+    const owner = expected || this.botOwner() || this.deferredDirectOwner('', entry);
+    // 保留短回答的标题、加粗、链接和列表。系统提示、命令、队列及长消息沿用原来的纯文本分段。
+    const markdown = kind === 'answer' && !!entry && this.a.bot?.phase === 'ready' && typeof text === 'string'
+      && text.trim() && text.length <= CHUNK && !opts?.isSystem && !opts?.isCommand;
+    if (markdown) opts = { ...opts, markdown: true };
+    const parts = markdown ? [text] : chunks(plain(text));
     const { noQueue = false, ...sendOpts } = opts && typeof opts === 'object' ? opts : {}; // noQueue：迟到答复发不出去就算了，不进离线队列（#2602）
     this.outbox = this.outbox.then(() => {
+      if (!noQueue && owner && this.a.bot?.state?.()?.bindingId === binding && this.deferredDirectOwner(owner, entry)) {
+        this.queueBot(text, kind, entry, sendOpts, owner);
+        this.note('out', '正在核对登录，确认仍是本人后补发到原私聊', 'queued');
+        return false;
+      }
+      if (!owner || !this.canReplyBot(owner, entry) || this.a.bot?.state?.()?.bindingId !== binding || (entry?.groupId && this.a.bot?.claimAvatarGroup?.(entry.groupId))) {
+        this.note('out', '对话绑定已变化，未补发之前的回答', 'stale'); return false;
+      }
       for (let i = 0; i < parts.length; i += 1) {
         const body = (parts.length > 1 ? `（${i + 1}/${parts.length}）` : '') + parts[i];
         const partOpts = i === 0 ? sendOpts : { ...sendOpts, quoteMessageId: '' };
@@ -1027,6 +1120,10 @@ class PhoneChannel {
     if (late && (!this.active() || p.bind !== this.bindKey())) { this.note('out', '迟到的答复没补发：手机对话已关闭或换了绑定', 'stale'); return; }
     if (!late) this.update(cur => { const pending = { ...cur.pending }; delete pending[item.id]; return { pending }; });
     if (silent) return;
+    if (p.entry && ((p.botBinding || '') !== (this.a.bot?.state?.()?.bindingId || '') ||
+        (!this.canReplyBot(p.botOwner, p.entry) && (p.botGroup || !this.deferredDirectOwner(p.botOwner, p.entry))))) {
+      this.note('out', '手机助理已关闭或已换绑定，未发送之前的回答', 'stale'); return;
+    }
     if (awaitLate && item.state === 'error') {
       for (const [id, r] of this.lateRoutes) if (this.now() - r.failedAt > 31 * 60000) this.lateRoutes.delete(id); // 助理最多等 30 分钟
       this.lateRoutes.set(item.id, { bind: this.bindKey(), ...p, failedAt: this.now() }); // 收问时没记绑定的（私聊）按此刻的算
@@ -1045,7 +1142,7 @@ class PhoneChannel {
       return;
     }
     // 私聊里问的只回私聊：答完前改回了专用群，这条不往群里发（群里的人看不到上下文，也可能不止本人），只记一行。
-    if (p.entry) { if (this.viaBot()) void this.sendBot(text, kind, p.entry, lateOpts); else this.note('out', text, 'failed'); return; }
+    if (p.entry) { if (this.viaBot()) void this.sendBot(text, kind, p.entry, lateOpts, p.botOwner); else this.note('out', text, 'failed'); return; }
     // 在旧群里问的，回答生成期间换了群：不发到新群（新群的人看不到上下文，也可能不止本人），只记一行。
     const now = this.bindKey();
     if (!p.group && String(p.bind || '').startsWith('group|') && now.startsWith('group|') && p.bind !== now) { this.note('out', text, 'failed'); return; }
@@ -1072,6 +1169,7 @@ class PhoneChannel {
           if (now - x.at > 30 * 60000) delete pending[id];
           else if (!x.acked && now - x.at > ACK_MS) {
             pending[id] = { ...x, acked: true };
+            if (x.entry && ((x.botBinding || '') !== (this.a.bot?.state?.()?.bindingId || '') || !this.canReplyBot(x.botOwner, x.entry))) continue;
             if (x.botGroup && x.entry) ackBotGroups.set(x.groupId || String(x.entry.tsid || x.entry), x.entry);
             else if (x.group) ackGroups.add(x.group);
             else ack += 1;

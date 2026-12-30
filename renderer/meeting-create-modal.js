@@ -1536,7 +1536,7 @@ function openMeetingCreateModal(mode = 'general', options = {}) {
     if (_restoredMembers && !_membersEdited) _groupSlots = _cloneSlots(_restoredMembers);
     else _syncGroupSlotsFromDom();
     _renderSlots();
-  });
+  }).catch(error => console.warn('[meeting-create] 默认模型没读到，先用当前显示的：', error?.message));
   _bindEsc();
 }
 
@@ -1608,13 +1608,16 @@ async function _addMemberWithDetail(meetingId, kind) {
 // editMember：读该成员当前规格，保存后提示「重启该成员后生效」并给「立即重启」。
 async function _editMemberDetail(meeting, index) {
   const raw = (meeting && Array.isArray(meeting.slotSpecs) ? meeting.slotSpecs[index] : null) || {};
-  const kind = String(raw.kind || '').replace(/-resume$/, '');
+  const sid = Array.isArray(meeting?.subSessions) ? meeting.subSessions[index] : null;
+  // 老群的成员规格没存种类：种类和休眠成员的当前配置都从会话列表里取。
+  const listed = !raw.kind && sid && typeof sessions !== 'undefined' ? sessions.get(sid) || null : null;
+  const kind = String(raw.kind || listed?.kind || '').replace(/-resume$/, '');
   if (!kind) throw new Error('找不到这位成员的配置');
   await window.WorkspaceController.loadSessionDefaults();
   // 以成员会话当前值为准（模型、思考强度、MCP、速度、权限、目录限制），建群时的旧规格只作兜底；会话已休眠读不到时用规格。
-  const sid = Array.isArray(meeting.subSessions) ? meeting.subSessions[index] : null;
   let live = null;
   try { live = sid ? (await ipcRenderer.invoke('get-sessions') || []).find(session => session && session.id === sid) || null : null; } catch { live = null; }
+  live = live || listed;
   const current = live ? {
     // 换过、还没重启生效的模型以它为准：弹窗里看到的是「下次启动用哪个」，想撤回就改选原来的那个再保存。
     ...(live.pendingModel?.id || live.currentModel?.id || live.fixedModel || live.model ? { model: live.pendingModel?.id || live.currentModel?.id || live.fixedModel || live.model } : {}),

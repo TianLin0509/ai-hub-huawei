@@ -4,6 +4,7 @@ const path = require('path');
 const { getHubDataDir } = require('./data-dir');
 const { preserveTitleMetadata } = require('./title-metadata');
 const { withTitleBackupWrite, withTitleBackupWriteAsync } = require('./title-backup-write');
+const { isBusy, setAsideCorrupt, sleepSync } = require('./safe-read');
 // 2026-05-07 多方审查 fix：见 session-store 同款注释——markDirty 检查 removed 集合
 //   防 renderer 防抖窗口复活已删 meeting。
 let _stateStore = null;
@@ -40,7 +41,15 @@ function meetingFilePath(id) {
 
 function _buildMeetingPayload(id, data) {
   const disk = loadMeetingFile(id);
+  const rawCorruptTitle = data && '_rawCorruptTitle' in data ? data._rawCorruptTitle : (data?.title != null && typeof data.title !== 'string' ? data.title : undefined);
+  const rawCorruptSubs = data && '_rawCorruptSubSessions' in data ? data._rawCorruptSubSessions : (data?.subSessions != null && !Array.isArray(data.subSessions) ? data.subSessions : undefined);
   data = keepLongerTimeline(id, preserveTitleMetadata(data, disk), disk);
+  const resolvedTitle = rawCorruptTitle !== undefined
+    ? (typeof disk?.title === 'string' && disk.title.trim() ? disk.title : (rawCorruptTitle ?? null))
+    : (typeof data.title === 'string' ? data.title : null);
+  const resolvedSubs = rawCorruptSubs !== undefined
+    ? (Array.isArray(disk?.subSessions) && disk.subSessions.length ? disk.subSessions : rawCorruptSubs)
+    : (Array.isArray(data.subSessions) ? data.subSessions : []);
   const now = Date.now();
   return {
     schemaVersion: SCHEMA_VERSION,
@@ -58,7 +67,7 @@ function _buildMeetingPayload(id, data) {
     workspace: typeof data.workspace === 'string' ? data.workspace : null,
     workspaceLabel: typeof data.workspaceLabel === 'string' ? data.workspaceLabel : null,
     // ── v2 新增：完整 meeting metadata（用于 boot 自我修复） ──
-    title: typeof data.title === 'string' ? data.title : null,
+    title: resolvedTitle,
     titleRevision: Number(data.titleRevision) || 0,
     userRenamed: !!data.userRenamed,
     autoTitlePending: !!data.autoTitlePending,
@@ -66,7 +75,7 @@ function _buildMeetingPayload(id, data) {
     scene: typeof data.scene === 'string' ? data.scene : null,
     ...require('./group-scene-hint').sceneHintFields(data.sceneHint),
     createdAt: typeof data.createdAt === 'number' ? data.createdAt : null,
-    subSessions: Array.isArray(data.subSessions) ? data.subSessions : [],
+    subSessions: resolvedSubs,
     layout: typeof data.layout === 'string' ? data.layout : 'focus',
     focusedSub: typeof data.focusedSub === 'string' ? data.focusedSub : null,
     syncContext: !!data.syncContext,
@@ -100,20 +109,34 @@ function saveMeetingFile(id, data) {
   const tmp = _tempPath(id);
   try {
     fs.writeFileSync(tmp, JSON.stringify(payload));
-    return withTitleBackupWrite(meetingFilePath(id), Object.hasOwn(data, 'titleRevision') ? data.titleRevision : payload.titleRevision, () => fs.renameSync(tmp, meetingFilePath(id)));
+    const res = withTitleBackupWrite(meetingFilePath(id), Object.hasOwn(data, 'titleRevision') ? data.titleRevision : payload.titleRevision, () => fs.renameSync(tmp, meetingFilePath(id)), { schemaVersion: SCHEMA_VERSION });
+    if (!_isMeetingRemoved(id)) _getStateStore()?.clearDeletedMeeting?.(id);
+    return res;
   } finally {
     try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
   }
 }
 
+// 本次运行里删过的群聊 → 删过几次。异步写开始后次数变了，说明写的途中群聊被删了：不再改名发布，
+// 免得把刚删掉的文件写回来、下次启动又出现在左侧（2026-12-30）。不只看总表的删除标记：它在总表存好后就清了。
+const _deletions = new Map();
+const _deletedSince = (id, seen) => _isMeetingRemoved(id) || (_deletions.get(id) || 0) !== seen;
+
 async function saveMeetingFileAsync(id, data) {
+  const seen = _deletions.get(id) || 0;
   if (data?.creationPending && !data.subSessions?.length) return;
   await fs.promises.mkdir(meetingsDir(), { recursive: true });
   const payload = _buildMeetingPayload(id, data);
   const tmp = _tempPath(id);
   try {
     await fs.promises.writeFile(tmp, JSON.stringify(payload));
-    return await withTitleBackupWriteAsync(meetingFilePath(id), Object.hasOwn(data, 'titleRevision') ? data.titleRevision : payload.titleRevision, () => fs.promises.rename(tmp, meetingFilePath(id)));
+    return await withTitleBackupWriteAsync(meetingFilePath(id), Object.hasOwn(data, 'titleRevision') ? data.titleRevision : payload.titleRevision, async () => {
+      if (_deletedSince(id, seen)) return false;
+      await fs.promises.rename(tmp, meetingFilePath(id));
+      // 改名已经发出、群聊才被删：刚落地的这份再删掉。
+      if (_deletedSince(id, seen)) { try { await fs.promises.unlink(meetingFilePath(id)); } catch { /* 已经不在 */ } return false; }
+      _getStateStore()?.clearDeletedMeeting?.(id);
+    }, { schemaVersion: SCHEMA_VERSION });
   } finally {
     try { await fs.promises.unlink(tmp); } catch {}
   }
@@ -147,13 +170,13 @@ function loadMeetingFile(id, { strict = false } = {}) {
 function normalizeMeetingRecord(id, obj, strict = false) {
   {
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
-      if (strict) throw new Error('群聊记录不是有效对象');
+      if (strict) throw new SyntaxError('群聊记录不是有效对象');
       console.warn(`[meeting-store] invalid record for ${id}`);
       return null;
     }
     const v = obj.schemaVersion;
     if (v !== 1 && v !== 2) {
-      if (strict) throw new Error('不支持的群聊记录版本：' + v);
+      if (strict) throw Object.assign(new Error('不支持的群聊记录版本：' + v), { code: 'RECORD_VERSION' });
       console.warn(`[meeting-store] schema mismatch for ${id}: ${v}`);
       return null;
     }
@@ -194,20 +217,39 @@ function listMeetingFiles() {
 
 // Boot 自我修复用：扫目录返回所有 per-meeting JSON 内容（含 schemaVersion）。
 // 损坏文件 skip 不影响其他文件加载。
-function listMeetingFilesWithData() {
+function listMeetingFilesWithData({ onCorrupt } = {}) {
   const out = [];
   for (const id of listMeetingFiles()) {
-    const data = loadMeetingFile(id);
-    if (data) out.push(data);
+    try {
+      const data = loadMeetingFile(id, { strict: true });
+      if (data) out.push(data);
+    } catch (e) {
+      console.warn(`[meeting-store] load ${id} failed:`, e.message);
+      if (e instanceof SyntaxError) onCorrupt?.(id);
+    }
   }
   return out;
 }
 
+// 群聊文件内容坏了：坏文件改名另存（里面的对话留着人工找回），再把总表里的那份写回原处。只在启动时、群聊还没加载前用。
+function repairCorruptMeetingFile(id, good) {
+  const kept = setAsideCorrupt(meetingFilePath(id));
+  if (kept && good) saveMeetingFile(id, good);
+  return kept;
+}
+
 function deleteMeetingFile(id) {
-  // 2026-05-07 多方审查 fix：ENOENT 静默，EPERM/EBUSY 记 warn
-  try { fs.unlinkSync(meetingFilePath(id)); }
-  catch (e) {
-    if (e.code !== 'ENOENT') console.warn(`[meeting-store] delete ${id} failed:`, e.message);
+  _deletions.set(id, (_deletions.get(id) || 0) + 1);
+  const file = meetingFilePath(id);
+  for (let left = 60; ; left -= 15) {
+    try { fs.unlinkSync(file); return; }
+    catch (e) {
+      if (e.code === 'ENOENT') return;
+      if (isBusy(e) && left > 0) { sleepSync(Math.min(15, left)); continue; }
+      _getStateStore()?.recordDeletedMeeting?.(id);
+      console.warn(`[meeting-store] delete ${id} failed:`, e.message);
+      return;
+    }
   }
 }
 
@@ -252,6 +294,12 @@ function withoutUnloadedTimeline(data) {
 // 最后一道守卫：要写的记录比磁盘上的短（Hub 里没有合法缩短记录的功能），一律保留磁盘上的并记日志。
 function mergeForWrite(id, disk, snap) {
   const merged = { ...(disk || {}), ...(snap || {}) };
+  if (snap && (snap._rawCorruptTitle !== undefined || (snap.title != null && typeof snap.title !== 'string'))) {
+    merged.title = (typeof disk?.title === 'string' && disk.title.trim()) ? disk.title : (snap._rawCorruptTitle !== undefined ? snap._rawCorruptTitle : snap.title);
+  }
+  if (snap && (snap._rawCorruptSubSessions !== undefined || (snap.subSessions != null && !Array.isArray(snap.subSessions)))) {
+    merged.subSessions = (Array.isArray(disk?.subSessions) && disk.subSessions.length) ? disk.subSessions : (snap._rawCorruptSubSessions !== undefined ? snap._rawCorruptSubSessions : snap.subSessions);
+  }
   const before = Array.isArray(disk && disk._timeline) ? disk._timeline.length : 0;
   const after = Array.isArray(snap && snap._timeline) ? snap._timeline.length : null;
   if (after !== null && after < before) {
@@ -259,6 +307,8 @@ function mergeForWrite(id, disk, snap) {
     for (const key of TIMELINE_KEYS) if (key in disk) merged[key] = disk[key];
   }
   delete merged._timelineLoaded;
+  delete merged._rawCorruptTitle;
+  delete merged._rawCorruptSubSessions;
   return merged;
 }
 
@@ -321,8 +371,10 @@ function markDirty(id, data) {
 
 // 退出落盘先等在途的异步写（最多 FLUSH_WAIT_MS）：否则同步写完最终快照后，较旧的异步写再改名发布会把它盖回去，
 // 同步加标题锁时也会撞上异步写拿着的锁而空转等待（2026-12-04 审查）。
+// 写失败的留在待写队列里（退出被取消后还能再写）；strict 时全部试完再报错，让退出收尾知道没存上（2026-12-30）。
 const FLUSH_WAIT_MS = 3000;
-async function flushAll() {
+async function flushAll({ strict = false } = {}) {
+  const failed = [];
   for (const [, t] of _timers) clearTimeout(t);
   _timers.clear();
   if (_writeChains.size) {
@@ -332,15 +384,29 @@ async function flushAll() {
       new Promise(resolve => { timer = setTimeout(resolve, FLUSH_WAIT_MS); }),
     ]).finally(() => clearTimeout(timer));
   }
-  for (const [id, snap] of _dirty) {
-    if (_isMeetingRemoved(id)) continue;
+  for (const [id, snap] of [..._dirty]) {
     try {
-      const diskRaw = loadMeetingFile(id);
-      if (refuseUnreadable(id, diskRaw, snap)) continue;
-      saveMeetingFile(id, mergeForWrite(id, diskRaw || {}, snap));
-    } catch (e) { console.warn(`[meeting-store] flushAll ${id} failed:`, e.message); }
+      if (!_isMeetingRemoved(id)) {
+        const diskRaw = loadMeetingFile(id);
+        if (!refuseUnreadable(id, diskRaw, snap)) saveMeetingFile(id, mergeForWrite(id, diskRaw || {}, snap));
+        else if (temporarilyUnreadable(id)) throw new Error('群聊文件暂时读不到');
+      }
+      if (_dirty.get(id) === snap) _dirty.delete(id);
+    } catch (e) { failed.push(e); console.warn(`[meeting-store] flushAll ${id} failed:`, e.message); }
   }
-  _dirty.clear();
+  if (strict && failed.length) throw new Error(`${failed.length} 个群聊没能保存：${failed[0].message}`);
+}
+function temporarilyUnreadable(id) {
+  try { fs.readFileSync(meetingFilePath(id)); return false; } catch (e) { return isBusy(e); }
+}
+
+// 删群聊前先等它的在途写入落定，再把防抖里的最新内容写盘（同 session-store.flushDirty）。
+async function flushDirty(id) {
+  while (_writeChains.has(id)) await _writeChains.get(id);
+  if (!_dirty.has(id) || _isMeetingRemoved(id)) return false;
+  if (_timers.has(id)) { clearTimeout(_timers.get(id)); _timers.delete(id); }
+  await _enqueueWrite(id, _dirty.get(id), { strict: true });
+  return true;
 }
 
 async function flushPending() {
@@ -365,6 +431,8 @@ module.exports = {
   deleteMeetingFile,
   markDirty,
   meetingFileExists,
+  repairCorruptMeetingFile,
+  flushDirty,
   mergeForWrite,
   _mergeForWrite: mergeForWrite,
   cancelDirty,

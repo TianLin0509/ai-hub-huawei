@@ -16,7 +16,8 @@ const MAIN_FRAME_ONLY = new Set([
   'welink-draft-toggle-kind', 'welink-draft-update-text', 'welink-draft-cancel', 'welink-draft-recall',
   'welink-draft-open-attachment', 'phone-confirm-assistant',
 ]);
-function registerCompanyAssistantIpc(ipcMain, service, { fromMainWindowFrame = null } = {}) {
+function registerCompanyAssistantIpc(ipcMain, service, { fromMainWindowFrame = null, sendToRenderer = null } = {}) {
+  if (sendToRenderer && service?.deps?.dataDir) service.badgeStudio = require('./annual-badges-studio').registerBadgeStudioIpc(ipcMain, service, { fromMainWindowFrame, sendToRenderer });
   // 后台 welink-cli 用助理目录下的凭据副本，和用户终端里的 welink-cli 互不顶号（welink-home.js）。
   try { if (service?.dir) require('../../core/company-assistant/welink-home').configure({ dir: service.dir }); } catch (error) { console.warn('[welink-home] 未启用：', error && error.message); }
   // 提醒卡、今天栏挑入会链接用的公司域名，和 open-meeting 校验用同一个取法。
@@ -120,7 +121,16 @@ function registerCompanyAssistantIpc(ipcMain, service, { fromMainWindowFrame = n
       return { ok: true, phone, conversations: service.status().conversations };
     },
     // WeLink 私聊助理（beta）：用户点了才扫码绑定；在电脑 WeLink 里直接打开确认页；解除绑定。
-    'bot-register': async () => { await service.bot.register(); return { ok: true }; },
+    'bot-register': async request => {
+      const info = await service.bot.register({ bindOnly: request?.bindOnly === true });
+      return { ok: true, regId: info?.id || 0 };
+    },
+    'bot-cancel-register': request => {
+      const id = Number(request?.id) || 0;
+      const bindOnlyOnly = request?.bindOnlyOnly === true;
+      const pendingOnly = request?.pendingOnly === true;
+      return { ok: true, cancelled: service.bot.cancelRegistration({ id, bindOnlyOnly, pendingOnly }) };
+    },
     'bot-open': async () => {
       const url = service.bot.status().register?.pcUrl;
       if (!url || !/^welink:\/\//i.test(url)) throw new Error('二维码还没生成，先点「绑定到 WeLink」');
@@ -131,8 +141,10 @@ function registerCompanyAssistantIpc(ipcMain, service, { fromMainWindowFrame = n
     'bot-reconnect': () => {
       const p = service.phone.settings();
       if (!service.bot?.hasCred()) throw new Error('还没绑定 WeLink 私聊助理，先点「绑定到 WeLink」');
-      if (!service.phone.viaBot(p) || !p.enabled) throw new Error('私聊助理没开启，先点「改用私聊助理」');
-      if (!service.started || service.paused) throw new Error('助理还没开启，先打开助理再重连');
+      if (!service.bot.hasAvatarGroups?.()) {
+        if (!service.phone.viaBot(p) || !p.enabled) throw new Error('私聊助理没开启，先点「改用私聊助理」');
+        if (!service.started || service.paused) throw new Error('助理还没开启，先打开助理再重连');
+      }
       service.bot.reconnectByUser();
       return { ok: true };
     },
@@ -146,7 +158,11 @@ function registerCompanyAssistantIpc(ipcMain, service, { fromMainWindowFrame = n
       await require('electron').shell.openExternal(v.url);
       return { ok: true, kind: v.kind };
     },
-    'bot-forget': async () => { service.bot.forget(); await service.setPhone({ enabled: false, transport: 'group' }); return { ok: true }; },
+    'bot-forget': async () => {
+      service.bot.forget();
+      if (service.phone.viaBot()) await service.setPhone({ enabled: false, transport: 'group' });
+      return { ok: true };
+    },
     'phone-settings': request => service.setPhone(request || {}),
     'phone-test': async () => ({ ok: await service.phone.send('测试消息：Hub 能往这个群发消息。在这里直接跟我说话就行。', 'test') }),
     'phone-confirm-assistant': async request => ({ ok: true, check: await service.phone.confirmAssistant({ groupId: request?.groupId, account: request?.account }) }), // 核对结果自带 ok，包一层，免得「待确认」被页面当成调用失败

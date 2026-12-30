@@ -189,7 +189,8 @@ const freePort = () => new Promise((ok, no) => {
         wbbStyle: cs(wbb),
       };
     })()`);
-    check('4-固定8个功能（含社区、WeLink）后左栏共10项且头像Token设置始终可见', mPin8.navBtns.length === 10 && mPin8.utilBtns.every(b => b.w > 20 && b.h > 20 && b.b <= mPin8.innerH) && mPin8.navBox.b <= mPin8.utilBox.y + 2, { count: mPin8.navBtns.length, ids: mPin8.navBtns.map(x => x.id), util: mPin8.utilBtns });
+    const baseNavBtns = mPin8.navBtns.filter(x => x.id !== 'btn-annual-badges');
+    check('4-固定8个功能（含社区、WeLink）后左栏共10项（年末季另含独立限定徽章）且头像Token设置始终可见', baseNavBtns.length === 10 && mPin8.utilBtns.every(b => b.w > 20 && b.h > 20 && b.b <= mPin8.innerH) && mPin8.navBox.b <= mPin8.utilBox.y + 2, { count: mPin8.navBtns.length, baseCount: baseNavBtns.length, ids: mPin8.navBtns.map(x => x.id), util: mPin8.utilBtns });
     check('4-左栏原Beta入口无蓝框无Beta角标且语言选项无Beta', noBetaRail.betaNodes === 0 && !noBetaRail.railBetaText && noBetaRail.langOption === 'English' && noBetaRail.cmyStyle?.border === '0px' && noBetaRail.wbbStyle?.border === '0px', noBetaRail);
     await shot('04-pinned-8');
 

@@ -200,20 +200,25 @@ export function customInputDecoder() {
 // 只对「末尾」的 4 位以上日期 / 构建戳网开一面（重档审查 P1：不能放过明确指定的不同日期版本）：
 //   两边都有：相同，或短的是长的末尾（1017 ↔ 261017）才算同一个；只有上游有：目录别名不带戳、后端带构建戳，放行；
 //   只有请求有：用户明确点了那一版，上游回的不带戳，拦。换家族 / 版本 / 规格、不认识的标签，照旧当成上游换了模型拦下。
-const ROUTE_TAGS = new Set(['maas', 'codeagent', 'volcengine', 'volcano', 'ascend']);
+const ROUTE_TAGS = new Set(['maas', 'codeagent', 'volcengine', 'volcano', 'ascend', 'wx']);
 function modelParts(name) {
   const tokens = String(name || '').toLowerCase().replace(/[._\s/]+/g, '-').split('-').filter(t => t && !ROUTE_TAGS.has(t));
+  // 末尾的 YYYY-MM-DD（gpt-4o-2024-08-06）合成一个 8 位日期戳，按下面同一套日期戳规则比（2026-12-30）。
+  if (tokens.length > 3 && /^20\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(tokens.slice(-3).join('-'))) tokens.push(tokens.splice(-3).join(''));
   const stamp = tokens.length > 1 && /^\d{4,}$/.test(tokens[tokens.length - 1]) ? tokens.pop() : '';
   return { core: tokens.join('-'), stamp };
 }
 const sameStamp = (a, b) => a === b || (a.length !== b.length && (a.length > b.length ? a.endsWith(b) : b.endsWith(a)) && Math.min(a.length, b.length) >= 4);
+const isBuildDateStamp = s => /^(?:(?:20)?\d{2})?(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/.test(String(s || ''));
+const cleanAlias = name => String(name || '').toLowerCase().replace(/-auto$/, '').replace(/^dsv41$/, 'deepseek-v4.1-flash');
 export function sameUpstreamModel(requested, upstream) {
   if (!requested || !upstream) return false;
   if (requested === upstream) return true;
-  const a = modelParts(requested), b = modelParts(upstream);
+  const a = modelParts(cleanAlias(requested)), b = modelParts(cleanAlias(upstream));
   if (!a.core || a.core !== b.core) return false;
   if (a.stamp && b.stamp) return sameStamp(a.stamp, b.stamp);
-  return !a.stamp; // 只有上游带戳（或都不带）放行；只有请求带戳拦
+  if (a.stamp && !b.stamp) return isBuildDateStamp(a.stamp); // 目录型号带构建戳、上游只回基础名时与 reply-model.cjs 一致放行
+  return true;
 }
 const logName = v => String(v || '').replace(/[\x00-\x1f\x7f]/g, '').slice(0, 120);
 

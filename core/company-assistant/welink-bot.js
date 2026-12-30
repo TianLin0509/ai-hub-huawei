@@ -151,6 +151,9 @@ function parseInbound(m, opts = {}) {
     sender,
     assistantAccount,
     gatewayAtBot,
+    // 明确的未点名信号优先于正文中手敲的同名 @；老网关缺省字段时才按名称匹配。
+    deniedMention: !gatewayAtBot && (Array.isArray(inner.atUsers) || Array.isArray(biz.atUsers) ||
+      [inner, biz, plat].some(p => p.atBot === false || p.isAtBot === false)),
     tsid,
     wsid,
     messageId,
@@ -223,6 +226,10 @@ function tlsOptions() {
   } catch { return {}; }
 }
 
+function hasMarkdown(text) {
+  return /(?:^|\n)\s*(?:#{1,6}\s|[*+-]\s|\d+\.\s|>\s|\|.+\||```)|(?:\*\*|__|~~|`)[^\n]+?(?:\*\*|__|~~|`)|\[[^\]\n]+\]\([^)]+\)/.test(text);
+}
+
 class WelinkBot {
   // assistant：CompanyAssistant（用它的 read/write/changed/now/dir）；deps.safeStorage 加密 AK/SK；
   // deps.welinkBot 可注入 { http, WebSocket, domain, mac, groupAccess, getGroupAccess, appName, jitterRatio, random, rxIdleMode, rxIdleMs, silentRxIdleMs, pongMissLimit }。
@@ -253,7 +260,7 @@ class WelinkBot {
     // 被淘汰的群路由轻量索引（tsid/wsid -> 群路由快照），防淘汰后缺 imGroupId 的续帧回落污染 direct:<owner>。
     this.evictedGroups = new Map();
     this.ws = null; this.hb = null; this.retry = null; this.backoff = BACKOFF_MIN_MS; this.stopped = true;
-    this.phase = 'idle'; this.reg = null; this.regTimer = null; this.gen = 0; this.lastRx = 0;
+    this.phase = 'idle'; this.reg = null; this.regTimer = null; this.regSeq = 0; this.regRequest = null; this.gen = 0; this.lastRx = 0;
     this.onChat = null; // 上层挂上来：私聊或已授权群聊消息到达时调用
     this.onPermissionReply = null; // 可选：已鉴权的审批卡片答复
     this.onQuestionReply = null; // 可选：已鉴权的提问卡片答复
@@ -320,19 +327,61 @@ class WelinkBot {
 
   // ---- 扫码申请 ----
   // 返回二维码信息；之后后台每 2 秒查一次，确认后自动保存凭据并连上网关。过期自动换码，最多 3 轮。
-  async register() {
+  async register({ bindOnly = false } = {}) {
     this.stopRegister();
-    const round = (this.reg?.round || 0) + 1, gen = this.gen;
+    const regId = ++this.regSeq;
+    const round = (this.reg?.round || 0) + 1, gen = this.gen, request = this.regRequest = { id: regId, bindOnly };
+    const registeringOwner = this.a.phone?.botOwner?.() || '';
+    if (bindOnly) {
+      if (!registeringOwner) {
+        if (this.regRequest === request) this.regRequest = null;
+        throw new Error('请先确认 WeLink 登录后再扫码绑定机器人');
+      }
+      if (this.hasCred() && !G.matchesBotGroupOwner(registeringOwner, this.state())) {
+        if (this.regRequest === request) this.regRequest = null;
+        throw new Error('本机已绑定其他账号的 WeLink 机器人，请先确认账号或解除原绑定');
+      }
+    }
     const r = await this.http(new URL('/assistant-api/nologin/we-crew/im-register/qrcode', this.base()), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ channel: CHANNEL, mac: this.mac() }) });
     const d = okData(r);
-    if (this.gen !== gen) return null; // 等二维码期间关掉了（暂停、退出）：晚到的码作废，不开始轮询
+    if (this.gen !== gen || this.regRequest !== request) return null;
+    this.regRequest = null;
     if (!d || !d.qrcode || !d.accessToken) throw new Error('WeLink 没给出二维码：' + String(r?.body?.message || r?.body?.code || `HTTP ${r?.status}`).slice(0, 120));
-    this.reg = { round, qrcode: String(d.qrcode), token: String(d.accessToken), pcUrl: String(d.pcUrl || ''), weUrl: String(d.weUrl || ''), at: this.now(), status: 'waiting', error: '' };
+    this.reg = { id: regId, round, bindOnly, registeringOwner, qrcode: String(d.qrcode), token: String(d.accessToken), pcUrl: String(d.pcUrl || ''), weUrl: String(d.weUrl || ''), at: this.now(), status: 'waiting', error: '' };
     this.a.changed();
     if (!this.manual) this.regTimer = setTimeout(() => { void this.pollRegister(); }, POLL_MS);
     return this.regInfo();
   }
   stopRegister() { clearTimeout(this.regTimer); this.regTimer = null; }
+  cancelRegistration(opts = null) {
+    if (!opts || typeof opts !== 'object') {
+      this.stopRegister();
+      this.regRequest = null;
+      if (['waiting', 'scanned'].includes(this.reg?.status)) this.reg = null;
+      return true;
+    }
+    const id = Number(opts.id) || 0;
+    const bindOnlyOnly = opts.bindOnlyOnly === true;
+    const pendingOnly = opts.pendingOnly === true;
+    let cancelled = false;
+    if (this.regRequest) {
+      const reqMatch = (id > 0 ? this.regRequest.id === id : pendingOnly) && (!bindOnlyOnly || this.regRequest.bindOnly === true);
+      if (reqMatch) {
+        this.regRequest = null;
+        cancelled = true;
+      }
+    }
+    if (!pendingOnly && id > 0 && this.reg && ['waiting', 'scanned'].includes(this.reg.status)) {
+      const regMatch = this.reg.id === id && (!bindOnlyOnly || this.reg.bindOnly === true);
+      if (regMatch) {
+        this.stopRegister();
+        this.reg = null;
+        cancelled = true;
+        this.a.changed?.();
+      }
+    }
+    return cancelled;
+  }
   async pollRegister() {
     const g = this.reg, gen = this.gen;
     if (!g || !['waiting', 'scanned'].includes(g.status)) return;
@@ -341,24 +390,39 @@ class WelinkBot {
     if (this.reg !== g || this.gen !== gen) return; // 期间关掉了（暂停、退出、删除助手）：晚到的结果作废
     if (x && (x.expired === true || x.expired === 1)) {
       if (g.round >= MAX_ROUNDS) { g.status = 'expired'; this.a.changed(); return; }
-      try { await this.register(); } catch (e) { g.status = 'failed'; g.error = e.message; this.a.changed(); }
+      try { await this.register({ bindOnly: g.bindOnly }); } catch (e) { g.status = 'failed'; g.error = e.message; this.a.changed(); }
       return;
     }
     if (x && x.status === 3) { g.status = 'cancelled'; this.a.changed(); return; }
     if (x && x.status === 2 && x.ak && x.sk) {
+      const owner = this.a.phone?.botOwner?.() || '';
+      if (g.bindOnly && !owner) {
+        g.status = 'failed'; g.error = 'WeLink 登录状态已失效，请重新登录后再扫码绑定'; this.a.changed(); return;
+      }
+      if (g.registeringOwner && !G.matchAccount(owner, [g.registeringOwner])) {
+        g.status = 'failed'; g.error = '登录账号已变化，请重新扫码'; this.a.changed(); return;
+      }
+      if (g.bindOnly && this.hasCred() && !G.matchesBotGroupOwner(owner, this.state())) {
+        g.status = 'failed'; g.error = '本机已绑定其他账号的 WeLink 机器人，已取消覆盖'; this.a.changed(); return;
+      }
+      if (!owner && this.hasCred() && this.state().boundOwner) {
+        g.status = 'failed'; g.error = '请先确认 WeLink 登录状态，避免覆盖原有机器人绑定'; this.a.changed(); return;
+      }
       this.saveCred({ ak: String(x.ak), sk: String(x.sk) });
-      this.save({ name: String(x.name || '助手'), createdAt: this.now(), routes: {}, last: '', lastError: '' });
+      if (!this.stopped || this.ws) this.close();
+      this.save({ name: String(x.name || '助手'), createdAt: this.now(), bindingId: randomUUID(), boundOwner: owner,
+        owner: '', legacyOwner: '', routes: {}, last: '', lastError: '' });
       g.status = 'confirmed';
-      try { this.onConfirmed?.(); } catch (e) { console.warn('[welink-bot] confirmed', e.message); }
+      try { this.onConfirmed?.({ bindOnly: g.bindOnly }); } catch (e) { console.warn('[welink-bot] confirmed', e.message); }
       this.a.changed();
-      this.start();
+      if (!g.bindOnly) this.start();
       return;
     }
     if (x && x.status === 1 && g.status !== 'scanned') { g.status = 'scanned'; this.a.changed(); }
     if (this.now() - g.at > 6 * 60000) { g.status = 'expired'; this.a.changed(); return; }
     if (!this.manual) this.regTimer = setTimeout(() => { void this.pollRegister(); }, POLL_MS);
   }
-  regInfo() { const g = this.reg; return g ? { round: g.round, status: g.status, pcUrl: g.pcUrl, weUrl: g.weUrl, at: g.at, error: g.error } : null; }
+  regInfo() { const g = this.reg; return g ? { id: g.id || 0, round: g.round, ...(g.bindOnly ? { bindOnly: true } : {}), status: g.status, pcUrl: g.pcUrl, weUrl: g.weUrl, at: g.at, error: g.error } : null; }
 
   // ---- 网关 ----
   start() {
@@ -445,7 +509,16 @@ class WelinkBot {
     this.a.changed();
     return true;
   }
-  forget() { this.close(); try { fs.unlinkSync(this.credFile()); } catch { /* 没有 */ } this.a.write('welink-bot.json', {}); this.reg = null; this.a.changed(); }
+  forget() {
+    this.close();
+    try { fs.unlinkSync(this.credFile()); } catch (e) {
+      if (e.code !== 'ENOENT') throw new Error('未能解除机器人绑定，请检查本机文件权限后重试');
+    }
+    this.a.write('welink-bot.json', {});
+    this.reg = null;
+    this.onBindingRemoved?.();
+    this.a.changed();
+  }
   // 系统加密此刻能不能用。Windows 上 Electron 的 safeStorage 要等 app ready 之后才可用，而 Hub 启动时助理服务在 ready 之前就 start（#537）。
   cryptoReady() { try { return !!this.safe(); } catch { return false; } }
   connect() {
@@ -735,6 +808,12 @@ class WelinkBot {
       this.save({ routes: this.pruneRoutes(merged, st.last) });
     }
 
+    // 一条网关连接同时服务私聊助理和群分身。已指定给分身的群即使暂停也不能转交旧的群问答或卡片审批。
+    const groupAvatar = route.kind === 'group' && this.claimAvatarGroup?.(route.groupId);
+    const allowPhone = this.allowPhone?.(route.kind) !== false;
+    // 旧版换号会更新最后私聊账号，群指令和审批权只认原归属。
+    const groupOwner = G.botGroupOwner(st);
+    const ownerFallback = groupOwner && G.matchesBotGroupOwner(groupOwner, st) ? groupOwner : '';
     if (r.action === 'create_session') {
       this.send1({ type: 'session_created', toolSessionId: route.tsid, ...(route.wsid ? { welinkSessionId: route.wsid } : {}) });
       return;
@@ -744,12 +823,13 @@ class WelinkBot {
       return;
     }
     if (r.action === 'permission_reply' || r.action === 'question_reply') {
+      if (groupAvatar || !allowPhone) return;
       const gate = this.groupGate.evaluateCardReply({
         kind: route.kind,
         groupId: route.groupId || '',
         sender: r.sender,
         assistantAccount: route.assistantAccount || '',
-        ownerFallback: st.owner || '',
+        ownerFallback: route.kind === 'group' ? ownerFallback : (st.owner || ''),
       });
       if (!gate.allowed) {
         this.log('card-reply-denied', { kind: route.kind, reason: gate.reason });
@@ -795,6 +875,21 @@ class WelinkBot {
 
     if (route.kind === 'group') {
       if (this.silentGroups) return;
+      if (groupAvatar) {
+        if (!persistRoute || !r.sender || r.deniedMention || !(parsed.mentionedBot || r.gatewayAtBot) || parsed.isCommand) return;
+        const rich = G.extractAndFormatRichMedia(parsed.text);
+        const text = rich.text.trim();
+        if (!text || G.parseSlashCommand(text).isCommand) return;
+        // 不把原始报文、附件地址、权限回执或可执行命令交给分身。
+        void Promise.resolve(this.onAvatarChat?.({
+          text, sender: r.sender, kind: 'group', groupId: route.groupId, entry: entryKey,
+          messageId: r.businessMessageId || r.messageId, mentionedBot: true, gatewayAtBot: r.gatewayAtBot,
+          route: { kind: 'group', groupId: route.groupId, tsid: route.tsid, wsid: route.wsid, assistantAccount: route.assistantAccount || '' },
+          hasMedia: !!rich.attachments.length || !!G.extractFrameAttachments(m).length,
+        })).catch(() => this.log('avatar-chat-failed'));
+        return;
+      }
+      if (!allowPhone) return;
       const decision = this.groupGate.evaluateChat({
         groupId: route.groupId || '',
         sender: r.sender,
@@ -803,11 +898,12 @@ class WelinkBot {
         gatewayAtBot: r.gatewayAtBot,
         isCommand: parsed.isCommand,
         command: parsed.command,
-        ownerFallback: st.owner || '',
+        ownerFallback,
         now: this.now(),
       });
       if (!decision.allowed) {
         this.log('group-denied', { reason: decision.reason, role: decision.role });
+        if (decision.reason === 'group_disabled' && this.hasAvatarGroups?.()) return;
         if (!decision.silent && decision.replyText) this.reply(entryKey, decision.replyText, { isSystem: true });
         return;
       }
@@ -849,6 +945,7 @@ class WelinkBot {
       return;
     }
 
+    if (!allowPhone) return;
     // 私聊：保留受限的富媒体与结构化附件元数据（纯内存解析、零网络下载，上限 MAX_UM_BLOCKS）；
     // 实际下载严格延后到 phone.receive() 通过 meStrict() 实时确认本人之后，避免换号首条或旧版手动工号变体静默丢附件，
     // 同时保持非本人与群聊 100% 零下载。
@@ -929,16 +1026,20 @@ class WelinkBot {
   reply(entry, text, opts = {}) {
     const { route } = this.resolveOutboundRoute(entry);
     if (this.phase !== 'ready' || !route) return false;
+    if (route.kind !== 'group' && this.maySendDirect?.(entry) === false) return false;
     const mid = (opts && opts.messageId) || randomUUID();
     const qid = opts && opts.quoteMessageId && !opts.isCommand && !opts.isSystem && (route.kind === 'group' || opts.forceQuote)
       ? String(opts.quoteMessageId)
       : '';
     const env = event => ({ type: 'tool_event', toolSessionId: route.tsid, ...(route.wsid ? { welinkSessionId: route.wsid } : {}), event });
+    const markdown = !!(opts.markdown && !opts.isSystem && !opts.isCommand && hasMarkdown(text));
     const props = {
       messageId: mid,
       partId: 'prt_' + mid.replace(/-/g, ''),
       content: require('../brief-detail-split').stripDetailMarkers(String(text)),
-      ...(qid ? { extParameters: { businessExtParam: { quoteMessageId: qid } } } : {}),
+      ...(qid || markdown ? { extParameters: { businessExtParam: {
+        ...(qid ? { quoteMessageId: qid } : {}), ...(markdown ? { messageType: 'MARKDOWN_MSG' } : {}),
+      } } } : {}),
     };
     const ok = this.send1(env({ protocol: 'cloud', type: 'text.done', properties: props }));
     if (!opts || !opts.keepStepOpen) {
@@ -1007,6 +1108,7 @@ class WelinkBot {
       phase: this.phase,
       readyAt: st.readyAt,
       lastError: st.lastError,
+      ...(st.lastError && this.hasAvatarGroups?.() ? { avatarNeedsReconnect: true } : {}),
       talked: !!st.last && !isGroupEntryKey(st.last, st.routes),
       register: this.regInfo(),
       groupAccess: { enabled: ga.enabled, enabledGroupsCount: ga.enabledGroups.length, reportMode: ga.reportMode },

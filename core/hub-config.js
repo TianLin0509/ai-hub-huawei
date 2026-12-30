@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { getHubDataDir } = require('./data-dir');
+const { isBusy, readTextSync } = require('./safe-read');
 const { DEFAULT_MODEL_BY_KIND } = require('./model-options.js');
 const { normalizeNotificationConfig } = require('./completion-notifier.js');
 const { normalizeOperationsConfig } = require('./operations-config.js');
@@ -49,18 +50,41 @@ const DEFAULTS = {
   claude_quota_auto_resume: true,
 };
 
+// config.json 被杀毒、同步盘短暂占用时稍等再读（2026-12-30）。等满一次仍读不到，之后 5 秒内每次只试一下：
+// 一次取配置要读很多遍，不能每遍都等，把界面卡住。
+const CONFIG_WAIT_MS = 120;
+let _busyUntil = 0;
+let _busyReads = 0; // 因占用没读到的次数：取配置前后变了，说明那份不完整，不缓存
+// always：读了就要改写的调用每次都等足。
+function readConfigText(file, { always = false } = {}) {
+  const parse = text => JSON.parse(text.replace(/^\uFEFF/, ''));
+  try {
+    const raw = parse(readTextSync(file, { waitMs: !always && Date.now() < _busyUntil ? 0 : CONFIG_WAIT_MS }));
+    _busyUntil = 0;
+    return raw;
+  } catch (error) {
+    if (isBusy(error) && Date.now() >= _busyUntil) _busyUntil = Date.now() + 5000;
+    throw error;
+  }
+}
+
 /**
  * 加载 config.json
  */
 function loadConfigJson() {
   const configPath = path.join(getHubDataDir(), 'config.json');
   try {
-    const raw = fs.readFileSync(configPath, 'utf8').replace(/^\uFEFF/, '');
-    return openConfigJson(JSON.parse(raw));
+    return openConfigJson(readConfigText(configPath));
   } catch (error) {
+    if (isBusy(error)) {
+      // 主文件是好的、只是现在读不到：先按上次保存前的备份用着，不写任何文件，也不缓存（见 getConfig）。
+      _busyReads += 1;
+      try { return require('./own-api-secrets').openConfig(JSON.parse(fs.readFileSync(configPath + '.bak', 'utf8').replace(/^\uFEFF/, ''))); }
+      catch { return {}; }
+    }
     // 主文件损坏（不是不存在）时回退到上一次保存前留下的 .bak，免得设置全回到默认。
     if (error.code !== 'ENOENT') {
-      try { return openConfigJson(JSON.parse(fs.readFileSync(configPath + '.bak', 'utf8').replace(/^﻿/, ''))); } catch { /* 没有可用备份 */ }
+      try { return openConfigJson(JSON.parse(fs.readFileSync(configPath + '.bak', 'utf8').replace(/^﻿/, ''))); } catch (bakError) { if (isBusy(bakError)) _busyReads += 1; /* 备份在、只是读不到：空白值不缓存；其他情况是没有可用备份 */ }
     }
     return {};
   }
@@ -87,11 +111,16 @@ function openConfigJson(raw) {
  */
 function readConfigJsonForUpdate() {
   try {
-    return openConfigJson(JSON.parse(fs.readFileSync(getConfigPath(), 'utf8').replace(/^﻿/, '')));
+    return openConfigJson(readConfigText(getConfigPath(), { always: true }));
   } catch (error) {
     if (error && error.code === 'ENOENT') return {};
     if (error instanceof SyntaxError) {
-      const recovered = loadConfigJson();
+      // 备份在但读不到：现在修只会写出一份空白设置，先报错，稍后再试。
+      let recovered = {};
+      try { recovered = openConfigJson(readConfigText(getConfigPath() + '.bak', { always: true })); }
+      catch (bakError) { if (bakError.code !== 'ENOENT' && !(bakError instanceof SyntaxError)) throw bakError; }
+      // 两份都坏、只能从空白开始时，坏的主文件先留一份。
+      if (!Object.keys(recovered).length) fs.copyFileSync(getConfigPath(), `${getConfigPath()}.corrupt-${Date.now()}`);
       // 只修复主文件；备份中的旧 Key 已由读取迁移处理，无 Key 的备份保留原字节及 BOM。
       const sealed = require('./own-api-secrets').sealConfig(recovered);
       require('./atomic-write').writeFileAtomic(fs, getConfigPath(), JSON.stringify(sealed, null, 2));
@@ -162,6 +191,7 @@ let _cachedReady = false; // 缓存算出时应用是否已就绪：就绪前的
 function getConfig() {
   const ready = secretsReady();
   if (_cachedConfig && (_cachedReady || !ready)) return _cachedConfig;
+  const busyBefore = _busyReads;
   const rawConfig = loadConfigJson();
   const codexProvider = (rawConfig.providers && rawConfig.providers.codex) || {};
   const codexSubscriptionProfiles = normalizeCodexSubscriptionProfiles(codexProvider.subscription_profiles);
@@ -242,8 +272,11 @@ function getConfig() {
   // 应用就绪前 safeStorage 解不开自有接口的 Key（会被当成「要重新填写」）：就绪前算出的那份只在就绪前复用，就绪后作废重读一次（复审 P2：避免就绪前反复读盘）。
   // 2026-11-28 Hermes 界面端到端实测：重开 Hub 后自有接口的 Key 变空，恢复的会话被接口拒绝。
   _cachedReady = ready;
+  // 读的途中有哪一遍因占用没读到：这份只供这一次用，下次重读，不让备份值或空白默认值留到软件关掉为止。
+  if (_busyReads !== busyBefore) _cachedConfig = null;
   return config;
 }
+function isConfigCacheClean() { return _cachedConfig !== null; }
 function secretsReady() {
   try { const { app } = require('electron'); return !app || typeof app.isReady !== 'function' || app.isReady(); } catch { return true; }
 }
@@ -266,7 +299,7 @@ function saveConfig(config) {
   const write = require('./atomic-write').writeFileAtomic;
   // 备份也走同一存储边界，避免迁移时把旧明文复制进 .bak。
   let previous = text;
-  try { previous = JSON.stringify(secrets.sealConfig(JSON.parse(fs.readFileSync(configPath, 'utf8').replace(/^\uFEFF/, ''))), null, 2); }
+  try { previous = JSON.stringify(secrets.sealConfig(readConfigText(configPath, { always: true })), null, 2); }
   catch (error) { if (!(error instanceof SyntaxError) && error.code !== 'ENOENT') throw error; }
   write(fs, configPath + '.bak', previous);
   write(fs, configPath, text);
@@ -315,6 +348,7 @@ module.exports = {
   structuredPrimaryFor,
   withStructuredPrimaryInJson,
   getConfig,
+  isConfigCacheClean,
   clearConfigCache,
   saveConfig,
   getConfigPath,

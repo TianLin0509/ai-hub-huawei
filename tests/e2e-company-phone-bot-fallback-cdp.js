@@ -59,7 +59,11 @@ const freePort = () => new Promise(resolve => { const s = net.createServer(); s.
     const until = async (expr, ms = 20000) => { for (const end = Date.now() + ms; Date.now() < end;) { if (await c.eval(expr)) return; await _waitMs(300); } throw Error('Timeout: ' + expr); };
     const click = async selector => {
       await until(`!!document.querySelector(${JSON.stringify(selector)})`);
-      const point = await c.eval(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+      const sel = JSON.stringify(selector);
+      // 底部保存栏固定在视口边缘，已在眼前时不要再滚它。普通控件要离开固定的标题栏、保存栏。
+      await c.eval(`document.querySelector(${sel}).scrollIntoView({block:${selector.includes('phone-save') ? "'nearest'" : "'center'"}})`);
+      await until(`(()=>{const e=document.querySelector(${sel});if(!e||e.disabled)return false;const r=e.getBoundingClientRect();return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()`);
+      const point = await c.eval(`(()=>{const r=document.querySelector(${sel}).getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`);
       for (const type of ['mousePressed', 'mouseReleased']) await c.send('Input.dispatchMouseEvent', { type, button: 'left', clickCount: 1, ...point });
     };
     // 截图前把设置面板滚回顶部，接通状态那一块要在图里。
@@ -67,6 +71,16 @@ const freePort = () => new Promise(resolve => { const s = net.createServer(); s.
     const check = (name, ok, detail = '') => { result.checks.push({ name, ok: !!ok, detail }); assert.ok(ok, name + ' ' + detail); };
     const liveHas = text => `(document.querySelector('[data-slot="phone-live"]')?.innerText||'').includes(${JSON.stringify(text)})`;
     const groupLines = () => { try { return fs.readFileSync(path.join(root, 'welink-phone-group.jsonl'), 'utf8'); } catch { return ''; } };
+    // 主进程每 6 秒更新切换状态。界面先显示已接通，下一次巡检才发恢复通知。
+    // 等两个周期内的真实群回执，超时、漏发或重复都失败，不用固定延迟猜测是否送达。
+    const noticeCount = text => groupLines().split('\n').filter(line => line.includes(text)).length;
+    const checkGroupNotice = async (text, key) => {
+      const start = Date.now();
+      while (!noticeCount(text) && Date.now() - start < 12000) await _waitMs(200);
+      const ms = Date.now() - start, received = noticeCount(text);
+      result[key] = ms;
+      check(`群里收到「${text}」`, received === 1, `${received} 条，等待 ${ms}ms`);
+    };
     const queries = () => { try { return fs.readFileSync(path.join(root, 'welink-commands.jsonl'), 'utf8').split('\n').filter(l => l.includes('query-history-message') && l.includes('g-phone')).length; } catch { return 0; } };
 
     await click('#btn-company-assistant');
@@ -80,6 +94,20 @@ const freePort = () => new Promise(resolve => { const s = net.createServer(); s.
     await until(liveHas('已接通'), 30000);
     const settings = JSON.parse(fs.readFileSync(path.join(dataDir, 'company-assistant', 'settings.json'), 'utf8')).phone;
     check('私聊助理接通，以前配的群还在', settings.transport === 'bot' && settings.groupId === 'g-phone', JSON.stringify(settings));
+    check('绑定后不把私聊自动转回专用群', settings.botFallback === false &&
+      await c.eval("document.querySelector('[data-f=phone-botFallback]')?.checked === false"));
+    await click('[data-f="phone-botFallback"]');
+    check('固定页脚未挡住离线切群选项，点选生效', await c.eval("document.querySelector('[data-f=phone-botFallback]')?.checked === true"));
+    await c.eval(`document.querySelector('[data-x="phone-save"]').addEventListener('click',()=>{window.__fallbackAtSave=document.querySelector('[data-f="phone-botFallback"]')?.checked},{once:true,capture:true})`);
+    await click('[data-x="phone-save"]');
+    check('保存按钮收到点击，离线切群仍为勾选', await c.eval('window.__fallbackAtSave === true'));
+    try {
+      await until("require('electron').ipcRenderer.invoke('company-assistant:phone-status').then(x=>x.phone.settings.botFallback===true)");
+    } catch (error) {
+      const reason = await c.eval("document.getElementById('ca-phone-extra-ids-error')?.textContent?.slice(0,120)");
+      throw new Error(reason || error.message);
+    }
+    check('勾选并保存后才允许离线时使用专用群', true);
     await _waitMs(8000);
     check('私聊助理在线时不查群', queries() === 0, 'query-history=' + queries());
     await shot('20261127-phone-fallback-1-bot.png');
@@ -89,8 +117,7 @@ const freePort = () => new Promise(resolve => { const s = net.createServer(); s.
     await until(liveHas('私聊助理离线'), 200000);
     result.fallbackAfterMs = Date.now() - downAt;
     check('断开约 2 分钟后手机页显示改用专用群', result.fallbackAfterMs >= 110000, result.fallbackAfterMs + 'ms');
-    await _waitMs(4000);
-    check('群里收到「手机助手离线，已切回群轮询」', groupLines().includes('手机助手离线，已切回群轮询'));
+    await checkGroupNotice('手机助手离线，已切回群轮询', 'offlineNoticeWaitMs');
     const q0 = queries(); await _waitMs(65000); const q1 = queries();
     result.groupQueriesIn65s = q1 - q0;
     check('回落期间约 60 秒查一次群', q1 - q0 >= 1 && q1 - q0 <= 2, `${q1 - q0} 次/65 秒`);
@@ -101,13 +128,13 @@ const freePort = () => new Promise(resolve => { const s = net.createServer(); s.
     await openGateway();
     await until(liveHas('已接通'), 330000);
     check('网关恢复后自动重连、切回私聊助理', connections >= 2, 'connections=' + connections);
-    await _waitMs(4000);
-    check('群里收到「手机助手已恢复」', groupLines().includes('手机助手已恢复'));
+    await checkGroupNotice('手机助手已恢复', 'recoveredNoticeWaitMs');
     const logFile = path.join(dataDir, 'logs', 'welink-bot.log');
     const log = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
     result.logEvents = [...new Set(log.split('\n').map(l => l.split(' ')[1]).filter(Boolean))];
     check('生命周期日志记下了断开与重连，且不含凭据', / close /.test(log) && / retry /.test(log) && !/AK-test|SK-test/.test(log), result.logEvents.join(','));
     await shot('20261127-phone-fallback-3-recovered.png');
+    check('断线到恢复期间两种群提示各一次', noticeCount('手机助手离线，已切回群轮询') === 1 && noticeCount('手机助手已恢复') === 1);
     result.passed = true;
   } catch (e) { result.error = e.stack || String(e); try { result.page = await c.eval(`document.querySelector('[data-slot="phone-live"]')?.innerText`); const r = await c.send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(out, '20261127-phone-fallback-fail.png'), Buffer.from(r.data, 'base64')); } catch { /* */ } }
   finally {

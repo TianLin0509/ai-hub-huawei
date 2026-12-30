@@ -25,6 +25,8 @@ const crypto = require('node:crypto');
 const F = require('./fleet-rules');
 const R = require('./rules');
 const C = require('./corrections');
+const { RobotAvatars, isBot } = require('./robot-avatars');
+const personalFleet = fleet => ({ ...fleet, avatars: fleet.avatars.filter(v => !isBot(v)) });
 const { AvatarService } = require('./service');
 const { AgentSessions, IDLE_MS, normalizeFailure } = require('./agent-session');
 const welink = require('../company-assistant/welink');
@@ -67,6 +69,7 @@ class FleetService {
     this.authCheck = null; this.authCheckAt = -Infinity; this.authSignature = '';
     this.resetHealth();
     this.tryouts = new (require('./tryout').Tryouts)(this);
+    this.robots = new RobotAvatars(this);
   }
   assistant() { return this.legacy.assistant(); }
   // 当前进程核实的身份优先；快照仍走 R40b 缓存，不能用旧账号快照覆盖刚核实的新身份。
@@ -111,10 +114,17 @@ class FleetService {
   onAuthChanged() {
     const prevOwner = this.runtimeOwner;
     const auth = this.assistant()?.auth?.status?.(), owner = this.owner();
-    const signature = JSON.stringify([owner, auth?.state, auth?.login?.ok, auth?.error || '']);
-    if (signature === this.authSignature) return;
+    const signature = JSON.stringify([owner, auth?.state, auth?.login?.ok, !!auth?.login?.unverified, auth?.error || '']);
+    const botPhase = this.assistant()?.bot?.phase;
+    const botPhaseChanged = botPhase !== this.lastBotPhase;
+    this.lastBotPhase = botPhase;
+    if (signature === this.authSignature) {
+      if (botPhaseChanged) this.changed();
+      return;
+    }
     this.authSignature = signature;
     if (!this.closed) {
+      this.robots?.sync?.();
       const wasStopped = !this.timer;
       const active = this.syncTimer({ owner });
       if (active && owner && (wasStopped || owner !== prevOwner || auth?.login?.ok)) {
@@ -207,17 +217,22 @@ class FleetService {
       agent, groupsCount: owned ? (snap?.conversations || []).filter(c => c.group).length : 0, checkedAt: auth?.lastCheckAt || (Number.isFinite(this.authCheckAt) ? this.authCheckAt : 0) };
   }
   static fleetHasActiveAvatars(saved) {
-    return !!(saved && !saved.paused && Array.isArray(saved.avatars) && saved.avatars.some(av => av && av.enabled !== false));
+    return !!(saved && !saved.paused && Array.isArray(saved.avatars) && saved.avatars.some(av => av && !isBot(av) && av.enabled !== false));
   }
   static legacyIsActive(old) {
     return !!(old && old.enabled && !old.paused);
   }
   // 检查当前账号（或启动时尚未拿到登录态时的磁盘目录）是否存在已配置的分身（供主进程启动判定是否交由 start 按需托管）。
-  hasPersistedAvatars() {
+  hasPersistedAvatars({ activeRobot = false } = {}) {
+    const contains = saved => {
+      const hasBot = list => Array.isArray(list) && list.some(a => isBot(a) && (!activeRobot || a.enabled));
+      return activeRobot ? !saved?.paused && (hasBot(saved?.robotAvatars) || hasBot(saved?.avatars))
+        : !!(Array.isArray(saved?.avatars) && saved.avatars.length) || hasBot(saved?.robotAvatars);
+    };
     const owner = this.owner();
     if (owner) {
       const saved = this.legacy.read(owner, 'fleet.json', null);
-      if (saved) return Array.isArray(saved.avatars) && saved.avatars.length > 0;
+      if (saved || activeRobot) return contains(saved);
       const old = this.legacy.read(owner, 'settings.json', null);
       return !!(old && old.enabled);
     }
@@ -229,9 +244,10 @@ class FleetService {
         const dir = path.join(root, entry.name);
         try {
           const saved = JSON.parse(fs.readFileSync(path.join(dir, 'fleet.json'), 'utf8'));
-          if (Array.isArray(saved?.avatars) && saved.avatars.length > 0) return true;
+          if (contains(saved)) return true;
           continue;
         } catch { /* 无 fleet.json，看旧替身配置 */ }
+        if (activeRobot) continue;
         try {
           const old = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'));
           if (old && old.enabled) return true;
@@ -316,7 +332,9 @@ class FleetService {
     return false;
   }
   // 30 秒巡检（按需拉起）：无启用分身或处于全部暂停时不挂定时器；启用、恢复或切到有启用分身的账号时拉起，停用/暂停/删空立即停下。
-  start() { this.closed = false; this.started = true; this.syncTimer(); }
+  start() {
+    this.closed = false; this.started = true; this.syncTimer(); this.robots?.sync?.();
+  }
   armTimer() { if (!this.d || this.d.noTimer || this.timer || !this.started || this.closed) return; this.clearIdleReap(); this.timer = setInterval(() => this.timerTick(), TICK_MS); this.timer.unref?.(); }
   // 定时巡检受低开销模式管（2026-11-25 R40b）：开着时 30 秒一拍放慢到 2 分钟（盯指定群、看最近会话同比放慢）；
   // 用户在页面上的操作（新建、改配置、重新检查登录）照旧立即跑一拍。
@@ -327,7 +345,7 @@ class FleetService {
     void this.tick();
   }
   idleStop() { this.clearIdleReap(); clearInterval(this.timer); this.timer = null; }
-  close() { this.closed = true; this.started = false; this.idleStop(); }
+  close() { this.closed = true; this.started = false; this.idleStop(); this.robots?.sync?.(); }
   pickAccount(model) {
     const rows = this.backends().rows.filter(r => r.pool && r.usable && (!model || r.models.some(m => m.toLowerCase() === model.toLowerCase())));
     return rows.sort((a, b) => (a.activeSessions || 0) - (b.activeSessions || 0))[0]?.id || '';
@@ -383,12 +401,17 @@ class FleetService {
   }
   fleet(owner) {
     const saved = this.legacy.read(owner, 'fleet.json', null);
-    return saved ? { version: 1, paused: false, avatars: [], ...saved } : this.migrate(owner);
+    if (!saved) return this.migrate(owner);
+    const { robotAvatars = [], ...rest } = saved;
+    return { version: 1, paused: false, ...rest, avatars: [...(saved.avatars || []), ...robotAvatars.filter(isBot)] };
   }
   saveFleet(owner, fleet) {
-    this.legacy.write(owner, 'fleet.json', fleet);
+    // 旧版本把 avatars 中的配置全部当成个人分身。分开持久化，回退后旧程序不会用本人账号接管机器人。
+    const robots = fleet.avatars.filter(isBot);
+    this.legacy.write(owner, 'fleet.json', robots.length ? { ...personalFleet(fleet), robotAvatars: robots } : fleet);
     this.saves = (this.saves || 0) + 1;
     this.syncTimer({ owner, fleet });
+    this.robots?.sync?.();
   }
   // memo：巡检里同步处理各分身的那一段（不跨 await）同一个分身的状态只读一次盘（2026-11-25 R40b）。原来查「这件事在不在别的分身手上」
   // 时每条候选都把其他分身的 state.json 各读一遍（N 个分身 O(N²) 次读盘 + 解析）；写回时同步更新这份。
@@ -613,7 +636,7 @@ class FleetService {
       this.live.set(convId, new Map(rows.map(m => [m.key, m])));
     }
   }
-  hotIds(fleet) { return new Set(fleet.avatars.filter(v => v.enabled && (v.kind === 'pick' || v.kind === 'dm_pick')).flatMap(v => (v.targets || []).filter(t => t.action !== 'watch').map(t => t.id))); }
+  hotIds(fleet) { return new Set(fleet.avatars.filter(v => !isBot(v) && v.enabled && (v.kind === 'pick' || v.kind === 'dm_pick')).flatMap(v => (v.targets || []).filter(t => t.action !== 'watch').map(t => t.id))); }
   // 助理最近一轮取数的结果（只认同一个登录账号）。快照已在本轮开头并入，所以刚读过的会话这里不会漏消息。
   sharedReads(owner) { const s = this.assistant()?.sharedReads; return s && s.owner === owner ? s : null; }
   // since：助理读这个会话的时刻不能早于它，否则读完之后才来的消息会被当成已读过。
@@ -747,12 +770,12 @@ class FleetService {
     try {
       owner = this.owner(); epoch = this.accountEpoch; this.ticking = true;
       if (!owner) { this.syncTimer({ owner: null }); return; }
-      let fleet = this.fleet(owner); if (!fleet.avatars.length) { this.idleStop(); return; }
+      let fleet = personalFleet(this.fleet(owner)); if (!fleet.avatars.length) { this.idleStop(); return; }
       // 从 closeIdle 之前开始数写盘：收空闲会话时写的事项状态也要通知页面（R40b 审查）。
       const savesBefore = this.saves || 0, errorBefore = this.readError;
       await this.closeIdle(owner, fleet);
       if (!this.current(owner, epoch) || this.closed) return;
-      fleet = this.fleet(owner);
+      fleet = personalFleet(this.fleet(owner));
       if (!FleetService.fleetHasActiveAvatars(fleet)) { this.syncTimer({ owner, fleet }); return; }
       const snap = this.snapshot();
       // 快照没换（同一份解析结果）就不再逐条并入：并入是幂等的，重做只是白费。
@@ -768,13 +791,15 @@ class FleetService {
       if (!this.current(owner, epoch) || this.closed) return;
       if (this.wideKinds(fleet).size) await this.readWide(owner, fleet, this.hotIds(fleet));
       if (!this.current(owner, epoch) || this.closed) return;
-      fleet = this.fleet(owner);
+      const currentFleet = this.fleet(owner);
+      fleet = personalFleet(currentFleet);
       if (!FleetService.fleetHasActiveAvatars(fleet)) { this.syncTimer({ owner, fleet }); return; } // 读消息期间可能暂停或停用了分身
+      const botMessage = this.robots?.personalFilter?.(currentFleet);
       const roster = this.legacy.roster(owner), convs = this.conversationsOf(snap, fleet);
       let accounts, groupIds;
       this.memo = new Map();
       try {
-        for (const av of fleet.avatars.filter(v => v.enabled)) { this.recover(owner, av.id); this.absorb(owner, fleet, av, convs, roster); }
+        for (const av of fleet.avatars.filter(v => v.enabled)) { this.recover(owner, av.id); this.absorb(owner, fleet, av, convs, roster, botMessage); }
         this.pump(owner, fleet);
         const openItems = fleet.avatars.flatMap(v => Object.values(this.state(owner, v.id).items).filter(i => OPEN.has(i.state)));
         accounts = openItems.map(i => i.account);
@@ -804,7 +829,7 @@ class FleetService {
     if (fleet.paused) return;
     for (const av of fleet.avatars) {
       if (this.running.size >= MAX_PARALLEL) break;
-      if (av.enabled && !this.running.has(av.id) && Object.values(this.state(owner, av.id).items).some(i => i.state === 'new')) void this.runAvatar(owner, av.id);
+      if (!isBot(av) && av.enabled && !this.running.has(av.id) && Object.values(this.state(owner, av.id).items).some(i => i.state === 'new')) void this.runAvatar(owner, av.id);
     }
   }
   // 范围变了：还没处理完的事项交给现在负责的分身，一条消息只留一份。
@@ -827,7 +852,7 @@ class FleetService {
     }
     return dirty;
   }
-  absorb(owner, fleet, av, convs, roster) {
+  absorb(owner, fleet, av, convs, roster, botMessage = null) {
     const st = this.state(owner, av.id); let dirty = this.reassign(owner, fleet, av, st);
     for (const conv of convs) {
       const list = this.messages(conv.id); if (!list.length) continue;
@@ -853,7 +878,8 @@ class FleetService {
       if (mine) this.count(st, 'read', mine);
       // 同一件事全局只留一份：发送中的先不动（游标不前进，下一轮再看）；别的分身手上的，把新消息并到那一份，归属由 reassign 转交。
       let hold = false;
-      const cands = F.candidates(av, fleet.avatars, conv, list, fresh);
+      const eligible = conv.group && botMessage ? fresh.filter(m => !botMessage({ ...m, group: true, conv: conv.id })) : fresh;
+      const cands = F.candidates(av, fleet.avatars, conv, list, eligible);
       for (const c of cands) {
         if (this.sending.has(c.id)) { hold = true; continue; }
         const holder = fleet.avatars.filter(v => v.id !== av.id).map(v => ({ id: v.id, item: findItem(this.state(owner, v.id).items, c) })).find(x => x.item && x.item.state !== 'moved');
@@ -1066,7 +1092,7 @@ class FleetService {
     running.add(id);
     let pending = [], adopted = false;
     try {
-      const fleet = this.fleet(owner), av = fleet.avatars.find(v => v.id === id); if (!av || !av.enabled || fleet.paused) return;
+      const fleet = this.fleet(owner), av = fleet.avatars.find(v => v.id === id); if (!av || isBot(av) || !av.enabled || fleet.paused) return;
       pending = this.mutate(owner, id, st => {
         this.count(st, 'model', 0);
         const rows = Object.values(st.items).filter(i => i.state === 'new' && (!itemId || i.id === itemId)).sort((a, b) => a.at - b.at).slice(0, BATCH);
@@ -1181,6 +1207,7 @@ class FleetService {
   }
   // 从群档案抽问答，写成分身工作目录里的 memory.md。
   buildMemory(owner, av, { fallbackRecentGroups = false, epoch = null } = {}) {
+    if (isBot(av)) throw new Error('机器人分身不读取个人群历史，请手动添加标准问答');
     if (epoch !== null) this.assertCurrentOwner(owner, epoch);
     const a = this.assistant(), since = this.now() - HISTORY_DAYS * 86400000, rawSnap = this.snapshot();
     const snap = rawSnap && (!rawSnap.login?.uid || String(rawSnap.login.uid) === String(owner)) ? rawSnap : null;
@@ -1267,6 +1294,7 @@ class FleetService {
     }
     const now = this.now();
     const existingAv = input.avatarId ? this.fleet(owner).avatars.find(v => v.id === String(input.avatarId)) : null;
+    if (input.identity === 'bot' || isBot(existingAv)) throw new Error('请在机器人分身里选择群和授权范围');
     const picked = input.targets.map(x => ({
       id: String(x?.id || '').trim(),
       name: x?.name || x?.id || '',
@@ -1385,7 +1413,17 @@ class FleetService {
     this.assertExpectedOwner(input, owner);
     const tpl = F.TEMPLATES[input.tpl] ? input.tpl : 'blank', t = F.TEMPLATES[tpl];
     if (this.prep) throw new Error('上一个分身还在创建，请稍等');
-    const av = F.newAvatar({ id: this.newId(), tpl, now: this.now(), prefix: this.defaultPrefix() }, input);
+    const av = F.newAvatar({ id: this.newId(), tpl, now: this.now(), prefix: input.identity === 'bot' ? '' : this.defaultPrefix() }, input);
+    if (isBot(av)) {
+      if (input.sources !== undefined) {
+        await require('./robot-context').checkSources(input.sources);
+        if (!this.current(owner, epoch)) throw new Error('账号已切换，请重新选择资料');
+      }
+      this.mutateFleet(owner, fleet => { fleet.avatars.push(this.robots.configure(owner, fleet, av, input)); });
+      this.legacy.audit(owner, { op: 'avatar-robot-create' });
+      this.changed();
+      return { ...this.status(), createdId: av.id };
+    }
     if (av.kind === 'pick' && !av.targets.length) throw new Error('至少选一个群或人');
     this.prep = { name: av.name, at: 0, steps: ['确认 WeLink 账号', t.memory ? '读取群历史，提取问答' : '读取最近的消息', '生成你的说话习惯', '启动分身会话'] };
     try {
@@ -1412,7 +1450,8 @@ class FleetService {
     if (this.owner() !== owner) return;
     const epoch = this.accountEpoch;
     try {
-      const { av } = this.find(owner, id), st = this.state(owner, id); this.writeRules(owner, av, st);
+      const { av } = this.find(owner, id), st = this.state(owner, id); if (isBot(av)) return;
+      this.writeRules(owner, av, st);
       const dir = this.work(owner, id), session = await this.sessions.ensure(av, st.session, dir, this.runOptions(owner, dir));
       if (!this.current(owner, epoch)) { await this.sessions.close(session.id); return; }
       if (!this.exists(owner, id)) { await this.sessions.close(session.id); return; }
@@ -1423,9 +1462,22 @@ class FleetService {
   }
   async update(id, patch = {}) {
     const owner = this.need(); let before, next;
+    if ('sources' in patch && isBot(this.find(owner, id).av)) {
+      const epoch = this.accountEpoch;
+      await require('./robot-context').checkSources(patch.sources);
+      if (!this.current(owner, epoch)) throw new Error('账号已切换，请重新选择资料');
+    }
     this.mutateFleet(owner, fleet => {
       const at = fleet.avatars.findIndex(v => v.id === id); if (at < 0) throw new Error('找不到这个分身');
+      if (!isBot(fleet.avatars[at]) && ['botMembers', 'botAudience', 'expectedBindingKey', 'confirmRobotBind'].some(k => k in patch)) {
+        throw new Error('这是个人号分身，不能保存机器人设置，请重新选择');
+      }
       before = fleet.avatars[at]; next = F.applyPatch(before, patch);
+      if (isBot(before)) {
+        if ('expectedOwner' in patch) this.assertExpectedOwner(patch, owner);
+        fleet.avatars[at] = this.robots.configure(owner, fleet, next, patch, before);
+        return;
+      }
       if ('liveStatus' in patch && !('liveStatusAt' in patch)) {
         next.liveStatusAt = R.clean(next.liveStatus) ? this.now() : 0;
       }
@@ -1438,6 +1490,7 @@ class FleetService {
       }
       fleet.avatars[at] = next;
     });
+    if (isBot(next)) { this.changed(); return this.status(); }
     if ('backend' in patch && JSON.stringify(before.backend) !== JSON.stringify(next.backend)) {
       await this.sessions.close(this.mutate(owner, id, st => { const sid = st.session?.id || ''; st.session = null; return sid; }));
     }
@@ -1447,7 +1500,10 @@ class FleetService {
   }
   async remove(id) {
     const owner = this.need(), { av } = this.find(owner, id), sid = this.state(owner, id).session?.id;
-    this.mutateFleet(owner, fleet => { fleet.avatars = fleet.avatars.filter(v => v.id !== id); });
+    this.mutateFleet(owner, fleet => {
+      if (isBot(av)) this.robots?.rememberMentions?.(owner, fleet, av);
+      fleet.avatars = fleet.avatars.filter(v => v.id !== id);
+    });
     await this.sessions.close(sid);
     fs.rmSync(this.home(owner, id), { recursive: true, force: true }); this.legacy.audit(owner, { op: 'avatar-remove', tpl: av.tpl });
     return this.status();
@@ -1466,6 +1522,7 @@ class FleetService {
   cancelTryout(id) { return this.tryouts.cancel(id); }
   regeneratePersona(id) {
     const owner = this.need(), { fleet, av } = this.find(owner, id); let texts = [];
+    if (isBot(av)) throw new Error('机器人分身不导入本人发言，请直接填写角色要求');
     try { texts = this.legacy.myTexts(owner); } catch { return { ...this.status(), personaNote: '近期发言暂时读不到，可直接手写人设后继续使用' }; }
     const persona = R.personaFrom(texts);
     if (!persona) return { ...this.status(), personaNote: '近期本人发言较少，暂未能自动归纳人设，可直接手写后继续使用' };
@@ -1491,6 +1548,7 @@ class FleetService {
   }
   externalFiles(owner) { return { inbox: this.legacy.file(owner, 'external-twin-inbox.jsonl'), resolved: this.legacy.file(owner, 'external-twin-resolved.jsonl') }; }
   externalItems(owner, fleet = this.fleet(owner)) {
+    fleet = personalFleet(fleet);
     if (!fleet.avatars.length) return [];
     const files = this.externalFiles(owner);
     return C.external(files.inbox, files.resolved).map(row => {
@@ -1500,7 +1558,7 @@ class FleetService {
     });
   }
   async correctItem(id, itemId, opts = {}) {
-    const owner = this.need(), epoch = this.accountEpoch; this.find(owner, id);
+    const owner = this.need(), epoch = this.accountEpoch; if (isBot(this.find(owner, id).av)) throw new Error('请在机器人分身中手动添加标准问答');
     let st = this.state(owner, id), item = st.items[itemId];
     if (!item) { item = this.externalItems(owner).find(i => i.id === itemId && i.avatarId === id); if (!item) throw new Error('找不到这条待确认事项'); }
     if (this.running.has(id)) throw new Error('这名分身正在生成，请等本轮完成后再纠正');
@@ -1543,6 +1601,7 @@ class FleetService {
   }
   async reassignTarget(id, itemId, { action, targetMsgKey, redraft = true } = {}) {
     const owner = this.need(), { st, item } = this.item(owner, id, itemId);
+    if (isBot(this.find(owner, id).av)) throw new Error('机器人只能回答原群的原问题');
     if (!OPEN.has(item.state) || this.running.has(id)) throw new Error('这条正在生成或已经处理，请稍后刷新');
     if (item.externalTwin) throw new Error('群分身转交事项只支持本地纠正，不改配或发送');
     if (action === 'not_for_me') { item.state = 'dropped'; this.note(st, item, 'not_for_me', '不是问我的，已忽略'); }
@@ -1550,6 +1609,9 @@ class FleetService {
       // 先用已并入（已认过本人）的消息；快照原始行也先按本人名单标好，免得本人额外账号发的被当成别人（#2678 审查）。
       const snap = this.snapshot(), recent = D.markSelf([...this.messages(item.conv), ...(snap?.login?.uid === owner ? snap.messages?.[item.conv] || [] : [])], this.selfIds(owner), this.selfNames(owner, snap)); // 合并后整体按当前名单再认一遍：分身全暂停时后台不重标，缓存可能是旧标记
       const message = recent.find(m => targetMsgKey != null && targetMsgKey !== '' && D.sameMsgKey(m.key, targetMsgKey));
+      if (message && this.robots?.personalFilter?.(this.fleet(owner))?.({ ...message, group: true, conv: item.conv })) {
+        throw new Error('这条消息点名了群机器人，个人号不能改配');
+      }
       const readableMsgText = R.readableText(message, { list: recent });
       if (!item.group || !message || message.mine || !readableMsgText || (R.hasDeicticScreenshotRef(readableMsgText) && R.hasNearMedia([message], recent))) throw new Error('请选择本群近期的一条文字消息');
       const extracted = F.extractQuote([message], recent);
@@ -1558,6 +1620,7 @@ class FleetService {
       const rtQuote = rawRtQuote ? (quoteSens ? '［这条涉及敏感内容，已略去］' : F.safeText(rawRtQuote, 240)) : '';
       Object.assign(item, { replyTarget: { key: message.key, msgKey: message.key, account: message.account || '', sender: message.sender || '', text: F.safeText(readableMsgText, 1200), snippet: F.safeText(readableMsgText, 120), at: message.at || 0 },
         text: readableMsgText.slice(0, 1200), firstKey: message.key, lastKey: message.key, messageKeys: [message.key], account: message.account, who: message.sender,
+        atMe: !!message.atMe, mentionEvidence: message.mentionEvidence || null,
         at: message.at || 0, sensitive: R.sensitiveHit(readableMsgText) || quoteSens || (rawRtQuote ? R.sensitiveHit(rawRtQuote) : ''), hasNonText: R.isMediaMessage(message, { list: recent }), onlyNonText: false,
         quoteText: rtQuote, quoteAuthor: rtQuote ? extracted.quoteAuthor : '',
         oldDraftSnapshot: item.draft || '', draft: '', state: 'remind', basis: '', confidence: 0, asked: false, maybeAnswered: null });
@@ -1575,7 +1638,8 @@ class FleetService {
       const rows = new Map();
       for (const m of D.markSelf([...(snap?.login?.uid === owner ? snap.messages?.[item.conv] || [] : []), ...this.messages(item.conv)], this.selfIds(owner), this.selfNames(owner, snap))) if (m.key != null) rows.set(String(m.key), m);
       const all = [...rows.values()];
-      cache.set(item.conv, shared = { all, latest: [...all].sort((a, b) => (b.at || 0) - (a.at || 0)), usable: new Map() });
+      cache.set(item.conv, shared = { all, latest: [...all].sort((a, b) => (b.at || 0) - (a.at || 0)), usable: new Map(),
+        botMessage: this.robots?.personalFilter?.(this.fleet(owner)) });
     }
     const allRows = shared.all, target = allRows.find(m => D.sameMsgKey(m.key, item.lastKey));
     const fmt = (acct, seed) => Identity.formatContactName(acct || '', { seed, names, duplicates });
@@ -1588,6 +1652,7 @@ class FleetService {
     const rtf = fmt(rtAcct, baseRt.sender || item.who || '');
     const replyTarget = { ...baseRt, ...(rtAcct ? { account: rtAcct } : {}), sender: rtf.text, ...(rtf.duplicate ? { senderDuplicate: true } : {}) };
     const usable = m => {
+      if (shared.botMessage?.({ ...m, group: true, conv: item.conv })) return false;
       const readable = R.readableText(m, { list: allRows });
       if (!readable || R.sensitiveHit(readable)) return false;
       if (R.quoteSensitiveHit(m, allRows)) return false;
@@ -1635,6 +1700,7 @@ class FleetService {
       for (const { avatarId, itemId, text } of rows) {
         try {
           const { item } = this.item(owner, avatarId, itemId);
+          if (isBot(item)) throw new Error('机器人草稿请单独确认发送');
           // 提醒类没有草稿：标 noDraft，页面不把它算进「重试没成功的」。
           if (item.state === 'remind') { results.push({ avatarId, itemId, ok: false, noDraft: true, error: '这条只是提醒，没有草稿可发；不用回就选「忽略」' }); continue; }
           if (Array.isArray(item.attachments) && item.attachments.length > 0) { results.push({ avatarId, itemId, ok: false, hasAttachments: true, error: '这条草稿带图片或文件附件，请点开预览附件后单独确认发送' }); continue; }
@@ -1691,6 +1757,7 @@ class FleetService {
     if (item.onlyNonText) throw new Error('对方发的是图片或文件，分身看不到内容');
     // 以前暂停时也照收：事项转成「排队」后从待确认里消失、永远不处理，页面像没反应。
     const fleet = this.fleet(owner), av = fleet.avatars.find(v => v.id === avatarId);
+    if (isBot(av)) return this.robots.redraft(owner, av, fleet, item);
     if (fleet.paused) throw new Error('分身已全部暂停，先在左侧点「全部恢复」再让它起草');
     if (av && !av.enabled) throw new Error(`分身「${av.name}」已暂停，先点「恢复」再让它起草`);
     // asked：本人点名要草稿。模型只能写草稿，写不出来要说明原因（见 fleet-rules.applyResult）。
@@ -1707,6 +1774,7 @@ class FleetService {
     if (fleet.paused) return { error: '分身已全部暂停，恢复后才能发送' };
     if (!av) return { error: '找不到这个分身' };
     if (!av.enabled) return { error: '这个分身已暂停，恢复后才能发送' };
+    if (item.group && this.robots?.personalFilter?.(fleet)?.(item)) return { error: '这条消息点名了群机器人，个人号不会代发' };
     if (!INBOX.has(this.state(owner, avatarId).items[item.id]?.state)) return { error: '这条已经转给别的分身或处理过了' };
     const hasAlreadySentPart = Boolean(item.sendProgress || (Array.isArray(item.attachments) && item.attachments.some(a => a.sent)));
     if (!skipRepliedCheck && !hasAlreadySentPart && this.repliedAlready(item)) return { error: '你已经在 WeLink 里回过这条了，没有重复发送', replied: true };
@@ -1716,11 +1784,14 @@ class FleetService {
   }
   // 本人点了「发送」。收信方取自事项记录，页面传不进来。
   // 免确认自动回复的开关（默认关）。打开必须带 ack（页面上勾了风险确认）；关闭随时可以，一步生效。
-  setAutoSend(id, { on, ack = false, scope, convs } = {}) {
+  setAutoSend(id, { on, ack = false, scope, convs, expectedOwner, expectedBindingKey } = {}) {
     const owner = this.need();
     if (on === true && ack !== true) throw new Error('请先阅读风险提示并勾选「我已了解」，自动回复才会打开');
     this.mutateFleet(owner, fleet => {
       const av = fleet.avatars.find(v => v.id === id); if (!av) throw new Error('找不到这个分身');
+      if (expectedBindingKey !== undefined && (!isBot(av) || expectedBindingKey !== av.botBinding)) {
+        throw new Error('机器人绑定已变化，请重新确认');
+      }
       const cur = F.autoSendOf(av), next = { ...cur };
       if (scope !== undefined) { if (!F.AUTO_SCOPES.includes(scope)) throw new Error('自动回复范围请选：只私聊、只这些会话或全部范围'); next.scope = scope; }
       if (convs !== undefined) {
@@ -1732,6 +1803,17 @@ class FleetService {
       }
       if (on === true) { next.on = true; next.ackAt = this.now(); next.since = this.now(); }
       if (on === false) { next.on = false; next.ackAt = 0; }
+      if (isBot(av)) {
+        if (expectedOwner !== undefined) this.assertExpectedOwner({ expectedOwner }, owner);
+        if (next.on) {
+          if (fleet.paused) throw new Error('全部分身已暂停，请先在分身页明确恢复');
+          if (!F.permissionsOf(av).autoText) throw new Error('权限护栏未允许自动回复，不能开启');
+          if (on !== true || ack !== true || scope !== 'convs' || !Array.isArray(convs) || !convs.length || convs.length !== next.convs.length) {
+            throw new Error('请明确选择并确认自动回复的群');
+          }
+        }
+        this.robots.validateAuto(av, next, owner);
+      }
       av.autoSend = { on: next.on, scope: next.scope, convs: next.convs, ackAt: next.ackAt, since: next.on ? next.since : 0 };
     });
     this.legacy.audit(owner, { op: on === true ? 'avatar-auto-on' : on === false ? 'avatar-auto-off' : 'avatar-auto-scope', scope: scope || '' });
@@ -1893,6 +1975,7 @@ class FleetService {
   // ---- 草稿附件（图片/文件，只允许本机选择或本会话生成；带附件草稿强制留待确认，禁走自动回复） ----
   addAttachments(avatarId, itemId, filePaths, { origin = 'user-picked', kind = 'auto', sessionStartedAt = 0, allowedDirs = null } = {}) {
     const owner = this.need(), { av } = this.find(owner, avatarId);
+    if (isBot(av)) throw new Error('机器人分身不支持发送附件');
     this.reconcileItemUnpersisted(owner, avatarId, itemId, { strict: true });
     const { item } = this.item(owner, avatarId, itemId);
     if (item.externalTwin) throw new Error('群分身转交事项不支持发送或添加附件');
@@ -1968,9 +2051,11 @@ class FleetService {
   // auto：免确认自动回复走同一条发送路径（同样的发送前检查），只是由分身发起；消息一律带「🤖【前缀】」，同事看得出是分身，别的分身也不会接话对聊。
   async send(avatarId, itemId, text, { ackRisk = false, auto = false } = {}) {
     const owner = this.need(), { av } = this.find(owner, avatarId), a = this.assistant();
+    if (isBot(av)) return this.robots.send(owner, avatarId, itemId, text, { ackRisk, auto });
     // 必须在判定 hasMedia 之前先补写内存未落盘进度，防止移除全部未发附件后误走纯文字分支重发已发正文。
     this.reconcileItemUnpersisted(owner, avatarId, itemId, { strict: true });
     const { item } = this.item(owner, avatarId, itemId);
+    if (isBot(item) || item.bot) throw new Error('机器人草稿不能通过个人号发送');
     const epoch = this.accountEpoch, sending = this.sending;
     if (!INBOX.has(item.state)) throw new Error('这条已经处理过了');
     const attachments = Array.isArray(item.attachments) ? item.attachments : [];
@@ -2293,6 +2378,7 @@ class FleetService {
   }
   async recall(avatarId, itemId) {
     const owner = this.need();
+    if (isBot(this.find(owner, avatarId).av)) throw new Error('机器人分身不支持撤回');
     this.reconcileItemUnpersisted(owner, avatarId, itemId, { strict: false });
     const { item } = this.item(owner, avatarId, itemId), a = this.assistant();
     if (this.sending.has(itemId)) throw new Error('这条正在发送，请稍后再撤回');
@@ -2371,6 +2457,7 @@ class FleetService {
   async openSession(avatarId) {
     const owner = this.need(), epoch = this.accountEpoch;
     const { av } = this.find(owner, avatarId), st = this.state(owner, avatarId);
+    if (isBot(av)) throw new Error('群机器人不使用个人会话');
     const existing = st.session?.id;
     if (existing && this.sessions.alive(existing)) return { ok: true, sessionId: existing };
     this.writeRules(owner, av, st);
@@ -2567,6 +2654,7 @@ class FleetService {
       return { ...r, ...(r.account ? {} : { account: acct }), who: f.text, ...(f.duplicate ? { whoDuplicate: true } : {}) };
     };
     const replyCache = new Map();
+    const robot = this.robots?.info?.(owner) || { bound: false, connected: false, name: '', bindingKey: '', groups: [], reason: '' };
     const avatars = fleet.avatars.map(av => {
       const st = statesByAvatar.get(av.id), stats = st.stats.day === this.today() ? st.stats : {}, open = Object.values(st.items).filter(i => INBOX.has(i.state));
       for (const item of open) {
@@ -2581,17 +2669,24 @@ class FleetService {
         const clientAtts = Array.isArray(item.attachments) ? item.attachments.map(a => sendMedia.toClientAttachment(a, { includePreview: true })).filter(Boolean) : [];
         const liveStep = this.sendStep.get(item.id) || null;
         const partialIds = [...new Set([...(Array.isArray(item.messageIds) ? item.messageIds : []), item.messageId].filter(Boolean))];
-        items.push({ ...item, attachments: clientAtts, canRecallPartial: Boolean(item.sendProgress && partialIds.length), ...(liveStep ? { sendStep: liveStep } : {}), who: wf.text, ...(wf.duplicate ? { whoDuplicate: true } : {}), convName, maybeAnswered, ...this.replyTargets(item, snap, owner, names, duplicates, replyCache), avatarId: av.id, avatarName: av.name, prefixed: !!F.TEMPLATES[av.tpl]?.prefixed, prefix: av.prefix, flags: [...new Set([...(item.flags || []), ...R.decide(item, roster).flags])] });
+        const { bot: privateRoute, ...visibleItem } = item;
+        if (isBot(av) && item.state === 'ready' && privateRoute && !privateRoute.uncertain &&
+            (privateRoute.version !== av.botVersion || privateRoute.binding !== av.botBinding)) {
+          Object.assign(visibleItem, { state: 'remind', draft: '', why: '设置已更改，请按当前权限重新起草' });
+        }
+        items.push({ ...visibleItem, attachments: clientAtts, canRecallPartial: Boolean(item.sendProgress && partialIds.length), ...(liveStep ? { sendStep: liveStep } : {}), who: wf.text, ...(wf.duplicate ? { whoDuplicate: true } : {}), convName, maybeAnswered, ...(isBot(av) ? { replyTargets: [], botUncertain: !!privateRoute?.uncertain } : this.replyTargets(item, snap, owner, names, duplicates, replyCache)), avatarId: av.id, avatarName: av.name, prefixed: !isBot(av) && !!F.TEMPLATES[av.tpl]?.prefixed, prefix: av.prefix, flags: [...new Set([...(item.flags || []), ...R.decide(item, roster).flags])] });
       }
       const working = Object.values(st.items).filter(i => ['new', 'drafting'].includes(i.state)).length;
-      const code = fleet.paused ? 'paused' : !av.enabled ? 'off' : !login.ok ? 'waiting' : st.lastError ? 'error' : 'on';
+      const botIssue = isBot(av) ? (this.robots?.issue?.(av, robot) || '') : '';
+      const code = fleet.paused ? 'paused' : !av.enabled ? 'off' : !login.ok ? 'waiting' : botIssue || st.lastError ? 'error' : 'on';
       const autoSend0 = F.autoSendOf(av);
       const autoSend = { ...autoSend0, convs: (autoSend0.convs || []).map(viewEntity) };
-      return { ...av, targets: (av.targets || []).map(viewEntity), ...(Array.isArray(av.convOverrides) && av.convOverrides.length ? { convOverrides: av.convOverrides.map(viewEntity) } : {}), only: (av.only || []).map(viewEntity), skip: (av.skip || []).map(viewEntity), authorities: (av.authorities || []).map(viewEntity),
-        permissions: F.permissionsOf(av), customRules: F.customRulesOf(av.customRules), qaCards: F.qaCardsOf(av.qaCards),
+      const { botBinding, botVersion, botName, ...visibleAvatar } = av;
+      return { ...visibleAvatar, identity: av.identity || 'personal', ...(isBot(av) ? { botIssue, botMembers: av.botMembers.map(viewEntity) } : {}), targets: (av.targets || []).map(viewEntity), ...(Array.isArray(av.convOverrides) && av.convOverrides.length ? { convOverrides: av.convOverrides.map(viewEntity) } : {}), only: (av.only || []).map(viewEntity), skip: (av.skip || []).map(viewEntity), authorities: (av.authorities || []).map(viewEntity),
+        permissions: F.permissionsOf(av), customRules: F.customRulesOf(av.customRules), qaCards: F.qaCardsOf(av.qaCards, { robot: isBot(av) }),
         tone: av.tone || '本人原声', liveStatus: av.liveStatus || '', liveStatusAt: Number(av.liveStatusAt) || 0, syncCalendar: !!av.syncCalendar, roleBg: av.roleBg || '',
         windowCount: Number(av.windowCount) || 20, schedule: av.schedule || 'all',
-        state: { code, text: { paused: '已暂停', off: '已暂停', waiting: '等 WeLink 登录', error: '遇到问题', on: this.running.has(av.id) || working ? '处理中' : '运行中' }[code], error: st.lastError || '', providerRepair: st.providerRepair || null, failure: st.failure || null }, pending: open.length, working,
+        state: { code, text: { paused: '已暂停', off: '已暂停', waiting: '等 WeLink 登录', error: '遇到问题', on: this.running.has(av.id) || working ? '处理中' : '运行中' }[code], error: botIssue || st.lastError || '', providerRepair: st.providerRepair || null, failure: st.failure || null }, pending: open.length, working,
         stats: { read: stats.read || 0, model: stats.model || 0, ready: stats.ready || 0, remind: stats.remind || 0, sent: stats.sent || 0, auto: stats.auto || 0 }, autoSend, autoLog: (st.autoLog || []).slice(0, 60).map(viewLog), memoryLines: st.memoryLines || 0, examples: exampleCount(path.join(this.home(owner, av.id), 'work', 'examples.md')),
         session: { id: st.session?.id || '', alive: this.sessions.alive(st.session?.id), questions: st.session?.questions || 0, pickMiss: this.sessions.pickMiss(st.session?.id) }, log: st.log.slice(0, 80).map(viewLog),
         owners: Object.fromEntries((av.targets || []).map(t => [t.id, F.ownerOf(fleet.avatars, av, t)])) };
@@ -2610,7 +2705,7 @@ class FleetService {
     if (missingNames.length && login.ok) void this.ensureNames(owner, missingNames, { groupIds: [...missingGroups], seeds: names });
     const activeFailure = loginFailure || this.activeFailure || avatars.map(av => av.state.failure).find(Boolean) || null;
     const externalItems = this.externalItems(owner, fleet);
-    return { ok: true, available: true, owner, beta: true, paused: fleet.paused, workCwd: fleet.workCwd ? { ...fleet.workCwd, missing: !isDir(fleet.workCwd.path) } : null, login, snapAt: snap?.at || 0, readError: this.readError, lastError: this.lastError, prep: this.prep, avatars, externalItems, items: items.filter(i => !i.externalTwin).sort((x, y) => (y.at || 0) - (x.at || 0)), backends,
+    return { ok: true, available: true, owner, robot, beta: true, paused: fleet.paused, workCwd: fleet.workCwd ? { ...fleet.workCwd, missing: !isDir(fleet.workCwd.path) } : null, login, snapAt: snap?.at || 0, readError: this.readError, lastError: this.lastError, prep: this.prep, avatars, externalItems, items: items.filter(i => !i.externalTwin).sort((x, y) => (y.at || 0) - (x.at || 0)), backends,
       preflight, health: this.health(fleet, login, activeFailure), stages: this.stages.map(s => ({ ...s, durationMs: s.state === 'running' ? Math.max(0, this.now() - s.at) : s.durationMs })), inProgress: [...inProgress, ...queued], activeFailure, statusVersion: this.statusVersion };
   }
 }

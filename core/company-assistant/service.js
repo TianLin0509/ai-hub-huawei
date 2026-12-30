@@ -321,6 +321,23 @@ class CompanyAssistant {
     this.phone = new PhoneChannel(this, deps);
     this.welinkDrafts = new (require('./welink-drafts').WelinkDraftStore)(this, deps);
     this.bot.onChat = msg => this.phone.receive(msg);
+    this.bot.claimAvatarGroup = gid => !!this.deps.getAvatarService?.()?.robots?.claims(gid);
+    this.bot.hasAvatarGroups = () => !!this.deps.getAvatarService?.()?.robots?.wantsConnection();
+    this.bot.onAvatarChat = msg => this.deps.getAvatarService?.()?.robots?.receive(msg);
+    this.bot.onBindingRemoved = () => {
+      const fleet = this.deps.getAvatarService?.();
+      fleet?.robots?.sync();
+      fleet?.changed?.();
+    };
+    this.bot.allowPhone = kind => {
+      if (this.closed || this.paused || !this.phone.viaBot() || !this.phone.active()) return false;
+      const uid = this.phone.botOwner();
+      // 私聊入站可走 meStrict 实时复核。群消息不能触发登录或借用旧账号的群权限。
+      return uid
+        ? (kind === 'direct' ? this.phone.canReceiveDirectBot(uid) : this.phone.matchesBotOwner(uid))
+        : kind !== 'group';
+    };
+    this.bot.maySendDirect = entry => this.phone.canReplyBot('', entry);
     // WeLink 受控群聊独立零工具问答队列与内存纯文本多轮历史（不进 lanes.chat、绝不建持久会话 / autonomous）。
     this.groupQueue = [];
     this.groupRunning = false;
@@ -334,7 +351,10 @@ class CompanyAssistant {
     });
     // 用户扫码确认绑定后直接开启手机对话（走私聊助理），用户不用再去点开关。
     // 只传要改的几项（setSettings 会并入现有设置）：以前把整份 phone 设置展开传进去，换号后新号扫码绑私聊助理时，前一个人的额外账号会被当成「提交的」而过户（审查 r3 P2）。
-    this.bot.onConfirmed = () => this.setSettings({ phone: { enabled: true, transport: 'bot', since: this.now() } });
+    this.bot.onConfirmed = ({ bindOnly } = {}) => {
+      if (!bindOnly) this.setSettings({ phone: { enabled: true, transport: 'bot', since: this.now() } });
+      this.deps.getAvatarService?.()?.robots?.sync();
+    };
     this.ppt = new PptLibrary(this, deps);
     this.rooms = new RoomBooking(this, deps);
     this.auth = new AuthKeeper(this);
@@ -474,12 +494,18 @@ class CompanyAssistant {
       }
       if ('enabled' in q) np.enabled = !!q.enabled;
       if ('groupId' in q) { np.groupId = String(q.groupId || '').trim().slice(0, 80); np.groupName = String(q.groupName || '').trim().slice(0, 60); if (np.groupId !== cur.groupId) delete np.assistantPin; }
-      for (const k of ['pushWatched', 'pushStuck']) if (k in q) np[k] = !!q[k];
+      for (const k of ['pushWatched', 'pushStuck', 'botFallback']) if (k in q) np[k] = !!q[k];
       // 回答风格：只有选了「完整」才记；选回简洁就删掉这个字段，和从没改过时一模一样。
       if ('style' in q) { if (q.style === 'full') np.style = 'full'; else delete np.style; }
       // 接通方式：选了私聊助理才记 'bot'；改回专用群就删掉这个字段，设置内容和从没用过私聊助理时一模一样。
-      if (q.transport === 'bot') { np.transport = 'bot'; if (Number.isFinite(q.since)) np.since = q.since; }
-      else if (q.transport === 'group') delete np.transport;
+      if (q.transport === 'bot') {
+        // 初次使用默认仅私聊；老版私聊默认曾是离线切群，切换方式或重新扫码时保留原选择。
+        if (np.botFallback == null && cur.transport !== 'bot') np.botFallback = false;
+        np.transport = 'bot'; if (Number.isFinite(q.since)) np.since = q.since;
+      } else if (q.transport === 'group') {
+        if (cur.transport === 'bot' && np.botFallback == null) np.botFallback = true;
+        delete np.transport;
+      }
       // 群聊受控接入配置：经 normalizeGroupAccess 清洗；未启用且无白名单/管理员配置时不写多余空字段，保持老用户 settings.json 干净。
       if ('groupAccess' in q) {
         const GA = require('./welink-bot-group');
@@ -1076,6 +1102,16 @@ class CompanyAssistant {
 
   // 可选功能开关（core/optional-features.js）：关着时 main.js 不调 start()，助理后台不取数；会议室守护独立启动。
   // 用到一半关掉走 pause()（停定时取数、会议轮询与手机推送，保留已开启的会议室守护），再开走 resume()。会话工具接口不停。
+  // 手机助理和群分身共用一个网关。关闭其中一个时只撤销它自己的收发权。
+  syncBotConnection() {
+    if (!this.bot || this.closed) return;
+    // 私聊可以在首条消息里核对当前登录人。不能用旧群权限决定是否接收这条消息。
+    const phone = this.started && (this.bot.allowPhone('direct') || this.bot.allowPhone('group'));
+    const groups = this.deps.getAvatarService?.()?.robots?.wantsConnection();
+    if ((phone || groups) && this.bot.hasCred()) {
+      if (this.bot.stopped) this.bot.start();
+    } else if (!this.bot.stopped) this.bot.close();
+  }
   start() {
     if (this.started) { this.resume(); return; }
     this.started = true;
@@ -1097,7 +1133,7 @@ class CompanyAssistant {
     this.startTools();
     this.phone.start();
     this.bot?.syncGroupAccess?.(this.settings().phone?.groupAccess || null);
-    if (this.bot && this.phone.viaBot() && this.phone.settings().enabled) this.bot.start();
+    this.syncBotConnection?.();
     this.rooms.start();
     // 包1#D：PPT 素材库状态不再随启动和每分钟 tick 查，助理页、PPT 页打开时才刷（PPT 页走 ppt-status）。
     this.startTimers();
@@ -1161,12 +1197,14 @@ class CompanyAssistant {
   pause() {
     if (this.paused) return;
     this.paused = true;
+    this.bot?.cancelRegistration?.();
     if (!this.started) return;
     this.stopTimers();
     this.meetings.stop();
     this.archive.stop();
     this.stopPausableJobs();
-    this.phone.close(); this.bot?.close();
+    this.phone.close();
+    if (typeof this.syncBotConnection === 'function') this.syncBotConnection(); else this.bot?.close?.();
     if (!this.rooms.settings().enabled) this.rooms.close();
     this.retirePausedSessions();
     // 空闲就当场停收答器（复审#5，不再多留一拍）；PPT 页、团队分析还在答就接着收。
@@ -1221,11 +1259,11 @@ class CompanyAssistant {
   resume() {
     if (!this.paused) return;
     this.paused = false;
-    this.meetings.start(); this.phone.start(); if (this.bot && this.phone.viaBot() && this.phone.settings().enabled) this.bot.start();
+    this.meetings.start(); this.phone.start(); this.syncBotConnection?.();
     this.rooms.start();
     this.startTimers();
   }
-  close() { this.closed = true; clearTimeout(this.verifyTimer); this.stopGroupJobs('Hub 正在关闭，请重新打开后重试', { stopped: true }); this.archive.stop(); this.digest.close(); this.petReminders.close(); this.stopPptCollector(); this.stopTimers(); this.meetings.close(); this.loginStop?.abort(); this.auth.close(); this.phone.close(); this.bot?.close(); this.ppt.close?.();
+  close() { this.closed = true; clearTimeout(this.verifyTimer); this.stopGroupJobs('Hub 正在关闭，请重新打开后重试', { stopped: true }); this.archive.stop(); this.badgeStudio?.close(); this.digest.close(); this.petReminders.close(); this.stopPptCollector(); this.stopTimers(); this.meetings.close(); this.loginStop?.abort(); this.auth.close(); this.phone.close(); this.bot?.close(); this.ppt.close?.();
     this.rooms.close();
     clearInterval(this.warmSweepTimer); this.warmSweepTimer = null;
     for (const id of Object.values(this.warm)) this.retire(id);
@@ -1318,10 +1356,9 @@ class CompanyAssistant {
     if (this.phone.viaBot(p)) {
       if (p.enabled && !this.bot.hasCred()) throw new Error('还没绑定 WeLink 私聊助理，先点「绑定到 WeLink」');
       this.setSettings({ phone: { ...p, transport: 'bot', ...(p.enabled && !before.enabled ? { since: this.now() } : {}) } });
-      if (p.enabled && this.started && !this.paused) this.bot.start(); else this.bot.close();
+      this.syncBotConnection?.();
       return { ok: true, phone: this.phone.status(), welcome: null };
     }
-    this.bot?.close();
     if (p.enabled && !p.groupId) throw new Error('请填写助理消息群 ID');
     if (/[\s\r\n]/.test(p.groupId) || p.groupId.length > 80) throw new Error('群 ID 格式不正确');
     let welcome = null;
@@ -1330,6 +1367,7 @@ class CompanyAssistant {
       if (!welcome) return { ok: false, phone: this.phone.status(), welcome, error: this.phone.state().lastError || '欢迎消息没发成功，请检查群 ID 和 WeLink 登录后重试' };
     }
     this.setSettings({ phone: p });
+    this.syncBotConnection?.();
     if (welcome) this.phone.save({ lastError: '', since: this.now() });
     return { ok: true, phone: this.phone.status(), welcome };
   }

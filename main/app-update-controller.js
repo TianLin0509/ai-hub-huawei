@@ -77,6 +77,8 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
   restartWait = () => null,
   // 点了「立即重启」但 Hub 没退出、回到「已下载好」时通知调用方（main.js 用它放开公司版的等待重启，r43）。
   onApplyCancelled = () => {},
+  // 点「立即重启」拉起外部安装程序或替换脚本前先同步保存工作现场（磁盘满、文件占用时当场取消重启，不先起替换进程再退出）。
+  beforeApply = null,
   // 点「立即重启」后最多等替换脚本留下「已开始」标记这么久，看不到就不退出（杀软重的电脑上 PowerShell 启动就要好几秒）。
   helperStartWaitMs = Number(env.AI_HUB_UPDATE_HELPER_WAIT_MS) || 15000,
   // 小版本静默送达：11-07 定先不上线；2026-11-20（第三批 K / 第四批 O）改为默认开——只改末位的版本后台下好，
@@ -972,8 +974,10 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
 
   function cancel() { if (abort) abort.abort(); if (checkAbort) checkAbort.abort(); if (upgradeAbort) upgradeAbort.abort(); return state; }
 
+  let applyPrechecking = false;
   // 用户点「立即重启」：增量 → 启动替换脚本后退出；完整安装包 → 打开安装程序后退出。
   function apply() {
+    if (applyPrechecking) return state;
     if (state.phase !== 'ready' || !staged) throw new Error('更新还没有下载好');
     // 后台正在换成更新的版本：先停下，按现在已暂存的这一版重启（换版只在校验全部通过后的一瞬间完成，不会换到一半）。
     if (upgradeAbort) upgradeAbort.abort();
@@ -981,53 +985,76 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
     refreshGen += 1;
     if (checkAbort) checkAbort.abort();
     if (state.stagedUpgrade) emit({ stagedUpgrade: null });
-    // 安装程序装完会拉起新程序、替换脚本换完文件也会拉起新程序：都给干净环境（工作目录明显异常时才换成安装目录）。
-    let launch = null;
-    try { launch = prepareLaunch(); } catch (error) { logger.warn?.('[app-update] 准备干净启动环境失败，按当前环境启动：', error.message); }
-    if (staged.installer) {
-      // 安装包被杀软隔离或删除：不能让 spawn 的异步 error 变成未捕获异常把 Hub 带崩，报人话、回到可重试状态。
-      const failInstall = detail => {
-        staged = null;
-        logger.warn?.('[app-update] 启动安装程序失败：', detail);
-        emit({ phase: 'error', error: '安装程序启动不了（文件可能被安全软件删除或隔离）。Hub 没有退出，请点「重试」重新下载。' });
-      };
-      let missing = false;
-      try { missing = !fs.existsSync(staged.installer); } catch (_) {}
-      if (missing) { failInstall('文件不存在'); return state; }
-      let child;
-      try {
-        child = spawnImpl(staged.installer, installerArgs({ relaunch: true }), { detached: true, stdio: 'ignore', windowsHide: true,
-          ...(launch ? { env: launch.env, ...(launch.cwd ? { cwd: launch.cwd } : {}) } : {}) });
-      } catch (error) { failInstall(error.message); return state; }
-      let failed = false;
-      child?.on?.('error', error => { failed = true; failInstall(error.message); });
-      child?.unref?.();
-      emit({ phase: 'applying' });
-      setTimeout(() => { if (failed) return; try { app.quit(); } catch (error) { logger.warn?.('[app-update] 退出失败：', error.message); } }, 300);
-      return state;
-    } else {
-      try { fs.rmSync(staged.paths.started, { force: true }); fs.rmSync(staged.paths.cancel, { force: true }); } catch (_) {}
-      launchHelper(staged.paths, { env: launch ? launch.env : env, spawnImpl });
-      emit({ phase: 'applying', applyCancelled: null });
-      // 替换脚本被组策略（AllSigned、AppLocker）或杀软拦住时不会开始执行；先等它留下「已开始」标记再退出，
-      // 约 15 秒看不到就不退出，如实告诉用户，仍是当前版本，可重试或改用完整安装包。留一个放弃标记，脚本晚到时看到就退出，不会过后再多开一个 Hub。
-      const startedAt = Date.now();
-      const poll = () => {
-        let seen = false;
-        try { seen = fs.existsSync(staged.paths.started); } catch (_) {}
-        if (seen) { watchApplying(staged.paths); try { app.quit(); } catch (error) { logger.warn?.('[app-update] 退出失败：', error.message); } return; }
-        if (Date.now() - startedAt >= helperStartWaitMs) {
-          try { fs.writeFileSync(staged.paths.cancel, new Date().toISOString()); } catch (_) {}
-          emit({ phase: 'error', error: '更新程序没能启动（可能被安全软件或组策略拦截），Hub 没有退出，仍是当前版本。可以点「重试」，或改用完整安装包更新。' });
-          return;
-        }
+    const launchApply = () => {
+      if (!staged) return state;
+      // 安装程序装完会拉起新程序、替换脚本换完文件也会拉起新程序：都给干净环境（工作目录明显异常时才换成安装目录）。
+      let launch = null;
+      try { launch = prepareLaunch(); } catch (error) { logger.warn?.('[app-update] 准备干净启动环境失败，按当前环境启动：', error.message); }
+      if (staged.installer) {
+        // 安装包被杀软隔离或删除：不能让 spawn 的异步 error 变成未捕获异常把 Hub 带崩，报人话、回到可重试状态。
+        const failInstall = detail => {
+          staged = null;
+          logger.warn?.('[app-update] 启动安装程序失败：', detail);
+          emit({ phase: 'error', error: '安装程序启动不了（文件可能被安全软件删除或隔离）。Hub 没有退出，请点「重试」重新下载。' });
+        };
+        let missing = false;
+        try { missing = !fs.existsSync(staged.installer); } catch (_) {}
+        if (missing) { failInstall('文件不存在'); return state; }
+        let child;
+        try {
+          child = spawnImpl(staged.installer, installerArgs({ relaunch: true }), { detached: true, stdio: 'ignore', windowsHide: true,
+            ...(launch ? { env: launch.env, ...(launch.cwd ? { cwd: launch.cwd } : {}) } : {}) });
+        } catch (error) { failInstall(error.message); return state; }
+        let failed = false;
+        child?.on?.('error', error => { failed = true; failInstall(error.message); });
+        child?.unref?.();
+        emit({ phase: 'applying' });
+        setTimeout(() => { if (failed) return; try { app.quit(); } catch (error) { logger.warn?.('[app-update] 退出失败：', error.message); } }, 300);
+        return state;
+      } else {
+        try { fs.rmSync(staged.paths.started, { force: true }); fs.rmSync(staged.paths.cancel, { force: true }); } catch (_) {}
+        launchHelper(staged.paths, { env: launch ? launch.env : env, spawnImpl });
+        emit({ phase: 'applying', applyCancelled: null });
+        // 替换脚本被组策略（AllSigned、AppLocker）或杀软拦住时不会开始执行；先等它留下「已开始」标记再退出，
+        // 约 15 秒看不到就不退出，如实告诉用户，仍是当前版本，可重试或改用完整安装包。留一个放弃标记，脚本晚到时看到就退出，不会过后再多开一个 Hub。
+        const startedAt = Date.now();
+        const poll = () => {
+          let seen = false;
+          try { seen = fs.existsSync(staged.paths.started); } catch (_) {}
+          if (seen) { watchApplying(staged.paths); try { app.quit(); } catch (error) { logger.warn?.('[app-update] 退出失败：', error.message); } return; }
+          if (Date.now() - startedAt >= helperStartWaitMs) {
+            try { fs.writeFileSync(staged.paths.cancel, new Date().toISOString()); } catch (_) {}
+            emit({ phase: 'error', error: '更新程序没能启动（可能被安全软件或组策略拦截），Hub 没有退出，仍是当前版本。可以点「重试」，或改用完整安装包更新。' });
+            return;
+          }
+          setTimeout(poll, 50);
+        };
+        // R48（2026-11-26）：公司电脑实测替换脚本 0.29–0.45 秒就留下「已开始」标记；以前先等 300 毫秒、之后每 150 毫秒看一次，
+        // 平白多出最多 0.3 秒。改成每 50 毫秒看一次（只是查一个文件在不在），看到就立刻关窗口。
         setTimeout(poll, 50);
-      };
-      // R48（2026-11-26）：公司电脑实测替换脚本 0.29–0.45 秒就留下「已开始」标记；以前先等 300 毫秒、之后每 150 毫秒看一次，
-      // 平白多出最多 0.3 秒。改成每 50 毫秒看一次（只是查一个文件在不在），看到就立刻关窗口。
-      setTimeout(poll, 50);
-      return state;
+        return state;
+      }
+    };
+    if (typeof beforeApply === 'function') {
+      applyPrechecking = true;
+      emit({ phase: 'applying', applyCancelled: null });
+      return Promise.resolve().then(() => beforeApply()).then(
+        () => {
+          applyPrechecking = false;
+          if (state.phase !== 'applying' || !staged) return state;
+          return launchApply();
+        },
+        error => {
+          applyPrechecking = false;
+          const why = `退出前保存数据失败：${error && error.message ? error.message : error}`;
+          logger.warn?.('[app-update] ' + why);
+          try { onApplyCancelled(why); } catch (_) {}
+          return emit({ phase: 'ready', error: null, applyCancelled: { at: new Date().toISOString(),
+            reason: `Hub 没有退出，这次没有升级（${why}）。新版本已经下好，请检查磁盘空间或文件占用后再点「立即重启」。` } });
+        }
+      );
     }
+    return launchApply();
   }
 
   // 退出被取消后回到「已下载好」（r43，2026-11-18）。以前点「立即重启」后 Hub 的退出被拦下（会议有未保存内容、会话没收尾完等），

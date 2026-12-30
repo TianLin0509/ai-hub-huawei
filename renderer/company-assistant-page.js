@@ -295,11 +295,19 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     const loginText = wlView
       ? (wlView.kind === 'online' ? `${wlView.label}${auth.lastRenewAt ? ' · 上次续期 ' + clock(auth.lastRenewAt) : ''}` : wlView.label)
       : (online ? (auth.lastRenewAt ? '已连接 · 自动续期，上次 ' + clock(auth.lastRenewAt) : '已连接 · 自动维护登录') : connection.title);
-    const phoneText = !p.groupId ? '未接通（可在设置·手机里接通）' : phone.lastError ? phone.lastError : !p.enabled ? '已暂停' : '已开启 · ' + (p.groupName || '群 ' + p.groupId.slice(-6));
+    const bot = phone.bot || {}, privateChat = phone.transport === 'bot';
+    const phoneText = privateChat
+      ? !p.enabled ? '私聊助理已暂停' : !bot.hasCred ? '请先绑定机器人'
+        : phone.channel === 'group-fallback' ? '私聊助理离线，临时使用专用群'
+          : bot.phase !== 'ready' ? bot.lastError || '正在连接 WeLink 机器人'
+            : phone.lastError || '已接通 · 私聊「' + (bot.name || '助手') + '」'
+      : !p.groupId ? '未接通（可在设置·手机里接通）' : phone.lastError ? phone.lastError : !p.enabled ? '已暂停' : '已开启 · ' + (p.groupName || '群 ' + p.groupId.slice(-6));
+    const phoneWarn = phone.lastError || (privateChat && p.enabled && (!bot.hasCred || bot.lastError || phone.channel === 'group-fallback'));
+    const phoneReady = p.enabled && (privateChat ? bot.hasCred && bot.phase === 'ready' : !!p.groupId);
     const rows = [
       { name: 'WeLink', color: auth.state === 'renewing' ? 'run' : online ? 'ok' : 'warn', text: loginText, action: d.cliFound && auth.state === 'needs-scan' ? 'login' : d.cliFound && auth.state === 'account-mismatch' ? 'login-clean' : d.cliFound && !online && auth.state !== 'renewing' ? 'login' : 'settings-tab:welink' },
       { name: '邮件日历', color: d.calendarNeedsSetup || coverages.some(([, c]) => c?.status === 'failed') ? 'warn' : coverages.every(([, c]) => c?.status === 'complete' || c?.status === 'off') ? 'ok' : '', text: mailText, action: 'settings-tab:welink' },
-      { name: '手机对话', color: p.enabled && p.groupId && !phone.lastError ? 'ok' : phone.lastError ? 'warn' : '', text: phoneText, action: 'settings-tab:phone' },
+      { name: '手机对话', color: phoneWarn ? 'warn' : phoneReady ? 'ok' : '', text: phoneText, action: 'settings-tab:phone' },
     ];
     const tools = toolsRow();
     if (tools) rows.push(tools);
@@ -1333,6 +1341,8 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     if (verb === 'open-login-url') { const url = data.loginFlow?.url || ''; if (/^https:\/\//i.test(url)) await require('electron').shell.openExternal(url); return; }
     if (verb === 'close-panel') { closePanel(); return; }
     if (verb === 'annual-badges') {
+      // 2026-12-22 起有独立页签；页签没起来时仍用原来的弹窗。
+      if (window.__annualBadgesShow) return window.__annualBadgesShow();
       badges?.close();
       badges = require('./annual-badges').openBadges({ document, ipcRenderer });
       return;
@@ -1455,15 +1465,17 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
         <div class="col"><p><b>${REG_TEXT[reg.status]}</b></p>
           <p class="ca-note">用手机 WeLink「扫一扫」扫左边的码，点确认就创建好了。也可以直接在电脑 WeLink 里确认：</p>
           <div class="ca-row"><button type="button" class="ca-btn primary" data-x="bot-open">在电脑 WeLink 里打开</button><button type="button" class="ca-btn small" data-x="bot-register">换一个码</button></div>
-          <p class="ca-note">二维码约 5 分钟有效，过期会自动换新码。</p></div></div>`;
+          <p class="ca-note">${reg.bindOnly ? '只绑定机器人，保留当前手机对话方式。' : '确认后改用机器人私聊，保留专用群设置。'}二维码约 5 分钟有效。</p></div></div>`;
     }
     if (bot.hasCred) {
-      return `<p class="ca-note">已绑定「${esc(bot.name || '助手')}」${bot.createdAt ? `（${clock(bot.createdAt)}）` : ''}。只有你本人发的话会交给助理，别人私聊它不会执行。</p>
+      const reconnect = bot.avatarNeedsReconnect && !(p.transport === 'bot' && st.enabled)
+        ? `<div class="ca-row"><span class="ca-chip warn">机器人断开</span><span class="ca-note">${esc(bot.lastError)}</span><button type="button" class="ca-btn small" data-x="bot-reconnect">立即重连</button></div>` : '';
+      return `<p class="ca-note">已绑定「${esc(bot.name || '助手')}」${bot.createdAt ? `（${clock(bot.createdAt)}）` : ''}。只有你本人私聊它时才能调用助理。群分身单独设置，切换手机对话方式不会替你开启群回复。</p>${reconnect}
         <div class="ca-row">${p.transport === 'bot' ? '<button type="button" class="ca-btn small" data-x="bot-group">改回专用群</button>' : '<button type="button" class="ca-btn primary" data-x="bot-use">改用私聊助理</button>'}<button type="button" class="ca-btn small" data-x="bot-recreate">解除绑定并重新绑定</button><button type="button" class="ca-btn small" data-x="bot-forget">解除绑定</button></div>`;
     }
     const tip = reg && REG_TEXT[reg.status] ? `<p class="ca-note bad">${REG_TEXT[reg.status]}${reg.error ? '：' + esc(reg.error) : ''}，再点一次就行。</p>` : '';
-    return `<p class="ca-note">可选功能：扫一次码，WeLink 里就多一个只属于你的「助手」，私聊它就是和助理说话，不用建群。不点下面的按钮就什么都不会发生，专用群照常用。</p>${tip}
-      <div class="ca-row"><button type="button" class="ca-btn" data-x="bot-register">绑定到 WeLink</button></div>`;
+    return `<p class="ca-note">用机器人私聊助理，不用建群。只想让机器人在群里答疑，可以只绑定，保留当前手机对话方式。</p>${tip}
+      <div class="ca-row"><button type="button" class="ca-btn primary" data-x="bot-register">绑定到 WeLink 并启用私聊</button><button type="button" class="ca-btn" data-x="bot-bind-only">只绑定机器人</button></div>`;
   }
   // 接通方式、开关、助手有无、是否私聊过：任一变化就整页重画（勾选框、测试按钮要跟着变）。
   const phoneKey = () => { const p = phoneData.phone, b = p.bot || {}; return [p.transport, p.settings.enabled, !!b.hasCred, !!b.talked].join('|'); };
@@ -1486,6 +1498,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     const viaBot = phoneData.phone.transport === 'bot', bot = phoneData.phone.bot || {};
     const botOpen = viaBot || bot.hasCred || ['waiting', 'scanned'].includes(bot.register?.status);
     return `<fieldset class="col"><legend>接通状态</legend><div data-slot="phone-live">${phoneLive()}</div></fieldset>
+      <details class="ca-bot-box"${botOpen ? ' open' : ''}><summary class="ca-note">机器人助理 · WeLink 私聊助理（可选，不用建群）</summary><div data-slot="phone-bot">${botBlock()}</div></details>
       <fieldset class="col"><legend>助理消息群 ID</legend>
         <p class="ca-note">先在 WeLink 建好专用消息群，把群 ID 填在这里。接通后，欢迎消息会发到这个群，之后直接在群里和助理说话。</p>
         <div class="ca-row"><input class="ca-phone-group" data-f="phone-group" type="text" inputmode="numeric" placeholder="粘贴群 ID" aria-label="助理消息群 ID" value="${esc(st.groupId)}"><button type="button" class="ca-btn primary" data-x="phone-connect">接通</button></div>
@@ -1499,11 +1512,11 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
         <p class="ca-note bad" id="ca-phone-extra-ids-error" role="alert"></p></fieldset>
       <fieldset class="col"><legend>开关与推送</legend>
         <label><input type="checkbox" data-f="phone-enabled"${st.enabled ? ' checked' : ''}>开启手机对话</label>
+        ${viaBot ? `<label><input type="checkbox" data-f="phone-botFallback"${st.botFallback !== false ? ' checked' : ''}>机器人离线超过 2 分钟后，临时用上面的专用群接收问题和提醒（群成员可见）</label>` : ''}
         <label><input type="checkbox" data-f="phone-pushWatched"${st.pushWatched ? ' checked' : ''}>助理派出的、让它盯着的会话答完或卡住时，推到手机</label>
         <label><input type="checkbox" data-f="phone-pushStuck"${st.pushStuck ? ' checked' : ''}>其他会话卡住等你时也推到手机（电脑前 5 分钟内有人操作就不推）</label>
         <label title="不勾：先说结论、300 字以内（默认）。勾上：先说结论，再把理由和细节讲完整。手机上可发 /help 看命令"><input type="checkbox" data-f="phone-fullAnswer"${st.style === 'full' ? ' checked' : ''}>手机上要完整回答（默认简洁）</label></fieldset>
-      <div class="ca-row end"><button type="button" class="ca-btn" data-x="phone-test"${(viaBot ? bot.talked : st.groupId) ? '' : ' disabled'}>发一条测试消息</button><button type="button" class="ca-btn primary" data-x="phone-save">保存</button></div>
-      <details class="ca-bot-box"${botOpen ? ' open' : ''}><summary class="ca-note">WeLink 私聊助理（可选，不用建群）</summary><div data-slot="phone-bot">${botBlock()}</div></details>`;
+      <div class="ca-row end"><button type="button" class="ca-btn" data-x="phone-test"${(viaBot ? bot.talked : st.groupId) ? '' : ' disabled'}>发一条测试消息</button><button type="button" class="ca-btn primary" data-x="phone-save">保存</button></div>`;
   }
   async function mountPhoneTab(panel) {
     const tabBody = panel.querySelector('.ca-tab-body');
@@ -1567,21 +1580,28 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     tabBody.querySelector('[data-slot="phone-bot"]').onclick = async e => {
       const btn = e.target.closest('[data-x]'), x = btn?.dataset.x;
       if (!x) return;
-      if ((x === 'bot-recreate' || x === 'bot-forget') && !await require('./ui-feedback').confirmHubAction('解除绑定后，旧助手将不再接收消息。', { title: x === 'bot-recreate' ? '重新创建助手？' : '解除助手绑定？', acceptLabel: x === 'bot-recreate' ? '重新创建' : '解除绑定', danger: true })) return;
+      if ((x === 'bot-recreate' || x === 'bot-forget') && !await require('./ui-feedback').confirmHubAction('解除绑定会断开使用它的所有机器人分身，旧草稿也不能再发。', { title: x === 'bot-recreate' ? '重新创建助手？' : '解除助手绑定？', acceptLabel: x === 'bot-recreate' ? '重新创建' : '解除绑定', danger: true })) return;
       btn.disabled = true;
       try {
-        if (x === 'bot-register') await call('bot-register');
+        if (x === 'bot-bind-only' || x === 'bot-register') await call('bot-register', {
+          bindOnly: x === 'bot-bind-only' || (x === 'bot-register' && ['waiting', 'scanned'].includes(phoneData.phone.bot?.register?.status) && !!phoneData.phone.bot.register.bindOnly),
+        });
         else if (x === 'bot-open') { await call('bot-open'); showMessage?.('已在 WeLink 里打开，点确认就创建好了'); }
+        else if (x === 'bot-reconnect') { await call('bot-reconnect'); showMessage?.('正在重连 WeLink 机器人…'); }
         else if (x === 'bot-use') { await call('phone-settings', { transport: 'bot', enabled: true }); showMessage?.('已改用私聊助理'); }
         else if (x === 'bot-group') { await call('phone-settings', { transport: 'group', enabled: false }); showMessage?.('已改回专用群；在上面填群 ID 后点「接通」'); }
         else if (x === 'bot-forget') { await call('bot-forget'); showMessage?.('已解除绑定，本机保存的助手身份已删除'); }
-        else if (x === 'bot-recreate') { await call('bot-forget'); await call('bot-register'); }
+        else if (x === 'bot-recreate') {
+          const bindOnly = phoneData.phone.transport !== 'bot' || !phoneData.phone.settings?.enabled;
+          await call('bot-forget');
+          await call('bot-register', { bindOnly });
+        }
         await mountPhoneTab(panel);
       } catch (error) { btn.disabled = false; showMessage?.('没办成：' + error.message); }
     };
     tabBody.querySelector('[data-x="phone-test"]').onclick = async e => {
       e.target.disabled = true;
-      try { const r = await call('phone-test'); showMessage?.(r.ok ? '测试消息已发到群里，去手机上看看' : '没发出去，原因见「最近往来」'); } catch (error) { showMessage?.('没发出去：' + error.message); } finally { e.target.disabled = false; }
+      try { const r = await call('phone-test'); showMessage?.(r.ok ? (phoneData.phone.transport === 'bot' ? '已提交测试消息，请在 WeLink 查看' : '测试消息已发到群里，去手机上看看') : '没发出去，原因见「最近往来」'); } catch (error) { showMessage?.('没发出去：' + error.message); } finally { e.target.disabled = false; }
     };
     tabBody.querySelector('[data-x="phone-save"]').onclick = async e => {
       const g = chosen(), on = f => tabBody.querySelector(`[data-f="phone-${f}"]`).checked;
@@ -1589,7 +1609,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       if (on('enabled') && !viaBot && !g.groupId) { showMessage?.('请先填群 ID'); return; }
       e.target.disabled = true; settingsError.textContent = '';
       try {
-        const r = await call('phone-settings', { ...g, ...(viaBot ? { transport: 'bot' } : {}), enabled: on('enabled'), pushWatched: on('pushWatched'), pushStuck: on('pushStuck'), style: on('fullAnswer') ? 'full' : 'brief', extraIds: extraIdsInput.value });
+        const r = await call('phone-settings', { ...g, ...(viaBot ? { transport: 'bot', botFallback: on('botFallback') } : {}), enabled: on('enabled'), pushWatched: on('pushWatched'), pushStuck: on('pushStuck'), style: on('fullAnswer') ? 'full' : 'brief', extraIds: extraIdsInput.value });
         if (!r.ok) { showMessage?.('没有接通：' + r.error); e.target.disabled = false; return; }
         showMessage?.(r.welcome ? '已接通：欢迎消息已发到手机群' : '手机设置已保存');
         await mountPhoneTab(panel);

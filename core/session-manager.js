@@ -217,7 +217,11 @@ function pinLocalRoute(kind) {
 }
 
 function getConfigValues() {
-  if (!_configValues) _configValues = _loadConfigValues();
+  if (!_configValues) {
+    const loaded = _loadConfigValues();
+    if (!require('./hub-config').isConfigCacheClean()) return loaded;
+    _configValues = loaded;
+  }
   return _configValues;
 }
 function clearSessionManagerConfigCache() {
@@ -2520,8 +2524,9 @@ class SessionManager extends EventEmitter {
       try {
         if (lease) require('./session-store').resumeSessionWrites(id);
         require('./community-provider').assertProviderAvailable(kind);
-        require('./company-api-config').assertLaunchConfigured(kind, getConfig(), opts);
-        const session = this._createSession(kind, this._withExtraMcp(kind, {...opts, id, hubUiTheme: this.presentationTheme}));
+        const { keepRecordOnLaunchError: _keepOnErr, ...cleanOpts } = opts || {};
+        require('./company-api-config').assertLaunchConfigured(kind, getConfig(), cleanOpts);
+        const session = this._createSession(kind, this._withExtraMcp(kind, {...cleanOpts, id, hubUiTheme: this.presentationTheme}));
         if (session.fixedModel) require('./session-store').saveSessionFile(id, this.getSession(id) || session);
         return session;
       }
@@ -2531,7 +2536,12 @@ class SessionManager extends EventEmitter {
         // 交接中目标起不来：保留卡片与租约，由控制器回滚（重新拉起来源）。
         else if (current.channelDetached) { /* 留给控制器回滚 */ }
         else if (swapping) { current.channelSwitch = { at: Date.now() }; try { this._terminatePty(current); } catch { /* 已在退出 */ } }
-        else this.closeSession(id);
+        // 唤醒已有会话（盘上有记录）或关旧建新重启时没起来：收回休眠，不能按「用户关闭」把会话从左侧和群聊里拿掉。
+        else {
+          const keepForRestart = opts?.keepRecordOnLaunchError === true || !!current.keepCardOnExit;
+          const keepRecord = keepForRestart || (!!opts?.id && !!require('./session-store').loadSessionFile(id));
+          this.closeSession(id, keepRecord ? { keepRecord: true, ...(keepForRestart ? { rebuild: true, keepCard: true } : {}) } : { abortCreate: true });
+        }
         throw error;
       }
     };
@@ -3048,6 +3058,21 @@ class SessionManager extends EventEmitter {
       if (opts.effort && opts.effort !== webRoute.effort) throw new Error('ChatGPT 模型与思考档不匹配');
       opts = { ...opts, effort: webRoute.effort, codexSpeedTier: 'inherit' };
     }
+    // 公司线路上的型号已下架：在这里统一换掉，下面的环境、命令行、会话信息都用同一个新型号；用户当场点名的（strictModel）抛错给发起方。
+    // Qwen Code 的线路在 qwen-acp-profile resolveLaunch 里解析，同一套规则，换了什么由它带回（launchModelChange）。
+    const retired = require('./retired-launch-model');
+    const companyLine = (isClaude || isCodex || isDshCli) ? retired.lineOf(kind, { values: getLaunchValues(),
+      dshConfig: isDshCli ? dshLaunchConfig() : {}, gatewayId: apiSourceId }) : null;
+    const configuredCompanyDefault = !opts.model && companyLine
+      ? (isClaude ? getLaunchValues().CLAUDE_API_MODEL : isCodex ? getLaunchValues().CODEX_API_MODEL : dshLaunchConfig().dshApiModel) || ''
+      : '';
+    const hasRecordedModel = !!(configuredCompanyDefault || (opts.model && (opts.fixedModel || opts.currentModel || opts.modelPinSource
+      || opts.useResume || opts.codexSid || opts.ccSessionId || opts.acpSid)));
+    let launchModelChange = companyLine ? retired.changeFor(opts.model || configuredCompanyDefault, companyLine,
+      { strict: opts.strictModel === true && !!opts.model, recorded: hasRecordedModel }) : null;
+    if (launchModelChange) opts = { ...opts, model: launchModelChange.to, ...retired.pinFields(launchModelChange) };
+    // 只管这一次启动，不随启动参数留到以后的重建。
+    if (opts.strictModel !== undefined && kind.replace(/-resume$/, '') !== 'qwen') { const { strictModel: _once, ...rest } = opts; opts = rest; }
     if (isCodex) {
       if (getLaunchValues().COMPANY_CLI) resolveCodexLaunchModel(getLaunchValues(), opts.model, apiSourceId);
       else if (opts.model && !isCodexConversationModelId(opts.model)) throw new Error('Codex 模型名称无效，未替换成默认模型');
@@ -3147,9 +3172,11 @@ class SessionManager extends EventEmitter {
       opts = require('./coding-model-policy').dshLaunchOptions(kind, opts, companyRouteFields());
     }
     // DSH 家目录范围：号已固定，按它算（指定不同 CodeAgent 账号的会话不串同一个共享宿主）。
-    if (isCardSession && isDshCli) dshCardScope = opts.cardScope || cardRunMode.dshCardScope(dshLaunchConfig(), opts);
+    // 没落盘范围的老会话按它原来的型号算：聊天记录在那个目录里，型号下架换掉了也不能换目录。
+    const scopeModel = launchModelChange ? { model: launchModelChange.from } : {};
+    if (isCardSession && isDshCli) dshCardScope = opts.cardScope || cardRunMode.dshCardScope(dshLaunchConfig(), { ...opts, ...scopeModel });
     if (structuredDsh) {
-      dshScopeLaunch = require('./dsh-scope').dshLaunchOpts(opts, dshLaunchConfig());
+      dshScopeLaunch = require('./dsh-scope').dshLaunchOpts({ ...opts, ...scopeModel }, dshLaunchConfig());
       dshTerminalLog = opts.channelDsh?.terminalLog || dshScopeLaunch.dshTerminalLog || null;
     }
     // 自动会话按真人在启动中心选好模型那样开（2026-10-20 用户：「直接模拟真人用户从启动中心点开创建」）：开起来后在 /model 菜单里
@@ -4039,6 +4066,13 @@ class SessionManager extends EventEmitter {
     });
 
     const routeFields = companyRouteFields();
+    if (!launchModelChange && (ptyProcess?.options?.modelChange || qwenLaunch?.modelChange)) {
+      const { from } = ptyProcess?.options?.modelChange || qwenLaunch.modelChange;
+      launchModelChange = retired.change(from, ptyProcess?.options?.hubModel || qwenLaunch?.model);
+      opts = { ...opts, ...retired.pinFields(launchModelChange) };
+    }
+    // 卡片、终端、provider CLI 几条建会话的路径各自返回，在共同的这一处提示；会话没登记成（启动失败）就不提示。
+    if (launchModelChange) setTimeout(() => { if (this.sessions.has(id)) this.emit('session-notice', retired.notice(id, launchModelChange)); }, 0);
     let currentModel = null;
     if (isClaude) {
       // 默认走 DEFAULT_MODEL_BY_KIND.claude（当前 Opus 5 1M）；
@@ -5170,9 +5204,13 @@ class SessionManager extends EventEmitter {
     if (!isShutdownExit && this._channelHandoffExit?.(sessionId, entry, ptyProcess)) { this._detachForChannel(sessionId, entry, exitInfo); return false; }
     if (entry.attachedPty) this._endAttachedPty(sessionId, entry); // 主进程已退，挂接终端失去服务端
     entry.confirmedExit = exitInfo || {};
-    // 删除收尾的退出（复核 r2 P0-1）：会话文件已删（或已收进「最近删除」），不再按 entry.info 写回，也不登记「之后禁写」——
-    // 否则迟到的退出会把刚删的文件写回来挡住恢复，或把刚恢复的会话标成禁写。
-    if (entry.deletedAt && this.openLeases?.has(sessionId) && !entry.openReleaseReady) entry.openReleaseReady = true;
+    // 删除收尾的退出（复核 r2 P0-1）或新建启动中途失败的收尾：不再按 entry.info 写回会话文件，免得留下幽灵记录或挡住恢复。
+    if ((entry.deletedAt || entry.abortedCreate) && this.openLeases?.has(sessionId) && !entry.openReleaseReady) entry.openReleaseReady = true;
+    if (entry.abortedCreate) {
+      const store = require('./session-store');
+      store.cancelDirty(sessionId);
+      store.deleteSessionFile(sessionId);
+    }
     if (this.openLeases?.has(sessionId) && !entry.openReleaseReady) {
       return require('./session-store').flushSessionForRelease(sessionId, entry.info).catch((error) => {
         // 落盘失败（磁盘满、文件被占用）不能让会话卡在"正在休眠"：明说一声，仍按休眠收尾，
@@ -5189,14 +5227,14 @@ class SessionManager extends EventEmitter {
     // A CLI can exit before Hub enters graceful shutdown (for example when
     // Windows closes the launcher console). That is not a request to remove
     // the logical group member or its native conversation identity.
-    const unexpectedMemberExit = !!meetingId && !entry.closeRequestedAt && supportsRecoverableSession(entry.info);
-    const wasSuspended = !!entry.suspendRequestedAt || unexpectedMemberExit;
+    const unexpectedMemberExit = !!meetingId && !entry.closeRequestedAt && require('./session-capabilities').keepsRecordOnExit(entry.info);
+    const wasSuspended = !!entry.suspendRequestedAt || unexpectedMemberExit || !!entry.keepCardOnExit;
     const dormantInfo = wasSuspended
       ? {
         ...entry.info,
         status: 'dormant',
         suspendedAt: entry.suspendRequestedAt || Date.now(),
-        suspendReason: entry.suspendReason || (unexpectedMemberExit ? 'process-exit' : 'manual'),
+        suspendReason: entry.suspendReason || (entry.keepCardOnExit ? 'restart' : unexpectedMemberExit ? 'process-exit' : 'manual'),
       }
       : null;
     if (entry._cancelPendingLaunchEnter) entry._cancelPendingLaunchEnter();
@@ -5446,11 +5484,22 @@ ${treeKill}
     // 非重建的关闭：撤掉排着的重建类操作并留墓碑；结束进程抛错（关闭没成）时撤回。
     const undoCancel = options && options.rebuild === true ? () => {} : this.cancelRebuilds(sessionId, 'closed');
     // An explicit close wins over an in-flight suspend request.
-    session.suspendRequestedAt = 0;
-    // 删除 / 重启 / 工作区迁移都走这里，CLI 自己崩掉不会。没这个标记时，
-    // 渲染层收到的“会话关闭了”在这四种情况下一模一样，只能把崩掉的会话
+    // keepRecord（兼容 keepCard 重启保留）：只结束进程，会话按休眠留下（启动失败、关旧建新）。
+    const keepCard = !!(options && options.rebuild === true && options.keepCard === true);
+    const keepRecord = options?.keepRecord === true || keepCard;
+    if (options?.abortCreate === true && !keepRecord) {
+      session.abortedCreate = true;
+      const store = require('./session-store');
+      store.cancelDirty(sessionId);
+      store.deleteSessionFile(sessionId);
+    }
+    session.suspendRequestedAt = keepRecord ? Date.now() : 0;
+    if (keepRecord) session.suspendReason = options.rebuild === true ? 'restart' : 'launch-failed';
+    // 删除 / 工作区迁移都走这里，CLI 自己崩掉不会。没这个标记时，
+    // 渲染层收到的“会话关闭了”在这几种情况下一模一样，只能把崩掉的会话
     // 当成用户主动删的一起抹掉——用户看到的就是界面凭空回到空状态。
-    session.closeRequestedAt = Date.now();
+    session.closeRequestedAt = keepRecord ? 0 : Date.now();
+    session.keepCardOnExit = keepCard;
     // 卡片成员的叠加设置文件随会话关闭删除（重开时重写）；改回过终端的成员已没有卡片标记，不看标记一律清（没有就什么也不做）。
     require('./member-card-serve').removeMemberSettings(getHubDataDir(), sessionId);
     // 专用 serve 还没退干净时镜像里的文件可能被占着、当场摘不掉：进程退出后再按延迟清理补一次（审查 F11 S2）。
@@ -5460,10 +5509,11 @@ ${treeKill}
     for (const t of session.pendingTimers) clearTimeout(t);
     if (!session.pty) {
       if (session.terminalSnapshot) session.terminalSnapshot.dispose();
-      this._releaseOpenSession(sessionId, session.info);
+      this._releaseOpenSession(sessionId, session.abortedCreate ? null : session.info);
       this.sessions.delete(sessionId);
       this._channelForget(sessionId, session);
-      this.onSessionClosed(sessionId, null, { noPty: true, requested: true });
+      if (keepRecord) this.onSessionSuspended(sessionId, session.info.meetingId || null, { ...session.info, status: 'dormant', suspendedAt: Date.now(), suspendReason: session.suspendReason }, { noPty: true });
+      else this.onSessionClosed(sessionId, null, { noPty: true, requested: true });
       return;
     }
     if (session.confirmedExit) return this._handlePtyExit(sessionId, session.pty, session.confirmedExit);
@@ -6879,7 +6929,14 @@ ${treeKill}
       s.modelSubmissionEpoch = (s.modelSubmissionEpoch || 0) + 1;
       this.emit('session-model-reset', { sessionId });
     }
-    const modelId = require('./session-capabilities').sessionModelId(s.info);
+    let modelId = require('./session-capabilities').sessionModelId(s.info);
+    // 公司线路上的型号已下架：换成可用的再拉，命令写进终端后才改会话记录、提示一行（同一会话只提示一次）。
+    const retired = require('./retired-launch-model');
+    let relaunchModelChange = null;
+    const replaceRetired = line => {
+      relaunchModelChange = retired.changeFor(modelId, line);
+      if (relaunchModelChange) modelId = relaunchModelChange.to;
+    };
     const meetingId = s.info && s.info.meetingId;
     // 只有无人值守会话带插件开关；群聊成员与单人会话一样按用户自己的设置。
     // 用 isClaudeFamily 同时覆盖主 kind 与 *-resume 形态。
@@ -6958,6 +7015,7 @@ ${treeKill}
       const codexValues = apiLaunch?.values || (codexSource ? codexRoute.launchValues(getConfigValues(), runtimeKind)
         : codexRoute.companyPinned(runtimeKind, s.info || {}, codexCompany) ? codexRoute.companyLaunchValues(getConfigValues(), runtimeKind)
         : codexLocal ? codexLocal(getConfigValues()) : getConfigValues());
+      replaceRetired(retired.lineOf(runtimeKind, { values: codexValues, gatewayId: codexSource ? codexSource.gatewayId : '' }));
       const codexRelaunchModel = resolveCodexLaunchModel(codexValues, modelId, codexSource ? codexSource.gatewayId : '');
       const codexRelaunchPermission = (s.info && s.info.autonomous === true ? null
         : require('./permission-modes').normalize(s.info && s.info.kind, s.info && s.info.permissionMode)) || 'bypassPermissions';
@@ -7028,6 +7086,7 @@ ${treeKill}
         : !apiLaunch && require('./api-source-route').companyPinned(kind, s.info || {}, !!getConfigValues().COMPANY_CLI) ? require('./api-source-route').companyLaunchValues(getConfigValues(), kind)
         : apiLaunch?.values || getConfigValues());
       const cv = relaunchValues();
+      replaceRetired(retired.lineOf(kind, { values: cv, gatewayId: relaunchSource?.gatewayId || '' }));
       if (shouldUseClaudeFastSettings(cv, { fastMode: s.info && s.info.fastMode, autonomous })) {
         const fastSettingsPath = resolveAsarUnpacked('claude-subscription-fast-settings.json');
         fastFlag = ` --settings "${fastSettingsPath.replace(/\\/g, '\\\\')}"`;
@@ -7150,6 +7209,7 @@ ${treeKill}
         this.emit('session-notice', { sessionId, level: 'warning', message: 'Qwen Code 的模型线路或钥匙变了，请先休眠这个会话再恢复（按新线路启动）' });
         return false;
       }
+      if (launch.modelChange) relaunchModelChange = retired.change(launch.modelChange.from, launch.model);
       if (!s.info.acpSid) s.info.acpSid = launch.sid;
       cmd = require('./qwen-acp-profile').terminalCommand(launch) + '\r\n';
     } else if (baseKind === 'glm' && String(s.info?.acpProfileId || '').startsWith('zcode:') && !s.info.runtimeBackend) {
@@ -7196,6 +7256,11 @@ ${treeKill}
     if (!this._writePtyLaunchCommand(sessionId, s, cmd, {
       onEnterSent: () => { if (s.info) s.info.spawnedAt = Date.now(); },
     })) return false;
+    if (relaunchModelChange) {
+      const updated = this.updateSessionMeta(sessionId, { ...retired.pinFields(relaunchModelChange), currentModel: { id: relaunchModelChange.to, displayName: relaunchModelChange.to } });
+      if (updated) require('./session-store').markDirty(sessionId, updated);
+      this.emit('session-notice', retired.notice(sessionId, relaunchModelChange));
+    }
     // 原地重拉是新的 CLI 进程：记下启动时刻，旧进程留下的子任务据此显示「已中断」（R46 审查 P2-1）。
     // The relaunched CLI is a new process: record its start so subagents left by the old one show as interrupted.
     if (s.info) s.info.spawnedAt = Date.now();

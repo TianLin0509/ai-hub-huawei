@@ -54,9 +54,10 @@ function gatewayIdFor({ source, model, feature, dataDir }) {
     return plan.source === 'gateway' && plan.model === model ? plan.gatewayId || '' : '';
   } catch { return ''; }
 }
-function defaultRoute({ source, model, feature, dataDir }) {
+// gatewayId：调用方已经定好发给哪个源（'' = 部门 API key），就照它，不再按设置重算。
+function defaultRoute({ source, model, feature, dataDir, gatewayId }) {
   const proxy = require('../company-model-proxy');
-  const r = proxy.dshRoute({ dataDir, sessionId: `feature-${feature}`, model: model || '', gateway: source === 'gateway', gatewayId: gatewayIdFor({ source, model, feature, dataDir }) });
+  const r = proxy.dshRoute({ dataDir, sessionId: `feature-${feature}`, model: model || '', gateway: source === 'gateway', gatewayId: gatewayId ?? gatewayIdFor({ source, model, feature, dataDir }) });
   return { baseURL: r.baseURL, key: r.key, model: r.model };
 }
 // 反代保活：接口调用进行中或最近 10 分钟用过，主进程判断反代是否常驻时算「在用」（main.js companyProxyService isEnabled），
@@ -74,13 +75,13 @@ async function ensureProxyCancellable(source, signal) {
   work.catch(() => {});
   try { return await Promise.race([work, aborted]); } finally { signal.removeEventListener('abort', onAbort); }
 }
-async function routeFor({ source, model, feature, signal, noWait = false }) {
+async function routeFor({ source, model, feature, signal, noWait = false, gatewayId, dataDir: requestedDir }) {
   usage.lastAt = Date.now();
   try { await ensureProxyCancellable(source, signal); }
   catch (e) { if (e?.featureFailure === 'aborted') throw e; throw failure.fail('proxy', e.message || '本机模型代理没有启动'); }
-  const dataDir = typeof deps.dataDir === 'function' ? deps.dataDir() : deps.dataDir;
+  const dataDir = requestedDir ?? (typeof deps.dataDir === 'function' ? deps.dataDir() : deps.dataDir);
   if (!noWait && !model && source !== 'gateway' && (!deps.route || deps.waitCatalogWithInjectedRoute)) await waitForCatalog(dataDir, signal);
-  try { return (deps.route || defaultRoute)({ source, model, feature, dataDir }); }
+  try { return (deps.route || defaultRoute)({ source, model, feature, dataDir, ...(gatewayId === undefined ? {} : { gatewayId }) }); }
   catch (e) { throw failure.fail('proxy', e.message || '本机模型代理没有准备好'); }
 }
 
@@ -226,14 +227,14 @@ function isModelMissing(e) {
 }
 // 等账号模型目录落盘后重新取默认模型；模型没变（目录还没更新或本来就是它）返回 null，不重试。
 // 最多等 maxMs（默认 3 秒，工具循环传剩余时限）；重取路由不再走首次等待（noWait）。网关不走这段。
-async function rerouteAfterCatalog({ source, feature, signal, was, maxMs = 3000 }, { waitMs = 750 } = {}) {
+async function rerouteAfterCatalog({ dataDir, source, feature, signal, was, maxMs = 3000 }, { waitMs = 750 } = {}) {
   if (source === 'gateway') return null;
   const until = Date.now() + Math.max(0, maxMs);
   while (Date.now() + waitMs <= until) {
     await new Promise(r => setTimeout(r, waitMs));
     if (signal?.aborted) return null;
     let next;
-    try { next = await routeFor({ source, model: '', feature, signal, noWait: true }); } catch { return null; }
+    try { next = await routeFor({ dataDir, source, model: '', feature, signal, noWait: true }); } catch { return null; }
     if (next.model && next.model !== was) return next;
   }
   return null;
@@ -246,7 +247,7 @@ async function call(o) {
   usage.inflight++; usage.lastAt = Date.now();
   try {
     for (let attempt = 0; ; attempt++) {
-      try { return await chat(o); }
+      try { o.beforeSend?.(); return await chat(o); }
       catch (e) {
         if (attempt === 0 && e?.featureFailure === 'stream' && !e.emitted && !o.signal?.aborted) continue;
         throw e;
@@ -263,22 +264,26 @@ async function runInterface(o = {}) {
     f = catalog.featureOf(o.feature);
     if (!Array.isArray(o.messages) || !o.messages.length) throw failure.fail('other', 'messages 不能为空');
     // 调用方没给来源：来源和模型都按设置走（只取来源的话，用户选的模型不生效）。
-    if (!o.source) { const plan = require('./resolve').resolveRuntime(f.id); source = plan.source || 'company'; wanted ||= plan.model || ''; }
+    if (!o.source) { const plan = require('./resolve').resolveRuntime(f.id, { dataDir: o.dataDir }); source = plan.source || 'company'; wanted ||= plan.model || ''; }
   } catch (e) { return { ok: false, failure: failure.classify(e, { source }), ms: Date.now() - started }; }
-  const models = [wanted, ...(o.models || [])].filter((m, i, a) => i === 0 || (m && a.indexOf(m) === i));
+  const models = o.strictModel ? [wanted] : [wanted, ...(o.models || [])].filter((m, i, a) => i === 0 || (m && a.indexOf(m) === i));
   const messages = o.system ? [{ role: 'system', content: o.system }, ...o.messages] : o.messages;
   let last = null;
   for (const want of models) {
     try {
-      let route = await routeFor({ source, model: want, feature: f.id, signal: o.signal });
+      let route = await routeFor({ dataDir: o.dataDir, source, model: want, feature: f.id, signal: o.signal, gatewayId: o.gatewayId });
       const send = rt => call({ ...rt, feature: f.id, messages, maxTokens: o.maxTokens, temperature: o.temperature, thinking: o.thinking,
+        ...(o.strictModel ? { forbidRedirect: true, beforeSend: () => {
+          if (!want || rt.model !== want) throw failure.fail('other', '所选模型已经变化，请重新选择', { code: 'MODEL_SELECTION_CHANGED' });
+          o.beforeSend?.();
+        } } : {}),
         signal: o.signal, timeoutMs: o.timeoutMs || catalog.timeoutOf(f), queueMs: o.queueMs, onText: o.onText });
       let r;
       try { r = await send(route); }
       catch (e) {
         // 首次打开的竞态：账号模型目录刚刷新，内置默认模型这个号用不了（上游 404「模型未注册」）。调用方没指定模型时，
         // 重新取一次默认模型（目录已更新）再试一次，不降级。
-        const again = !want && source !== 'gateway' && isModelMissing(e) ? await rerouteAfterCatalog({ source, feature: f.id, signal: o.signal, was: route.model }) : null;
+        const again = !want && source !== 'gateway' && isModelMissing(e) ? await rerouteAfterCatalog({ dataDir: o.dataDir, source, feature: f.id, signal: o.signal, was: route.model }) : null;
         if (!again) throw e;
         route = again; r = await send(route);
       }

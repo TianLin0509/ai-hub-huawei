@@ -32,8 +32,15 @@ async function featureHelp(kind, runOnce, spec) {
   return text;
 }
 
+// 送私聊原文的任务（personal）：公司模型只许经本机反代、钉本人的号，局域网共享账号和自动分配都不行。
+function assertPersonal(env, overlay) {
+  for (const x of [env, overlay || {}]) {
+    if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(x.ANTHROPIC_BASE_URL || '') || !String(x.ANTHROPIC_AUTH_TOKEN || '').endsWith('__pin_personal')) throw new Error('shared');
+  }
+}
+
 // cwd：可选的启动目录（被外部模型管控拦下后换到的公司代码仓库，见 core/avatar/trusted-cwd.js）；临时文件仍放 Hub 数据目录。
-async function run(selected, prompt, { dataDir, cwd: launchCwd = '', signal, timeoutMs = 60000, env = process.env, crew = false,
+async function run(selected, prompt, { dataDir, cwd: launchCwd = '', signal, timeoutMs = 60000, env = process.env, crew = false, personal = false,
   runOnce = require('./company-assistant/ppt-map-model').runOnce,
   findCommand = require('./community-setup').findCommand, onActivity = () => {} } = {}) {
   const engine = require('./help-ask/engine'), kind = selected.kind;
@@ -57,13 +64,16 @@ async function run(selected, prompt, { dataDir, cwd: launchCwd = '', signal, tim
   if (source) {
     const route = require('./harness-route');
     if (!route.SOURCES.includes(source)) throw new Error('所选模型来源不可用，请恢复默认');
+    const mine = personal && source === 'company';
+    if (mine && require('./lan-pool').read(dataDir).client?.enabled) throw new Error('shared');
     if (route.viaProxy(source)) await require('./feature-agent-choice').ensureProxy(source);
     const tag = `feature-${crypto.randomUUID().slice(0, 8)}`;
-    if (kind === 'claude') overlay = route.applyClaudeOnce(launchEnv, selected, { dataDir, tag });
+    if (kind === 'claude') overlay = route.applyClaudeOnce(launchEnv, selected, { dataDir, tag, ...(mine ? { account: 'personal' } : {}) });
     else {
       if (!route.viaProxy(source) && route.connectionFor({ ...selected, kind })?.wireApi === 'chat') await require('./codex-chat-bridge').prepare();
       route.applyCodexOnce(launchEnv, selected, { dataDir, tag, cwd });
     }
+    if (mine) assertPersonal(launchEnv, overlay);
   }
   if (kind === 'codex' && !launchEnv.CODEX_HOME) launchEnv.CODEX_HOME = require('./codex-usage-scope')
     .resolveCodexUsageScope(require('./hub-config').getConfig(), { hubDataDir: dataDir }).home;

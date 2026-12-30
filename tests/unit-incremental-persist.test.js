@@ -110,6 +110,7 @@ function harness() {
   assert.ok(start >= 0 && end > start, '找到 renderer.js 的保存片段');
   // 片段里可能引用其他界面全局；缺什么补什么，没有就以 undefined 跑（只关心保存包）。
   vm.runInContext(source.slice(start, end), context);
+  vm.runInContext('dormantHydration.run([], {}); dormantMeetingHydration.run([], {})', context); // 真实启动先放完历史会话和群聊，之后才允许保存
   return { sessions, meetings, sent, invoked, listeners, context, persist: (flush, full) => context.persistWorkscene(flush, full), tick: () => { now += 1000; } };
 }
 

@@ -31,13 +31,14 @@ test('页签顺序：待确认 | 试答 | 它学到的 | 运行记录 | 生效�
 });
 
 test('私聊闸门：没勾选同意不调模型，送模型时显式带 explicitPrivateConsent', () => {
-  assert.match(src, /if \(q\.kind === 'dm' && !t\.consent\[q\.sampleId\]\) \{ t\.hint = TRY_CONSENT_HINT; render\(\); return; \}/);
-  assert.match(src, /explicitPrivateConsent: q\.kind === 'dm' && !!t\.consent\[q\.sampleId\]/);
+  assert.match(src, /if \(isBot && q\.kind === 'dm'\) \{ t\.hint = '[^']*不支持私聊消息。'; render\(\); return; \}/);
+  assert.match(src, /if \(!isBot && q\.kind === 'dm' && !t\.consent\[q\.sampleId\]\) \{ t\.hint = TRY_CONSENT_HINT; render\(\); return; \}/);
+  assert.match(src, /explicitPrivateConsent: !isBot && q\.kind === 'dm' && !!t\.consent\[q\.sampleId\]/);
 });
 
 test('失败复用 failureBox、不伪造答案；边界说明常驻', () => {
   assert.ok(src.includes(`<div data-tryout="1">\${failureBox({ ...t.failure, retryAfterMs: 0 }, 'try:' + a.id, true)}</div>`));
-  assert.match(src, /试答会调用所选模型推理，但绝不发到群、不改游标、不进发送队列。/);
+  assert.match(src, /试答会调用(?:所选)?模型推理，但绝不发到群、不改游标、不进发送队列。/);
   assert.match(src, /已存入分身本地范例（现有 \$\{now\} 条）/);
 });
 

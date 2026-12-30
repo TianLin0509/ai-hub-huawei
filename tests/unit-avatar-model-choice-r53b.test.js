@@ -174,7 +174,7 @@ test('P2: avatar page — count, clickable chip, override note under the heading
   assert.match(page, /\(r\.options\?\.length \? r\.options : r\.models \|\| \[\]\)\.length\} 个模型/);
   assert.match(page, /<button class="avx-ch r" data-av="fix" data-kind="open_account_card" data-hl="model" data-avatar=/);
   assert.match(page, /<h3>模型<\/h3>\$\{overrideNote\}<button/);
-  assert.match(page, /picked\.kind === 'claude' && picked\.source/);
+  assert.match(page, /pickedChoice\.kind === 'claude' && pickedChoice\.source/);
   assert.match(page, /没检测到可用 CodeAgent，自动用 \$\{line\}/);
   assert.match(page, /当前生效的是「设置 → 模型与账号 → 日常功能 → 分身」：\$\{line\}/);
 });

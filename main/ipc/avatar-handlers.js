@@ -90,9 +90,9 @@ function registerAvatarIpc(ipcMain, getService, { dialog = null, getWindow = () 
     'one-click-setup': (s, r) => s.oneClickSetup(r || {}),
     'rebuild-memory': (s, r) => s.rebuildMemory(id(r)),
     'set-leader': (s, r) => s.setLeader(r || {}),
-    update: (s, r) => s.update(id(r), r?.patch || {}),
+    update: (s, r) => s.update(id(r), { ...(r?.patch || {}), ...(r?.expectedOwner ? { expectedOwner: r.expectedOwner } : {}) }),
     // 免确认自动回复：打开必须带 ack（页面上勾了风险确认），关闭随时生效。
-    'auto-send': (s, r) => s.setAutoSend(id(r), { on: typeof r?.on === 'boolean' ? r.on : undefined, ack: r?.ack === true, scope: r?.scope, convs: r?.convs }),
+    'auto-send': (s, r) => s.setAutoSend(id(r), { on: typeof r?.on === 'boolean' ? r.on : undefined, ack: r?.ack === true, scope: r?.scope, ...(r?.expectedBindingKey !== undefined ? { expectedBindingKey: r.expectedBindingKey } : {}), convs: r?.convs, ...(r?.expectedOwner ? { expectedOwner: r.expectedOwner } : {}) }),
     remove: (s, r) => s.remove(id(r)),
     'pause-all': (s, r) => s.pauseAll(r?.paused !== false),
     persona: (s, r) => s.regeneratePersona(id(r)),
@@ -147,6 +147,19 @@ function registerAvatarIpc(ipcMain, getService, { dialog = null, getWindow = () 
       return s.setWorkCwd(got.filePaths[0]);
     },
     'pick-source': async (s, r) => {
+      if (r?.identity === 'bot') {
+        const owner = s.need();
+        s.assertExpectedOwner(r, owner);
+        const got = await dialog.showOpenDialog(getWindow(), {
+          title: '选择可在群内共享的文本资料', properties: ['openFile', 'multiSelections'],
+          filters: [{ name: '文本资料', extensions: ['md', 'txt', 'csv', 'json'] }],
+        });
+        if (got.canceled || !got.filePaths?.length) return { ok: true, sources: [] };
+        const files = got.filePaths.map(file => ({ path: file, type: 'file' }));
+        const sources = await require('../../core/avatar/robot-context').checkSources(files);
+        if (owner !== s.need()) throw new Error('账号已切换，请重新选择资料');
+        return { ok: true, sources };
+      }
       const dir = r?.type === 'dir', got = await dialog.showOpenDialog(getWindow(), { title: dir ? '选择资料文件夹' : '选择资料文件', properties: [dir ? 'openDirectory' : 'openFile'] });
       if (got.canceled || !got.filePaths?.[0]) return { ok: true, source: null };
       return { ok: true, source: { path: got.filePaths[0], name: path.basename(got.filePaths[0]), type: dir ? 'dir' : 'file' } };

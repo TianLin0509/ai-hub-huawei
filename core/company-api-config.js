@@ -213,7 +213,7 @@ function withSettings(raw, request = {}) {
     const scope = gatewayStore().scope(dataDir(), gid);
     if (!gatewayStore().configured(scope)) throw new Error('所选 API 来源尚未保存有效的 API Key');
     assertGatewayProtocol(kind, gid);
-    const model = gatewayStore().resolveModel(scope, request.launchPick?.model);
+    const model = gatewayStore().resolveModel(scope, request.launchPick?.model, { strict: true });
     if (kind === 'deepseek-acp') {
       const cur = cleaned.acp?.companyApi || {};
       return { ...cleaned, acp: { ...cleaned.acp, companyApi: { ...cur, launchPick: { gatewayId: gid, model } } } };
@@ -230,7 +230,7 @@ function withSettings(raw, request = {}) {
     const gateway = request.backend === 'gateway';
     if (gateway && !gatewayStore().configured(dataDir())) throw new Error('请先在「API 网关」里粘贴 API key 并保存');
     if (gateway) assertGatewayProtocol(kind);
-    const model = gateway ? gatewayStore().resolveModel(dataDir(), request.model) : proxyModels().normalizeModel(request.model);
+    const model = gateway ? gatewayStore().resolveModel(dataDir(), request.model, { strict: true }) : proxyModels().normalizeModel(request.model);
     const upstream = gateway ? { upstream: 'gateway' } : {};
     if (kind === 'deepseek-acp') {
       // 切到公司模型或 API 网关时留住 DSH 的自有接口，启动中心一键切回（2026-11-20）。
@@ -323,8 +323,9 @@ function applyCompanyConfig(config, raw) {
   // DSH 自有接口（2026-11-20）：填了接口地址就直连（core/company-model-proxy.js dshOwnRoute），不再一律当「没配」。
   config.dshBackend = dsh.backend === 'proxy' ? 'proxy' : dsh.baseURL ? 'api' : 'local';
   config.dshUpstream = dsh.backend === 'proxy' ? dsh.upstream : '';
-  // 启动配置会一直缓存。没选公司型号时保留空值，让 dshRoute 在建会话时取当时的默认值。
-  config.dshApiModel = dsh.backend === 'proxy' ? (suggestedModel(dsh) || (dsh.upstream === 'gateway' ? gatewayStore().PREFERRED_MODEL : '')) : dsh.model || '';
+  // 启动配置会一直缓存。没选型号时保留空值（公司模型、API 网关都一样），让 dshRoute 在建会话时取当时的默认值：
+  // 写死一个推荐型号，网关上没有它时整条线路就用不了。
+  config.dshApiModel = dsh.backend === 'proxy' ? suggestedModel(dsh) : dsh.model || '';
   config.dshApiBaseUrl = config.dshBackend === 'api' ? dsh.baseURL : '';
   config.dshApiKey = config.dshBackend === 'api' ? dsh.apiKey || '' : '';
   config.dshApiKeyNeedsInput = !!dsh.apiKeyNeedsInput;
@@ -376,12 +377,9 @@ function assertLaunchConfigured(kind, config, opts = {}) {
   }
   if (config[kind + 'Backend'] === 'proxy') {
     if (config[kind + 'Upstream'] === 'gateway') { gatewayReady(); return; }
-    const shared = require('./lan-pool').clientCatalog(dataDir());
-    // Legacy clients get the first verified list in ensureLaunchAuth, after this
-    // check. No use of a local default before that. The actual route checks again.
-    if (shared) {
-      if (shared.length && opts?.model) proxyModels().normalizeModel(opts.model);
-    } else if (config[kind + 'ApiModel']) proxyModels().normalizeModel(config[kind + 'ApiModel']);
+    // 只核对用户这次当场点名的型号（strictModel）。全局保存的旧默认、会话记着的旧型号下架了不拦：启动时换成可用的并提示。
+    // 本机还没有目录时这里不判断，等 ensureLaunchAuth 拉到首次目录后由实际启动再核一次。
+    if (opts?.strictModel === true && opts.model) proxyModels().launchModel(opts.model, { strict: true });
     return;
   }
   if (config[kind + 'ApiKeyNeedsInput']) throw new Error(secrets.KEY_NEEDED);

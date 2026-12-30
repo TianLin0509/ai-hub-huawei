@@ -602,6 +602,16 @@ function createW3LoginCenter({
     return roomSyncInFlight;
   }
 
+  // 服务端判了过期的那份凭据：清掉，并记住它，免得又从内置分区读回来冒充有效登录。
+  let expiredSso = '';
+  const ssoValue = list => (list || []).find(c => c?.name === 'hwsso_login')?.value || '';
+  function dropExpiredSso() {
+    expiredSso = ssoValue(cookieJar.toCdpCookies()) || expiredSso;
+    cookieJar.clear();
+    cachedSsoCookies = [];
+  }
+  const withoutExpiredSso = list => (expiredSso && ssoValue(list) === expiredSso ? [] : list);
+
   function cancelKeepalive() {
     keepaliveTimer?.cancel?.();
     keepaliveTimer = null;
@@ -610,7 +620,7 @@ function createW3LoginCenter({
   function syncKeepalive() {
     cancelKeepalive();
     if (!useBuiltin || !useAccount || !(keepaliveMs > 0) || settings.silentCheck === false) return;
-    if (stopping || status.paused || !enabled() || status.state !== 'ok' || status.xgate === 'on' || !cookieJar.hasCoreSso()) return;
+    if (stopping || status.paused || !enabled() || status.state !== 'ok' || !cookieJar.hasCoreSso()) return;
     keepaliveTimer = awake.after(async () => {
       keepaliveTimer = null;
       const myEpoch = signOutEpoch;
@@ -626,9 +636,18 @@ function createW3LoginCenter({
           }
           log('keepalive ok');
         } else if (v.unauth) {
-          log('keepalive detected expired session');
-          cookieJar.clear();
-          cachedSsoCookies = [];
+          log(`keepalive detected expired session status=${v.status || 0}`);
+          dropExpiredSso();
+          // 能静默登录就先在后台续上，续不上再由 check 判未登录；不先把界面翻成「已过期」。
+          if (silentCallbackDomain() && (isPackagedNonElectronExe() || typeof headlessSilentLogin === 'function')) {
+            void check({ reason: 'silent' }).catch(() => {}).then(() => {
+              // 内存不足、后台浏览器连不上时 check 不改状态：凭据已清，不能还显示已登录，下次用到 w3 时会再试。
+              if (myEpoch !== signOutEpoch || stopping || status.paused || !enabled() || loginJob || logoutJob || status.state !== 'ok') return;
+              if (!cookieJar.hasCoreSso()) apply({ type: 'result', outcome: 'need-login', reason: 'expired' });
+              else if (!keepaliveTimer) syncKeepalive();
+            });
+            return;
+          }
           apply({ type: 'result', outcome: 'need-login', reason: 'expired' });
           return;
         }
@@ -742,13 +761,14 @@ function createW3LoginCenter({
       if (myEpoch !== signOutEpoch || stopping || status.paused) return null;
     }
     if (!cookieJar.hasCoreSso()) {
-      const partCookies = await require('./w3-builtin-browser').readPersistCookies({
+      const partCookies = withoutExpiredSso(await require('./w3-builtin-browser').readPersistCookies({
         electron: builtinElectron, portalUrl, testHooks, blockXgate,
-      }).catch(() => []);
+      }).catch(() => []));
       if (myEpoch === signOutEpoch && !status.paused && partCookies.length) {
         cookieJar.storeCookies(partCookies, { confirmed: false, persistDisk: false });
       }
     }
+    let clearedExpiredSso = false;
     if (cookieJar.hasCoreSso()) {
       const v = await cookieJar.verifyPortalAccount({ signal });
       if (myEpoch !== signOutEpoch || stopping || status.paused) return null;
@@ -760,11 +780,12 @@ function createW3LoginCenter({
         return { outcome: 'ok', via: 'http-jar' };
       }
       if (v.unauth) {
-        cookieJar.clear();
-        cachedSsoCookies = [];
+        dropExpiredSso();
+        clearedExpiredSso = true;
       } else if (v.netError) {
-        log(`fast http confirm net-error ${v.code || 'network'}`);
-        return { outcome: 'net-error', code: v.code || 'network' };
+        const code = v.code || (v.status ? `http-${v.status}` : 'network');
+        log(`fast http confirm net-error ${code}`);
+        return { outcome: 'net-error', code };
       }
     }
     if (!blockXgate && !status.paused && myEpoch === signOutEpoch) {
@@ -777,7 +798,7 @@ function createW3LoginCenter({
         return { outcome: 'ok', via: 'codeagent-sso' };
       }
     }
-    return null;
+    return clearedExpiredSso ? { outcome: 'expired' } : null;
   }
 
   function silentCallbackDomain() {
@@ -1669,15 +1690,20 @@ function createW3LoginCenter({
             else apply({ type: 'result', outcome: 'error', reason: 'network', retryAction: 'check' });
             return publicStatus();
           }
+          const hadExpiredSso = fast?.outcome === 'expired';
           const memAfterFast = memoryErrorForOpen(false);
           if (memAfterFast) {
-            if (quiet) deferLowMemoryCheck({ force: reason === 'feature' });
-            else showLowMemory(memAfterFast, 'check');
+            if (quiet) {
+              if (hadExpiredSso && status.state === 'ok' && !cookieJar.hasCoreSso()) {
+                apply({ type: 'result', outcome: 'need-login', reason: 'expired' });
+              }
+              deferLowMemoryCheck({ force: reason === 'feature' });
+            } else showLowMemory(memAfterFast, 'check');
             return publicStatus();
           }
           // 三层接力第 2 层：无有效加密罐时，先用无头系统浏览器（Edge/Chrome）走同父域本地回调静默免密（0 弹窗、8–12 秒硬超时）；
           // 无感不了（无浏览器/无免密/策略拦截/超时）再静默落第 3 层 need-login 交由手动登录兜底，绝不后台弹默认浏览器、不误判 xgate=off。
-          if (!fast && (isPackagedNonElectronExe() || typeof headlessSilentLogin === 'function') && silentCallbackDomain()) {
+          if ((!fast || hadExpiredSso) && (isPackagedNonElectronExe() || typeof headlessSilentLogin === 'function') && silentCallbackDomain()) {
             const silentRes = await trySilentHeadlessLogin(ac.signal, { reason });
             if (ac.signal.aborted || silentRes?.outcome === 'aborted') { settleAborted(); return publicStatus(); }
             if (silentRes?.outcome === 'ok') {
@@ -1688,8 +1714,11 @@ function createW3LoginCenter({
             }
             if (silentRes?.outcome === 'net-error') {
               lastCheckRan = true;
-              if (quiet) settleAborted();
-              else apply({ type: 'result', outcome: 'error', reason: 'network', retryAction: 'check' });
+              if (quiet) {
+                if (hadExpiredSso && status.state === 'ok' && !cookieJar.hasCoreSso()) {
+                  apply({ type: 'result', outcome: 'need-login', reason: 'expired' });
+                } else settleAborted();
+              } else apply({ type: 'result', outcome: 'error', reason: 'network', retryAction: 'check' });
               return publicStatus();
             }
             if (isPackagedNonElectronExe()) {
@@ -2504,6 +2533,7 @@ function createW3LoginCenter({
   function setSilent(on) {
     settings = { ...settings, silentCheck: !!on };
     saveSettings();
+    if (on) syncKeepalive(); else cancelKeepalive();
     setStatus(status);
     return publicStatus();
   }
@@ -2583,7 +2613,10 @@ function createW3LoginCenter({
   function reportNeedLogin(feature = '') {
     log(`feature needs login (${String(feature).slice(0, 20)})`);
     try { sendToRenderer('w3-login:attention', { feature }); } catch { /* 窗口未就绪 */ }
-    if (!status.paused && status.state === 'ok') return check({ reason: 'feature' });
+    if (!status.paused && status.state === 'ok') {
+      if (status.bgChecking || status.state === 'checking') return Promise.resolve(publicStatus());
+      return check({ reason: 'feature' });
+    }
     // 不定时巡检后，重启后常停在「未知」：功能报未登录时也复核一次（1 分钟内最多一次，复审 P1-5）。
     if (!status.paused && enabled() && ['unknown', 'error'].includes(status.state) && now() - lastFeatureCheckAt >= PANEL_CHECK_COOLDOWN_MS) {
       lastFeatureCheckAt = now();
@@ -2683,9 +2716,9 @@ function createW3LoginCenter({
           return { ok: false, needsLogin: true, writePhaseEntered: false, error: W.reasonText(status.reason) };
         }
       }
-      const partCookies = await builtin.readPersistCookies({
+      const partCookies = withoutExpiredSso(await builtin.readPersistCookies({
         electron: builtinElectron, portalUrl, testHooks, blockXgate,
-      }).catch(() => []);
+      }).catch(() => []));
       if (myEpoch === signOutEpoch && !status.paused && partCookies.length) rememberSsoCookies(partCookies, { epoch: myEpoch });
       const mergedCookies = [...partCookies, ...cookieJar.toCdpCookies()];
 

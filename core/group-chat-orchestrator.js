@@ -379,7 +379,6 @@ class GroupChatOrchestrator {
         if (queuedAtRestart.length) {
           this.state.messages = this.state.messages.filter(m => m?.roomQueueStatus !== 'queued').concat(queuedAtRestart);
         }
-        let hasInterruptedTurn = false;
         for (const m of this.state.messages) {
           if (m?.roomQueueStatus === 'queued') {
             m.roomQueueStatus = 'restart_unsent';
@@ -387,7 +386,6 @@ class GroupChatOrchestrator {
             touched = true;
           }
           if (m && m.role === 'user' && Number(m.turnNum) > 0 && !turnNums.has(Number(m.turnNum))) {
-            hasInterruptedTurn = true;
             if (!m.interruptedNote) {
               m.interruptedNote = true;
               touched = true;
@@ -396,7 +394,8 @@ class GroupChatOrchestrator {
         }
         // 进程重启后不存在任何活跃 watcher。旧状态若仍是 group，renderer 会永久渲染
         // 全员“思考中”；把悬空轮明确收回 idle，同时保留用户消息和已抢救的 AI 结果。
-        if (hasInterruptedTurn && this.state.currentMode !== 'idle') {
+        // 串行第 2 步、小队下一棒复用同一轮号，那一轮已有记录、不算悬空，也要收回，否则成员一直删不掉。
+        if (this.state.currentMode !== 'idle') {
           this.state.currentMode = 'idle';
           touched = true;
         }

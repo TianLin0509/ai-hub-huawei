@@ -12,7 +12,7 @@ function available(snap) {
   const company = ['claude', 'codex', 'deepseek-acp'].includes(snap?.kind) &&
     ['company', 'gateway'].includes(snap.companyPick?.source);
   return !!snap && (snap.kind === 'codeagent' || company) &&
-    !snap.companySourceUnsupported && !snap.remote && snap.taskMode !== 'native' && snap.permission !== 'plan' && !snap.leadSid;
+    !snap.companySourceUnsupported && !snap.remote && snap.taskMode !== 'native' && snap.permission !== 'plan' && !snap.leadSid && !snap.guard;
 }
 
 function mount({ el, trigger, pop, field, snapshot, open, close, expand }) {

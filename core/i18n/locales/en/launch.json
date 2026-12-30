@@ -1508,5 +1508,7 @@
   "你装的 DSH（压缩包或源码版）": "Your installed DSH (archive or source build)",
   "后台终端还缺配套的界面包": "The background terminal still needs its companion UI package",
   "你自己装的 DSH 已经认出，卡片会话直接用它，不受影响。只有后台终端要多一个终端界面包：点「一键补齐」由 Hub 另装配套的一份（约 1 分钟），不动你装的 DSH。": "Your own DSH was recognized and card sessions use it directly. Only the background terminal needs an extra UI package: click \"Complete setup\" and Hub installs its own matching copy (about 1 minute) without touching yours.",
-  "一键补齐": "Complete setup"
+  "一键补齐": "Complete setup",
+  "没读到模型和线路设置，请稍后重试": "Could not read the model and route settings. Try again in a moment.",
+  "创建失败：没读到模型和线路设置，请稍后重试": "Could not create the session: the model and route settings could not be read. Try again in a moment."
 }

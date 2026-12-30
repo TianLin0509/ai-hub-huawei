@@ -9,7 +9,7 @@ const LAYOUTS = Object.freeze(['agent', 'office', 'full']);
 const RAIL_ALLOW = Object.freeze({
   agent: Object.freeze(['btn-home', 'rail-group-rules']),
   // 文件库（2026-12-11）进精简办公：办公同事最常做的就是找回 Agent 产出的文件。
-  office: Object.freeze(['btn-home', 'rail-group-rules', 'btn-file-library', 'btn-company-assistant', 'btn-company-meeting', 'btn-company-ppt', 'btn-company-attendance']),
+  office: Object.freeze(['btn-home', 'rail-group-rules', 'btn-file-library', 'btn-annual-badges', 'btn-company-assistant', 'btn-company-meeting', 'btn-company-ppt', 'btn-company-attendance']),
 });
 const OFFICE_TILES = Object.freeze([
   { target: 'btn-company-ppt', title: '做 PPT', desc: '说个主题，一分钟出一页', icon: '<svg viewBox="0 0 24 24"><path d="M3 4h18v12H3zM12 16v4M8 20h8M7 12l3-3 2 2 4-4"/></svg>' },
@@ -54,7 +54,7 @@ function hiddenEntries(doc, layout, { compact = false } = {}) {
   if (!compact && !isSimple(layout)) return [];
   const list = doc.querySelector('#scene-rail .rail-navigation');
   if (!list) return [];
-  const allow = new Set(compact ? ['btn-home', 'btn-hub-more'] : [...RAIL_ALLOW[layout], 'btn-hub-more']);
+  const allow = new Set(compact ? (layout === 'agent' ? ['btn-home', 'btn-hub-more'] : ['btn-home', 'btn-annual-badges', 'btn-hub-more']) : [...RAIL_ALLOW[layout], 'btn-hub-more']);
   const candidates = [...list.children].filter(el => el.classList && el.classList.contains('btn-shell-nav') && el.id && !allow.has(el.id));
   // 左栏下方工具区里精简首页也收起的入口（styles/onboarding.css 同名单）。
   for (const id of UTILITY_HIDE) { const el = doc.getElementById(id); if (el) candidates.push(el); }

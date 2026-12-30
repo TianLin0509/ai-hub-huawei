@@ -83,7 +83,8 @@ function baseOrder(f, prefer) {
 
 /**
  * @param {string} feature
- * @param {{dataDir?:string, prefer?:string, available?:{company:boolean,gateway:boolean}}} [opts]
+ * @param {{dataDir?:string, prefer?:string, available?:{company:boolean,gateway:boolean}, pick?:false}} [opts]
+ *   pick: false —— 不看设置页第三格（那一格此刻没露给用户，留下的旧值不算数）
  */
 function resolveRuntime(feature, opts = {}) {
   const f = catalog.featureOf(feature);
@@ -95,7 +96,7 @@ function resolveRuntime(feature, opts = {}) {
   const avail = opts.available || available(dataDir);
   // 设置页第三格直接选的接口来源和模型优先；那个来源此刻用不了（key 删了、没有 CodeAgent）就按原来的规则走。
   let pick = null;
-  try { pick = f.settingId && f.settingId !== 'meeting' ? routes.featureInterface?.(dataDir, f.settingId) || null : null; } catch { pick = null; }
+  try { pick = opts.pick !== false && f.settingId && f.settingId !== 'meeting' ? routes.featureInterface?.(dataDir, f.settingId) || null : null; } catch { pick = null; }
   const picked = pick && !/^default$/i.test(String(pick.model || '').trim()) && deps.pickReady(dataDir, pick, avail) ? pick : null;
   const source = picked ? picked.source : sourceOf(pref, avail);
   const model = picked ? picked.model : source ? modelOf(pref, source) : '';

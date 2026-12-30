@@ -2768,6 +2768,7 @@ const { addMeetingSubInternal } = registerMeetingCreateIpc(ipcMain, {
   ensureLaunchAuth:async(kind,opts)=>{await launchAuth.ensure(kind,opts);await ensureCodexAccountNamespace(kind,opts);},
   prepareLaunchRoute: prepareHubRoute,
   fs,
+  getLastPersistedSessions: () => lastPersistedSessions,
   getOrchestrationService: () => global.__orchestrationService || null,
   getHookPort: () => hookPort,
   getHubDataDir,
@@ -2814,6 +2815,7 @@ registerMeetingIpc(ipcMain, {
   getHubDataDir,
   getImmersiveByMeeting: () => _immersiveByMeeting,
   getLastPersistedSessions: () => lastPersistedSessions,
+  forgetPersistedSession: id => { lastPersistedSessions = lastPersistedSessions.filter(s => (s?.hubId || s?.id) !== id); _lastPersistedSessionIds.delete(id); },
   getHubConfig,
   groupchat,
   meetingManager,
@@ -3297,6 +3299,9 @@ function prepareHubRoute(kind, opts) {
   return require('./core/hub-route-proxy').prepareRouteLaunch(kind, opts || {}, getHubConfig(), companyProxyService,
     { dataDir: getHubDataDir(), readyFailureMessage: require('./main/company-proxy-service').readyFailureMessage });
 }
+// 本机还没有任何模型目录（首次安装）：启动公司线路前等反代拉到首次目录，免得拿内置的两个旧型号当全部。
+// 有过目录就不等，平时打开会话不因此变慢。
+const firstCatalogWait = () => ({ waitForCatalog: !require('./core/company-proxy/model-catalog.cjs').hasCatalog(getHubDataDir()) });
 // 新建与休眠恢复共用的启动前检查（2026-11-24 复审：恢复路径以前只查登录，部门 API key 会话恢复时不会拉起本机反代）。
 // 函数声明会提升；里面用到的 companyProxyService / lanPoolService / claudeAccountBroker 在调用时才读，届时都已初始化。
 async function ensureSessionLaunchAuth(kind, opts = {}) {
@@ -3313,7 +3318,7 @@ async function ensureSessionLaunchAuth(kind, opts = {}) {
       if (!shared?.ready) throw new Error(lanPoolService.error || '共享主机模型服务尚未就绪');
     } else {
       const readyFrom = Date.now();
-      const status = await companyProxyService.ensureReady();
+      const status = await companyProxyService.ensureReady(firstCatalogWait());
       const notReady = require('./main/company-proxy-service').readyFailureMessage(status, Date.now() - readyFrom);
       if (notReady) throw new Error(notReady);
     }
@@ -3334,7 +3339,7 @@ async function ensureSessionLaunchAuth(kind, opts = {}) {
       if (!shared?.ready) throw new Error(lanPoolService.error || '共享主机模型服务尚未就绪');
     } else {
       const readyFrom = Date.now();
-      const status = await companyProxyService.ensureReady();
+      const status = await companyProxyService.ensureReady(firstCatalogWait());
       const notReady = require('./main/company-proxy-service').readyFailureMessage(status, Date.now() - readyFrom);
       if (notReady) throw new Error(notReady);
     }
@@ -3360,6 +3365,7 @@ async function ensureSessionLaunchAuth(kind, opts = {}) {
 }
 
 const resumeSession = createResumeSessionHandler({
+  getLastPersistedSessions: () => lastPersistedSessions,
   requestModelConfirmation: sessionModelCreationConfirmation.request,
   ensureLaunchAuth: ensureSessionLaunchAuth,
   async prepareAssistantResume(meta) {
@@ -4133,6 +4139,8 @@ try {
       // 只给隔离端到端测试：换上假 Outlook（测试环境没有真实 Outlook）；生产实例和普通启动不会走到这里。
       ...(HIDDEN_E2E_DATA_DIR_SAFE && process.env.CLAUDE_HUB_OUTLOOK_FAKE === '1' ? { adapter: require('./tests/fixtures/fake-outlook').createFakeOutlook() } : {}) } });
     companyAssistantService = new CompanyAssistant({
+      yearNotes: { get ready() { return sessionSearchService.isReady(); }, refresh: () => sessionSearchService.refresh(buildSessionSearchSnapshot(), { immediate: true }), read: request => sessionSearchService.yearNotes(request) },
+      getAvatarService: () => avatarService,
       outlookMailGate: () => outlookMailGate,
       downloadsDir: () => isIsolatedHub() ? path.join(getHubDataDir(), 'downloads') : app.getPath('downloads'),
       getMeetingAskAside: () => askAsideService,
@@ -4302,7 +4310,7 @@ try {
     }).catch(() => {});
     sessionManager.setExtraMcpProvider(request => companyAssistantService.sessionPlan(request)
       || companyAssistantService.tools.outlookSessionPlan(request, companyAssistantService.tools.petSessionPlan(request, bridgeMcpPlan ? bridgeMcpPlan(request) : null)));
-    require('./main/ipc/company-assistant-handlers').registerCompanyAssistantIpc(ipcMain, companyAssistantService, { fromMainWindowFrame });
+    require('./main/ipc/company-assistant-handlers').registerCompanyAssistantIpc(ipcMain, companyAssistantService, { fromMainWindowFrame, sendToRenderer });
     // 会议「全天伴侣」（2026-12-21）：开关开着才检测云会议，在会中才起隐藏录音窗口；开关状态存在助理数据目录。
     try {
       const { createCompanionWindowFactory, firstScreenSource } = require('./main/meeting-companion-window');
@@ -5138,7 +5146,7 @@ registerWorkspaceIpc(ipcMain, {
 const bootOwners = sessionManager._openOwners();
 const bootState = bootOwners.editSessions([], () => stateStore.loadAndSelfHeal({
   sessionStore, meetingStore,
-  canEditSession: session => !bootOwners.owner(session.hubId || session.id),
+  canEditSession: session => !!session && !bootOwners.owner(session.hubId || session.id),
 }));
 // loadAndSelfHeal 内部已经把 cleanShutdown 翻成 false（运行中状态），
 //   bootWasCleanShutdown 是它额外暴露的"原始盘上值"，告知是否上次优雅退出。
@@ -5204,14 +5212,14 @@ let _immersiveByMeeting = (bootState.immersiveByMeeting && typeof bootState.imme
   ? bootState.immersiveByMeeting : {};
 const bootMeetings = Array.isArray(bootState.meetings) ? bootState.meetings : [];
 const repairedMemberships = require('./core/session-meeting-membership.js')
-  .restoreMissingMeetingIds(lastPersistedSessions.filter(s => !bootOwners.owner(s.hubId || s.id)), bootMeetings);
+  .restoreMissingMeetingIds(lastPersistedSessions.filter(s => s && !bootOwners.owner(s.hubId || s.id)), bootMeetings);
 if (repairedMemberships.length) {
   console.info(`[sessions] restored ${repairedMemberships.length} missing meeting membership(s)`);
   for (const id of repairedMemberships) {
     try {
       bootOwners.editClosed(id, () => {
         const latest = sessionStore.loadSessionFile(id, { strict: true });
-        const repaired = lastPersistedSessions.find(s => s.hubId === id);
+        const repaired = lastPersistedSessions.find(s => s && s.hubId === id);
         if (latest && repaired) sessionStore.saveSessionFile(id, { ...latest, meetingId: repaired.meetingId });
       });
     } catch (error) {
@@ -5449,7 +5457,7 @@ transcriptTap.on('prompt-submitted', () => { lastPromptSubmittedAt = Date.now();
 //   stateStore.markRemovedSession 把 id 推到 state-store 的 removed set，
 //   merge 时显式删除——不依赖"内存里没有 = 删了"，避免多 Hub 启动期间互相把对方
 //   未感知到的条目抹掉。
-let _lastPersistedSessionIds = new Set(lastPersistedSessions.map(s => s.hubId).filter(Boolean));
+let _lastPersistedSessionIds = new Set(lastPersistedSessions.map(s => s && s.hubId).filter(Boolean));
 let _lastPersistedMeetingIds = new Set(bootMeetings.map(m => m && m.id).filter(Boolean));
 
 registerPersistenceIpc(ipcMain, {
@@ -6710,6 +6718,13 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
         sendToRenderer: (channel, payload) => { sendToRenderer(channel, payload); if (channel === 'app-update:state' && payload && payload.phase === 'available' && payload.latest && payload.latest.notify) { try { hubPetController?.announceUpdate?.(payload.latest.version); } catch (_) {} } },
         // 没有公司关口时：本机「等会话答完再重启」的状态（main/app-update-local-gate.js，Issue #24）
         restartWait: () => companyHubAdmin()?.restartWaitView?.() || appUpdateLocalGate?.view() || null,
+        beforeApply: async () => {
+          await flushRendererWorkscene(5000, { strict: true });
+          await meetingStore.flushAll({ strict: true });
+          await sessionStore.flushAll({ strict: true });
+          const meetings = meetingManager.getAllMeetingsForPersist ? meetingManager.getAllMeetingsForPersist() : meetingManager.getAllMeetings();
+          await stateStore.saveForRestart({ version: 1, cleanShutdown: false, sessions: lastPersistedSessions, meetings, immersiveByMeeting: _immersiveByMeeting });
+        },
         // 替换脚本先结束而 Hub 没退出（r43）：公司版的等待重启同样放开。
         onApplyCancelled: reason => { try { Promise.resolve(companyHubAdmin()?.quitCancelled?.(reason)).catch(() => {}); } catch (_) {} } });
       // 本机关口（Issue #24）：「立即重启」前看有没有会话在回答（core/session-busy.js）；公司关口在时由它处理，这里不插手。
@@ -8017,7 +8032,8 @@ async function runFinalShutdownCleanup() {
   //   都能从另一层恢复。
   capture('usage-cache', () => flushUsageCacheSync());
   try {
-    await meetingStore.flushAll();   // 先等在途的异步写，再写最终快照（core/meeting-store.js flushAll）
+    // strict：没写成要如实报错（2026-12-30）。「更新后重启」据此取消重启；普通关窗只记日志、下次启动按非正常退出核对，照常关得掉。
+    await meetingStore.flushAll({ strict: true });   // 先等在途的异步写，再写最终快照（core/meeting-store.js flushAll）
     console.log('[群聊] meeting-store flushed on quit');
   } catch (err) {
     errors.push({ label: 'meeting-store', message: err && err.message ? err.message : String(err) });
@@ -8025,7 +8041,7 @@ async function runFinalShutdownCleanup() {
   }
   try {
     // 先等在途的异步保存结束再写最终快照（core/session-store.js flushAll）。
-    await sessionStore.flushAll();
+    await sessionStore.flushAll({ strict: true });
     console.log('[hub] session-store flushed on quit');
   } catch (err) {
     errors.push({ label: 'session-store', message: err && err.message ? err.message : String(err) });
@@ -8034,7 +8050,8 @@ async function runFinalShutdownCleanup() {
 
   const clean = errors.length === 0;
   try {
-    stateStore.save({ version: 1, cleanShutdown: clean, sessions: lastPersistedSessions, meetings: meetingManager.getAllMeetings(), immersiveByMeeting: _immersiveByMeeting }, { sync: true });
+    const meetings = meetingManager.getAllMeetingsForPersist ? meetingManager.getAllMeetingsForPersist() : meetingManager.getAllMeetings();
+    stateStore.save({ version: 1, cleanShutdown: clean, sessions: lastPersistedSessions, meetings, immersiveByMeeting: _immersiveByMeeting }, { sync: true, strict: true });
   } catch (error) {
     errors.push({ label: 'state-store', message: error && error.message ? error.message : String(error) });
   }
@@ -8078,24 +8095,32 @@ function restoreWindowAfterFailedShutdown(reason = '') {
 // handles one renderer's messages in order, so the ack proves the workscene
 // is in lastPersistedSessions. Without waiting, a close with no live PTY
 // drained at once and the final save could beat the reply.
-function flushRendererWorkscene(timeoutMs = 1500) {
-  if (!mainWindow || mainWindow.isDestroyed()) return Promise.resolve(false);
+function flushRendererWorkscene(timeoutMs = 1500, { strict = false } = {}) {
+  if (!mainWindow || mainWindow.isDestroyed()) return Promise.resolve(strict ? true : false);
   const requestId = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  return new Promise(resolve => {
+  return new Promise((resolve, reject) => {
     let timer = null;
-    const onAck = (_event, ackId) => { if (ackId === requestId) finish(true); };
-    const finish = ok => {
+    const onAck = (_event, ackId, detail) => {
+      if (ackId !== requestId) return;
+      if (strict && detail && detail.ok === false) {
+        finish(false, new Error(detail.error || '界面工作现场保存失败'));
+        return;
+      }
+      finish(true);
+    };
+    const finish = (ok, err = null) => {
       clearTimeout(timer);
       ipcMain.removeListener('hub:flush-workscene:done', onAck);
-      resolve(ok);
+      if (strict && !ok) reject(err || new Error('界面工作现场尚未确认保存'));
+      else resolve(ok);
     };
     timer = setTimeout(() => {
       console.warn('[shutdown] renderer did not confirm the final workscene; saving the last one received');
-      finish(false);
+      finish(false, new Error('界面响应超时，最新工作现场尚未确认保存'));
     }, timeoutMs);
     ipcMain.on('hub:flush-workscene:done', onAck);
-    try { mainWindow.webContents.send('hub:flush-workscene', { requestId }); }
-    catch { finish(false); }
+    try { mainWindow.webContents.send('hub:flush-workscene', strict ? { requestId, strict: true } : { requestId }); }
+    catch (err) { finish(false, err); }
   });
 }
 

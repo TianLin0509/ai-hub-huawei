@@ -77,7 +77,7 @@ function quotaTarget(session) {
   if (!COMPANY_KINDS.has(String(session.kind || '').replace(/-resume$/, ''))) return null;
   const account = session.companyProxyAccount || sessionAccountIds[tagOf(session.id)] || '';
   let model = '';
-  try { model = require('../core/company-model-proxy').launchModel(session.currentModel?.id || ''); } catch { model = session.currentModel?.id || ''; }
+  try { model = require('../core/company-model-proxy').launchModel(session.currentModel?.id || '', { strict: true }); } catch { model = session.currentModel?.id || ''; }
   return { account, model };
 }
 

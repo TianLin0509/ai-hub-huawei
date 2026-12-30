@@ -23,6 +23,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined' && !window.
   else mountBrief();
 }
 const { getMeetingUnreadMemberIds } = require('./meeting-unread');
+const groupLostMembers = require('./group-lost-members');
 const { compareLatestActivityDesc, latestActivityTime } = require('../core/session-recency.js');
 const {
   sessionHasCompletedUnread,
@@ -1280,6 +1281,7 @@ sessionListEl.addEventListener('keydown', event => {
 
   const meetingItems = Object.values(getMeetings()).map(m => {
     const unreadAnsweredSize = getMeetingUnreadMemberIds(m, sessionMap).size;
+    const counts = groupLostMembers.memberCounts(m, sessionMap);
     return cacheMeetingItem(m, input => ({
     id: input.id,
     title: input.title,
@@ -1287,7 +1289,7 @@ sessionListEl.addEventListener('keydown', event => {
     lastCompletedAt: input.lastCompletedAt,
     createdAt: input.createdAt,
     lastOutputPreview: input.groupChat
-      ? `AI 群聊 · ${(input.participants || input.subSessions || []).length}/${(input.subSessions || []).length} 已选`
+      ? `AI 群聊 · ${counts.selected}/${counts.total} 已选`
       : `${input.subSessions.length} 个子会话`,
     status: input.status || 'idle',
     unreadAnsweredSize,
@@ -1295,7 +1297,7 @@ sessionListEl.addEventListener('keydown', event => {
     bottomed: input.bottomed,
     _isMeeting: true,
     _meeting: m,
-  }), unreadAnsweredSize);
+  }), `${unreadAnsweredSize}:${counts.selected}/${counts.total}`);
   });
 
   const all = regularSessions.concat(meetingItems);
@@ -1801,7 +1803,7 @@ sessionListEl.addEventListener('keydown', event => {
     }
     if (s._isMeeting) {
       const meeting = s._meeting;
-      const memberIds = meeting.subSessions || [];
+      const memberIds = groupLostMembers.present(meeting, sessionMap); // 会话已丢失的位置在群成员栏里处理，这里不计
       const isActive = getActiveMeetingId() === s.id;
       const isDormant = s.status === 'dormant';
       const unreadMembers = getMeetingUnreadMemberIds(meeting, sessionMap);
@@ -1834,7 +1836,7 @@ sessionListEl.addEventListener('keydown', event => {
         const text = _sessionWarningText(member);
         return text ? `${member?.title || member?.kind || '成员'}：${text}` : '';
       }).filter(Boolean).join('；');
-      const selected = Array.isArray(meeting.participants) ? meeting.participants.length : memberIds.length;
+      const { selected } = groupLostMembers.memberCounts(meeting, sessionMap);
       div.setAttribute('aria-label', [s.title, isDormant ? '休眠中' : '',
         `${selected}/${memberIds.length} 已选`, warning, `${unreadMembers.size} 位未读`].filter(Boolean).join(' · '));
       const logos = memberIds.slice(0, 2).map(id => {

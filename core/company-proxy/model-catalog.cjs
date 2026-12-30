@@ -140,6 +140,11 @@ function unionModels(cache) {
   return out.length ? out : BUILTIN.map(m => ({ ...m, textOnly: null, ...capabilities(m.id) }));
 }
 function modelsFor(dataDir) { return unionModels(readCache(dataDir)); }
+// 本机拉到过目录没有。没有时 modelsFor 给的是内置的两个，只够列选项，不能用来判断某个型号下没下架。
+function hasCatalog(dataDir) {
+  const accounts = dataDir ? readCache(dataDir)?.accounts : null;
+  return !!accounts && Object.values(accounts).some(a => Array.isArray(a?.models) && a.models.some(m => typeof m?.id === 'string' && SAFE_ID.test(m.id)));
+}
 // 目录明确声明能收图片的模型（textOnly === false）；旧缓存没这个字段、内置兜底均不标记（Issue #191）。
 function seesImages(models, id) {
   const want = text(id).toLowerCase();
@@ -167,12 +172,35 @@ function gatewayChoice(name, ids, fallback) {
   return fallback;
 }
 
+// 框架自己带来的名字（Claude Code 后台的 haiku、Codex 的默认 gpt 等），不是用户选的公司型号：换成默认模型不算「下架」，也不提示。
+const FRAMEWORK_NAME = /^(?:default|auto|inherit|best|opus|sonnet|haiku|fable|opusplan)(?:$|\[)|claude|codex|gemini|(?:^|[^a-z0-9])(?:gpt|o\d)(?:[^a-z]|$)/i;
+const isFrameworkName = name => FRAMEWORK_NAME.test(text(name));
+
+// 型号下架后替它挑同线路可用的一个：同版本 → 同家族更新的版本 → 同家族版本最高的 → 该线路默认（defaultId，没给用 defaultModel）。
+// 只负责挑，不抛错；要不要接受替换、要不要提示由调用方定。
+function closestModel(name, models, defaultId = '') {
+  const all = Array.isArray(models) && models.length ? models : unionModels(null);
+  const family = familyOf(name), isSame = m => !!family && (familyOf(m.id) === family || familyOf(m.menuId) === family);
+  // 分流用的小模型只在同家族没有正式菜单时才考虑。
+  const primary = all.filter(m => !m.routeOnly);
+  const list = primary.some(isSame) || !all.some(isSame) ? (primary.length ? primary : all) : all;
+  const same = list.filter(isSame);
+  if (!same.length) return ((defaultId && all.find(m => m.id === defaultId)) || defaultModel(all)).id;
+  try { return resolveModel(name, same, '').id; }
+  catch (error) {
+    if (error.code !== 'MODEL_NOT_IN_CATALOG') throw error;
+    // 要的版本比现有的都新：取同家族里版本最高的。
+    const version = m => versionOf(m.id) || versionOf(m.menuId) || '0.0';
+    return same.reduce((a, b) => (cmpVersion(version(b), version(a)) > 0 ? b : a)).id;
+  }
+}
+
 // 只对没有精确 ID/菜单匹配的简写做此检查。目录里声明的菜单名可直接映射到内部 ID。
 function fitsSelection(name, m) {
   const version = versionOf(name);
   if (version && version !== (versionOf(m.id) || versionOf(m.menuId))) return false;
   const words = value => String(value || '').toLowerCase().split(/[^a-z0-9]+/);
-  const pins = words(name).filter(w => /^(?:flash|pro|air|lite|plus|max|\d{4,8})$/.test(w));
+  const pins = words(name).filter(w => /^(?:flash|pro|air|lite|light|mini|nano|turbo|ultra|plus|max|coder|vl|wx|r\d+|\d+b|\d{4,8})$/.test(w));
   const have = new Set([...words(m.id), ...words(m.menuId)]);
   return pins.every(p => have.has(p));
 }
@@ -225,4 +253,4 @@ function defaultModel(models) {
 }
 
 module.exports = { CATALOG_PATH, CACHE_FILE, BUILTIN, SAFE_ID, parseCatalog, capabilities, familyOf, versionOf, labelOf,
-  cacheFile, readCache, writeCache, unionModels, modelsFor, seesImages, resolveModel, gatewayChoice, defaultModel };
+  cacheFile, readCache, writeCache, unionModels, modelsFor, hasCatalog, seesImages, resolveModel, gatewayChoice, closestModel, isFrameworkName, unavailable, defaultModel };

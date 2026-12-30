@@ -120,6 +120,7 @@ if (typeof document !== 'undefined') (function () {
 
   let activeMeetingId = null;
   let meetingData = {};
+  const _seenMemberSids = new Set(); // 本次运行里见过会话的群成员，见 _getGcLostSlots
   // Member resume pushes session-created after the room has already rendered
   // dormant avatars. Refresh availability from that authoritative lifecycle,
   // independently of meeting metadata and model/usage notifications.
@@ -1126,6 +1127,7 @@ if (typeof document !== 'undefined') (function () {
       const sid = meeting.subSessions[i];
       const s = (typeof sessions !== 'undefined' && sessions) ? sessions.get(sid) : null;
       if (!s) continue;
+      _seenMemberSids.add(sid);
       const spec = Array.isArray(meeting.slotSpecs) ? (meeting.slotSpecs[i] || {}) : {};
       const slotId = slotIndexToId(i);
       const kindLabel = getKindLabel(s.kind);
@@ -1140,6 +1142,13 @@ if (typeof document !== 'undefined') (function () {
       };
     }
     return slots;
+  }
+
+  const GroupLostMembers = require('./group-lost-members.js');
+  // 历史会话全部放回列表之前不判断丢失，免得启动途中误报。
+  function _getGcLostSlots(meeting) {
+    if (!meeting?.groupChat || typeof sessions === 'undefined' || typeof dormantHydration === 'undefined' || !dormantHydration.complete) return [];
+    return GroupLostMembers.lostSlots(meeting, sessions, _seenMemberSids);
   }
 
   function _memberIdForSlot(slot) {
@@ -2130,7 +2139,7 @@ if (typeof document !== 'undefined') (function () {
     return `<section class="mr-card-roster" aria-label="群聊成员">
       <div class="mr-card-roster-head">
         <strong>成员 roster</strong>
-        <span>${selected.size}/${slots.length} 已选 · 点击成员切换发言</span>
+        <span>${slots.filter(slot => selected.has(slot.slotIndex)).length}/${slots.length} 已选 · 点击成员切换发言</span>
       </div>
       <div class="mr-card-roster-grid">${rows}</div>
     </section>`;
@@ -2139,7 +2148,7 @@ if (typeof document !== 'undefined') (function () {
   function _renderMobileWorkbench(meeting) {
     if (!meeting || !meeting.groupChat) return '';
     const slots = _getGcSlots(meeting).filter(Boolean);
-    const selected = Array.isArray(meeting.participants) ? meeting.participants.length : slots.length;
+    const selected = Array.isArray(meeting.participants) ? slots.filter(slot => meeting.participants.includes(slot.slotIndex)).length : slots.length;
     return `<nav class="mr-mobile-workbench" aria-label="群聊移动工作台">
       <button type="button" data-gc-mobile-open="members">成员 ${selected}/${slots.length}</button>
       <button type="button" data-gc-mobile-open="history">历史</button>
@@ -3065,6 +3074,25 @@ if (typeof document !== 'undefined') (function () {
     }).join('');
   }
 
+  function _lostMemberRowHtml(slot, mode, slotCount) {
+    const canRemove = slotCount > 1 && mode === 'idle';
+    const title = slotCount <= 1 ? '群聊至少保留一位成员' : mode !== 'idle' ? '本轮回答结束后可移除' : '移除这个丢失的成员';
+    const logo = slot.kind ? _groupLogoSrc(slot.kind) : '';
+    return `
+        <div class="mr-gc-member-row">
+          <div class="mr-gc-member is-lost">
+            <span class="mr-gc-member-logo" aria-hidden="true">${logo ? `<img src="${logo}" alt="" />` : ''}</span>
+            <span class="mr-gc-member-main">
+              <span class="mr-gc-member-name">会话已丢失</span>
+              <span class="mr-gc-member-meta">@${escapeHtml(slot.memberId)}${slot.kind ? ` · ${escapeHtml(getKindLabel(slot.kind))}` : ''}</span>
+            </span>
+          </div>
+          <button type="button" class="mr-gc-member-remove" data-gc-member-remove-sid="${escapeHtml(slot.sid)}" data-gc-member-lost="1"
+                  title="${title}" aria-label="${title}" ${canRemove ? '' : 'disabled'}>移除</button>
+        </div>
+      `;
+  }
+
   function _renderGroupChatView(state, meeting, softBanner, totalSecTxt) {
     const originalMessages = Array.isArray(state.messages) ? state.messages : [];
     const messages = originalMessages.map(m => _groupChatDisplayMessage(m, state, meeting.id));
@@ -3157,7 +3185,8 @@ if (typeof document !== 'undefined') (function () {
       </div>
     ` : '';
     const dutyHatPanel = _renderDutyHatPanel(meeting, slots);
-    const memberRows = slots.map((slot) => {
+    const memberRows = [...slots, ..._getGcLostSlots(meeting)].sort((a, b) => a.slotIndex - b.slotIndex).map((slot) => {
+      if (slot.lost) return _lostMemberRowHtml(slot, mode, meeting.subSessions.length);
       const checked = selected.has(slot.slotIndex);
       const label = slot.displayLabel || slot.label || slot.kind || 'AI';
       const s = (typeof sessions !== 'undefined' && sessions) ? sessions.get(slot.sid) : null;
@@ -3212,7 +3241,7 @@ if (typeof document !== 'undefined') (function () {
             <span>群成员</span>
             <span class="mr-gc-side-actions">
               <button type="button" class="mr-gc-side-add" data-gc-add-member="1" title="添加新的 AI 成员">+ 成员</button>
-              <button type="button" class="mr-gc-side-collapse" data-gc-side-toggle="1" title="收起群成员">${selected.size}/${slots.length}</button>
+              <button type="button" class="mr-gc-side-collapse" data-gc-side-toggle="1" title="收起群成员">${slots.filter(slot => selected.has(slot.slotIndex)).length}/${slots.length}</button>
             </span>
           </div>
           <div class="mr-gc-members">${memberRows}</div>
@@ -4631,6 +4660,7 @@ if (typeof document !== 'undefined') (function () {
       turn_in_progress: '本轮回答进行中，请在本轮结束后移除成员',
       turn_state_unavailable: '暂时无法确认本轮是否结束，为避免误删成员已取消操作',
       not_member: '该成员已不在当前群聊中',
+      member_available: '这位成员的会话还在，重启 Hub 后会恢复显示，没有移除',
       meeting_not_found: '当前群聊已不存在',
     }[reason] || '成员移除失败';
   }
@@ -4641,9 +4671,11 @@ if (typeof document !== 'undefined') (function () {
     const sid = btn.getAttribute('data-gc-member-remove-sid');
     const index = Array.isArray(latestMeeting.subSessions) ? latestMeeting.subSessions.indexOf(sid) : -1;
     if (index < 0) return;
-    const slot = _getGcSlots(latestMeeting)[index] || {};
+    const slot = _getGcSlots(latestMeeting).find(s => s && s.sid === sid) || _getGcSlots(latestMeeting)[index] || {};
     const label = slot.displayLabel || slot.label || slot.kind || ('成员 ' + (index + 1));
-    if (!await require('./ui-feedback').confirmHubAction('移除“' + label + '”并关闭它的会话？', { title: '移除这位成员？', acceptLabel: '移除成员', danger: true })) return;
+    const lost = btn.getAttribute('data-gc-member-lost') === '1';
+    const question = lost ? '移除这个丢失的成员？以后找回它的会话，也不会再回到这个群。' : '移除“' + label + '”并关闭它的会话？';
+    if (!await require('./ui-feedback').confirmHubAction(question, { title: '移除这位成员？', acceptLabel: '移除成员', danger: true })) return;
 
     btn.disabled = true;
     const oldText = btn.textContent;
@@ -4652,6 +4684,7 @@ if (typeof document !== 'undefined') (function () {
       const response = await ipcRenderer.invoke('remove-meeting-sub', {
         meetingId: latestMeeting.id,
         sessionId: sid,
+        ...(lost ? { lost: true } : {}),
       });
       if (!response || !response.ok || !response.meeting) {
         throw new Error(_memberRemoveErrorText(response && response.reason));
@@ -4663,6 +4696,7 @@ if (typeof document !== 'undefined') (function () {
         if (m0 && m0.unreadAnswered instanceof Set) m0.unreadAnswered.delete(sid);
       } catch {}
       invalidateCliReady(sid);
+      window.forgetRemovedMember?.(sid);
       const assignments = _getDutyHatAssignments(response.meeting);
       for (const [hatId, assignedSid] of Object.entries(assignments)) {
         if (assignedSid === sid) delete assignments[hatId];

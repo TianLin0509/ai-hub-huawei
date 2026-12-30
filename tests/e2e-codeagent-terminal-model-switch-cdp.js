@@ -111,13 +111,13 @@ async function main() {
     const second = await waitAnswer(2, 'second answer');
     report.secondAnswer = second;
     check(`进程活着时菜单选择优先，第二轮实际为 DS（${second}）`, second === DS);
-    await until(`document.querySelector('.floating-input-bar[data-session-id="${id}"] .composer-actual-model')?.textContent.includes(${JSON.stringify(DS)})`, 'actual model shows DeepSeek');
+    await until(`sessions.get(${JSON.stringify(id)})?.actualModel?.id === ${JSON.stringify(DS)}`, 'actualModel records DeepSeek');
     await send(id, '第三问');
     check('第三轮继续实际使用 DS', (await waitAnswer(3, 'DS record')) === DS);
     await until(`document.querySelector('.floating-input-bar[data-session-id="${id}"] .composer-model')?.textContent.includes(${JSON.stringify(DS)})`, 'chip shows DS', 15000);
     check('输入框模型显示已跟随 DS', true);
     check('启动设置已跟随记录中的 DS', JSON.parse(fs.readFileSync(launchFile, 'utf8')).model === DS);
-    await until(`document.querySelector('.floating-input-bar[data-session-id="${id}"] .composer-actual-model')?.textContent.includes('终端里已切到')`, 'inline actual model notice');
+    check('输入框旁不展示「实际在用」提示', await c.eval(`(()=>{const e=document.querySelector('.floating-input-bar[data-session-id="${id}"] .composer-actual-model');return !e || e.hidden === true})()`));
     await shot('02-answer-ds');
     const readStarts = () => fs.readFileSync(path.join(OUT, 'fake-starts.log'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
     const native = readStarts().find(row => row.hubSession === id && row.args)?.sessionId;

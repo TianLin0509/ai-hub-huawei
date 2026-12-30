@@ -187,10 +187,15 @@ function memberMetaPatch(slot, changed) {
   return patch;
 }
 
-// 成员会话的记录：运行中读内存，已休眠读会话文件；都读不到返回 null。
+// 成员会话的记录：运行中读内存，已休眠读会话文件，还没有单会话文件的老条目兜底读总表；都读不到返回 null。
 function liveSessionRecord(deps, sid) {
   if (!sid) return null;
-  try { return deps.sessionManager?.getSession?.(sid) || require('../../core/session-store').loadSessionFile(sid) || null; } catch { return null; }
+  try {
+    return deps.sessionManager?.getSession?.(sid)
+      || require('../../core/session-store').loadSessionFile(sid)
+      || (deps.getLastPersistedSessions?.() || []).find(s => s && (s.hubId || s.id) === sid)
+      || null;
+  } catch { return null; }
 }
 // 已绑定原生会话的 CodeAgent 终端成员（不是卡片、不是远程）：续接时沿用开会话时的权限，换权限要移除后重新添加（main 30ea3674a）。
 function codeagentTerminalBound(kind, session) {
@@ -640,7 +645,8 @@ function registerMeetingCreateIpc(ipcMain, deps) {
     const specs = Array.isArray(meeting.slotSpecs) ? meeting.slotSpecs.slice() : [];
     const old = specs[index] || {};
     const sid = meeting.subSessions[index];
-    const kind = String(old.kind || deps.sessionManager?.getSession?.(sid)?.kind || '').replace(/-resume$/, '');
+    // 老群的成员规格没存种类，成员又常在休眠：从会话文件里取。
+    const kind = String(old.kind || liveSessionRecord(deps, sid)?.kind || '').replace(/-resume$/, '');
     if (!kind || (args.spec?.kind && String(args.spec.kind).replace(/-resume$/, '') !== kind)) return { ok: false, message: '成员的 AI 种类不能在这里改，请移除后重新添加' };
     const changed = changedSpecKeys(args.changed);
     const picked = Object.fromEntries(changed.filter(key => args.spec && key in args.spec).map(key => [key, args.spec[key]]));
@@ -679,6 +685,11 @@ function registerMeetingCreateIpc(ipcMain, deps) {
     const detailChanged = launchOnly(memberDetailSessionOpts(sanitizeMemberDetail(kind, oldDetail)))
       !== launchOnly(memberDetailSessionOpts(next.detail));
     if (specChanged || detailChanged) metaPatch.launchConfigPending = true;
+    // 当场换的型号已下架：不保存，说明可选的，成员照旧用原来的。
+    if (changed.includes('model') && next.model) {
+      const problem = require('../../core/retired-launch-model').namedModelProblem(liveSessionRecord(deps, sid) || { kind }, next.model, require('../../core/hub-config').getConfig());
+      if (problem) return { ok: false, error: 'model-unavailable', message: problem };
+    }
     if (changed.includes('model')) metaPatch.pendingModel = require('../../core/pending-member-model').clean({ id: next.model, at: Date.now() }) || undefined;
     // 先写会话文件，写成了再改内存记录和成员规格：写不成就如实报错、什么都不改，不出现「提示已保存、恢复后却是旧配置」。
     // 整段排进这个会话的写入队列：已经在途的旧快照先写完，不会晚于这次保存把新配置盖回去。
@@ -690,6 +701,14 @@ function registerMeetingCreateIpc(ipcMain, deps) {
         if (saved) {
           store.saveSessionFile(sid, { ...saved, ...metaPatch }); store.cancelDirty?.(sid); // 写成了才撤掉排队的旧快照
           undoFile = () => store.saveSessionFile(sid, saved);
+        } else if (!deps.sessionManager?.getSession?.(sid)) {
+          const fallback = (deps.getLastPersistedSessions?.() || []).find(s => s && (s.hubId || s.id) === sid);
+          if (fallback) {
+            const priorCopy = { ...fallback };
+            store.saveSessionFile(sid, { ...fallback, hubId: sid, ...metaPatch }); store.cancelDirty?.(sid);
+            Object.assign(fallback, metaPatch);
+            undoFile = () => { store.deleteSessionFile(sid); Object.keys(fallback).forEach(k => delete fallback[k]); Object.assign(fallback, priorCopy); };
+          }
         }
         // 运行中的成员：改内存记录，同时把会话文件当场写好——重启、恢复先读会话文件（resume-session-handlers），
         // 目录限制又不随重启覆盖参数生效（PROTECTED_OVERRIDE_KEYS），只靠内存记录异步落盘会被旧文件盖回。
@@ -726,7 +745,7 @@ function registerMeetingCreateIpc(ipcMain, deps) {
     const index = Number(args.index);
     if (!meeting || !meeting.groupChat || !Number.isInteger(index)) return { ok: false };
     const sid = (meeting.subSessions || [])[index];
-    const kind = String((meeting.slotSpecs || [])[index]?.kind || deps.sessionManager?.getSession?.(sid)?.kind || '');
+    const kind = String((meeting.slotSpecs || [])[index]?.kind || liveSessionRecord(deps, sid)?.kind || '');
     return { ok: true, plain: isPlainGroupChat(meeting, { squadEnabled: id => squadEnabledIn(deps, id) }),
       codeagentTerminal: codeagentTerminalBound(kind, liveSessionRecord(deps, sid)) };
   });

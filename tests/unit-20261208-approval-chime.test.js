@@ -112,7 +112,7 @@ test('播放用 WebAudio 合成；没有 AudioContext 时返回 false 不抛错'
 test('接线：渲染进程每次刷新会话面都扫一次，启动时 prime；设置页「通知」里有开关和试听', () => {
   const renderer = fs.readFileSync(path.join(__dirname, '../renderer/renderer.js'), 'utf8');
   assert.match(renderer, /function renderSessionSurfacesNow\(\) \{\r?\n  sessionReadyNotifier\.scan\(\);\r?\n  approvalChime\.scan\(\);/);
-  assert.match(renderer, /sessionReadyNotifier\.prime\(\);\r?\n  approvalChime\.prime\(\);/);
+  assert.match(renderer, /bootStep\('prime-unread',\s*\(\)\s*=>\s*sessionReadyNotifier\.prime\(\)\);\r?\n  bootStep\('prime-approvals',\s*\(\)\s*=>\s*approvalChime\.prime\(\)\);/);
   const html = fs.readFileSync(path.join(__dirname, '../renderer/index.html'), 'utf8');
   assert.match(html, /<input type="checkbox" id="cfg-approval-chime">/, '默认不勾选');
   assert.match(html, /id="cfg-approval-chime-test"/);

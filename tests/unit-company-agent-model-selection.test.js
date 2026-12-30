@@ -15,8 +15,12 @@ const unavailable = { code: 'MODEL_NOT_IN_CATALOG', status: 422, notSent: true }
 onlyCoding('公司模型开聊与切模型：版本、变体或构建号不符时，指出当前可用选项且没有发送', t => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'company-agent-choice-'));
   t.after(() => fs.rmSync(dataDir, { force: true, recursive: true }));
+  // 还没有目录（首次安装）不判断下架，原样往下传；有目录后当场点名的才严格核对。
+  for (const name of [newer, 'deepseek-v4.1-pro', 'glm-5.3']) assert.equal(proxy.launchModel(name, { dataDir, strict: true }), name);
+  catalog.writeCache(dataDir, { schema: 1, accounts: { personal: { models: catalog.BUILTIN.map(m => ({ ...m })) } } });
   for (const name of [newer, 'deepseek-v4.1-pro', 'deepseek-pro', 'glm-5.3', 'GLM-5.3-CodeAgent-Auto']) {
-    assert.throws(() => proxy.launchModel(name, { dataDir }), e =>
+    assert.equal(proxy.launchModel(name, { dataDir }), /glm/i.test(name) ? 'GLM-5.2-WX' : flash, '没说是当场点名：换同家族可用的，不抛错');
+    assert.throws(() => proxy.launchModel(name, { dataDir, strict: true }), e =>
       Object.entries(unavailable).every(([k, v]) => e[k] === v) && e.message.includes(name) && e.message.includes(flash));
     assert.throws(() => proxy.normalizeModel(name, dataDir), unavailable);
   }

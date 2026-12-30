@@ -7,7 +7,7 @@
 //   - 右栏：接着聊最近一条（Ctrl+Shift+N）、搜索（命中高亮）、按文件夹筛、按时间筛、每页 6 条翻页不滚动、
 //     选中一条的摘要 + 打开文件夹 + 主按钮（Hub 里已有就直接跳过去，否则在原文件夹接着聊）；
 //   - 读取中 / 空态 / 读取失败 / 单条恢复失败各有提示和重试。
-// 能读列表的类型：Claude（~/.claude 及各订阅账号目录）、CodeAgent（所有目录，最多 200 条）。
+// 能读列表的类型：Claude（~/.claude 及各订阅账号目录）、CodeAgent（所有目录，含添加的各个账号，最多 500 条）。
 // Codex、Kimi、Antigravity、DeepSeek 产品里没有现成的历史列表接口，保留命令行选择器入口，不新造后端读取。
 // 页面只在被切到时读一次（主进程另有 30 秒缓存），不轮询；读取中才开 1 秒计时器显示已用秒数。
 
@@ -164,7 +164,7 @@ function installLaunchF4Resume({ document, window, ipcRenderer, pastSessions, la
     await Promise.all(providers.map(async provider => {
       let timer;
       try {
-        const limit = 200;
+        const limit = 500;
         byProvider[provider] = await Promise.race([
           pastSessions.listPast({ provider, limit, force }),
           new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('读取超过 30 秒没有返回')), LOAD_TIMEOUT_MS); }),
@@ -289,7 +289,7 @@ function installLaunchF4Resume({ document, window, ipcRenderer, pastSessions, la
     const partial = state.partial.length ? `<div class="lc-f34-partial" role="alert">有一类没读出来：${esc(state.partial.join('；'))} <button type="button" class="lc-f1-link" data-f4-act="rescan" data-f4-key="retry-partial">重试</button></div>` : '';
     const pager = v.filtered.length ? `<div class="lc-f34-pager"><span>共 ${v.filtered.length} 条 · 第 ${v.page}/${v.pages} 页</span>
         <div class="lc-f34-pages">${pagerButtons(v.page, v.pages)}</div></div>` : '';
-    // Claude 列表最多读最近 200 条；更早的从 Claude Code 自带的选择器里找（审查 P2-4）。
+    // Claude 列表最多读最近 500 条；更早的从 Claude Code 自带的选择器里找（审查 P2-4）。
     const claudeOlder = kinds.includes('claude-resume') && (state.kind === 'all' || state.kind === 'claude-resume') && state.load === 'done'
       ? `<button type="button" class="lc-f1-link" data-f4-act="cli" data-f4-cli="claude-resume" data-f4-key="cli-claude-older">没找到更早的 Claude 记录？在命令行选择器里选 ›</button>` : '';
     const cliLine = (cliKinds.length && state.kind === 'all') || claudeOlder
@@ -465,6 +465,10 @@ function installLaunchF4Resume({ document, window, ipcRenderer, pastSessions, la
   window.addEventListener('launch-center:closed', () => {
     clearInterval(state.ticker); state.ticker = null;
     if (!state.busy) state.rowError = {};
+  });
+  ipcRenderer?.on?.('codeagent-pool:changed', () => {
+    state.loadedAt = 0;
+    if (visible() && state.load !== 'loading') void load({ force: true });
   });
 
   const f4 = {

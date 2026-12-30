@@ -116,9 +116,8 @@ function actualModelStatus(session) {
     }
     return `上次回答：${actual.id}`;
   }
-  // 终端里换成的是所选那个，作答的可能是它分流到的别家：写所选的名字。
-  const switched = session?.modelPinSource === 'cli' && session?.currentModel?.id || actual.id;
-  return actual.terminalSwitch ? `实际在用：${actual.id} · 终端里已切到 ${switched}` : `实际在用：${actual.id}`;
+  // 输入框旁不再展示「实际在用」提示，界面直接以模型选择框里所选模型为准（底层 actualModel 字段仍保留）。
+  return '';
 }
 
 // 状态行的悬停说明（ⓘ）：换模型没在菜单里确认的原因。

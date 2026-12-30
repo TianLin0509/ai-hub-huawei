@@ -1,3 +1,4 @@
+const fs = require('fs');
 const { latestActivityTime } = require('../core/session-recency.js');
 const { createGlobalSessionSearch } = require('./global-session-search.js');
 const { formatBeijingDateTime } = require('../core/beijing-time.js');
@@ -150,7 +151,7 @@ function createPastSessionModals({
   // 点一条就在它原来的目录里用 --resume 接着聊（core/session-archive.js listRecent 的 provider）。
   const PROVIDERS = {
     claude: { title: 'Resume past Claude session', filter: 'Filter by cwd / preview…', scanning: 'Scanning…', empty: 'No past sessions found.', failed: 'Scan failed.', noPrompt: '(no user prompt captured)', kinds: ['claude', 'claude-resume'], limit: 50 },
-    codeagent: { title: '恢复 CodeAgent 历史会话（所有目录）', filter: '按目录 / 内容 / 模型筛选…', scanning: '正在读取所有目录的历史…', empty: '没有找到 CodeAgent 历史会话。', failed: '读取失败。', noPrompt: '（没有记录到提问）', kinds: ['codeagent', 'codeagent-resume'], limit: 200 },
+    codeagent: { title: '恢复 CodeAgent 历史会话（所有目录）', filter: '按目录 / 内容 / 模型筛选…', scanning: '正在读取所有目录的历史…', empty: '没有找到 CodeAgent 历史会话。', failed: '读取失败。', noPrompt: '（没有记录到提问）', kinds: ['codeagent', 'codeagent-resume'], limit: 500 },
   };
   let resumeProvider = 'claude';
   const providerText = () => PROVIDERS[resumeProvider] || PROVIDERS.claude;
@@ -214,18 +215,22 @@ function createPastSessionModals({
       return { jumped: reusable.id };
     }
     let created;
+    // 原文件夹已删掉或无权访问时不带它，由 Hub 换默认文件夹接着聊；带着会直接报目录不存在或权限错误。
+    const cwd = it.cwd && await fs.promises.stat(it.cwd).then(s => s.isDirectory(), () => false) ? it.cwd : undefined;
     if (provider === 'codeagent') {
-      // 模型：用户在启动中心「设为默认」的 CodeAgent 模型；没设就由 Hub 用默认模型。
+      // 模型：记录里有原来用的模型就不传，由主进程按原模型接着聊（传默认模型会改掉原模型，账号没有它时还会被拦下）。
+      // 记录里没有时用「设为默认」的模型；添加的账号各有自己的默认模型，不套用。
       let model;
-      try { model = ((await ipcRenderer.invoke('get-hub-config')) || {}).defaultModels?.codeagent || undefined; } catch { model = undefined; }
+      if (!it.model && !it.poolAccount) try { model = ((await ipcRenderer.invoke('get-hub-config')) || {}).defaultModels?.codeagent || undefined; } catch { model = undefined; }
       created = await ipcRenderer.invoke('create-session', {
         kind: 'codeagent',
-        opts: { resumeCCSessionId: it.sessionId, resumeTranscriptPath: it.path || undefined, cwd: it.cwd || undefined, ...(model ? { model } : {}) },
+        opts: { resumeCCSessionId: it.sessionId, resumeTranscriptPath: it.path || undefined, cwd,
+          ...(it.poolAccount ? { codeagentPoolAccount: it.poolAccount } : {}), ...(model ? { model } : {}) },
       });
     } else {
       created = await ipcRenderer.invoke('create-session', {
         kind: 'claude-resume',
-        opts: { resumeCCSessionId: it.sessionId, resumeTranscriptPath: it.path || undefined, cwd: it.cwd || undefined },
+        opts: { resumeCCSessionId: it.sessionId, resumeTranscriptPath: it.path || undefined, cwd },
       });
     }
     return { created };

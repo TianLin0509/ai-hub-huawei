@@ -1,0 +1,382 @@
+/* 年度报告：A 的松绿/鎏金/宣纸/朱砂/子夜/天青典藏配色 + 每页一件大主角实物。
+   去边框套边框，靠字号、留白和对齐分层；1440 宽正文 >=16px、标注 >=13px；动效只用 transform/opacity 且 <=1.2s。 */
+.abr-frame { container-type:size; position:absolute; inset:0; }
+.abr, .abr * { box-sizing:border-box; margin:0; padding:0; }
+.abr {
+  --u:min(calc(100cqw / 1340), calc(100cqh / 720));
+  position:absolute; inset:0;
+  display:grid; grid-template-columns:41% minmax(0,1fr); align-items:center;
+  overflow:hidden;
+  background:radial-gradient(76% 88% at 64% 46%, var(--glow) 0%, var(--bg) 58%, var(--deep) 100%);
+  color:var(--fg);
+  font:400 max(16px, calc(19 * var(--u)))/1.72 "HarmonyOS Sans SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+}
+/* 背景图使用行内 URL，颜色和取景位置由页面提供。正文护底朝插画一侧渐隐。 */
+.abr.abr-has-scene { isolation:isolate; --veil:var(--deep); --side:90deg; }
+.abr .abr-scene {
+  position:absolute; inset:0; z-index:-2; pointer-events:none; opacity:.85;
+  background-size:cover; background-position:var(--scene-pos);
+}
+.abr-light .abr-scene { opacity:.79; }
+.abr.abr-light { --veil:var(--glow); }
+.abr.abr-flip { --side:270deg; }
+.abr.abr-has-scene::before, .abr-frame .abr::after { content:''; position:absolute; inset:0; z-index:-1; pointer-events:none; }
+.abr.abr-has-scene::before {
+  background:linear-gradient(var(--side), var(--veil), color-mix(in srgb,var(--veil) 93%,transparent) 29%, color-mix(in srgb,var(--veil) 82%,transparent) 40%, transparent 62%);
+}
+.abr-frame .abr::after {
+  background:linear-gradient(to bottom, color-mix(in srgb,var(--veil) 75%,transparent), transparent 8%, transparent calc(100% - 100px), color-mix(in srgb,var(--veil) 92%,transparent) calc(100% - 48px), var(--veil));
+}
+.abr .abr-place {
+  position:absolute; z-index:3; right:30px; top:40px; padding:6px 14px; border-radius:99px;
+  background:rgba(7,32,28,.88); color:#fff3cf; font-size:13px; line-height:1.5; letter-spacing:.09em; pointer-events:none;
+}
+.abr-frame .abr.s-persona .abr-place { right:auto; left:68px; top:40px; }
+.abr-place::before { content:'◆'; font-size:.8em; margin-right:.65em; vertical-align:.1em; color:#f3c969; }
+.abr-frame :is(.s-people,.s-open,.s-total,.s-chars,.s-day,.s-late)::before { mask-image:linear-gradient(#000 66%, transparent 91%); }
+.abr-frame .abr.s-sum::before { background:none; }
+.abr-frame .abr.s-facts::before { background:linear-gradient(#0b2822 0%, #0b2822db 19%, transparent 48%); }
+/* 竖图把横幅接到正文下方，让下半幅可见的取景范围更宽。 */
+.abr-poster .abr .abr-scene { top:29%; }
+.abr-poster .abr.abr-has-scene::before { background:linear-gradient(var(--veil) 30%,color-mix(in srgb,var(--veil) 90%,transparent) 40%,transparent 64%); }
+.abr-poster .abr:is(.s-total,.s-phrase,.s-reply,.s-words) .abr-scene { top:42%; }
+.abr-poster .abr:is(.s-total,.s-phrase,.s-reply,.s-words)::before { background:linear-gradient(var(--veil) 43%,color-mix(in srgb,var(--veil) 90%,transparent) 55%,transparent 74%); }
+.abr-poster .abr:is(.s-persona,.s-facts,.s-sum) .abr-scene { top:52%; }
+.abr-poster .abr:is(.s-persona,.s-facts,.s-sum)::before { background:linear-gradient(var(--veil) 52%, transparent 73%); }
+.abr-poster .abr .abr-place { top:auto; bottom:26px; right:34px; font-size:23px; padding:10px 21px; }
+
+.abr.abr-flip { grid-template-columns:minmax(0,1fr) 43%; }
+.abr.abr-flip .abr-text { order:2; padding:0 calc(68 * var(--u)) calc(34 * var(--u)) calc(24 * var(--u)); }
+.abr.abr-flip .abr-art { order:1; padding-left:calc(28 * var(--u)); }
+.abr ul { list-style:none; }
+.abr i, .abr em { font-style:normal; }
+.abr em { padding:0 .18em; font-weight:700; color:var(--hi); }
+.abr svg { display:block; overflow:visible; }
+.abr-serif { font-family:"STZhongsong","Source Han Serif SC","Songti SC","SimSun",serif; }
+.abr-num { font-family:Bahnschrift,"HarmonyOS Sans SC","Segoe UI","Microsoft YaHei UI",sans-serif; font-variant-numeric:tabular-nums; font-weight:700; }
+
+/* 通用文字区（无框线堆叠，纯靠体量与留白分层） */
+.abr-text { position:relative; z-index:3; padding:0 calc(16 * var(--u)) calc(36 * var(--u)) calc(74 * var(--u)); }
+.abr-kick { font-size:max(14px, calc(18 * var(--u))); font-weight:600; letter-spacing:.1em; color:var(--hi); }
+.abr h2 { margin:calc(12 * var(--u)) 0 calc(20 * var(--u)); font:700 calc(62 * var(--u))/1.18 "STZhongsong","Source Han Serif SC","Songti SC","SimSun",serif; }
+.abr h2.abr-name { font-size:calc(82 * var(--u)); line-height:1.1; overflow-wrap:anywhere; }
+.abr-copy { font-size:max(16px, calc(19.5 * var(--u))); line-height:1.72; color:var(--fg); opacity:.94; max-width:calc(460 * var(--u)); }
+.abr-big { display:flex; align-items:baseline; gap:calc(14 * var(--u)); margin:calc(4 * var(--u)) 0 calc(16 * var(--u)); white-space:nowrap; }
+.abr-big b { font-size:calc(130 * var(--u)); line-height:1.02; letter-spacing:-.035em; }
+.abr-big.abr-big-long b { font-size:calc(102 * var(--u)); }
+.abr-big span { font-size:calc(27 * var(--u)); font-weight:700; }
+.abr-foot { margin-top:calc(24 * var(--u)); font-size:max(13.5px, calc(16 * var(--u))); opacity:.88; }
+.abr-foot [data-abr-short] { display:block; margin-top:calc(6 * var(--u)); }
+
+/* 横屏的主图靠上，湖岸和车轨露在下方。 */
+.abr-art { position:relative; height:100%; min-height:0; min-width:0; display:grid; place-items:center; z-index:1; }
+.abr-art > svg { width:92%; height:92%; }
+.abr-frame .abr-art > svg { position:absolute; inset:10% calc(22 * var(--u)) auto; width:calc(100% - 44 * var(--u)); height:61%; max-height:none; }
+.abr-frame .s-chars .abr-art > svg { width:69%; }
+.abr-frame .s-day .abr-art > svg { left:auto; width:72%; }
+
+.abr-list { margin-top:calc(22 * var(--u)); max-width:calc(420 * var(--u)); }
+.abr-list li { display:flex; align-items:baseline; gap:calc(10 * var(--u)); padding:calc(9 * var(--u)) 0; border-top:1px solid rgba(251,244,228,.22); font-size:max(15px, calc(17.5 * var(--u))); }
+.abr-light .abr-list li { border-top-color:rgba(21,44,41,.18); }
+.abr-list b { margin-left:auto; font-size:max(16px, calc(20 * var(--u))); color:var(--hi); }
+
+/* ---------- 01 开场：黑胶年轮唱片（安全区内占满，完整不裁边） ---------- */
+.s-open { grid-template-columns:39% minmax(0,1fr); }
+.s-open .abr-art > svg { filter:drop-shadow(0 24px 44px rgba(0,0,0,.42)); }
+
+/* ---------- 02 消息总数：精装书脊（5 个月时自动变宽居中） ---------- */
+.abr-shelf { width:90%; height:80%; display:flex; flex-direction:column; justify-content:flex-end; }
+.abr-months { flex:1; min-height:0; display:flex; align-items:flex-end; justify-content:center; gap:calc(10 * var(--u)); width:100%; }
+.abr-months.abr-months-few { gap:calc(18 * var(--u)); }
+.abr-months > div { flex:1; max-width:calc(106 * var(--u)); height:100%; display:flex; flex-direction:column; justify-content:flex-end; align-items:center; min-width:0; }
+.abr-months i { position:relative; width:100%; height:calc(var(--h) * 82% + 10 * var(--u)); background:linear-gradient(90deg, #F3DFB9 0%, #FFF6E4 42%, #DEC394 100%); border-radius:calc(6 * var(--u)) calc(6 * var(--u)) 0 0; box-shadow:inset 0 calc(8 * var(--u)) 0 rgba(148,38,30,.18), 0 6px 14px rgba(48,10,7,.28); }
+.abr-months i em { position:absolute; left:14%; right:14%; top:calc(14 * var(--u)); height:2px; background:rgba(148,38,30,.36); box-shadow:0 calc(5 * var(--u)) 0 rgba(148,38,30,.22); }
+.abr-months i u { position:absolute; left:14%; right:14%; bottom:calc(14 * var(--u)); height:2px; background:rgba(148,38,30,.28); text-decoration:none; }
+.abr-months .hot i { background:linear-gradient(90deg, #E2A93E 0%, #FFE8A6 46%, #C98D26 100%); box-shadow:inset 0 calc(8 * var(--u)) 0 rgba(120,25,18,.22), 0 0 calc(26 * var(--u)) rgba(255,220,130,.34); }
+.abr-months .none i { opacity:.26; }
+.abr-months b { margin-bottom:calc(8 * var(--u)); font-size:max(14px, calc(20 * var(--u))); color:var(--hi); white-space:nowrap; }
+.abr-months span { padding-top:calc(8 * var(--u)); font-size:max(13px, calc(15 * var(--u))); color:#FCEAD0; white-space:nowrap; }
+.abr-shelf-ledge { height:calc(12 * var(--u)); width:104%; margin-left:-2%; border-radius:99px; background:linear-gradient(180deg, #EBC46A, #9E6E24); box-shadow:0 10px 22px rgba(48,10,7,.4); }
+
+/* ---------- 03 打字：写满格子的中文稿纸 ---------- */
+.s-chars .abr-art > svg { filter:drop-shadow(0 18px 34px rgba(58,42,20,.18)); }
+
+/* ---------- 04 最热闹的一天：撕下来的日历页 ---------- */
+.s-day .abr-art > svg { filter:drop-shadow(0 20px 36px rgba(68,46,16,.2)); }
+
+/* ---------- 05 最晚一条：拱形夜窗（大主角）+ 机械翻页钟 ---------- */
+.s-late { grid-template-columns:54% minmax(0,1fr); }
+.s-late .abr-art > svg { filter:drop-shadow(0 22px 42px rgba(4,8,22,.48)); }
+.abr-flip-clock { display:inline-flex; align-items:center; gap:calc(10 * var(--u)); margin:calc(16 * var(--u)) 0 calc(22 * var(--u)); }
+.abr-flip-clock b { position:relative; display:inline-grid; place-items:center; min-width:calc(152 * var(--u)); height:calc(132 * var(--u)); padding:0 calc(16 * var(--u)); border-radius:calc(16 * var(--u)); background:linear-gradient(180deg, #25345E 0%, #1C294D 49%, #162140 51%, #1D2B50 100%); color:#FFF3D6; font-size:calc(96 * var(--u)); line-height:1; letter-spacing:.02em; box-shadow:0 14px 28px rgba(5,10,24,.48), inset 0 1px 0 rgba(255,214,132,.25); }
+.abr-flip-clock b::after { content:''; position:absolute; left:0; right:0; top:50%; height:2px; background:rgba(8,14,32,.72); }
+.abr-flip-clock i { font-size:calc(68 * var(--u)); font-weight:700; color:#FFC76C; line-height:1; padding-bottom:calc(8 * var(--u)); }
+
+/* ---------- 06 并肩的人：圆桌合影 ---------- */
+.s-people .abr-art > svg { filter:drop-shadow(0 16px 32px rgba(72,44,24,.12)); }
+
+/* ---------- 07 回话速度：机械秒表 ---------- */
+.s-reply .abr-art > svg { filter:drop-shadow(0 18px 34px rgba(16,42,38,.18)); }
+
+/* ---------- 08 口头禅：满墙印章回声字 ---------- */
+.s-phrase .abr-art { overflow:hidden; }
+.abr-echo { position:absolute; inset:calc(24 * var(--u)) -26% calc(56 * var(--u)) 0; display:flex; flex-direction:column; justify-content:space-between; }
+.abr-echo p { font:700 calc(94 * var(--u))/1.08 "STZhongsong","Songti SC","SimSun",serif; white-space:nowrap; color:var(--hi); opacity:calc(.96 - var(--i) * .11); transform:translateX(calc(var(--i) * -42 * var(--u))); }
+.abr-echo p:nth-child(even) { color:transparent; -webkit-text-stroke:calc(1.6 * var(--u)) var(--hi); }
+
+/* ---------- 09 关键词：活字铅字盘 ---------- */
+.s-words { grid-template-columns:36% minmax(0,1fr); }
+.abr-tray { width:92%; height:82%; padding:calc(24 * var(--u)) calc(28 * var(--u)); border-radius:calc(18 * var(--u)); background:#ECE0C5; box-shadow:inset 0 2px 12px rgba(32,24,12,.14), 0 12px 26px rgba(48,34,14,.1); display:flex; align-items:center; justify-content:center; }
+.abr-cloud { display:flex; flex-wrap:wrap; align-content:center; align-items:center; justify-content:center; gap:calc(10 * var(--u)) calc(14 * var(--u)); width:100%; }
+.abr-cloud button { appearance:none; border:0; cursor:pointer; background:#FFFBF2; color:#1A2B26; padding:calc(5 * var(--u)) calc(14 * var(--u)); border-radius:calc(8 * var(--u)); box-shadow:0 3px 0 #CBB896, 0 5px 10px rgba(32,24,12,.1); font:700 calc(var(--s) * var(--u))/1.2 "HarmonyOS Sans SC","Microsoft YaHei UI",sans-serif; transition:transform .15s, opacity .15s; }
+.abr-cloud button:hover { transform:translateY(-2px); opacity:.78; }
+.abr-cloud .c1 { color:#C83E2B; }
+.abr-cloud .c2 { color:#164D40; }
+.abr-cloud .c3 { color:#9B6716; }
+
+/* ---------- 10 冷知识：深松集邮页（纪念邮票，标题居左、数字统一基线） ---------- */
+.abr-facts-wrap { grid-column:1 / 3; position:relative; z-index:3; width:100%; height:100%; padding:calc(44 * var(--u)) calc(68 * var(--u)) calc(82 * var(--u)); display:flex; flex-direction:column; gap:calc(18 * var(--u)); }
+.abr-facts-hd { display:block; }
+.abr-facts-hd h2 { font-size:calc(44 * var(--u)); margin:calc(6 * var(--u)) 0 0; }
+.abr-facts { flex:1; min-height:0; display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); grid-auto-rows:minmax(0, 1fr); gap:calc(18 * var(--u)); }
+.abr-facts > div { position:relative; overflow:hidden; display:flex; flex-direction:column; justify-content:flex-start; gap:calc(16 * var(--u)); min-width:0; min-height:0; padding:calc(24 * var(--u)) calc(26 * var(--u)); border-radius:calc(10 * var(--u)); background:#FBF4E4; color:#182C26; border:calc(4 * var(--u)) dashed rgba(16,51,43,.32); box-shadow:0 12px 24px rgba(5,18,14,.28); font-size:max(16px, calc(17.5 * var(--u))); line-height:1.52; }
+.abr-facts b { font-size:calc(60 * var(--u)); line-height:1; color:#13352D; }
+.abr-facts .f0 { background:#F5D27B; color:#162822; }
+.abr-facts .f0 b { color:#0D241E; }
+.abr-facts .f4 { background:#C8412E; color:#FFF5E4; border-color:rgba(255,245,228,.36); }
+.abr-facts .f4 b { color:#FFE8B2; }
+
+/* ---------- 11 沟通人格：暖玉画廊托起大主角收藏卡（86% 高度） ---------- */
+.abr-persona { grid-column:1 / 3; position:relative; z-index:3; width:100%; height:100%; display:grid; grid-template-columns:1.02fr .98fr; align-items:center; padding:calc(36 * var(--u)) calc(68 * var(--u)) calc(62 * var(--u)); gap:calc(36 * var(--u)); }
+.abr-persona .abr-text { padding:0; }
+.abr-persona h2.abr-name { font-size:calc(74 * var(--u)); margin-bottom:calc(12 * var(--u)); color:#132B24; }
+.abr-code { display:flex; gap:calc(9 * var(--u)); margin:calc(6 * var(--u)) 0 calc(18 * var(--u)); }
+.abr-code i { display:grid; place-items:center; width:calc(42 * var(--u)); height:calc(42 * var(--u)); border-radius:calc(10 * var(--u)); background:#14362E; color:#FCE8B2; font:700 calc(20 * var(--u))/1 "STZhongsong","Songti SC","SimSun",serif; }
+.abr-dims { margin-top:calc(22 * var(--u)); max-width:calc(520 * var(--u)); display:grid; gap:calc(12 * var(--u)); }
+.abr-dims li { display:grid; grid-template-columns:calc(32 * var(--u)) calc(130 * var(--u)) 1fr; align-items:center; gap:calc(12 * var(--u)); }
+.abr-dims b { display:grid; place-items:center; width:calc(32 * var(--u)); height:calc(32 * var(--u)); border-radius:50%; background:#14362E; color:#FCE8B2; font-size:max(14px, calc(15 * var(--u))); }
+.abr-dims small { font-size:max(14.5px, calc(16 * var(--u))); color:#283E38; }
+.abr-bar { height:calc(8 * var(--u)); border-radius:99px; background:rgba(20,54,46,.14); overflow:hidden; }
+.abr-bar i { display:block; height:100%; border-radius:99px; background:linear-gradient(90deg, #194A3E, #C83E2B); }
+
+/* 实体鎏金收藏卡（86% 高度大主角，无嵌套套框；详型自带细腻内光晕） */
+.abr-foil { width:calc(448 * var(--u)); height:calc(548 * var(--u)); padding:calc(22 * var(--u)) calc(26 * var(--u)); border-radius:calc(22 * var(--u)); background:radial-gradient(82% 66% at 50% 34%, var(--c-bg0) 0%, var(--c-bg1) 58%, var(--c-bg2) 100%); border:2px solid var(--c-hi); box-shadow:0 calc(26 * var(--u)) calc(52 * var(--u)) rgba(12,26,22,.32); display:flex; flex-direction:column; align-items:center; justify-content:space-between; text-align:center; color:#FBF4E4; }
+.abr-foil.abr-foil-rich { box-shadow:0 calc(26 * var(--u)) calc(52 * var(--u)) rgba(12,26,22,.34), inset 0 0 calc(38 * var(--u)) rgba(248,212,119,.12); }
+.abr-foil-top { width:100%; display:flex; justify-content:space-between; font-size:max(13.5px, calc(14.5 * var(--u))); letter-spacing:.08em; color:var(--c-hi); padding-bottom:calc(10 * var(--u)); border-bottom:1px solid rgba(251,244,228,.16); }
+.abr-foil-art { width:calc(300 * var(--u)); height:calc(300 * var(--u)); display:grid; place-items:center; }
+.abr-foil-art svg { width:100%; height:100%; }
+.abr-foil-title { font:700 calc(38 * var(--u))/1.15 "STZhongsong","Songti SC","SimSun",serif; color:#FCEAB8; letter-spacing:.06em; }
+.abr-foil-code { display:none; }
+.abr-foil-line { font-size:max(14px, calc(15.5 * var(--u))); color:#E6DEC9; }
+.abr-foil-foot { width:100%; padding-top:calc(10 * var(--u)); border-top:1px solid rgba(251,244,228,.16); display:flex; justify-content:space-around; gap:calc(8 * var(--u)); font-size:max(13px, calc(14 * var(--u))); color:#DCE4DF; }
+.abr-foil-foot b { color:var(--c-hi); font-weight:700; }
+
+/* ---------- 12 年度总结：实体年度票根（主券 + 撕口 + 副券年轮与朱砂年戳） ---------- */
+.abr-sum { grid-column:1 / 3; position:relative; z-index:3; width:100%; height:100%; display:grid; place-items:center; padding:calc(44 * var(--u)) calc(62 * var(--u)) calc(74 * var(--u)); }
+.abr-ticket { position:relative; width:100%; height:100%; border-radius:calc(24 * var(--u)); background:#FBF4E4; color:#172B26; box-shadow:0 calc(26 * var(--u)) calc(56 * var(--u)) rgba(3,12,10,.5); display:grid; grid-template-columns:1.24fr calc(2 * var(--u)) .76fr; overflow:hidden; }
+.abr-ticket-main { padding:calc(32 * var(--u)) calc(40 * var(--u)); display:flex; flex-direction:column; justify-content:space-between; min-width:0; }
+.abr-sum-head { display:flex; align-items:center; justify-content:space-between; gap:calc(16 * var(--u)); padding-bottom:calc(14 * var(--u)); border-bottom:1.5px solid #E2D3B5; }
+.abr-sum-id { display:flex; align-items:center; gap:calc(16 * var(--u)); min-width:0; }
+.abr-sum-crest { width:calc(74 * var(--u)); height:calc(74 * var(--u)); flex:none; }
+.abr-sum-crest svg { width:100%; height:100%; }
+.abr-sum-head .abr-kick { color:#B93A29; }
+.abr-sum-head h2.abr-name { font-size:calc(52 * var(--u)); margin:calc(4 * var(--u)) 0 0; color:#132B24; }
+.abr-sum-head .abr-code { margin:0; }
+/* 6 项数据：无小方框堆叠，纯靠字号与细线对齐 */
+.abr-cells { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:calc(22 * var(--u)) calc(24 * var(--u)); padding:calc(6 * var(--u)) 0; }
+.abr-cells b { display:block; font-size:calc(42 * var(--u)); line-height:1.1; color:#132B24; white-space:nowrap; }
+.abr-cells span { display:block; margin-top:calc(4 * var(--u)); font-size:max(13.5px, calc(15 * var(--u))); color:#5A6B65; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.abr-top { display:flex; gap:calc(12 * var(--u)); padding-top:calc(16 * var(--u)); border-top:1.5px solid #E2D3B5; }
+.abr-top > div { flex:1; min-width:0; text-align:center; font-size:max(13.5px, calc(15 * var(--u))); color:#213630; font-weight:600; }
+.abr-top-av { display:block; width:calc(62 * var(--u)); height:calc(62 * var(--u)); margin:0 auto calc(6 * var(--u)); padding:calc(4 * var(--u)); border-radius:50%; background:#EFE2C6; border:1.5px solid #CFA352; }
+.abr-top-av svg { width:100%; height:100%; }
+.abr-top > div > span:last-child { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+/* 虚线撕口与上下半圆缺口 */
+.abr-ticket-tear { position:relative; border-left:2px dashed #CEBA96; }
+.abr-ticket-tear::before, .abr-ticket-tear::after { content:''; position:absolute; left:calc(-16 * var(--u)); width:calc(30 * var(--u)); height:calc(30 * var(--u)); border-radius:50%; background:#0A1C18; }
+.abr-ticket-tear::before { top:calc(-15 * var(--u)); }
+.abr-ticket-tear::after { bottom:calc(-15 * var(--u)); }
+.abr-ticket-stub { position:relative; background:#F2E5C9; padding:calc(28 * var(--u)) calc(26 * var(--u)); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:calc(14 * var(--u)); }
+.abr-sum-ring { width:calc(336 * var(--u)); height:calc(336 * var(--u)); }
+.abr-sum-ring svg { width:100%; height:100%; }
+.abr-sum-range { font-size:max(13.5px, calc(15.5 * var(--u))); color:#544736; font-weight:600; letter-spacing:.04em; }
+.abr-stamp { position:absolute; right:calc(22 * var(--u)); top:calc(22 * var(--u)); width:calc(74 * var(--u)); height:calc(74 * var(--u)); border-radius:50%; border:2.5px solid #C83E2B; color:#C83E2B; display:flex; flex-direction:column; align-items:center; justify-content:center; transform:rotate(-14deg); opacity:.86; background:rgba(251,244,228,.75); }
+.abr-stamp b { font:700 max(15px, calc(20 * var(--u)))/1 Bahnschrift,sans-serif; }
+.abr-stamp span { font:700 max(13px, calc(13.5 * var(--u)))/1.2 "STZhongsong","Songti SC","SimSun",serif; }
+
+/* 页面底部与顶部安全留白：1440×900 与 1280×720 下实物绝不压到进度条和翻页控件 */
+.abr-frame .abr-art { padding:calc(74 * var(--u)) calc(18 * var(--u)) calc(195 * var(--u)); }
+.abr-frame .abr-text { padding-bottom:calc(64 * var(--u)); }
+.abr-frame .abr-persona { padding-bottom:calc(80 * var(--u)); }
+.abr-light .abr-kick, .abr-light em, .abr-light .abr-list b { color:#9f2d1f; }
+.abr-months b:empty { background:none; }
+.abr-frame .abr-persona .abr-art { padding-block:0; }
+.abr-frame .abr-shelf { width:80%; height:79%; justify-self:end; align-self:start; margin:3% 4% 0 0; }
+.abr-months b, .abr-months span { background:#501611ed; color:#fff0cb; border-radius:6px; padding:2px 5px; }
+.abr-frame .abr-echo { inset:calc(84 * var(--u)) -26% 43% 0; }
+.abr-frame .abr-echo p { font-size:calc(47 * var(--u)); }
+.s-phrase .abr-echo { background:linear-gradient(90deg, transparent, #161920c7 40%); mask-image:linear-gradient(180deg, #000 75%, transparent); }
+.abr-frame .abr-tray { height:auto; min-height:82%; padding:calc(20 * var(--u)); background:rgba(251,244,228,.90); }
+.abr-frame .abr-facts-wrap { padding-bottom:35cqh; }
+.abr-frame .abr-facts > div { gap:calc(6 * var(--u)); padding:calc(13 * var(--u)) calc(20 * var(--u)); }
+.abr-frame .abr-facts b { font-size:calc(44 * var(--u)); }
+.abr-frame .abr-sum { padding:11cqh 6cqw 26cqh; }
+@container (max-height:660px) {
+  .abr-frame .s-persona .abr-place { left:5cqw; right:auto; }
+  .abr-frame .abr-sum { padding-block:15cqh 18cqh; }
+}
+.abr-frame .abr-ticket-main { padding-block:calc(22 * var(--u)); }
+.abr-frame .abr-ticket-stub { padding-block:calc(16 * var(--u)); }
+.abr-frame .abr-sum-ring { width:calc(300 * var(--u)); height:calc(300 * var(--u)); }
+.abr-frame .abr-text { font-variant-numeric:tabular-nums; }
+
+/* ==================== 1080×1440 竖版分享图（主角宽 >= 80%） ==================== */
+.abr-poster { container-type:size; position:relative; overflow:hidden; background:var(--bg); }
+.abr-poster .abr { --u:calc(100cqw / 640); bottom:190px; display:flex; flex-direction:column; align-items:stretch; }
+.abr-poster .abr.abr-flip .abr-text { order:0; padding:calc(46 * var(--u)) calc(44 * var(--u)) 0; }
+.abr-poster .abr.abr-flip .abr-art { order:1; padding-left:0; }
+.abr-poster .abr-text { flex:none; padding:calc(46 * var(--u)) calc(44 * var(--u)) 0; }
+.abr-poster .abr-copy { max-width:none; }
+.abr-poster .abr-art { flex:1; min-height:0; height:auto; margin-bottom:150px; }
+.abr-poster .abr-art > svg { position:absolute; inset:2% 6%; width:88%; height:96%; }
+.abr-poster .abr-list, .abr-poster .abr-dims { max-width:none; }
+.abr-poster .abr-shelf { width:88%; height:88%; }
+.abr-poster .s-total .abr-art { margin-bottom:310px; }
+.abr-poster :is(.s-day,.s-people,.s-chars) .abr-art { margin-bottom:234px; }
+
+/* 分享图：01 开场（黑胶大唱片占宽 86%+） */
+.abr-poster .s-open .abr-text { text-align:center; padding-top:calc(42 * var(--u)); }
+.abr-poster .s-open .abr-text h2 { font-size:calc(52 * var(--u)); margin:calc(8 * var(--u)) 0 calc(10 * var(--u)); }
+.abr-poster .s-open .abr-foot { margin-top:calc(10 * var(--u)); }
+.abr-poster .s-open .abr-art > svg { inset:2% 5%; width:90%; height:96%; }
+
+/* 分享图：05 最晚一条（翻页钟 + 86% 宽拱形夜窗） */
+.abr-poster .s-late .abr-text { padding-bottom:calc(8 * var(--u)); }
+.abr-poster .abr-flip-clock { margin:calc(10 * var(--u)) 0 calc(12 * var(--u)); }
+.abr-poster .abr-flip-clock b { min-width:calc(112 * var(--u)); height:calc(96 * var(--u)); font-size:calc(72 * var(--u)); }
+.abr-poster .s-late .abr-foot { margin-top:calc(10 * var(--u)); }
+.abr-poster .s-late .abr-art > svg { inset:5% 6% 2%; width:88%; height:93%; }
+
+/* 分享图：08 口头禅 & 09 关键词 & 10 冷知识 */
+.abr-poster .s-phrase .abr-list { margin-top:calc(16 * var(--u)); }
+.abr-poster .s-phrase .abr-art { margin-top:calc(20 * var(--u)); margin-bottom:296px; overflow:hidden; }
+.abr-poster .abr-echo { inset:0 0 auto; mask-image:none; background:linear-gradient(90deg, rgba(16,20,28,.82), rgba(16,20,28,.56)); padding:calc(12 * var(--u)) 4%; }
+/* 空格之间是一整句，只展示居中的第一行。 */
+.abr-poster .abr-echo p { font-size:calc(42 * var(--u)); line-height:1.18; height:1.18em; overflow:hidden; white-space:normal; word-break:keep-all; text-align:center; }
+.abr-poster .abr-echo p:nth-child(n+2) { display:none; }
+.abr-poster .abr-tray { width:88%; height:92%; }
+.abr-poster .abr-cloud { flex:none; transform:scale(.88); }
+.abr-poster .abr-facts-wrap { padding:calc(32 * var(--u)) calc(42 * var(--u)) 225px; }
+.abr-poster .abr-facts { grid-template-columns:repeat(2, minmax(0, 1fr)); gap:calc(14 * var(--u)); }
+.abr-poster .abr-facts > div { gap:calc(7 * var(--u)); padding:calc(13 * var(--u)) calc(16 * var(--u)); font-size:calc(16 * var(--u)); line-height:1.4; }
+.abr-poster .abr-facts b { font-size:calc(46 * var(--u)); }
+
+/* 分享图：11 沟通人格（实体鎏金收藏卡占宽 88% 主角！） */
+.abr-poster .abr-persona { display:flex; flex-direction:column; align-items:center; justify-content:center; padding:calc(30 * var(--u)) calc(38 * var(--u)); gap:0; }
+.abr-poster .abr-persona .abr-text { display:none; }
+.abr-poster .abr-persona .abr-art { width:100%; height:100%; margin-bottom:248px; }
+.abr-poster .abr-foil { width:100%; height:100%; padding:calc(30 * var(--u)) calc(32 * var(--u)); }
+.abr-poster .abr-foil-art { width:calc(282 * var(--u)); height:calc(282 * var(--u)); }
+.abr-poster .abr-foil-title { font-size:calc(52 * var(--u)); }
+.abr-poster .abr-foil-code { display:flex; gap:calc(10 * var(--u)); }
+.abr-poster .abr-foil-code i { display:grid; place-items:center; width:calc(42 * var(--u)); height:calc(42 * var(--u)); border-radius:calc(10 * var(--u)); background:var(--c-hi); color:#0D231E; font:700 calc(21 * var(--u))/1 "STZhongsong","Songti SC","SimSun",serif; }
+.abr-poster .abr-foil-line { font-size:calc(20 * var(--u)); color:#F2EBD9; }
+
+/* 分享图：12 年度总结（竖版年度票根占宽 88%） */
+.abr-poster .abr-sum { padding:calc(24 * var(--u)) calc(36 * var(--u)) 165px; }
+.abr-poster .abr-ticket { display:flex; flex-direction:column; }
+.abr-poster .abr-ticket-stub { order:-1; flex:none; padding:calc(14 * var(--u)) calc(26 * var(--u)) calc(10 * var(--u)); gap:calc(6 * var(--u)); }
+.abr-poster .abr-sum-ring { width:calc(182 * var(--u)); height:calc(182 * var(--u)); }
+.abr-poster .abr-stamp { right:calc(20 * var(--u)); top:calc(18 * var(--u)); width:calc(66 * var(--u)); height:calc(66 * var(--u)); }
+.abr-poster .abr-ticket-tear { order:0; height:2px; border-left:0; border-top:2px dashed #CEBA96; }
+.abr-poster .abr-ticket-tear::before, .abr-poster .abr-ticket-tear::after { top:calc(-14 * var(--u)); width:calc(26 * var(--u)); height:calc(26 * var(--u)); }
+.abr-poster .abr-ticket-tear::before { left:calc(-13 * var(--u)); }
+.abr-poster .abr-ticket-tear::after { left:auto; right:calc(-13 * var(--u)); bottom:auto; }
+.abr-poster .abr-ticket-main { order:1; flex:1; padding:calc(20 * var(--u)) calc(32 * var(--u)) calc(22 * var(--u)); }
+.abr-poster .abr-sum-head { padding-bottom:calc(10 * var(--u)); }
+.abr-poster .abr-sum-crest { width:calc(58 * var(--u)); height:calc(58 * var(--u)); }
+.abr-poster .abr-sum-head h2.abr-name { font-size:calc(40 * var(--u)); }
+.abr-poster .abr-cells { gap:calc(12 * var(--u)) calc(16 * var(--u)); }
+.abr-poster .abr-cells b { font-size:calc(30 * var(--u)); }
+.abr-poster .abr-cells span { font-size:calc(13.5 * var(--u)); }
+.abr-poster .abr-top { padding-top:calc(12 * var(--u)); }
+.abr-poster .abr-top-av { width:calc(54 * var(--u)); height:calc(54 * var(--u)); }
+
+/* 分享图页脚 */
+.abr-poster footer { position:absolute; left:0; right:0; bottom:0; height:190px; display:flex; align-items:center; justify-content:space-between; padding:0 74px; background:#FBF4E3; color:#172A25; border-top:4px solid #EBC46A; font-family:"HarmonyOS Sans SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif; }
+.abr-poster footer div { min-width:0; }
+.abr-poster footer b { font-size:40px; }
+.abr-poster footer span { margin-left:18px; font-size:27px; color:#314942; }
+.abr-poster footer small { display:block; margin-top:8px; font-size:19px; color:#5F6E68; }
+.abr-qr { width:142px; height:142px; flex:none; }
+
+/* ==================== 实物入场动效（仅 transform/opacity，1.2 秒内结束） ==================== */
+@media (prefers-reduced-motion:no-preference) {
+  .abr-stage[data-dir="next"] .abr-frame > .abr { animation:abr-in-next .36s cubic-bezier(.2,.8,.2,1) both; }
+  .abr-stage[data-dir="prev"] .abr-frame > .abr { animation:abr-in-prev .36s cubic-bezier(.2,.8,.2,1) both; }
+  .abr-frame .abr-text > * { animation:abr-up .52s cubic-bezier(.2,.8,.2,1) both; }
+  .abr-frame .abr-text > :nth-child(2) { animation-delay:.07s; }
+  .abr-frame .abr-text > :nth-child(n+3) { animation-delay:.15s; }
+  /* 01 唱片转起来 + 唱针轻落 */
+  .abr-frame .abr-disc { transform-origin:50% 50%; animation:abr-spin-in 1.1s cubic-bezier(.18,.88,.24,1) both; }
+  .abr-frame .abr-arm-pivot { transform-origin:0 0; animation:abr-arm-in .95s cubic-bezier(.2,.85,.3,1) .15s both; }
+  /* 02 书脊升起 */
+  .abr-frame .abr-months i { transform-origin:bottom; animation:abr-grow .72s cubic-bezier(.2,.9,.2,1) both; animation-delay:calc(var(--i) * 38ms); }
+  /* 03 稿纸落下 */
+  .abr-frame .abr-sheets rect[style] { animation:abr-drop .38s ease-out both; animation-delay:calc(var(--i) * 45ms); }
+  .abr-frame .abr-sheet-top { animation:abr-drop .55s cubic-bezier(.2,.85,.25,1) .28s both; }
+  /* 04 日历撕开落位 */
+  .abr-frame .abr-cal-tear { transform-origin:50% 6%; animation:abr-tear .75s cubic-bezier(.2,.85,.25,1) .1s both; }
+  /* 05 窗灯一盏盏亮 + 翻页钟落位 */
+  .abr-frame .abr-win { animation:abr-light-on .32s ease-out both; animation-delay:calc(var(--w) * 42ms); }
+  .abr-frame .abr-flip-clock b { animation:abr-flip-in .55s cubic-bezier(.2,.85,.25,1) both; }
+  .abr-frame .abr-flip-clock b:last-child { animation-delay:.12s; }
+  /* 06 圆桌头像逐个出现 */
+  .abr-frame .abr-crowd g[style] { animation:abr-pop-in .45s cubic-bezier(.2,.8,.2,1) both; animation-delay:calc(var(--i) * 55ms); }
+  /* 07 秒表指针扫到中位 */
+  .abr-frame .abr-hand { animation:abr-sweep .95s cubic-bezier(.2,.88,.25,1) .15s both; }
+  /* 08 口头禅横扫 */
+  .abr-frame .abr-echo p { animation:abr-slide .8s cubic-bezier(.2,.8,.2,1) both; animation-delay:calc(var(--i) * 45ms); }
+  /* 10 邮票依次贴上 */
+  .abr-frame .abr-facts > div { animation:abr-up .48s cubic-bezier(.2,.8,.2,1) both; animation-delay:calc(var(--i) * 70ms); }
+  /* 11 收藏卡登场 */
+  .abr-frame .abr-foil { animation:abr-card-in .72s cubic-bezier(.2,.85,.25,1) .08s both; }
+  /* 12 票根入场 + 朱砂年戳盖章（总时长 0.95s <= 1.2s） */
+  .abr-frame .abr-ticket { animation:abr-up .58s cubic-bezier(.2,.85,.25,1) both; }
+  .abr-frame .abr-stamp { animation:abr-stamp-hit .42s cubic-bezier(.2,1.15,.35,1) .52s both; }
+}
+@keyframes abr-in-next { from { opacity:.35; transform:translateX(24px); } }
+@keyframes abr-in-prev { from { opacity:.35; transform:translateX(-24px); } }
+@keyframes abr-up { from { opacity:0; transform:translateY(16px); } }
+@keyframes abr-spin-in { from { opacity:.25; transform:rotate(-32deg) scale(.92); } to { opacity:1; transform:rotate(0) scale(1); } }
+@keyframes abr-arm-in { from { transform:rotate(-16deg); opacity:0; } to { transform:rotate(0); opacity:1; } }
+@keyframes abr-grow { from { transform:scaleY(0); } }
+@keyframes abr-drop { from { opacity:0; transform:translateY(-24px); } }
+@keyframes abr-tear { from { opacity:0; transform:translateY(-18px) rotate(-4deg); } to { opacity:1; transform:translateY(0) rotate(0); } }
+@keyframes abr-light-on { from { opacity:0; } }
+@keyframes abr-flip-in { from { opacity:0; transform:translateY(-14px) scaleY(.82); } }
+@keyframes abr-pop-in { from { opacity:0; transform:scale(.9); } }
+@keyframes abr-sweep { from { transform:rotate(0deg); } to { transform:rotate(var(--deg)); } }
+@keyframes abr-slide { from { opacity:0; transform:translateX(90px); } }
+@keyframes abr-card-in { from { opacity:0; transform:translateY(24px) scale(.94); } }
+@keyframes abr-stamp-hit { from { opacity:0; transform:rotate(-26deg) scale(1.55); } to { opacity:.86; transform:rotate(-14deg) scale(1); } }
+.abr-hand { transform:rotate(var(--deg)); }
+
+/* ==================== 舞台外壳（上沿进度条、下沿翻页控制） ==================== */
+.abr-stage { position:relative; overflow:hidden; border-radius:22px; background:#0C201C; outline:0; box-shadow:0 18px 40px -22px rgba(8,22,18,.48); }
+.abr-bars { position:absolute; z-index:4; left:28px; right:28px; top:14px; display:flex; gap:6px; }
+.ab-page .abr-bars button { flex:1; height:18px; padding:7px 0; }
+.abr-bars i { display:block; height:3.5px; border-radius:99px; background:var(--fg); opacity:.24; transition:opacity .2s, transform .2s; }
+.abr-bars .on i { opacity:.92; background:var(--hi); }
+.abr-bars button:hover i { opacity:.75; transform:scaleY(1.3); }
+
+.abr-ctl { position:absolute; z-index:4; left:28px; right:28px; bottom:18px; display:flex; align-items:center; gap:10px; pointer-events:none; color:var(--fg); }
+.abr-ctl > * { pointer-events:auto; }
+.abr-ctl .gap { flex:1; pointer-events:none; }
+.ab-page .abr-ctl button { height:36px; padding:0 16px; border-radius:99px; border:1px solid rgba(251,244,228,.36); background:rgba(12,32,28,.76); color:var(--fg); font-size:13.5px; font-weight:600; transition:transform .15s, opacity .15s; }
+.abr-stage.abr-stage-light .abr-ctl button { border-color:rgba(24,43,38,.28); background:rgba(251,246,236,.88); color:#182B26; }
+.ab-page .abr-ctl button:not(:disabled):hover { transform:translateY(-1px); }
+.ab-page .abr-ctl button.round { width:36px; padding:0; font-size:18px; line-height:1; }
+.ab-page .abr-ctl button.main { background:var(--hi); color:#0E231D; border-color:var(--hi); }
+.abr-stage.abr-stage-light .abr-ctl button.main { background:#14362E; color:#FCE8B2; border-color:#14362E; }
+.abr-ctl span { font-size:13.5px; font-variant-numeric:tabular-nums; padding:0 4px; }

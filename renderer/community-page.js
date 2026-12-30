@@ -96,7 +96,7 @@ function viewModel(data, board = 'level') {
     me, mePending: pending, hiddenSelf, ranks: BOARDS.map(b => ({ id: b.id, name: b.name, rank: meRanks[b.id] || null })),
     beat: total && meRanks.level ? Math.max(0, total - meRanks.level) : null,
     versions: versions.map(v => ({ ...v, pct: Math.round(v.n / vMax * 100) })),
-    daily: d.isHost && Array.isArray(d.daily) ? d.daily.slice(-30) : [],
+    daily: d.isHost && Array.isArray(d.daily) ? d.daily.filter(day => day && day.d).slice(-30).map(trendDay) : [],
     host: host ? { paused: !!host.paused, pulsesToday: host.pulsesToday, stored: host.stored } : null,
     // 「等你回复」提醒准不准（只有收件机本机有这份汇总）：几台电脑、有结果的提醒几条、其中回了或标了处理的几条
     awaitAgg: d.awaitAgg && d.awaitAgg.devices > 0 ? { devices: Number(d.awaitAgg.devices) || 0, pushed: Number(d.awaitAgg.pushed) || 0, replied: Number(d.awaitAgg.replied) || 0 } : null,
@@ -110,6 +110,12 @@ const badge = n => `<img src="assets/profile/rank-${Number(n) || 1}.webp" alt=""
 
 // 曲线只用收件机已汇总的逐日人数。升级前保留原合计，不将缺失分区画成零。
 const SERIES = [['yellow', '黄区'], ['green', '绿区'], ['other', '其他']];
+
+// 旧快照可能缺合计或缺某个分区：缺的按 0 算，一天缺数不能让整张图算不出来。
+const headcount = v => (Number(v) > 0 && Number.isFinite(Number(v)) ? Number(v) : 0);
+function trendDay(day) {
+  return { ...day, dau: headcount(day.dau), ...(day.zones ? { zones: Object.fromEntries(SERIES.map(([key]) => [key, headcount(day.zones[key])])) } : {}) };
+}
 
 function trendHtml(days) {
   const n = days.length;
@@ -197,6 +203,7 @@ function bindTrend(root, days, selection) {
   }
   function pointToDay(event) {
     const rect = plot.getBoundingClientRect();
+    if (!(rect.width > 0)) return; // 折叠或隐藏时宽度为 0，算不出是哪一天
     show(Math.max(0, Math.min(last, Math.round((event.clientX - rect.left) / rect.width * last))));
   }
   plot.addEventListener('pointermove', pointToDay);

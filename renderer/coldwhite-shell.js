@@ -24,7 +24,7 @@ function installColdwhiteShell(doc = globalThis.document) {
   installHwShell(doc);
   const panelIds = ['team-page', 'teammates-page', 'avatar-page', 'weclaw-page', 'qingzhou-page', 'skill-plaza-page', 'cloud-page', 'hub-workspace', 'rules-panel', 'writing-panel', 'account-page', 'codeagent-accounts-page', 'xresearch-panel', 'study-panel', 'progress-panel', 'community-page', 'welink-blackboard-page'];
   const watched = new Set();
-  const navigation = ['btn-home','btn-file-library','btn-rules','btn-assistant','btn-company-assistant','btn-company-meeting','btn-company-ppt',
+  const navigation = ['btn-home','btn-file-library','btn-rules','btn-assistant','btn-company-assistant','btn-annual-badges','btn-company-meeting','btn-company-ppt',
     'btn-company-rooms',
     'btn-company-forum','btn-company-attendance','btn-profile','btn-community','btn-welink-blackboard','btn-research','btn-study','btn-progress','btn-wireless','btn-rail-memo','btn-rail-capabilities','btn-cloud','btn-team','btn-teammates','btn-avatar','btn-weclaw','btn-qingzhou','btn-skill-plaza','btn-rail-accounts','btn-writing'];
   let scheduled = false;
@@ -63,6 +63,7 @@ function installColdwhiteShell(doc = globalThis.document) {
       if (current === 'btn-home' && doc.body.classList.contains('wireless-page-open')) current = 'btn-wireless';
       // 公司版「助理」页（core/company-assistant）
       if (current === 'btn-home' && doc.body.classList.contains('company-assistant-page-open')) current = 'btn-company-assistant';
+      if (current === 'btn-home' && doc.body.classList.contains('annual-badges-page-open')) current = 'btn-annual-badges';
       if (current === 'btn-home' && doc.body.classList.contains('company-meeting-page-open')) current = 'btn-company-meeting';
       if (current === 'btn-home' && doc.body.classList.contains('company-ppt-page-open')) current = 'btn-company-ppt';
       if (current === 'btn-home' && doc.body.classList.contains('company-rooms-page-open')) current = 'btn-company-rooms';

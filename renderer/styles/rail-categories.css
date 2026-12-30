@@ -15,6 +15,15 @@
 .rail-cat > svg { width: 20px; height: 20px; }
 .rail-cat:hover { background: var(--hw-surface-2); color: var(--hw-text-1); }
 .rail-cat.on { background: var(--hw-brand-soft); color: var(--hw-brand); font-weight: 600; }
+/* 年度徽章独立「限定」入口：暖金松绿描边 + 朱砂「限定」小标，一眼醒目（不含 Beta 字样） */
+.rail-cat.rail-cat-seasonal { background: linear-gradient(145deg, #fff6de, #fbe3a3); color: #0f3b33; font-weight: 600; box-shadow: inset 0 0 0 1px #e2b44f, 0 2px 6px rgba(176, 125, 30, .18); }
+.rail-cat.rail-cat-seasonal > svg { color: #b57718; stroke-width: 1.85; }
+.rail-cat.rail-cat-seasonal:hover { background: linear-gradient(145deg, #fff9e8, #f9d884); color: #0c2f28; }
+.rail-cat.rail-cat-seasonal.on { background: linear-gradient(145deg, #164439, #0c2620); color: #fce8b2; box-shadow: inset 0 0 0 1px #e8be5e, 0 4px 10px rgba(10, 33, 28, .3); }
+.rail-cat.rail-cat-seasonal.on > svg { color: #f6ce70; }
+.rail-cat-tag { position: absolute; top: 1px; right: 1px; padding: 0 4px; border-radius: 6px; background: #c83e2b; color: #fff8e7; font: 700 9.5px/14px var(--hw-font); font-style: normal; letter-spacing: 0; pointer-events: none; box-shadow: 0 1px 3px rgba(120, 25, 18, .35); }
+.rail-cat.rail-cat-seasonal.busy .rail-cat-tag { background: #1c5347; color: #fbe5ab; }
+:root[data-hw-rail="wide"] .rail-cat.rail-cat-seasonal .rail-cat-tag { position: static; margin-left: auto; padding: 0 6px; font-size: 11px; line-height: 17px; border-radius: 8px; }
 .rail-cat:focus-visible, .cat-tab:focus-visible, .rail-me-menu button:focus-visible { outline: 2px solid var(--hw-brand); outline-offset: -1px; }
 .cat-dot { display: none; width: 7px; height: 7px; border-radius: 50%; background: var(--hw-red); }
 .dot > .cat-dot { display: block; }

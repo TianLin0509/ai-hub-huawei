@@ -35,7 +35,7 @@ test('接线：改用终端方式时先尝试留住输入栏，留住了就不�
   const src = fs.readFileSync(path.join(__dirname, '../renderer/renderer.js'), 'utf8');
   assert.match(src, /const heldComposer = session\?\.suspendReason === 'serve-fallback' && holdComposerForFallback\(sessionId\);\s+if \(!heldComposer\) \{/);
   assert.match(src, /if \(heldComposer\) wakeSurface\.begin\(sessionId, 'fallback'\);/);
-  assert.match(src, /reasonKey === 'codeagent-serve-fallback' \|\| payload\.fallbackFailed === true\)\) failHeldFallback\(/);
+  assert.match(src, /reasonKey === 'codeagent-serve-fallback' \|\| payload\.fallbackFailed === true\)\) restartInPlaceFailed\(/);
   assert.match(src, /if \(heldComposer && !heldCaret\) _wakeRefocus\.delete\(sessionId\);/, '等组字时点了别处，换输入栏不把光标抢回来');
 });
 test('DeepSeek 卡片改终端没成：失败通知带标记，界面才会收起「正在唤醒」、给重试；成功不带', async () => {

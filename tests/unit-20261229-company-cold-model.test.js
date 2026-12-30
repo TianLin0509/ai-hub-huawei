@@ -60,14 +60,18 @@ test('先读取启动配置、再刷新目录，未点名的成员取当时可�
   assert.equal(qwen.defaultQwenModel(config, {}, { dataDir: dir }), 'hub-company/GLM-5.2-WX');
 });
 
-test('千问点名的型号不可用时不能改用另一款，仍接受同名与旧列表中的千问占位符', t => {
+test('千问当场点名的型号不可用时报错不换；恢复等默认路径换成可用的并带回换了什么；仍接受同名与旧列表中的千问占位符', t => {
   const { dir, save } = fixture(t);
   save();
   const config = api.applyCompanyConfig({}, raw);
   const routes = qwen.availableRoutes(config, {}, { dataDir: dir });
   for (const name of ['hub-company/GLM-5.2-WX', 'deepseek-v4.1-flash-9999']) {
-    assert.throws(() => qwen.resolveLaunch({ id: 'named', model: qwen.groupDefaultModel(name, routes) }, config, dir, {}),
+    const model = qwen.groupDefaultModel(name, routes);
+    assert.throws(() => qwen.resolveLaunch({ id: 'named', model, strictModel: true }, config, dir, {}),
       e => e.code === 'MODEL_NOT_IN_CATALOG' && e.notSent === true);
+    const launch = qwen.resolveLaunch({ id: 'named', model }, config, dir, {});
+    assert.deepEqual(launch.modelChange, { from: name.replace('hub-company/', ''), to: launch.modelId });
+    assert.ok(current.includes(launch.modelId));
   }
   assert.equal(qwen.resolveLaunch({ id: 'named', model: 'hub-company/' + current[1] }, config, dir, {}).modelId, current[1]);
   assert.equal(qwen.groupDefaultModel('qwen3.8-max', routes), 'hub-company/Glm-5.3');
@@ -109,7 +113,7 @@ test('建群界面查询时端点已存在，签名或首轮目录未完成都�
   assert.deepEqual(proxy.companyModelIds(dir), current);
 });
 
-test('旧 DSH 首选已下架仍能枚举公司线路，没点名用当前默认，点名不改，旧设置不覆盖', t => {
+test('旧 DSH 首选已下架仍能枚举公司线路，没点名用当前默认，当场点名不改，旧设置不覆盖', t => {
   const { dir, save } = fixture(t);
   const old = 'GLM-5.2-WX';
   const config = api.applyCompanyConfig({}, { acp: { companyApi: { backend: 'proxy', model: old } } });
@@ -119,8 +123,10 @@ test('旧 DSH 首选已下架仍能枚举公司线路，没点名用当前默认
   assert.deepEqual(route?.models, current);
   assert.equal(qwen.defaultQwenModel(config, {}, opts), 'hub-company/Glm-5.3');
   assert.equal(qwen.resolveLaunch({ id: 'new', model: 'hub-company/' + current[1] }, config, dir, {}).modelId, current[1]);
-  assert.throws(() => qwen.resolveLaunch({ id: 'old', model: 'hub-company/' + old }, config, dir, {}), { code: 'MODEL_NOT_IN_CATALOG' });
-  assert.throws(() => proxy.dshRoute({ ...opts, model: old }), { code: 'MODEL_NOT_IN_CATALOG' });
+  assert.throws(() => qwen.resolveLaunch({ id: 'old', model: 'hub-company/' + old, strictModel: true }, config, dir, {}), { code: 'MODEL_NOT_IN_CATALOG' });
+  assert.throws(() => proxy.dshRoute({ ...opts, model: old, strict: true }), { code: 'MODEL_NOT_IN_CATALOG' });
+  assert.equal(qwen.resolveLaunch({ id: 'old', model: 'hub-company/' + old }, config, dir, {}).modelId, 'Glm-5.3', '恢复旧会话换成同家族可用的');
+  assert.equal(proxy.dshRoute({ ...opts, model: old }).model, 'Glm-5.3');
   assert.equal(config.dshApiModel, old);
   save([...current, old]);
   assert.equal(qwen.defaultQwenModel(config, {}, opts), 'hub-company/' + old);

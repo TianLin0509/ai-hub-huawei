@@ -365,6 +365,9 @@ class SessionSearchService {
   }
 
   transcriptFor(request = {}) { return this._request('transcript', { request }); }
+  // 至少完整整理过一遍才算：首次建到一半退出，重开后库里有东西，但只有最近几个月
+  isReady() { return this._status.ready === true && this._status.lastRefreshAt > 0; }
+  yearNotes(request = {}) { return this._request('year-notes', { request }); }
 
   refresh(snapshot = {}, options = {}) {
     return this._request('refresh', { snapshot, force: options.force === true, immediate: options.immediate === true });

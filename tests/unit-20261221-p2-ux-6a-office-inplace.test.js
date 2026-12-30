@@ -156,8 +156,8 @@ test('6-A 分身页（含 Codex P1-2）：就地选模型阻断冒泡防误关�
   assert.match(src, /clearLoginFocus\(\);/);
   assert.match(src, /ipcRenderer\.on\?\.\('company-api:changed', onChanged\)/);
   assert.match(src, /ipcRenderer\.removeListener\?\.\('company-api:changed', onChanged\)/);
-  // 红线守护：免确认自动回复确认框与勾选仍在，未静默跳过
-  assert.match(src, /<h2>开启免确认自动回复？<\/h2>/);
+  // 红线守护：免确认自动回复确认框与勾选仍在，未静默跳过（兼容个人号与机器人分身双标题）
+  assert.match(src, /<h2>\$\{isBot \? `确认开启机器人「\$\{esc\(b\.botName\)\}」自动回群？` : '开启免确认自动回复？'\}<\/h2>/);
   assert.match(src, /auto-ack/);
 });
 

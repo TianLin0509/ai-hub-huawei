@@ -40,11 +40,12 @@ function inherited(lead) {
 function forBackend(backend, sources, source) {
   if (!source) return backend;
   if (!backend || backend.installed === false) return backend;
-  if (backend.companyRoute !== true) return { ...backend, ready: false, models: [], unavailableReason: '仅支持公司模型。' };
+  // 点名的来源由 launch(source) 只给这个成员带上，不看这个工具自己的全局接入方式。
+  if (!['claude', 'codex', 'deepseek-acp'].includes(backend.kind)) return { ...backend, ready: false, models: [], unavailableReason: '仅支持公司模型。' };
   const row = sources.find(s => s.id === source);
   if (!row) return { ...backend, ready: false, models: [], defaultModel: '', routeLabel: '原来源不可用',
     unavailableReason: '所选公司来源不可用，请查 hub team accounts 的 sources。不自动更换。' };
-  return { ...backend, ready: true, routeLabel: row.label, models: row.models, defaultModel: row.defaultModel, unavailableReason: '' };
+  return { ...backend, companyRoute: true, ready: true, routeLabel: row.label, models: row.models, defaultModel: row.defaultModel, unavailableReason: '' };
 }
 function launch(source) {
   if (!source || !require('./coding-driver').enabled()) return {};

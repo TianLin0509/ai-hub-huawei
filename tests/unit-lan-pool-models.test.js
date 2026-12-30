@@ -73,11 +73,12 @@ test('共享主机更新模型后，三种工具和网关实际请求都保留�
   assert.equal(catalog.readCache(dataDir), null);
 });
 
-test('已连接的旧客户端首次刷新即同步，未变更不重写，换机失败保留原配置，缺少指定版本时拒绝降级', async t => {
+test('已连接的旧客户端首次刷新即同步，未变更不重写，换机失败保留原配置，当场点名缺少的版本时拒绝降级', async t => {
   const { dataDir, service, invite, args, setModels, calls } = await pair(t, [old]);
   pool.write(dataDir, { client: { enabled: true, ...invite } });
   await service.snapshot({ force: true });
-  assert.throws(() => proxy.dshRoute(args), /共享主机/);
+  assert.throws(() => proxy.dshRoute({ ...args, strict: true }), /共享主机/);
+  assert.equal(proxy.dshRoute(args).model, old, '恢复旧会话换成主机现有的同家族型号');
   setModels([current]);
   await service.snapshot({ force: true });
   assert.equal(proxy.dshRoute(args).model, current);
@@ -163,7 +164,7 @@ test('升级后首轮刷新前可以检查配置，主机换版后只在目录�
     service, clearConfig: () => events.push('clear'), changed: () => events.push('changed'),
   });
   for (const kind of ['claude', 'codex']) assert.doesNotThrow(() => api.assertLaunchConfigured(kind, initial, { model: current }));
-  assert.throws(() => proxy.dshRoute({ dataDir, model: current }), /共享主机/);
+  assert.equal(proxy.dshRoute({ dataDir, model: current }).model, current, '主机清单还没回来：不判断，原样往下传');
   const original = pool.quotaSnapshot;
   t.mock.method(pool, 'quotaSnapshot', (...args) => ({ ...original(...args), models: [current] }));
   await service.snapshot({ force: true });
@@ -173,13 +174,14 @@ test('升级后首轮刷新前可以检查配置，主机换版后只在目录�
   for (const kind of ['claude', 'codex']) {
     assert.doesNotThrow(() => api.assertLaunchConfigured(kind, initial, { model: current }));
     assert.doesNotThrow(() => api.assertLaunchConfigured(kind, initial, {}));
-    assert.throws(() => api.assertLaunchConfigured(kind, initial, { model: old }), /共享主机/);
+    assert.throws(() => api.assertLaunchConfigured(kind, initial, { model: old, strictModel: true }), /共享主机/);
+    assert.doesNotThrow(() => api.assertLaunchConfigured(kind, initial, { model: old }));
   }
   const refreshed = config.getConfig();
   for (const kind of ['claude', 'codex', 'dsh']) assert.equal(refreshed[kind + 'ApiModel'], current);
   assert.equal(raw.providers.claude.model, old);
-  assert.throws(() => proxy.applyClaudeEnv({}, { dataDir, model: old }), /共享主机/);
-  assert.throws(() => proxy.applyCodexEnv({}, { dataDir, projectDir: dataDir, model: old }), /共享主机/);
+  assert.equal(proxy.applyClaudeEnv({}, { dataDir, model: old }), current);
+  assert.throws(() => proxy.launchModel(old, { dataDir, strict: true }), /共享主机/);
 });
 
 test('启动中心只重置已从共享主机下线的选项，保留用户可用的选择、其他来源和本机选择', () => {

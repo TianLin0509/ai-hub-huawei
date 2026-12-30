@@ -111,6 +111,7 @@ class CompanyProxyService {
       // API 网关：是否配置好、哪些会话首包前在排队（session tag -> { waitedMs, attempt }），给会话里的「网关排队中」提示用。
       gateway: s?.gateway || { configured: false, waiting: {} },
       catalogPending: s?.modelCatalog?.initializing === true,
+      catalogError: s?.modelCatalog?.source === 'builtin' ? (s?.modelCatalog?.lastError || null) : null,
       zone: s?.zone || null, chosenZone: this.proxy().chosenZone(this.dataDir), firstInit: s?.firstInit || null,
       sessionAccounts: this.sessionAccounts(s?.router?.assignments),
       // 会话 → 号 id：侧栏额度按反代会话实际用的号显示（renderer/company-route-view.js quotaTarget），不显示在界面文字里。
@@ -217,6 +218,10 @@ class CompanyProxyService {
     }
     if (pendingCatalog(status)) return { ...status, state: 'not-ready', code: 'CATALOG_PENDING',
       message: '公司模型反代还没准备好，模型列表仍在加载，这次没有建会话。请稍后再试。' };
+    if (waitForCatalog && status.state === 'running' && status.catalogError) {
+      return { ...status, state: 'not-ready', code: 'CATALOG_FAILED',
+        message: `公司模型反代还没读到模型列表（${status.catalogError}），这次没有建会话。请稍后再试。` };
+    }
     return status;
   }
 

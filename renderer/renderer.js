@@ -44,7 +44,6 @@ const {
   claudeSessionAccountMeta,
   sessionModelId,
   supportsForkSession,
-  supportsRecoverableSession,
 } = require('../core/session-capabilities.js');
 const {
   buildComposerRailModel,
@@ -1137,6 +1136,11 @@ const FONT_SIZE_KEY = 'claude-hub-font-size';
 const FONT_SIZE_MIN = 10;
 const FONT_SIZE_MAX = 28;
 let displayPresets = null;
+// 本地存储写满或只读时 setItem 会抛错。这些设置启动时就会写一次，写不进去只影响下次启动，不能让整个界面脚本停下。
+function saveLocalSetting(key, value) {
+  try { localStorage.setItem(key, value); }
+  catch (error) { console.warn('[local-setting] 没存下，本次运行仍然生效：', key, error?.message); }
+}
 let currentFontSize = parseInt(localStorage.getItem(FONT_SIZE_KEY), 10);
 if (!currentFontSize || isNaN(currentFontSize)) currentFontSize = 16;
 let currentTerminalFontSize = currentFontSize;
@@ -1145,7 +1149,7 @@ function setFontSize(size) {
   size = Math.max(FONT_SIZE_MIN, Math.min(FONT_SIZE_MAX, size));
   if (size === currentFontSize) return;
   currentFontSize = size;
-  if (!displayPresets || displayPresets.mode === 'desktop') localStorage.setItem(FONT_SIZE_KEY, String(size));
+  if (!displayPresets || displayPresets.mode === 'desktop') saveLocalSetting(FONT_SIZE_KEY, String(size));
   displayPresets?.record('fontSize',size);
   // 2026-05-09 主区 zoom 联动：卡片视图 / 启动器 / AI 群聊 fullscreen 等通过 CSS calc(... * --main-zoom) 跟随
   // 写到 :root（documentElement），让 AI 群聊（#meeting-room-panel，#terminal-panel 的兄弟节点）也能继承
@@ -1187,7 +1191,7 @@ function applyZoom(percent) {
   percent = normalizeZoomPercent(percent);
   currentZoom = percent;
   webFrame.setZoomFactor(percent / 100);
-  if (!displayPresets || displayPresets.mode === 'desktop') localStorage.setItem(ZOOM_PERCENT_KEY, String(percent));
+  if (!displayPresets || displayPresets.mode === 'desktop') saveLocalSetting(ZOOM_PERCENT_KEY, String(percent));
   displayPresets?.record('zoomPercent',percent);
   // Re-fit the active xterm so terminal cols/rows match the new render size.
   const active = activeSessionId && terminalCache.get(activeSessionId);
@@ -1908,7 +1912,7 @@ async function selectMeeting(meetingId, opts = {}) {
   if (terminalPanelEl) terminalPanelEl.classList.remove('home-active');
   if (window.__xresearchHide) window.__xresearchHide(); // 2026-07-23 投研面板互斥
   if (window.__studyHide) window.__studyHide(); // 2026-09-01 学习面板互斥
-  if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__qingzhouHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.();
+  if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__qingzhouHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.(); window.__annualBadgesHide?.();
   if (window.__writingHide) window.__writingHide(); // 2026-09-30 写作面板互斥
   window.__companyRoomsHide?.(); window.__profileHide?.();
   window.__rulesHide?.(); // 独立页面互斥
@@ -1979,8 +1983,9 @@ async function selectMeeting(meetingId, opts = {}) {
         && Array.isArray(workflow.steps) && workflow.steps.length
       );
       // Background navigation retains lazy serial wake. Explicit sidebar opening
-      // wakes every dormant member, including unselected workflow participants.
-      shouldWakeMembers ||= !usesLazySerialWake;
+      // wakes every dormant member, including unselected workflow participants,
+      // unless caller explicitly disabled member wake (e.g. read-only inspection).
+      if (opts.wakeDormantMembers !== false) shouldWakeMembers ||= !usesLazySerialWake;
     }
     // 群聊怎么快怎么来（2026-12-09）：群醒着、个别成员休眠了，打开群时就唤醒它，不等到发消息时才现场唤醒（最长 60 秒）。
     // 只唤醒当前打开的这个群；工作流群照旧按需唤醒；用户自己休眠的不叫醒；这个群上次唤醒失败后 5 分钟内不再自动重试。
@@ -8228,7 +8233,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       modelChip.classList.toggle('switching', !!rail.model.pending);
       modelChip.title = webRoute
         ? '通过 ChatGPT 网页回答，本地 Codex 执行工具。点击调整网页档位或打开专用设置。'
-        : `${rail.model.id || rail.model.label}${session?.codeagentActualModel && session.codeagentActualModel !== (rail.model.id || rail.model.label) ? ` · 最近一轮实际是 ${session.codeagentActualModel}` : ''}${session?.codeagentPoolAccount ? ` · 号池账号 ${session.codeagentPoolLabel || ''}` : ''}${actualStatus ? ` · ${actualStatus}` : ''} — 点击切换模型`;
+        : `${rail.model.id || rail.model.label}${session?.codeagentPoolAccount ? ` · 号池账号 ${session.codeagentPoolLabel || ''}` : ''}${actualStatus ? ` · ${actualStatus}` : ''} — 点击切换模型`;
       modelChip.disabled = false;
       const logoClass = `composer-model-logo ${modelClass(rail.model.id || require('../core/codeagent-models').iconModelId(session))}`.trim();
       if (modelChipLogo.className !== logoClass) modelChipLogo.className = logoClass;
@@ -9522,7 +9527,7 @@ async function selectSession(id, opts = {}) {
   }
   if (window.__xresearchHide) window.__xresearchHide(); // 2026-07-23 投研面板互斥
   if (window.__studyHide) window.__studyHide(); // 2026-09-01 学习面板互斥
-  if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__qingzhouHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.();
+  if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__qingzhouHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.(); window.__annualBadgesHide?.();
   if (window.__writingHide) window.__writingHide(); // 2026-09-30 写作面板互斥
   window.__companyRoomsHide?.(); window.__profileHide?.();
   window.__rulesHide?.(); // 独立页面互斥
@@ -12084,7 +12089,7 @@ document.getElementById('btn-meeting-trash')?.addEventListener('click', () => re
 // 启动时 state.json 读坏：主进程已改用 state.json.bak（或两份都不可用），这里常驻提示，不让用户以为会话和群聊凭空没了（负责人 #1075）。
 void ipcRenderer.invoke('state:load-recovery').then(info => {
   const text = require('./state-recovery-notice').message(info);
-  if (text) require('./ui-feedback').showHubAlert(text, { document, sticky: true, title: '会话总表读坏了，已尽量找回' });
+  if (text) require('./ui-feedback').showHubAlert(text, { document, sticky: true, title: info.tailRestored ? '历史会话已找回' : '会话总表读坏了，已尽量找回' });
 }).catch(() => {});
 ipcRenderer.on('session-notice', (_event, payload) => handleSessionNotice(_event, payload));
 function handleSessionNotice(_event, payload = {}) {
@@ -12095,7 +12100,7 @@ function handleSessionNotice(_event, payload = {}) {
     if (typeof noticeGate !== 'undefined') { noticeGate.forget(undefined, payload.dismissKey); noticeGate.forget(undefined, payload.dismissKey + ':'); }
   }
   if (!payload || !payload.message) return;
-  if (payload.level === 'error' && (payload.reasonKey === 'codeagent-serve-fallback' || payload.fallbackFailed === true)) failHeldFallback(payload.sessionId, payload.message);
+  if (payload.level === 'error' && (payload.reasonKey === 'codeagent-serve-fallback' || payload.fallbackFailed === true)) restartInPlaceFailed(payload.sessionId, payload.message);
   const session = payload.sessionId ? sessions.get(payload.sessionId) : null;
   const infoNotes = require('./session-info-notes');
   // 会话刚启动时主进程的说明（如 Claude PTY 连接说明）比 session-created 先到，界面还没有这个会话：
@@ -13089,7 +13094,7 @@ const initialCollapsed = localStorage.getItem(SIDEBAR_KEY) === '1';
 applySidebarCollapsed(initialCollapsed);
 function toggleSidebar() {
   const next = !appContainerEl.classList.contains('sidebar-collapsed');
-  localStorage.setItem(SIDEBAR_KEY, next ? '1' : '0');
+  saveLocalSetting(SIDEBAR_KEY, next ? '1' : '0');
   applySidebarCollapsed(next);
 }
 btnExpandEl.addEventListener('click', toggleSidebar);
@@ -13126,7 +13131,7 @@ function escapeToHome() {
   window.hubWorkspaces?.close();
   if (window.__xresearchHide) window.__xresearchHide();
   if (window.__studyHide) window.__studyHide();
-  if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__qingzhouHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.();
+  if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__qingzhouHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.(); window.__annualBadgesHide?.();
   if (window.__writingHide) window.__writingHide(); // 2026-09-30 写作面板互斥
   window.__companyRoomsHide?.(); window.__profileHide?.();
   window.__rulesHide?.(); // 独立页面互斥
@@ -13269,6 +13274,17 @@ if (require('../core/company-assistant/gate').companyAssistantEnabled()) {
     window.__companyRoomsHide = () => companyRoomsPage.close();
     window.__companyMeetingHide = () => companyMeetingPage.close();
     window.__companyAssistantHide = () => companyAssistantPage.close();
+    // 「年度徽章」（年末限定，2026-12-22）：独立页签；非年末季入口收起，助理页头的按钮照旧能打开。
+    const annualBadgesPage = require('./annual-badges-page').createAnnualBadgesPage({
+      document, window, ipcRenderer,
+      closeOtherPanels: () => {
+        window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close();
+        require('./fullpage-hide').hideOtherFullPages(window, '__annualBadgesHide');
+      },
+      showMessage: message => showToast(message),
+    });
+    window.__annualBadgesHide = () => annualBadgesPage.close();
+    window.__annualBadgesShow = () => annualBadgesPage.open();
     companyPptPage = require('./company-ppt-page').createCompanyPptPage({
       document, window, ipcRenderer, openSession: id => selectSession(id, { forceScrollBottom: true }), hasSession: id => sessions.has(id),
       closeOtherPanels: () => { window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close(); },
@@ -13494,7 +13510,7 @@ try {
 } catch (error) { console.warn('[web-sessions] AI 网页未启动：', error.message); }
 document.getElementById('btn-team')?.remove();
 // 分身 Beta（2026-11-19 起公开版也带）：只在公司电脑上有服务；问到了才把入口亮出来。
-{
+try {
   const avatarButton = document.getElementById('btn-avatar');
   // 分身页脚本（约 155 KB）第一次点开时才加载（包5#3）；加载出错给一句原因，再点一次「分身」即重试。
   let avatarPage = null;
@@ -13519,10 +13535,10 @@ document.getElementById('btn-team')?.remove();
     if (!avatarButton) return;
     if (state?.missing) avatarButton.remove(); else { avatarButton.hidden = false; avatarButton.style.display = ''; }
   }).catch(() => avatarButton?.remove());
-}
+} catch (error) { console.warn('[avatar-page] 分身入口未启动：', error && error.message); }
 // 团队 Beta（团队 tab v2，2026-12-06）：问队友的分身，对方电脑起会话作答、回复自动送回。只在公司版有服务；问到了才亮出入口。
 let initialTeammatesReady = Promise.resolve(null);
-{
+try {
   const teammatesPage = require('./teammates-page').createTeammatesPage({
     document, window, ipcRenderer, selectSession: id => selectSession(id, { forceScrollBottom: true }),
     closeOtherPanels: () => {
@@ -13534,9 +13550,9 @@ let initialTeammatesReady = Promise.resolve(null);
   window.__teammatesHide = () => teammatesPage.close();
   window.__teammatesShow = mateId => teammatesPage.open(mateId ? { mateId } : undefined);
   initialTeammatesReady = teammatesPage.init();
-}
+} catch (error) { console.warn('[teammates] 团队页未启动：', error && error.message); }
 // 员工助手 Beta（2026-11-26）：一键让员工助手用上 HUB-H 的公司模型。只在公司版有服务；问到了才把入口亮出来。
-{
+try {
   const weclawButton = document.getElementById('btn-weclaw');
   const weclawPage = require('./weclaw-page').createWeclawPage({
     document, window, ipcRenderer,
@@ -13552,10 +13568,10 @@ let initialTeammatesReady = Promise.resolve(null);
     if (!weclawButton) return;
     if (state?.missing) weclawButton.remove(); else { weclawButton.hidden = false; weclawButton.style.display = ''; }
   }).catch(() => weclawButton?.remove());
-}
+} catch (error) { console.warn('[weclaw] 员工助手页未启动：', error && error.message); }
 document.getElementById('btn-qingzhou')?.remove();
 // 技能广场（2026-11-27）：左栏「规则」组里的「广场」。员工助手、AgentCenter、本机各家 AI 的技能一处找、一处装。
-{
+try {
   const skillPlaza = require('./skill-plaza-page').createSkillPlazaPage({
     companyMarket: require('../core/distribution').target === 'company',
     document, window, ipcRenderer,
@@ -13570,11 +13586,11 @@ document.getElementById('btn-qingzhou')?.remove();
   document.getElementById('btn-skill-plaza')?.addEventListener('click', () => skillPlaza.open());
   // 「管理」：主进程让界面打开现有的「资源 → 工具」（打开后广场自己收起）。
   ipcRenderer.on('skill-plaza:open-manage', () => window.hubWorkspaces?.open('resources', 'tools'));
-}
+} catch (error) { console.warn('[skill-plaza] 技能广场未启动：', error && error.message); }
 const openConfigModal = configModal.open;
 window.__hubOpenConfigModal = openConfigModal; // 截图与验收脚本用（tests/capture-i18n-cdp.js）
 // 设置弹窗顶部的「搜设置和功能」（2026-11-20 体验 1）：与 Ctrl+K 同一份功能索引。
-require('./feature-search.js').mountSettingsSearch({ document, window, showMessage: message => showToast(message) });
+try { require('./feature-search.js').mountSettingsSearch({ document, window, showMessage: message => showToast(message) }); } catch (error) { console.warn('[settings-search] 设置搜索未启动：', error && error.message); }
 // 右下角回执小卡上的齿轮：打开配置并停在「桌面回执」（2026-11-11）。
 ipcRenderer.on('desktop-notification:open-settings', async () => {
   try { await openConfigModal(); } catch (_) {}
@@ -13877,7 +13893,7 @@ ipcRenderer.on('session-created', async (_e, { session }) => {
   // 2026-09-02：session-created 会直接亮出终端面板，但此前只隐藏了群聊面板。
   // 主区是 flex 容器，学习面板若还开着就会和终端并排各占一半。
   if (window.__studyHide) window.__studyHide();
-  if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__qingzhouHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.();
+  if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__qingzhouHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.(); window.__annualBadgesHide?.();
   if (window.__writingHide) window.__writingHide(); // 2026-09-30 写作面板互斥
   window.__companyRoomsHide?.(); window.__profileHide?.();
   window.__rulesHide?.(); // 独立页面互斥
@@ -14148,13 +14164,23 @@ ipcRenderer.on('session-restored', (_e, { session: meta } = {}) => {
   schedulePersist();
 });
 
+// 群里移除成员后的界面收尾（与侧栏右键删除成员一致）：休眠成员没有 session-closed，要自己从列表去掉再保存。
+window.forgetRemovedMember = sid => {
+  require('./card-edit-resend').clearStoppedTurns(window.localStorage, sid);
+  sessions.delete(sid);
+  require('./sticky-notice').removeSessionNotices(document, sid);
+  if (activeSessionId === sid) activeSessionId = null;
+  renderSessionList();
+  schedulePersist();
+};
+
 ipcRenderer.on('session-closed', (_e, { sessionId, exitInfo, requested }) => {
   releaseClosedSessionView(sessionId);
   const closing = sessions.get(sessionId);
   // 只管普通会话：群聊成员会话的生命周期由会议室自己管，把它们一并留下
   // 会改变群聊的行为，而那是本卡完全无关的地盘。
   if (!requested && closing && !closing.meetingId
-      && closing.status !== 'dormant' && supportsRecoverableSession(closing)) {
+      && require('../core/session-capabilities').keepsRecordOnExit(closing)) {
     markSessionProcessLost(sessionId, exitInfo);
     return;
   }
@@ -14514,14 +14540,29 @@ function schedulePersist() {
   const delay = Math.max(PERSIST_DELAY_MS, lastPersistSentAt + PERSIST_MIN_INTERVAL_MS - Date.now());
   persistDebounceTimer = setTimeout(() => { persistDebounceTimer=null; persistWorkscene(); }, delay);
 }
+const dormantRows = require('./dormant-hydration');
+const dormantHydration = dormantRows.createDormantHydration({ onReady: () => schedulePersist() });
+const dormantMeetingHydration = dormantRows.createDormantHydration({ onReady: () => schedulePersist(), label: '群聊', idOf: row => row?.id });
+// 读取出错的记录：保存时交回盘上原样，只带上用户改过的置顶 / 置底。
+const damagedRecord = (raw, shown) => ({ ...raw, pinned: !!shown.pinned, bottomed: !!shown.bottomed && !shown.pinned });
 function persistWorkscene(flush = false, forceFull = false) {
+    if (!dormantHydration.canPersist()) return flush ? Promise.resolve({ ok: true, skipped: true }) : undefined;
+    if (!dormantMeetingHydration.canPersist()) return flush ? Promise.resolve({ ok: true, skipped: true }) : undefined;
     if (flush && persistDebounceTimer) { clearTimeout(persistDebounceTimer);persistDebounceTimer=null; }
     if (telemetryPersistTimer) { clearTimeout(telemetryPersistTimer); telemetryPersistTimer = null; } // 这次保存已带上最新遥测
     lastPersistSentAt = Date.now();
     const list = [];
     for (const s of sessions.values()) {
-      // 持久化白名单：AI 群聊会议 + 所有 AI kind（含 -resume 变体）。新增 AI 由 ai-kinds.js 单一真理源覆盖。
-      if (!s.meetingId && !isAiKind(s.kind) && s.kind !== 'claude-resume' && !(typeof s.kind === 'string' && s.kind.endsWith('-resume'))) continue;
+      const damaged = s.status === 'dormant' && dormantHydration.rawOf(s);
+      if (damaged) { list.push(cachePersistedSession(s, shown => damagedRecord(damaged, shown))); continue; }
+      // 持久化白名单：AI 群聊会议 + 所有 AI kind（含 -resume 变体）。盘上已有的历史会话若种类不认识（旧版或未来版本写的），原样保留不误删。
+      if (!s.meetingId && !isAiKind(s.kind) && s.kind !== 'claude-resume' && !(typeof s.kind === 'string' && s.kind.endsWith('-resume'))) {
+        if (s.status === 'dormant' && dormantHydration.isPersisted?.(s)) {
+          const raw = dormantHydration.rawRecordOf?.(s) || { ...s, hubId: s.id };
+          list.push(cachePersistedSession(s, shown => damagedRecord(raw, shown)));
+        }
+        continue;
+      }
       const project = s => ({
         hubId: s.id,
         title: s.title, titleRevision: Number(s.titleRevision) || 0,
@@ -14652,7 +14693,7 @@ function persistWorkscene(flush = false, forceFull = false) {
     //   scene='general'，所有 AI 群聊退化为通用场景（投研 ResearchAgent MCP 不挂入）。
     //   修：补全所有 createMeeting 写入 + setMeetingContext 维护的持久化字段。
     //   main.js persist-sessions handler 端加了 fallback 兜底，但渲染端先把字段补全是第一道防线。
-    const meetingList = Object.values(meetings).map(m => cachePersistedMeeting(m, m => ({
+    const projectMeeting = m => ({
       id: m.id, type: 'meeting', title: m.title, titleRevision: Number(m.titleRevision) || 0, subSessions: m.subSessions,
       layout: m.layout, focusedSub: m.focusedSub, syncContext: m.syncContext,
       sendTarget: m.sendTarget, createdAt: m.createdAt, lastMessageTime: m.lastMessageTime,
@@ -14673,7 +14714,11 @@ function persistWorkscene(flush = false, forceFull = false) {
       completionNotificationEnabled: m.completionNotificationEnabled === true,
       // 群级「回答来源」（2026-12-06）：只存 file / transcript，默认存 null；主进程以自己的值为准。
       answerSource: m.answerSource === 'file' || m.answerSource === 'transcript' ? m.answerSource : null,
-    })));
+    });
+    const meetingList = Object.values(meetings).map(m => {
+      const damaged = dormantMeetingHydration.rawOf(m);
+      return cachePersistedMeeting(m, damaged ? shown => damagedRecord(damaged, shown) : projectMeeting);
+    });
     // 显式保存后：主进程不留底稿，这边也清掉引用缓存，下一次一律整份、不会因引用相同被跳过（审查建议 2）。
     if (flush) { persistBaseSeq = 0; previousPersistedSessions = null; previousPersistedMeetings = null; return ipcRenderer.invoke('persist-sessions:flush', list, meetingList); }
     if (previousPersistedSessions && meetingList.length === previousPersistedMeetings.length
@@ -14703,11 +14748,23 @@ window.schedulePersist = schedulePersist;
 // the persist throttle, so the final save carries the last few seconds.
 // The ack goes out after persist-sessions on the same channel order, so Main
 // knows the workscene arrived before it runs the final save.
-ipcRenderer.on('hub:flush-workscene', (_event, { requestId } = {}) => {
+ipcRenderer.on('hub:flush-workscene', (_event, { requestId, strict = false } = {}) => {
   if (persistDebounceTimer) { clearTimeout(persistDebounceTimer); persistDebounceTimer = null; }
-  // 关 Hub 前的最后一次保存发整份：不依赖主进程手里的底稿，序号对不上也不会丢最后几秒。
-  try { previousPersistedSessions = null; persistWorkscene(false, true); }
-  finally { ipcRenderer.send('hub:flush-workscene:done', requestId); }
+  if (!strict) {
+    // 关 Hub 前的最后一次保存发整份：不依赖主进程手里的底稿，序号对不上也不会丢最后几秒。
+    try { previousPersistedSessions = null; persistWorkscene(false, true); }
+    finally { ipcRenderer.send('hub:flush-workscene:done', requestId); }
+    return;
+  }
+  Promise.resolve().then(() => {
+    previousPersistedSessions = null;
+    return persistWorkscene(true, true);
+  }).then(
+    res => ipcRenderer.send('hub:flush-workscene:done', requestId, res && res.skipped
+      ? { ok: false, error: '历史会话列表尚未加载完成，暂不重启以免覆盖数据' }
+      : { ok: true }),
+    err => ipcRenderer.send('hub:flush-workscene:done', requestId, { ok: false, error: err && err.message ? err.message : String(err) })
+  );
 });
 
 // 等任务答完再退出 / 重启的等待条（Issue #181）
@@ -15366,18 +15423,23 @@ function dormantSessionFromMeta(meta) {
     Promise.resolve(promise).catch(() => null),
     new Promise(resolve => { const t = setTimeout(() => resolve(null), ms); t.unref?.(); }),
   ]);
+  // 启动各步互不牵连：一步出错只记日志、跳过这一步，后面的侧栏、就绪信号和点击回放照常执行。
+  const bootStep = (name, fn) => {
+    try { return fn(); }
+    catch (error) { console.error(`[boot] ${name} 出错，已跳过：`, error); return undefined; }
+  };
   let usageCacheTimedOut = false;
   const usageCachePromise = ipcRenderer.invoke('get-usage-cache').then(
     cached => ({ ok: true, cached }),
     () => ({ ok: false, cached: null }),
   );
-  const [existing, persisted, dormantMeetings, , , , usageBoot] = await Promise.all([
+  const [liveRows, persisted, dormantMeetings, , , , usageBoot] = await Promise.all([
     ipcRenderer.invoke('get-sessions').catch(() => []),
     ipcRenderer.invoke('get-dormant-sessions').catch(() => null),
     ipcRenderer.invoke('get-dormant-meetings').catch(() => null),
     withBootTimeout(initialSidebarFoldersReady, 600),
     withBootTimeout(initialSidebarArchiveReady, 600),
-    withBootTimeout(sessionListRenderer.whenAutoSourcesReady?.(), 600),
+    withBootTimeout(bootStep('auto-sources', () => sessionListRenderer.whenAutoSourcesReady?.()), 600),
     Promise.race([
       usageCachePromise,
       new Promise(resolve => { const t = setTimeout(() => { usageCacheTimedOut = true; resolve(null); }, 600); t.unref?.(); }),
@@ -15387,36 +15449,47 @@ function dormantSessionFromMeta(meta) {
       650,
     ),
   ]);
+  const existing = (Array.isArray(liveRows) ? liveRows : []).filter(s => s?.id);
   traceRendererStartup(`init ipc done existing=${existing.length} persisted=${persisted && Array.isArray(persisted.sessions) ? persisted.sessions.length : 0} meetings=${Array.isArray(dormantMeetings) ? dormantMeetings.length : 0}`);
 
   let migratedLegacyBranchTitles = 0;
   let healedUnsafeSessionModels = 0;
   for (const s of existing) {
-    const migrated = migrateLegacyBranchSessionMeta(s);
-    if (migrated !== s) migratedLegacyBranchTitles += 1;
-    const current = nativeSessionBootstrap.merge(migrated, sessions.get(migrated.id));
-    if (current) sessions.set(migrated.id, current);
+    try {
+      const migrated = migrateLegacyBranchSessionMeta(s);
+      if (migrated !== s) migratedLegacyBranchTitles += 1;
+      const current = nativeSessionBootstrap.merge(migrated, sessions.get(migrated.id));
+      if (current) sessions.set(migrated.id, current);
+    } catch (error) {
+      console.error('[boot] 一个运行中的会话按主进程原样显示：', String(s.id).slice(0, 8), error);
+      if (!sessions.has(s.id)) sessions.set(s.id, s);
+    }
   }
 
-  if (persisted && Array.isArray(persisted.sessions)) {
-    for (const meta of persisted.sessions) {
+  // run 自己逐条隔离；外层只防意外，出错时门闩不打开，不会把不全的列表存回去。
+  bootStep('restore-sessions', () => dormantHydration.run(persisted?.sessions, {
+    skip: meta => sessions.has(meta.hubId) || nativeSessionBootstrap.removed(meta.hubId),
+    hydrate: meta => {
+      dormantRows.assertSessionRow(meta);
       const migratedMeta = migrateLegacyBranchSessionMeta(meta);
       if (migratedMeta !== meta) {
         Object.assign(meta, migratedMeta);
         migratedLegacyBranchTitles += 1;
       }
-      if (sessions.has(meta.hubId) || nativeSessionBootstrap.removed(meta.hubId)) continue;
       // 2026-05-05 dormant 加载 fallback：state.json 里历史 dormant session 的
       // currentModel 大量为 null（main.js:2694 RESUME_META_FIELDS 字段名拼错导致
       // 一旦写入 null 就永久污染，已在同次提交修）。这里给老污染数据按 kind 推断
       // 一个合理默认（model-options.js 清单首项），避免唤醒时 spawn 用最离谱的默认。
-      const hydrated = dormantSessionFromMeta(meta);
+      return dormantSessionFromMeta(meta);
+    },
+    repair: meta => dormantSessionFromMeta(dormantRows.repairSessionRow(meta, sessionModelId)),
+    add: (id, hydrated) => {
       if (hydrated.healed) healedUnsafeSessionModels += 1;
-      sessions.set(meta.hubId, hydrated.session);
-    }
-  }
+      sessions.set(id, hydrated.session);
+    },
+  }));
 
-  nativeSessionBootstrap.finish();
+  bootStep('session-updates', () => nativeSessionBootstrap.finish());
   if (migratedLegacyBranchTitles > 0 || healedUnsafeSessionModels > 0) {
     if (migratedLegacyBranchTitles > 0) {
       console.info(`[session-title] migrated ${migratedLegacyBranchTitles} legacy branch title(s)`);
@@ -15427,74 +15500,78 @@ function dormantSessionFromMeta(meta) {
     schedulePersist();
   }
 
-  if (Array.isArray(dormantMeetings)) {
-    for (const m of dormantMeetings) {
-      if (m.layout === 'split') m.layout = 'focus';
-      meetings[m.id] = m;
-    }
-  }
-  maybePreloadMeetingRoom();
+  bootStep('restore-meetings', () => dormantMeetingHydration.run(dormantMeetings, {
+    hydrate: dormantRows.meetingFromRow,
+    repair: dormantRows.repairMeetingRow,
+    add: (id, restored) => { meetings[id] = restored.session; },
+  }));
+  bootStep('preload-meeting-room', () => maybePreloadMeetingRoom());
 
   // 界面重新载入后接回在跑、未读和等待状态（core/renderer-reload-restore.js）：这些标记只在界面里，
   // 卡死自救或崩溃恢复重载后会全部丢失（2026-11-20 生产两次重载各丢 4 个会话的运行状态）。
-  {
+  bootStep('reload-restore', () => {
     const reloadRestore = require('../core/renderer-reload-restore');
-    const persistedById = new Map((persisted && Array.isArray(persisted.sessions) ? persisted.sessions : []).map(meta => [meta.hubId, meta]));
+    const persistedById = new Map((persisted && Array.isArray(persisted.sessions) ? persisted.sessions : []).filter(meta => meta?.hubId).map(meta => [meta.hubId, meta]));
     let restoredTurns = 0, restoredAttention = 0;
-    for (const s of existing) {
+    for (const s of existing) bootStep(`reload-restore ${String(s.id).slice(0, 8)}`, () => {
       const live = sessions.get(s.id);
-      if (!live) continue;
+      if (!live) return;
       if (reloadRestore.restorePersistedAttention(live, persistedById.get(s.id))) restoredAttention += 1;
       const observation = isNativeSession(live) ? null : reloadRestore.liveTurnObservation(live);
       delete live.liveTurn; // 只在这一刻用；之后的状态以 hook / transcript 为准。
-      if (!observation) continue;
+      if (!observation) return;
       live._agentWorking = 'hook';
       live._runSource = 'semantic';
       live._lastOutputTs = Date.now();
       if (!live.runStartedAt) live.runStartedAt = observation.startedAt;
       if (observeSessionRuntime(live, observation).applied) restoredTurns += 1;
-    }
+    });
     if (restoredTurns || restoredAttention) console.info(`[reload-restore] running=${restoredTurns} attention=${restoredAttention}`);
-  }
+  });
 
-  const collapsedNativeSessions = collapseDormantNativeDuplicates(sessions);
-  if (collapsedNativeSessions.length) {
+  bootStep('collapse-duplicates', () => {
+    const collapsedNativeSessions = collapseDormantNativeDuplicates(sessions);
+    if (!collapsedNativeSessions.length) return;
     console.info(`[resume] consolidated ${collapsedNativeSessions.length} duplicate dormant transcript shell(s)`);
     schedulePersist();
-  }
+  });
 
   traceRendererStartup('renderSessionList start');
   // Existing unread sessions belong to a previous app lifetime. Prime them as
   // the baseline so boot never replays a wall of stale desktop notifications.
-  sessionReadyNotifier.prime();
-  approvalChime.prime();
-  if (usageBoot) {
-    if (usageBoot.ok) accountUsageController.applyUsageCache(usageBoot.cached);
+  bootStep('prime-unread', () => sessionReadyNotifier.prime());
+  bootStep('prime-approvals', () => approvalChime.prime());
+  const showUsage = res => bootStep('account-usage', () => {
+    if (res.ok) accountUsageController.applyUsageCache(res.cached);
     else renderAccountUsage();
+  });
+  if (usageBoot) {
+    showUsage(usageBoot);
     traceRendererStartup('usage cache loaded');
   } else if (usageCacheTimedOut) {
     usageCachePromise.then((res) => {
-      if (res.ok) accountUsageController.applyUsageCache(res.cached);
-      else renderAccountUsage();
-      if (homeWorkbench) homeWorkbench.render();
+      showUsage(res);
+      bootStep('home-refresh', () => homeWorkbench?.render());
       traceRendererStartup('usage cache loaded (late)');
     });
   }
   initialSidebarBootDone = true;
-  renderSessionList();
-  if (homeWorkbench) homeWorkbench.render();
-  refreshSystemResourceUsage();
-  // L6：状态条资源与出口信息的周期刷新；正常模式就是原来的 5 秒 / 15 秒，低开销模式放慢 4 倍。
-  const resourceTicker = lowOverheadUi.createAdaptiveInterval(refreshSystemResourceUsage, 5000, () => lowOverheadStore.get());
-  // 出口检查只为底栏网络状态点的「出口异常」提醒服务（不再显示路由行和延时），60 秒一次足够（2026-11-27 底栏 B 版）。
-  const proxyTicker = lowOverheadUi.createAdaptiveInterval(refreshHubProxyInfo, 60000, () => lowOverheadStore.get());
-  resourceTicker.start();
-  refreshHubProxyInfo();
-  proxyTicker.start();
-  lowOverheadStore.onChange(() => { resourceTicker.reset(); proxyTicker.reset(); });
+  bootStep('render-sidebar', () => renderSessionList());
+  bootStep('render-home', () => homeWorkbench?.render());
   traceRendererStartup('renderSessionList done');
   ipcRenderer.send('renderer-sidebar-ready');
   traceRendererStartup('renderer-sidebar-ready sent');
+  bootStep('status-strip', () => {
+    refreshSystemResourceUsage();
+    // L6：状态条资源与出口信息的周期刷新；正常模式就是原来的 5 秒 / 15 秒，低开销模式放慢 4 倍。
+    const resourceTicker = lowOverheadUi.createAdaptiveInterval(refreshSystemResourceUsage, 5000, () => lowOverheadStore.get());
+    // 出口检查只为底栏网络状态点的「出口异常」提醒服务（不再显示路由行和延时），60 秒一次足够（2026-11-27 底栏 B 版）。
+    const proxyTicker = lowOverheadUi.createAdaptiveInterval(refreshHubProxyInfo, 60000, () => lowOverheadStore.get());
+    resourceTicker.start();
+    refreshHubProxyInfo();
+    proxyTicker.start();
+    lowOverheadStore.onChange(() => { resourceTicker.reset(); proxyTicker.reset(); });
+  });
   ipcRenderer.invoke('get-hub-config-raw').then((cfg) => {
     if (!cfg) return;
     _deepseekAutoTitleEnabled = !!cfg.deepseekApiKey;
@@ -15505,16 +15582,19 @@ function dormantSessionFromMeta(meta) {
   }).catch(() => {});
   // 启动兜底默认。必须 remember:false —— 此刻可能已恢复上次的 active 会话，
   // 写记忆会把它自己记住的卡片视图抹掉。
-  applyViewMode('pty', { remember: false });
+  bootStep('default-view', () => applyViewMode('pty', { remember: false }));
   // 普通启动从工作台进入。初始化期间若用户已经亲手切到别处，不用默认值抢回焦点；
   // 显式的「重启并继续任务」随后仍可恢复原视图。
-  const startupView = currentAppToolbarView();
-  const launcherOpenBeforeHome = !!menuEl && menuEl.style.display !== 'none';
-  const startupOnHome = sessionOpenIntent === 0 && !activeMeetingId && (!startupView || startupView === '主页');
-  const launcherFocus = launcherOpenBeforeHome && menuEl.contains(document.activeElement) ? document.activeElement : null;
-  if (startupOnHome) escapeToHome();
-  // 界面刚出来就按 Ctrl+N 或点会话栏的新建：启动窗口是用户自己打开的，回主页时别把它一起收掉（收掉就像点了没反应）。
-  if (startupOnHome && launcherOpenBeforeHome) { menuEl.style.display = 'flex'; launcherFocus?.focus({ preventScroll: true }); }
+  let launcherOpenBeforeHome = false, startupOnHome = false;
+  bootStep('go-home', () => {
+    const startupView = currentAppToolbarView();
+    launcherOpenBeforeHome = !!menuEl && menuEl.style.display !== 'none';
+    startupOnHome = sessionOpenIntent === 0 && !activeMeetingId && (!startupView || startupView === '主页');
+    const launcherFocus = launcherOpenBeforeHome && menuEl.contains(document.activeElement) ? document.activeElement : null;
+    if (startupOnHome) escapeToHome();
+    // 界面刚出来就按 Ctrl+N 或点会话栏的新建：启动窗口是用户自己打开的，回主页时别把它一起收掉（收掉就像点了没反应）。
+    if (startupOnHome && launcherOpenBeforeHome) { menuEl.style.display = 'flex'; launcherFocus?.focus({ preventScroll: true }); }
+  });
   // 界面进程崩溃或卡死被救援后由主进程自动重新载入（core/renderer-crash-recovery.js）：取一次恢复载荷，
   // 回到出事时打开的群 / 会话；同一个群 10 分钟内第 2 次出事不打开，回主页并说明是哪个群（负责人 #1362）。
   // 放在启动默认视图（applyViewMode('pty')、回主页）之后：恢复走 selectMeeting / selectSession，沿用会话原来的视图（m16 审查 P1-1/P1-2）。
@@ -15543,7 +15623,8 @@ function dormantSessionFromMeta(meta) {
       else earlyClicks.cancel();
     }
   } catch (error) { console.warn('[early-click] settle failed:', error && error.message); }
-  await restartController.restore();
+  try { await restartController.restore(); }
+  catch (error) { console.error('[boot] 重启后恢复任务出错：', error); }
 })();
 
 // Persist on relevant changes — listen at renderer-level for mutations that
@@ -15967,7 +16048,7 @@ if (process && process.env && process.env.CLAUDE_HUB_E2E === '1') {
           currentView = 'card';
           _cardHistoryHydratedSid = sessionId;
           if (window.__studyHide) window.__studyHide();   // 同上：别和学习面板并排
-          if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__qingzhouHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.();
+          if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__qingzhouHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.(); window.__annualBadgesHide?.();
           if (window.__writingHide) window.__writingHide(); // 2026-09-30 写作面板互斥
           window.__companyRoomsHide?.();
           window.__rulesHide?.(); // 独立页面互斥

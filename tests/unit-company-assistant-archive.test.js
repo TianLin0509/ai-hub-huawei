@@ -213,3 +213,10 @@ test('12-21：首次建档一直往回翻到服务器给不出为止，不在建
   assert.ok(Math.min(...rows.map(x => x.at)) < now - 110 * 86400000, '100 天之前的也要存下');
   assert.equal(archive.status(ME).backfillPending, 0);
 });
+
+test('档案里的账号写法和最近会话大小写不同：人物卡、检索照样读得到私聊', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wl-case-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const a = new WelinkArchive({ dir, settings: () => ({}), auth: { status: () => ({ state: 'online', login: { ok: true, uid: ME } }) }, now: () => T0 });
+  const idx = a.loadIndex(ME); idx.convs.PEER01 = { name: '同事', group: false, count: 1, newestAt: T0 - 1000 }; a.append(ME, { id: 'PEER01' }, [{ id: '1', at: T0 - 1000, a: 'PEER01', t: '方案发你了', ct: 'TEXT_MSG' }]); a.saveIndex(ME, idx);
+  assert.equal(a.personMaterial(ME, { account: 'peer01' }).stats.private, 1); assert.equal(a.search(ME, { account: 'peer01' }).total, 1);
+});

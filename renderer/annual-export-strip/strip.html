@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'">
+<title>导出全年消息</title>
+<link rel="stylesheet" href="strip.css">
+</head>
+<body>
+  <section class="strip" id="strip">
+    <h1 id="title">正在准备</h1>
+    <progress id="bar" aria-label="全年消息导出进度" max="100" value="0"></progress>
+    <ol id="steps" aria-label="导出步骤"></ol>
+    <p id="count"></p>
+    <p id="now" role="status"></p>
+    <div class="row" id="row"></div>
+  </section>
+  <script src="strip.js"></script>
+</body>
+</html>

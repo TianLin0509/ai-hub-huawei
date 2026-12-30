@@ -114,7 +114,9 @@ function dshCardScope(config = {}, opts = {}) {
   const apiSource = require('./api-source-route').sessionSource('deepseek-acp', opts, !!config.companyCli);
   const backend = apiSource ? 'proxy' : config.dshBackend || '';
   const upstream = apiSource ? 'gateway' : config.dshUpstream || '';
-  const parts = [backend, upstream, opts.model || config.dshApiModel || '', opts.companyProxyAccount || ''];
+  // 网关会话没选型号时，目录一直按推荐型号的名字算（以前配置里就写着它）：换算法会找不到老会话的聊天记录。
+  const preferred = backend === 'proxy' && upstream === 'gateway' ? require('./api-gateway').PREFERRED_MODEL : '';
+  const parts = [backend, upstream, opts.model || config.dshApiModel || preferred, opts.companyProxyAccount || ''];
   // 点名了非默认 API 源：不同源的会话不能共用一个 DSH 进程；默认网关（default）与没点名的老会话目录不变。
   const gatewayId = String(opts.companyGatewayId || '');
   if (/^[a-z0-9_]{1,24}$/.test(gatewayId) && gatewayId !== 'default') parts.push('gateway:' + gatewayId);

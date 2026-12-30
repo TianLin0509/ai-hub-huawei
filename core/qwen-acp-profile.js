@@ -209,9 +209,10 @@ function permissionFor(mode) {
   return { mode: normalized, terminalMode: TERMINAL_MODES[normalized] };
 }
 
-// 旧千问列表的占位名仍按默认线路处理。裸名点了 GLM / DeepSeek 时也要保留型号供校验。
+// 旧千问列表的占位名仍按默认线路处理。其他公司型号（含目录里的内部名、菜单名、简写）不带线路时也要保留，供下面按公司目录解析。
 function namedCompanyModel(text, route) {
-  return route?.id === 'company' && !route.gateway && /^(?:glm|deepseek)(?:[-.\s_]|$)/i.test(text);
+  const family = require('./company-proxy/model-catalog.cjs').familyOf(text);
+  return route?.id === 'company' && !!family && family !== 'qwen';
 }
 // 线路解析（卡片、终端共用）：返回这次用的线路、模型和要并进会话环境的变量。opts：id、model、permissionMode、autonomous。
 function resolveLaunch(opts = {}, config = {}, dataDir, baseEnv = process.env, { trustCwd = null, mode = null } = {}) {
@@ -220,7 +221,8 @@ function resolveLaunch(opts = {}, config = {}, dataDir, baseEnv = process.env, {
   const routes = availableRoutes(config, baseEnv, { dataDir, sessionId: opts.id, contextWindowOverride: opts.contextWindowOverride });
   // 卡片里 qwen 报回的模型是不带线路的名字（如 mock-model）：恢复、交接时按名字找回它所在的线路，找不到再用默认线路。
   if (model && !isHubModel(model)) {
-    const hit = routes.find(r => r.models.includes(model)) || (namedCompanyModel(model, routes[0]) && routes[0]);
+    const hit = routes.find(r => r.models.includes(model)) || (namedCompanyModel(model, routes[0]) && routes[0])
+      || (opts.strictModel === true && routes[0] ? routes[0] : null);
     model = hit ? `${hit.provider}/${model}` : '';
   }
   const problem = model ? savedRouteProblem(model, routes) : null;
@@ -228,17 +230,28 @@ function resolveLaunch(opts = {}, config = {}, dataDir, baseEnv = process.env, {
   if (!routes.length) throw Object.assign(new Error('Qwen Code 要用 Hub 的模型线路，Hub 里还没有可用的：请在设置里接好公司模型、自有接口、DeepSeek API 或 Token Plan 其中一条'), { code: 'QWEN_ROUTE_MISSING' });
   if (!model) model = `${routes[0].provider}/${routes[0].defaultModel}`;
   let { provider, id } = splitModel(model);
-  const route = routes.find(r => r.provider === provider);
+  let route = routes.find(r => r.provider === provider);
   if (!route) throw Object.assign(new Error('这个 Qwen Code 会话的模型线路不可用，请新建会话重新选模型'), { code: 'QWEN_ROUTE_MISSING' });
-  if (id && route.id === 'company' && !route.gateway && !route.models.includes(id)) {
-    const match = route.models.find(name => name.toLowerCase() === id.toLowerCase());
-    if (!match) throw Object.assign(new Error('公司模型里没有 ' + id + '，请刷新模型列表或重新选择。'),
-      { code: 'MODEL_NOT_IN_CATALOG', notSent: true });
-    id = match;
+  // 公司模型与 API 网关：和 Claude Code / Codex / DSH 用同一套解析（菜单名、简写、下架后换哪个）。
+  let modelChange = null;
+  if (id && route.id === 'company' && !route.models.includes(id)) {
+    const proxy = require('./company-model-proxy'), line = { dataDir, gateway: route.gateway === true };
+    if (opts.strictModel === true) proxy.launchModel(id, { ...line, strict: true });
+    const picked = proxy.chooseLaunchModel(id, line);
+    if (picked.retired) modelChange = { from: picked.retired, to: picked.id };
+    id = picked.id;
     model = `${provider}/${id}`;
+    // 目录还没拉到时型号原样往下传：给千问的模型表也要带上它。
+    if (!route.models.includes(id)) route = { ...route, models: [...route.models, id] };
   }
-  // 其他线路换了上游后，沿用原有的默认值。
-  if (id && !route.models.includes(id)) { id = route.defaultModel; model = `${provider}/${id}`; }
+  // 其他线路换了上游后，沿用原有的默认值；但用户当场点名（strictModel）不存在的型号时明确报错并列出可选型号。
+  if (id && !route.models.includes(id)) {
+    if (opts.strictModel === true) {
+      throw Object.assign(new Error(`当前 Qwen Code 线路里没有 ${id}（当前可用：${route.models.slice(0, 12).join('、') || route.defaultModel}）。请重新选择模型。`),
+        { code: 'MODEL_NOT_IN_CATALOG', status: 422, notSent: true });
+    }
+    id = route.defaultModel; model = `${provider}/${id}`;
+  }
   if (route.own && config.dshApiKeyNeedsInput) throw new Error(require('./own-api-secrets').KEY_NEEDED);
   const root = sessionRoot(dataDir, opts.id);
   const files = { trustCwd, cwd: opts.cwd || null, mode };
@@ -256,7 +269,7 @@ function resolveLaunch(opts = {}, config = {}, dataDir, baseEnv = process.env, {
     QWEN_CODE_MCP_APPROVALS_PATH: path.join(root, 'mcp-approvals.json'), QWEN_CODE_HOOK_APPROVALS_PATH: path.join(root, 'hook-approvals.json') };
   // 换档时按新档整份重写（卡片 prepareMode）。
   const rewrite = (nextMode, extra = {}) => writeQwenFiles(root, route, id, { ...files, ...extra, mode: nextMode });
-  return { route, model, modelId: id, env, secrets: [route.key], profileId: 'qwen:' + route.id, root, home: path.join(root, 'home'), rewrite };
+  return { route, model, modelId: id, modelChange, env, secrets: [route.key], profileId: 'qwen:' + route.id, root, home: path.join(root, 'home'), rewrite };
 }
 
 // 会话环境清理：Hub 令牌、别家工具的会话变量不带给 qwen（它跑的命令会继承整份环境）；会改模型、地址、权限的 QWEN_* / OPENAI_* 等全部去掉。
@@ -291,7 +304,7 @@ function buildQwenAcpOptions(kind, opts, config = {}, dataDir, baseEnv = process
   const rawSid = String(opts.acpSid || '').trim();
   if (rawSid && !SID.test(rawSid)) throw new Error('这个 Qwen Code 会话的记录编号已损坏，没法接着聊；请新建一个 Qwen Code 会话');
   return { id: opts.id, kind: 'qwen', cwd: opts.cwd, home: launch.home,
-    model: launch.modelId, hubModel: launch.model, route: launch.route.id, authMethod: 'openai',
+    model: launch.modelId, hubModel: launch.model, modelChange: launch.modelChange, route: launch.route.id, authMethod: 'openai',
     profileId: launch.profileId, permissionPolicy: CARD_MODES[perm.mode].policy, defaultMode: CARD_MODES[perm.mode].agentMode, permissionMode: perm.mode,
     permissionModes: CARD_MODES, relaxedModelNames: true,
     // 只讨论不改：权限请求只放行只读类别（读、搜索、思考），其余一律拒——切模式（exit_plan_mode）、联网、other、没带类别的都算（审查 P1-3）；
@@ -333,7 +346,7 @@ function terminalLaunch(opts, config = {}, dataDir, baseEnv = process.env) {
   const notice = perm.mode === 'acceptEdits' ? 'Qwen Code 的真实终端在不受信目录里不允许「自动编辑」，这次终端按「编辑前确认」跑；回到卡片后仍是自动编辑。' : '';
   const args = [runtime.entryPath, '--approval-mode', approvalMode, '--model', launch.modelId, ...(rawSid ? ['--resume', sid] : ['--session-id', sid])];
   return { node: runtime.node, entryPath: runtime.entryPath, args, sid, fresh: !rawSid, env: routeEnv(baseEnv, launch), notice,
-    model: launch.model, modelId: launch.modelId, permissionMode: perm.mode, approvalMode, profileId: launch.profileId, home: launch.home };
+    model: launch.model, modelId: launch.modelId, modelChange: launch.modelChange, permissionMode: perm.mode, approvalMode, profileId: launch.profileId, home: launch.home };
 }
 // ---------- 群聊成员（2026-12-11）：千问 TUI + Hub 钩子（core/qwen-cli-session.js），模型走 Hub 线路 ----------
 // 群聊靠每一轮的开始 / 结束信号结算：qwen 自己的 TUI（上面的终端方式）没有这类信号，群里会一直「思考中」；
@@ -383,7 +396,7 @@ function buildQwenCliOptions(kind, opts, config = {}, dataDir, baseEnv = process
   const env = routeEnv(baseEnv, launch);
   env.NO_COLOR = '1';
   return { id: opts.id, kind: 'qwen', cwd: opts.cwd, home: launch.home, profileId: launch.profileId,
-    model: launch.modelId, hubModel: launch.model, route: launch.route.id, authMethod: 'openai', mcpServers: [],
+    model: launch.modelId, hubModel: launch.model, modelChange: launch.modelChange, route: launch.route.id, authMethod: 'openai', mcpServers: [],
     approvalMode, permissionPolicy: approvalMode === 'yolo' ? 'bypass' : 'ask', defaultMode: approvalMode,
     resumeId: rawSid || undefined, restoredRuntime: opts.nativeRuntime, storeDir: path.join(dataDir, 'acp-history'),
     launch: { command: runtime.node, args: [runtime.entryPath], cwd: opts.cwd, env, secrets: launch.secrets } };

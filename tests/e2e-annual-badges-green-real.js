@@ -135,6 +135,7 @@ async function guard(pid) {
     const archiveOk = await until("require('electron').ipcRenderer.invoke('company-assistant:status').then(x=>x.archive?.available===true)", 90000).catch(() => false);
     check('长期档案可用（真实档案副本）', archiveOk);
     await shot('1-entry');
+    await c.eval('delete window.__annualBadgesShow'); // 只验旧弹窗；新页签见 e2e-annual-badges-tab-cdp.js
     await click('[data-ca=annual-badges]');
     await until('!!' + ui('#start'));
     const intro = await text('#stage');

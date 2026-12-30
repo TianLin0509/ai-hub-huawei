@@ -47,12 +47,12 @@
    :not([data-hub-probe])：「更多」数入口时临时打上这个标记、同步读一次各入口本来显不显示再去掉（不出帧，不会闪），
    这样别的样式表藏起来的入口（如「进展」、当前版本关掉的「整理」）不会被列进「更多」。 */
 :root[data-hub-layout="agent"]:not([data-hub-probe]) #scene-rail .rail-navigation > :not(#btn-home, #rail-group-rules, #btn-hub-more):not([data-hub-pinned]) { display: none !important; }
-:root[data-hub-layout="office"]:not([data-hub-probe]) #scene-rail .rail-navigation > :not(#btn-home, #rail-group-rules, #btn-file-library, #btn-company-assistant, #btn-company-meeting, #btn-company-ppt, #btn-company-attendance, #btn-hub-more):not([data-hub-pinned]) { display: none !important; }
+:root[data-hub-layout="office"]:not([data-hub-probe]) #scene-rail .rail-navigation > :not(#btn-home, #rail-group-rules, #btn-file-library, #btn-annual-badges, #btn-company-assistant, #btn-company-meeting, #btn-company-ppt, #btn-company-attendance, #btn-hub-more):not([data-hub-pinned]) { display: none !important; }
 :root[data-hub-layout="agent"]:not([data-hub-probe]) #btn-desktop-organizer:not([data-hub-pinned]),
 :root[data-hub-layout="office"]:not([data-hub-probe]) #btn-desktop-organizer:not([data-hub-pinned]) { display: none !important; }
 #btn-hub-more { display: none; }
 :root[data-hub-layout="agent"] #btn-hub-more, :root[data-hub-layout="office"] #btn-hub-more, :root[data-hub-compact] #btn-hub-more { display: flex; position: relative; color: var(--hw-brand, #0A59F7); }
-:root[data-hub-compact]:not([data-hub-probe]) #scene-rail .rail-navigation > :not(#btn-home, #btn-hub-more, [data-hub-pinned]),
+:root[data-hub-compact]:not([data-hub-probe]) #scene-rail .rail-navigation > :not(#btn-home, #btn-annual-badges, #btn-hub-more, [data-hub-pinned]),
 :root[data-hub-compact]:not([data-hub-probe]) #scene-rail .rail-utilities > #btn-desktop-organizer:not([data-hub-pinned]),
 :root[data-hub-compact]:not([data-hub-probe]) #scene-rail #btn-theme { display: none !important; }
 :root[data-hub-compact] #scene-rail #btn-hub-more { order: 95 !important; }

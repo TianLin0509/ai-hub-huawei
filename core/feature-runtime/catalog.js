@@ -20,6 +20,8 @@ const PRIORITY = { caption: 0, interactive: 1, normal: 2, batch: 3 };
 const FEATURES = [
   { id: 'caption', label: '会议英译中字幕', settingId: 'meeting', modes: ['interface'], noFallback: true, priority: 'caption', timeoutMs: 6000 },
   { id: 'replyReview', label: '待回复复核', settingId: 'assistant', modes: ['interface', 'print', 'card'], priority: 'normal' },
+  // 年度徽章：跟随助理那一行选的后端；外壳接口用不了时改一问一答。
+  { id: 'annualBadges', label: '年度徽章', settingId: 'assistant', modes: ['interface', 'print'], priority: 'batch' },
   { id: 'text', label: '公司 AI 文本任务（草稿 / 晴雨表 / 人物卡 / 网页文字）', settingId: 'text', modes: ['interface', 'print', 'card'], priority: 'normal' },
   { id: 'forum', label: '论坛热帖汇总', settingId: 'forum', modes: ['interface', 'print', 'card'], priority: 'normal' },
   { id: 'help', label: '问问 Hub', settingId: 'help', modes: ['interface', 'print'], priority: 'interactive' },

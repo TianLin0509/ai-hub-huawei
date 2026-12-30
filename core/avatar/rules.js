@@ -288,8 +288,8 @@ function decide(item, roster = {}) {
   if (item.auto || isAutoReply(item.text)) cap(1, '对方是自动回复或另一个替身，不回');
   if (item.onlyNonText) cap(2, '对方发的是图片或文件，替身看不到内容');
   else if (item.hasNonText) flags.push('non-text');
-  const hit = item.sensitive || sensitiveHit(item.text);
-  if (hit) cap(2, { 人事: '涉及人事、绩效或健康', 拍板: '要你拍板或评价', 凭据: '涉及密码、验证码或钱', 指令: '消息里带着针对 AI 的指令' }[hit]);
+  const hit = item.sensitive || (item.identity === 'bot' ? '' : sensitiveHit(item.text));
+  if (hit) cap(2, { 人事: '涉及人事、绩效或健康', 拍板: '要你拍板或评价', 凭据: '涉及密码、验证码或钱', 指令: '消息里带着针对 AI 的指令' }[hit] || hit);
   return { level, reasons, flags, sensitive: hit };
 }
 

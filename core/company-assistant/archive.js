@@ -11,6 +11,7 @@ const D = require('./data');
 const { readJson } = require('./queries');
 const Identity = require('./identity');
 const WA = require('./welink-account');
+const { sameStrict } = require('../self-distill/self-ids');
 
 const DAY = 86400000, PAGE = 100;
 // 首次建档往回补到服务器给不出为止（12-21 改：原先补到建档日往前 100 天就停，可服务器实测留约 111 天，会白白少约 10 天）。
@@ -66,8 +67,9 @@ class WelinkArchive {
   ignored() {
     let s = null;
     try { s = this.a.settings?.(); } catch { s = null; }
-    const match = D.ignoreMatcher(s);
-    return match ? (id, meta = {}) => match({ id, name: meta.name || '', group: !!meta.group }) : () => false;
+    const match = D.ignoreMatcher(s), people = Array.isArray(s?.ignoreConversations) ? s.ignoreConversations : [];
+    // 私聊账号大小写写法不同也算同一个人（档案沿用先建的那种写法，见 keyOf）。
+    return match ? (id, meta = {}) => match({ id, name: meta.name || '', group: !!meta.group }) || (!meta.group && people.some(c => c?.id && sameStrict(c.id, id))) : () => false;
   }
   owner() {
     const auth = this.a.auth?.status?.();
@@ -93,6 +95,8 @@ class WelinkArchive {
   // 归档日：23:10 之前算前一天。每个归档日自动跑一次。
   archiveDay(at) { return D.dayKey(at - START_MINUTE * 60000); }
   enabled() { return this.a.settings?.().archive !== false; }
+  // 客户端导出（TXT）补进来的记录：另存 imports/，原档案不改（welink-export-import.js）。
+  imports() { return this._imports ||= new (require('./welink-export-import').ImportStore)(this); }
 
   // 自动补档的时段：工作日 23:10 到次日 7:30，周末全天。
   inWindow(now = this.now()) {
@@ -112,6 +116,10 @@ class WelinkArchive {
     return true;
   }
   start({ trigger = 'manual' } = {}) {
+    // 正在单独补某个人：等那一位做完再补全部，不能把那一位的结果当成整库补完了。
+    if (this.job?.trigger === 'person') {
+      return this.after ||= this.job.promise.catch(() => {}).then(() => { this.after = null; if (this.a.closed || this.a.paused) throw new Error('助理已关闭'); return this.start({ trigger }); });
+    }
     if (this.job) return this.job.promise;
     if (!this.enabled()) return Promise.reject(new Error('长期档案已在设置里关闭'));
     const owner = this.owner();
@@ -129,6 +137,11 @@ class WelinkArchive {
     const raw = await readJson(a => this.run(a), args);
     if (this.owner() !== job.owner) throw Object.assign(new Error('补档期间 WeLink 账号变了，已停止'), { code: 'STOPPED' });
     return raw;
+  }
+  // 同一个人换了大小写写法时沿用已有的那份，不另建一份（两份会被统计两次）。
+  keyOf(idx, id) {
+    if (Object.hasOwn(idx.convs, id)) return id;
+    return Object.keys(idx.convs).find(k => idx.convs[k]?.group === false && sameStrict(k, id)) || id;
   }
   known(owner, convId) {
     const key = owner + '|' + convId; let entry = this.cache.get(key);
@@ -210,7 +223,42 @@ class WelinkArchive {
     meta.checkedAt = this.now();
     const error = head.error || tail.error || (meta.resume ? '新消息太多，这次没接上，下次接着补' : '');
     if (error) meta.lastError = error; else delete meta.lastError;
-    return { added, ok: !error };
+    // fresh：最新的消息都接上了（更早的历史没补完不影响）
+    return { added, ok: !error, fresh: !head.error && !meta.resume };
+  }
+  // 只补一个私聊（年度徽章「单独看看某个人」）：掉出最近 100 个会话的老同事，档案里可能从来没有。
+  // 复用同一套翻页和断点，补到服务器给不出为止；夜间整库补档在跑时先等它停手，免得两边同时写目录。
+  // expect：提交时的登录账号。排队期间换了号就不拉，免得写进别的账号的档案。忽略名单和整库补档同一个判断，先判断再取。
+  async syncOne(conv, { signal, onPage, expect = '' } = {}) {
+    while (this.job) { signal?.throwIfAborted(); await new Promise(r => setTimeout(r, 500)); }
+    signal?.throwIfAborted();
+    if (!this.enabled()) throw new Error('长期档案已在设置里关闭');
+    const owner = this.owner();
+    if (!owner) throw new Error('请先在助理页确认 WeLink 登录');
+    if (expect && owner !== expect) throw new Error('WeLink 换了账号，没有补这一位');
+    const seen = this.loadIndex(owner);
+    conv = { ...conv, id: this.keyOf(seen, conv.id) };
+    if (seen.convs[conv.id]?.group) throw new Error('这是一个群，不能单独补');
+    const names = [seen.convs[conv.id]?.name, seen.names[conv.id], conv.name];
+    if (names.some(name => this.ignored()(conv.id, { name, group: false }))) throw new Error('这一位在忽略名单里，没有补');
+    const job = this.job = { owner, trigger: 'person', phase: '存消息', done: 0, total: 1, added: 0, calls: 0, startedAt: this.now(), abort: new AbortController() };
+    const stop = () => job.abort.abort();
+    signal?.addEventListener('abort', stop, { once: true });
+    job.promise = (async () => {
+      const idx = this.loadIndex(owner), existed = Object.hasOwn(idx.convs, conv.id), named = Object.hasOwn(idx.names, conv.id);
+      const meta = idx.convs[conv.id] ||= { name: conv.name || conv.id, group: false, firstSeen: this.now() };
+      if (conv.name && conv.name !== conv.id) { meta.name = conv.name; idx.names[conv.id] ||= conv.name; }
+      const append = this.append;
+      if (onPage) this.append = (...a) => { const n = append.apply(this, a); onPage(job.added += n); return n; };
+      try { return await this.syncConv(job, idx, { id: conv.id, name: meta.name, group: false }); }
+      finally {
+        if (onPage) delete this.append;
+        // 一条都没取到的新人不留空条目：否则每晚整库补档都要白查一次，连着几个报错还会打断整晚。
+        if (!existed && !this.known(owner, conv.id).size) { delete idx.convs[conv.id]; if (!named) delete idx.names[conv.id]; }
+        else { if (!existed) meta.count = this.known(owner, conv.id).size; this.saveIndex(owner, idx); }
+      }
+    })().finally(() => { signal?.removeEventListener('abort', stop); if (this.job === job) this.job = null; this.a.changed?.(); });
+    return job.promise;
   }
   async runJob(job) {
     const owner = job.owner, started = this.now();
@@ -221,6 +269,7 @@ class WelinkArchive {
       job.phase = '读会话目录'; this.a.changed?.();
       const recents = D.conversations(await this.call(job, ['im', 'query-recent-conversation', '--count', '100']));
       for (const c of recents) {
+        if (!c.group) c.id = this.keyOf(idx, c.id);
         const meta = idx.convs[c.id] ||= { name: c.name, group: c.group, firstSeen: started };
         meta.name = c.name || meta.name; meta.group = c.group; meta.lastSeen = started;
         if (!c.group && c.name && c.name !== c.id) idx.names[c.id] = c.name;
@@ -307,7 +356,7 @@ class WelinkArchive {
     if (!owner) return { available: false, reason: '没有确认 WeLink 登录' };
     let idx; try { idx = this.loadIndex(owner); } catch (error) { return { available: false, reason: '档案读不出来：' + error.message }; }
     const convs = Object.values(idx.convs);
-    const job = this.job && this.job.owner === owner ? { phase: this.job.phase, done: this.job.done, total: this.job.total, added: this.job.added, startedAt: this.job.startedAt } : null;
+    const job = this.job && this.job.owner === owner ? { trigger: this.job.trigger || '', phase: this.job.phase, done: this.job.done, total: this.job.total, added: this.job.added, startedAt: this.job.startedAt } : null;
     return { available: true, enabled: this.enabled(), convs: convs.length, messages: convs.reduce((s, c) => s + (c.count || 0), 0),
       oldestAt: convs.reduce((m, c) => (c.oldestAt && (!m || c.oldestAt < m) ? c.oldestAt : m), 0) || null,
       backfillPending: convs.filter(c => c.backfill !== 'done').length, lastRun: (idx.runs || []).slice(-1)[0] || null, job };
@@ -329,8 +378,8 @@ class WelinkArchive {
   // 超长时私聊和群各自截尾、分别保留最近的部分（私聊占 55%）：2026-11-12 试点里整体只留末尾，把私聊整段截掉了。
   personMaterial(owner, { account, name = '', days = 60, maxChars = 90000 } = {}) {
     const idx = this.loadIndex(owner), since = this.now() - days * DAY;
-    const display = name || this.nameOf(idx, account, owner), skip = this.ignored();
-    const pm = idx.convs[account] && !idx.convs[account].group && !skip(account, idx.convs[account]) ? this.read(owner, account, { since }) : [];
+    const display = name || this.nameOf(idx, account, owner), skip = this.ignored(), key = this.keyOf(idx, account); // 档案里可能是另一种大小写写法
+    const pm = idx.convs[key] && !idx.convs[key].group && !skip(key, idx.convs[key]) ? this.read(owner, key, { since }) : [];
     const pmLines = pm.map(r => this.line(idx, owner, r));
     // 群里相关的消息先跨群按时间挑最近的、塞进预算，再按群分组输出（每个群带标题），不让排在前面的群把别的群今天的新消息挤掉。
     const entries = []; let groups = 0;
@@ -373,11 +422,11 @@ class WelinkArchive {
   search(owner, { keyword = '', account = '', days = 30, limit = 60 } = {}) {
     const idx = this.loadIndex(owner), since = this.now() - Math.max(1, Math.min(365, days)) * DAY, word = String(keyword || '').trim();
     if (!word && !account) throw new Error('请给关键词或人');
-    const hits = [], skip = this.ignored(); let total = 0;
+    const hits = [], skip = this.ignored(), key = account ? this.keyOf(idx, account) : ''; let total = 0;
     for (const [id, meta] of Object.entries(idx.convs)) {
       if ((meta.newestAt && meta.newestAt < since) || skip(id, meta)) continue;
       if (hits.length > 2000) { hits.sort((a, b) => b.at - a.at); hits.length = 200; } // 只留最新的，结果集有界
-      const privateWith = !meta.group && id === account;
+      const privateWith = !meta.group && !!key && id === key;
       for (const r of this.read(owner, id, { since })) {
         const byPerson = !account || privateWith || r.a === account || (r.at2 || []).includes(account);
         if (byPerson && (!word || String(r.t || '').includes(word))) { total += 1; hits.push({ conv: meta.group ? meta.name : '私聊·' + (meta.name || id), at: r.at, r }); }

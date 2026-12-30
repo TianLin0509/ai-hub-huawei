@@ -999,7 +999,8 @@ function createTeamService(deps) {
           // 成员开在 worktree 里时，原仓库按目录登记的 MCP 一并算「相关」（卡片成员只带相关 MCP，core/member-card-serve.js）。
           ...(worktree?.path && baseCwd && worktree.path !== baseCwd ? { memberMcpRoots: [baseCwd] } : {}),
           modelCreationContext: `负责人 ${lead?.title || leadSid} / 新成员 ${spec.title || spec.role}` };
-        if (spec.model) { opts.model = spec.model; if (codeagent) opts.codeagentModelPick = true; }
+        // 点名的型号：没有就报错并说明可选型号，由下面的 catch 回给负责人，不换别的。
+        if (spec.model) { opts.model = spec.model; if (codeagent) opts.codeagentModelPick = true; else opts.strictModel = true; }
         else if (spec.source && spec.sourceDefault) opts.model = spec.sourceDefault;
         let session;
         try { session = await createSession({ kind: spec.kind, opts }); }
@@ -1101,7 +1102,8 @@ function createTeamService(deps) {
   // 负责人只能是 CodeAgent；成员后端跟随 R58b 放开，用招人计划同一份判定（memberBackendIssue）。
   const baseKindOf = s => TeamBackends.resolveKind(String(s?.kind || '').replace(/-resume$/, ''));
   const driver = require('../../core/coding-driver');
-  const canLead = s => driver.canLead(s) && (!driver.enabled() || driver.active(s));
+  // CodeAgent 休眠着也能当上级（重启后都是休眠），发消息时再唤醒；其他工具要先打开。
+  const canLead = s => driver.canLead(s) && (!driver.enabled() || baseKindOf(s) === 'codeagent' || driver.active(s));
   const leadError = driver.enabled() ? '请选本机已打开的普通 CodeAgent、DSH、Claude Code 或 Codex 会话作为负责人' : '负责人只能是 CodeAgent 会话';
   // 启动中心「负责人」下拉旁用：哪些后端建的会话能挂到负责人名下。Kinds the launch center may attach.
   function memberKinds() {

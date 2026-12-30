@@ -44,6 +44,25 @@ test('同一会话两个桶里各有一份：只留最新那份', async () => {
   assert.equal(dups[0].firstUserMessage, '新副本');
 });
 
+test('添加的多个 CodeAgent 账号的记录也列出来，并带上账号 id；移出登记的不列', async () => {
+  archive.invalidateCache();
+  const pool = path.join('hub-data', 'codeagent-pool');
+  writeSession('.cac', 'D--p', 'own-1', { prompt: '个人账号' });
+  writeSession(path.join(pool, 'accounts', 'abc123'), 'D--p', 'pool-1', { prompt: '账号一' });
+  writeSession(path.join(pool, 'accounts', 'gone99'), 'D--p', 'pool-2', { prompt: '已移出' });
+  fs.writeFileSync(path.join(HOME, pool, 'pool.json'), JSON.stringify({ accounts: [{ id: 'abc123' }] }));
+  // 卡片方式的记录只在卡片独立目录里
+  const card = require('../core/codeagent-card-home').cardHistoryRoots(path.join(HOME, pool, 'accounts', 'abc123'), { dataDir: path.join(HOME, 'hub-data'), all: true })[0];
+  writeSession(path.relative(HOME, path.dirname(card)), 'D--p', 'pool-card', { prompt: '卡片会话' });
+  const items = await archive.listRecent(500, { provider: 'codeagent', force: true });
+  const of = id => items.find(i => i.sessionId === id);
+  assert.equal(of('pool-1')?.poolAccount, 'abc123');
+  assert.equal(of('pool-card')?.poolAccount, 'abc123');
+  assert.equal(of('own-1')?.poolAccount, undefined);
+  assert.equal(of('pool-2'), undefined);
+  assert.equal((await archive.listRecent(500, { provider: 'claude', force: true })).some(i => i.sessionId === 'pool-1'), false);
+});
+
 test('DeepSeek 目录的记录不读进 Claude 列表，不占名额', async () => {
   archive.invalidateCache();
   writeSession('.claude-deepseek', 'D--ds', 'ds-1', { mtime: Date.now() + 5e3 });
@@ -157,4 +176,29 @@ test('大文件开头是一条超长记录（如大图）：继续往后读，�
   assert.equal(meta.cwd, 'D:\work 目录\带图');
   assert.equal(meta.firstUserMessage, '图后面的第一句');
   assert.equal(meta.model, 'claude-opus-5-5');
+});
+
+test('记录里有 null 行或不是文字的 cwd：跳过坏行，其余照常列出', async () => {
+  archive.invalidateCache();
+  const file = writeSession('.claude', 'D--bad', 'bad-1', { prompt: '坏行之后' });
+  fs.writeFileSync(file, 'null\n' + line({ type: 'system', cwd: 123 }) + fs.readFileSync(file, 'utf8'));
+  const it = (await archive.listRecent(200, { provider: 'claude', force: true })).find(i => i.sessionId === 'bad-1');
+  assert.equal(it.cwd, 'D:\\work');
+  assert.equal(it.firstUserMessage, '坏行之后');
+});
+
+test('恢复会话：沿用记录里的模型和账号；原文件夹没了就不带它', async () => {
+  // 只测发给主进程的参数，界面元素用什么都接得住的替身。
+  const el = () => new Proxy(function () {}, { get: (t, k) => (k === Symbol.toPrimitive ? () => '' : k === Symbol.iterator ? [][Symbol.iterator].bind([]) : k in t ? t[k] : (t[k] = el())), set: (t, k, v) => { t[k] = v; return true; }, apply: () => el() });
+  const document = el();
+  const sent = [];
+  const ipcRenderer = { on() {}, invoke: async (ch, arg) => { if (ch === 'get-hub-config') return { defaultModels: { codeagent: 'GLM-5.2' } }; sent.push(arg.opts); return { id: 'n' }; } };
+  const modals = require('../renderer/past-session-modals').createPastSessionModals({ document, window: { addEventListener() {} }, ipcRenderer, escapeHtml: String, getSessions: () => new Map() });
+  await modals.resumePast({ sessionId: 'a', model: 'DeepSeek-V4.1', poolAccount: 'abc123', cwd: HOME }, 'codeagent');
+  await modals.resumePast({ sessionId: 'b', cwd: path.join(HOME, 'gone') }, 'codeagent');
+  assert.equal(sent[0].model, undefined);
+  assert.equal(sent[0].codeagentPoolAccount, 'abc123');
+  assert.equal(sent[0].cwd, HOME);
+  assert.equal(sent[1].model, 'GLM-5.2');
+  assert.equal(sent[1].cwd, undefined);
 });

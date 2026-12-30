@@ -29,16 +29,24 @@ function supports(s) {
     (!s.companyUpstream || s.companyUpstream === 'gateway' || s.companyUpstream === 'company') &&
     (!s.companyGatewayId || s.companyUpstream === 'gateway');
 }
+// CodeAgent 一直能带队：开了目录保护、选了场景、开了自主模式的照旧能带（5.6.417 起的老小队就是这样建的）。
+// 只放开这三项，来访、远程、群聊、后台专用会话仍不行；其他工具的限制不变。
+function codeagentLead(s) {
+  if (base(s) !== 'codeagent' || s.companySourceUnsupported) return false;
+  const scene = require('./session-scenes').isScenePurpose(s.purpose);
+  return ordinary({ ...s, autonomous: false, sceneId: '', systemPromptFile: '', ...(scene ? { purpose: '' } : {}) });
+}
 function canLead(s) {
   // 其他版本仍限定 CodeAgent。公司版不会将已有的其他框架成员自动升级为中层。
   if (!enabled()) return base(s) === 'codeagent';
-  return supports(s) && !readOnly(s) && (base(s) === 'codeagent' || !s.hubTeamMember);
+  return (supports(s) || codeagentLead(s)) && !readOnly(s) && (base(s) === 'codeagent' || !s.hubTeamMember);
 }
 function active(s) {
   return supports(s) && !['closed', 'dormant', 'suspending', 'dead', 'exited'].includes(s.status);
 }
 function wantsGuide(s) {
-  return supports(s) && !readOnly(s) && !s.hubTeamMember;
+  // 目录保护下的 CodeAgent 能带队，组队指路也照旧给。
+  return (supports(s) || (enabled() && !!s?.workspaceGuard && ordinary(s) && codeagentLead(s))) && !readOnly(s) && !s.hubTeamMember;
 }
 
 const guide = [

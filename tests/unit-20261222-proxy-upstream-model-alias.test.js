@@ -43,7 +43,8 @@ test('认同一模型的规则：版本段数字保留；只有末尾日期戳�
   assert.equal(same('kimi-k2-0711', 'kimi-k2-0905'), false, '不同快照');
   assert.equal(same('qwen3-2507', 'qwen3'), false, '只有请求带戳：用户点了那一版');
   assert.equal(same('x-flash', 'x-flash-thinking'), false);
-  assert.equal(same('GLM-5.3-Auto', 'glm-5-3'), false);
+  assert.equal(same('GLM-5.3-Auto', 'glm-5-3'), true, '目录 -Auto 别名与上游基础名一致放行（与 reply-model.cjs 同口径）');
+  assert.equal(same('GLM-5.3-Auto', 'glm-5-2'), false, '不同版本仍照旧拦下');
   assert.equal(same('m', ''), false);
   assert.equal(same('same', 'same'), true);
 });

@@ -105,7 +105,10 @@ function createDisplayPresets({document,storage,fontSize,zoomLevel,zoomPercent,a
   const switcher = document.getElementById('display-preset-switch');
   const panel = document.getElementById('display-preset-settings');
   const settings = document.getElementById('btn-display-settings');
-  const save = () => storage.setItem(STORAGE_KEY,JSON.stringify(state));
+  const save = () => {
+    try { storage.setItem(STORAGE_KEY,JSON.stringify(state)); }
+    catch (error) { console.warn('[display-presets] 显示设置没存下，本次运行仍然生效：', error?.message); }
+  };
   const paint = () => {
     root.dataset.displayMode = state.mode;
     const profile = state[state.mode];

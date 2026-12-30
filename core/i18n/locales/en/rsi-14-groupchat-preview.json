@@ -16,5 +16,12 @@
   "全员信息": "All messages",
   "+ 成员": "+ Member",
   "字号": "Font size",
-  "关闭群聊（不删除）": "Close group chat (keep history)"
+  "关闭群聊（不删除）": "Close group chat (keep history)",
+  "会话已丢失": "Session lost",
+  "移除这个丢失的成员": "Remove this lost member",
+  "移除这个丢失的成员？以后找回它的会话，也不会再回到这个群。": "Remove this lost member? Even if its session is recovered later, it will not rejoin this group.",
+  "这位成员的会话还在，重启 Hub 后会恢复显示，没有移除": "This member's session still exists and will reappear after restarting Hub. It was not removed.",
+  "群聊至少保留一位成员": "A group chat must keep at least one member",
+  "群聊至少需要保留一位成员": "A group chat must keep at least one member",
+  "本轮回答结束后可移除": "Can be removed after this turn finishes"
 }

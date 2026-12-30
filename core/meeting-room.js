@@ -56,7 +56,7 @@ function ensureStableSlotSpecs(slotSpecs, subSessions) {
 function normalizeAnswerSource(value) { return value === 'file' || value === 'transcript' ? value : null; }
 
 function publicFields(m) {
-  const { _timelineLoaded, _timelineLoadFailedAt, _timelineUnsavedWarned, ...rest } = m;
+  const { _timelineLoaded, _timelineLoadFailedAt, _timelineUnsavedWarned, _rawCorruptTitle, _rawCorruptSubSessions, ...rest } = m;
   return rest;
 }
 
@@ -293,9 +293,26 @@ class MeetingRoomManager {
     }));
   }
 
+  getPersistedRawFields(id) {
+    const m = this.meetings.get(id);
+    if (!m) return null;
+    const out = {};
+    if (m._rawCorruptTitle !== undefined) out.title = m._rawCorruptTitle;
+    if (m._rawCorruptSubSessions !== undefined) out.subSessions = m._rawCorruptSubSessions;
+    return Object.keys(out).length ? out : null;
+  }
+
+  getAllMeetingsForPersist() {
+    return this.getAllMeetings().map(m => {
+      const raw = this.getPersistedRawFields(m.id);
+      return raw ? { ...m, ...raw } : m;
+    });
+  }
+
   addSubSession(meetingId, sessionId) {
     const m = this._ensureTimeline(meetingId);
     if (!m) return null;
+    delete m._rawCorruptSubSessions;
     if (m.subSessions.includes(sessionId)) {
       // Already a member: idempotent, cursor preserved (regardless of capacity)
       return { ...publicFields(m), subSessions: [...m.subSessions], _timeline: [...m._timeline], _cursors: { ...m._cursors } };
@@ -314,6 +331,7 @@ class MeetingRoomManager {
   removeSubSession(meetingId, sessionId) {
     const m = this._ensureTimeline(meetingId);
     if (!m) return null;
+    delete m._rawCorruptSubSessions;
     // 成员规格（slotSpecs）、自由模式参与者（participants）按 subSessions 的下标对齐：删人时一起删、一起前移。
     // 侧栏关会话（main.js onSessionClosed）只走这里；漏了会让后一位成员顶到前一位的规格上，继承它的「讨论群里可写」（复核 d6be230b3 P0-4）。
     // 群里「移除成员」（main/ipc/meeting-handlers.js）随后按删前快照再算一遍，结果相同，不会删两次。
@@ -351,6 +369,7 @@ class MeetingRoomManager {
           : key === 'answerSource' ? normalizeAnswerSource(fields[key]) : fields[key];
       }
     }
+    if ('title' in fields && typeof fields.title === 'string') delete m._rawCorruptTitle;
     // Placement is a three-state choice: top / normal / bottom.  Normalize at
     // the authoritative manager too, so non-renderer callers cannot persist an
     // impossible meeting that is both pinned and bottomed.
@@ -391,36 +410,43 @@ class MeetingRoomManager {
 
   restoreMeeting(meetingData) {
     if (!meetingData || !meetingData.id) return;
+    // 坏记录（显式存了空名或非文字名称、成员表不是字符串列表）在内存按安全默认值显示以免整个软件起不来，但保留原坏字段供原样落盘、不把完好单文件覆盖成默认名「会议室」或空表。
+    const badTitle = Object.hasOwn(meetingData, 'title') && (typeof meetingData.title !== 'string' || !meetingData.title.trim());
+    const badSubSessions = meetingData.subSessions != null && (!Array.isArray(meetingData.subSessions) || !meetingData.subSessions.every(x => typeof x === 'string'));
+    if (meetingData.title != null && typeof meetingData.title !== 'string') console.warn('[meeting-restore] 群聊名称格式不对，按默认名显示：', meetingData.id);
+    if (badSubSessions) console.warn('[meeting-restore] 群聊成员表格式不对，按空表显示：', meetingData.id);
+    const safeTitle = badTitle ? '' : meetingData.title;
+    const safeSubSessions = Array.isArray(meetingData.subSessions) ? meetingData.subSessions.filter(x => typeof x === 'string') : [];
     // 向后兼容：从旧的 researchMode/legacy meeting 字段推断 scene
     let scene = meetingData.scene;
     if (!scene) {
       if (meetingData.researchMode) {
         scene = 'research';
-      } else if (typeof meetingData.title === 'string') {
+      } else if (safeTitle) {
         // 2026-05-05 maintainer：title 兜底推断 — 历史 bug：renderer schedulePersist 漏 scene
         //   字段写残 state.json，重启后所有 AI 群聊退化为 general（含投研，丢 ResearchAgent MCP）。
         //   schedulePersist 已修但既有 state.json 字段已丢，按 title 前缀推断兜底。
         //   匹配新前缀 "投研" / "开发" / "通用" 与历史前缀。
-          if (meetingData.title.includes('开发')) scene = 'dev';
+          if (safeTitle.includes('开发')) scene = 'dev';
         else scene = 'general';
       } else {
         scene = 'general';
       }
-    } else if (scene === 'general' && !Object.hasOwn(meetingData, 'sceneHint') && typeof meetingData.title === 'string') {
+    } else if (scene === 'general' && !Object.hasOwn(meetingData, 'sceneHint') && safeTitle) {
       // 新通用群用 sceneHint 空值表示自动话题，名称中的「投研/开发」不再触发旧数据修复。
       // 2026-05-05 maintainer：scene-title 不一致检测 — 上次 fix（line 上方）的 title 兜底
       //   只在 scene 字段缺失时生效，但用户既存 state.json 里 scene 已被旧版错写为 'general'，
       //   兜底救不到。补一道：scene='general' 但 title 含 '投研'/'开发' 视为旧版数据迁移
       //   遗留的不一致 → 强制按 title 修正。新建 AI 群聊不会触发（title 由 createMeeting 按
       //   scene 一致生成）；用户极罕见地把通用群聊起名"投研笔记"会被误判，但权衡正确率优先。
-      if (meetingData.title.includes('开发')) scene = 'dev';
+      if (safeTitle.includes('开发')) scene = 'dev';
     }
     // 标记 mutate 入参，让调用方（main.js boot 时 stateStore.save(bootMeetings)）写盘的
     //   meetings 数组也带上修正后的 scene —— 否则 boot 时 save 用原始 bootMeetings 会把
     //   修正前的 'general' 写回 state.json，下次重启又重复迁移、永不收敛。
     meetingData.scene = scene;
-    meetingData.slotSpecs = ensureStableSlotSpecs(meetingData.slotSpecs, meetingData.subSessions || []);
-    const restoredTitle = meetingData.title || '会议室';
+    meetingData.slotSpecs = ensureStableSlotSpecs(meetingData.slotSpecs, safeSubSessions);
+    const restoredTitle = safeTitle || '会议室';
     const restoredUserRenamed = !!meetingData.userRenamed;
     const restoredAutoTitleGenerated = !!meetingData.autoTitleGenerated;
     const restoredAutoTitlePending = meetingData.autoTitlePending !== undefined
@@ -430,13 +456,15 @@ class MeetingRoomManager {
       id: meetingData.id,
       type: 'meeting',
       title: restoredTitle,
+      ...(badTitle ? { _rawCorruptTitle: meetingData.title ?? null } : {}),
       titleRevision: Number(meetingData.titleRevision) || 0,
       workspace: typeof meetingData.workspace === 'string' ? meetingData.workspace : null,
       workspaceLabel: typeof meetingData.workspaceLabel === 'string' ? meetingData.workspaceLabel : null,
       userRenamed: restoredUserRenamed,
       autoTitlePending: restoredAutoTitlePending,
       autoTitleGenerated: restoredAutoTitleGenerated,
-      subSessions: meetingData.subSessions || [],
+      subSessions: safeSubSessions,
+      ...(badSubSessions ? { _rawCorruptSubSessions: meetingData.subSessions } : {}),
       layout: meetingData.layout || 'focus',
       focusedSub: meetingData.focusedSub || null,
       syncContext: !!meetingData.syncContext,
@@ -479,7 +507,7 @@ class MeetingRoomManager {
     // 按 scene + title 末尾 #N 数字推断恢复到哪个 counter,避免新建撞号。
     // 老格式 "会议室-N" / "主驾会议 #N" 不匹配新规则,跳过。
     const restoredMode = scene;
-    const seqMatch = (meetingData.title || '').match(/#(\d+)\s*$/);
+    const seqMatch = safeTitle.match(/#(\d+)\s*$/);
     const seq = seqMatch ? parseInt(seqMatch[1], 10) : 0;
     if (restoredMode && seq > 0 && seq > this._counters[restoredMode]) {
       this._counters[restoredMode] = seq;
@@ -523,6 +551,15 @@ class MeetingRoomManager {
       if (m._timeline.length > diskLength) {
         meetingStore.markDirty(meetingId, { _timeline: m._timeline, _cursors: m._cursors, _nextIdx: m._nextIdx, _timelineLoaded: true });
       }
+    }
+    // 兜底回填损坏的标题与成员列表（若 per-meeting JSON 仍完好）
+    if (m._rawCorruptTitle !== undefined && typeof data.title === 'string' && data.title) {
+      m.title = data.title;
+      delete m._rawCorruptTitle;
+    }
+    if (m._rawCorruptSubSessions !== undefined && Array.isArray(data.subSessions) && data.subSessions.every(x => typeof x === 'string') && data.subSessions.length) {
+      m.subSessions = data.subSessions.slice();
+      delete m._rawCorruptSubSessions;
     }
     // 兜底回填 slotSpecs（state.json 已写过的不覆盖）
     if (!Array.isArray(m.slotSpecs) && Array.isArray(data.slotSpecs)) {

@@ -8,7 +8,7 @@ const { createShellController } = require('../renderer/shell-controller');
 
 function settle({ open }) {
   const src = fs.readFileSync(path.join(__dirname, '../renderer/renderer.js'), 'utf8').replace(/\r\n/g, '\n');
-  const from = src.indexOf('  const startupView = currentAppToolbarView();'), to = src.indexOf('  // 界面进程崩溃或卡死被救援后', from);
+  const from = src.indexOf('  let launcherOpenBeforeHome = false, startupOnHome = false;'), to = src.indexOf('  // 界面进程崩溃或卡死被救援后', from);
   assert.ok(from > 0 && to > from);
   const node = () => ({ style: { display: '' }, innerHTML: '', classList: { add() {}, remove() {}, toggle() {} }, insertBefore() {} });
   const input = { focused: 0, focus() { this.focused += 1; document.activeElement = this; } };
@@ -17,8 +17,8 @@ function settle({ open }) {
   const shell = createShellController({ document, menuEl, terminalPanelEl: node(), emptyStateEl: node(), terminalCache: new Map(), setActiveSessionId() {}, setActiveMeetingId() {}, applySidebarCollapsed() {},
     preserveAndClearTerminalPanel() {}, applyViewMode() {}, renderSessionList() {} });
   let home = 0;
-  const run = new Function('currentAppToolbarView', 'menuEl', 'sessionOpenIntent', 'activeMeetingId', 'escapeToHome', 'document', src.slice(from, to));
-  run(() => '主页', menuEl, 0, null, () => { home += 1; document.activeElement = null; shell.escapeToHome(); }, document);
+  const run = new Function('bootStep', 'currentAppToolbarView', 'menuEl', 'sessionOpenIntent', 'activeMeetingId', 'escapeToHome', 'document', src.slice(from, to));
+  run((_name, fn) => fn(), () => '主页', menuEl, 0, null, () => { home += 1; document.activeElement = null; shell.escapeToHome(); }, document);
   return { menuEl, home, input };
 }
 

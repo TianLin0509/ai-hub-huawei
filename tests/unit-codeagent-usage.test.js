@@ -943,8 +943,8 @@ test('Token account selection follows company-proxy sessions (DSH / Claude / Cod
   assert.equal(tokenModelForAccount('personal', dsh, defaults), 'GLM-5.2-WX-Auto');
   // A pinned account wins over the router's record; resumed kinds count too.
   assert.equal(quotaTargetFor({ ...dsh, kind: 'claude-resume', companyProxyAccount: 'personal' }).account, 'personal');
-  // Model names the proxy does not know fall back to GLM, same as the proxy does.
-  assert.equal(quotaTargetFor({ ...dsh, kind: 'codex', currentModel: { id: 'gpt-5.5' } }).model, 'GLM-5.2-WX');
+  // Model names the proxy does not know stay as-is under strict quota lookup instead of being mislabeled as GLM.
+  assert.equal(quotaTargetFor({ ...dsh, kind: 'codex', currentModel: { id: 'gpt-5.5' } }).model, 'gpt-5.5');
   // Not on the proxy, or shared host (account picked by the host): no target.
   assert.equal(quotaTargetFor({ ...dsh, companyRoute: 'api' }), null);
   assert.equal(quotaTargetFor({ ...dsh, kind: 'qwen' }), null);

@@ -60,7 +60,9 @@ test('只改模型或地址时沿用已存的 key；用量接口读得出已用�
   assert.equal(gateway.resolveModel(dir, 'claude-haiku-4-5'), 'glm-5.3-flash', '表外名字落到默认模型');
   assert.equal(gateway.resolveModel(dir, 'qwen3.8-27b'), 'qwen3.8-27b');
   if (require('../core/coding-model-policy').enabled()) {
-    assert.throws(() => gateway.resolveModel(dir, 'deepseek-v4.1-pro-1214'), { code: 'MODEL_NOT_IN_CATALOG', notSent: true });
+    assert.equal(gateway.resolveModel(dir, 'deepseek-v4.1-pro-1214'), gateway.chooseModel(dir, 'deepseek-v4.1-pro-1214').id, '默认不抛错');
+    assert.equal(gateway.chooseModel(dir, 'deepseek-v4.1-pro-1214').retired, 'deepseek-v4.1-pro-1214');
+    assert.throws(() => gateway.resolveModel(dir, 'deepseek-v4.1-pro-1214', { strict: true }), { code: 'MODEL_NOT_IN_CATALOG', notSent: true });
     assert.equal(gateway.resolveModel(dir, 'GLM-5.3-FLASH'), 'glm-5.3-flash');
   }
   const u = await gateway.usage({ baseURL: gateway.read(dir).baseURL, apiKey: 'sk-good', fetchImpl: fakeFetch().impl });
@@ -119,8 +121,9 @@ test('会话环境：Claude 会话的 key 带 __gw、模型照网关表；Codex 
   assert.equal('ANTHROPIC_API_KEY' in env, false);
   assert.doesNotMatch(JSON.stringify(env), /sk-good/, '网关 key 不进会话环境，只在反代里');
   const company = {}, coding = require('../core/coding-model-policy').enabled();
-  if (coding) assert.throws(() => proxy.applyClaudeEnv(company, { dataDir: dir, sessionId: 'sess-2', model: 'glm-5.3-flash' }),
-    { code: 'MODEL_NOT_IN_CATALOG', notSent: true }, '网关指定的型号不在公司模型表时禁止误切默认型号');
+  require('../core/company-proxy/model-catalog.cjs').writeCache(dir, { schema: 1, accounts: { personal: { models: proxy.MODEL_IDS.map(id => ({ id })) } } });
+  if (coding) assert.throws(() => proxy.launchModel('glm-5.3-flash', { dataDir: dir, strict: true }),
+    { code: 'MODEL_NOT_IN_CATALOG', notSent: true }, '当场点名的网关型号不在公司模型表时禁止误切默认型号');
   proxy.applyClaudeEnv(company, { dataDir: dir, sessionId: 'sess-2', model: coding ? proxy.MODEL_IDS[0] : 'glm-5.3-flash' });
   assert.equal(company.ANTHROPIC_MODEL, proxy.MODEL_IDS[0], '公司模型会话不受影响');
   assert.doesNotMatch(company.ANTHROPIC_AUTH_TOKEN, /__gw/);

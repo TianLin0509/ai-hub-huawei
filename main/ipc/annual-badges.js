@@ -1,6 +1,5 @@
 'use strict';
-const fs = require('node:fs');
-const path = require('node:path');
+const fs = require('node:fs'), path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const unavailable = '请先在助理页确认 WeLink 已登录，且长期档案已开启。';
 const expired = '登录账号或统计范围已变化，请重新生成。';
@@ -15,24 +14,7 @@ async function chooseImage(event) {
 }
 function createBadgesHandler(service, fromMainWindowFrame, choose = chooseImage, chat) {
   let current;
-  function snapshot() {
-    const owner = service.archive.owner();
-    if (!owner || service.closed || !service.archive.enabled()) return null;
-    const { ignoreKeywords, ignoreConversations, archive, phone } = service.settings();
-    // 只复用该登录账号已绑定的额外账号，不自动认领旧设置。
-    const extraIds = phone?.extraIdsOwner && require('../../core/self-distill/self-ids').sameStrict(phone.extraIdsOwner, owner)
-      ? require('../../core/company-assistant/data').ownExtraIds({ phone }, owner) : [];
-    const settings = { ignoreKeywords, ignoreConversations, archive, extraIds };
-    // settings() 遇损坏文件会返回默认设置，读取私聊时不允许因此放开范围。
-    try {
-      const raw = JSON.parse(fs.readFileSync(path.join(service.defaultDir || service.dir, 'settings.json'), 'utf8'));
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.archive === false) return null;
-      for (const key of ['ignoreKeywords', 'ignoreConversations']) {
-        if (key in raw && (!Array.isArray(raw[key]) || JSON.stringify(raw[key]) !== JSON.stringify(settings[key]))) return null;
-      }
-    } catch (e) { if (e.code !== 'ENOENT') return null; }
-    return { owner, settings, fingerprint: JSON.stringify([service.dir, owner, settings]) };
-  }
+  const snapshot = () => require('../../core/company-assistant/annual-badges-scope').snapshot(service);
   function stop() { current?.controller.abort(); current = null; }
   function valid(job) { return job && current === job && snapshot()?.fingerprint === job.fingerprint; }
   return async function handle(request, event) {

@@ -192,17 +192,40 @@ function catalogFetch(fetchImpl = globalThis.fetch, signal) {
   };
 }
 
-// 模型名：网关表里有就原样用；没有（例如别处带来的公司模型名、Claude Code 后台用的 haiku 名）落到默认模型。
-function resolveModel(dataDir, model) {
+// 模型名：网关表里有就原样用；没有（已下架、别处带来的公司模型名、Claude Code 后台用的 haiku 名）换成同家族可用的，没有同家族的用默认模型。
+// 返回 { id, retired }：retired 是被换掉的原型号（框架自己的后台名不算，但会话明确记着的固定型号除外），调用方据此提示。
+function chooseModel(dataDir, model, { recorded = false } = {}) {
   const view = read(dataDir);
   const value = String(model || '').trim();
-  const policy = require('./coding-model-policy');
-  if (policy.enabled() && view.models.length && policy.trustedGateway(view.baseURL)) {
-    return require('./company-proxy/model-catalog.cjs').gatewayChoice(value,
-      [...view.models, ...view.customModels, ...view.nonChatModels.map(x => x.id)], view.model);
+  if (!value || /^(?:default|auto|inherit)$/i.test(value)) return { id: view.model, retired: '' };
+  // 还没拉到模型表：不判断，原样往下传。
+  if (!view.models.length) return { id: value, retired: '' };
+  const known = [...view.models, ...view.customModels, ...view.nonChatModels.map(x => x.id)];
+  const exact = known.find(id => id === value) || known.find(id => id.toLowerCase() === value.toLowerCase());
+  if (exact) return { id: exact, retired: '' };
+  const catalog = require('./company-proxy/model-catalog.cjs');
+  // 替换只在用户勾选展示的对话模型里挑。
+  const nonChat = new Set(view.nonChatModels.map(x => x.id));
+  const shown = view.enabledModels.filter(id => !nonChat.has(id));
+  const id = catalog.closestModel(value, (shown.length ? shown : view.models).map(x => ({ id: x })), view.model);
+  // 表里本来就有 Claude / GPT 的源，或这是历史会话明确保存的型号，原型号都是用户选的，照样算下架并提示。
+  const framework = !recorded && catalog.isFrameworkName(value) && !view.models.some(catalog.isFrameworkName);
+  return { id: catalog.familyOf(value) ? id : view.model, retired: framework ? '' : value };
+}
+// strict 只给用户当场点名型号的入口：网关已有目录且没有这个型号就抛 MODEL_NOT_IN_CATALOG 并列出可选项，不因非五大家族静默回落默认。
+function resolveModel(dataDir, model, { strict = false } = {}) {
+  if (strict) {
+    const view = read(dataDir), value = String(model || '').trim();
+    if (!value || /^default$/i.test(value)) return view.model;
+    if (!view.models.length) return value;
+    const known = [...view.models, ...view.customModels, ...view.nonChatModels.map(x => x.id)];
+    const exact = known.find(id => id === value) || known.find(id => id.toLowerCase() === value.toLowerCase());
+    if (exact) return exact;
+    const nonChat = new Set(view.nonChatModels.map(x => x.id));
+    const shown = view.enabledModels.filter(id => !nonChat.has(id));
+    return require('./company-proxy/model-catalog.cjs').unavailable(value, shown.length ? shown : view.models);
   }
-  if (value && !/^default$/i.test(value) && (view.models.includes(value) || view.customModels.includes(value) || view.nonChatModels.some(x => x.id === value) || !view.models.length)) return value;
-  return view.model;
+  return chooseModel(dataDir, model).id;
 }
 // 本机代理认的模型：key 的模型表 + 手填检测通过的 + 用户手动勾上的非对话模型。
 function allModels(dataDir) {
@@ -614,6 +637,6 @@ function clear(dataDir) {
   return read(dataDir);
 }
 
-module.exports = { DEFAULT_BASE_URL, PREFERRED_MODEL, DEFAULT_ID, ENABLE_ALL_MAX, ENABLE_DEFAULT_COUNT, scope, cacheRoot, sourceIdOf, file, read, readRaw, writeRaw, configured, decryptKey, resolveConnection, resolveModel, modelChoices,
+module.exports = { DEFAULT_BASE_URL, PREFERRED_MODEL, DEFAULT_ID, ENABLE_ALL_MAX, ENABLE_DEFAULT_COUNT, scope, cacheRoot, sourceIdOf, file, read, readRaw, writeRaw, configured, decryptKey, resolveConnection, resolveModel, chooseModel, modelChoices,
   normalizeBaseUrl, normalizeKey, cleanModels, defaultEnabled, explainHttp, probe, probeAnthropic, usage, save, setModel, setThinking, setEnabledModels, setFastModel, clear, allModels, shownModels,
   addCustomModel, removeCustomModel, contextOf, nativeMessages, nativeAuto, setClaudeNative, forgetNativeMemory, claudeRouteOf, firstTokenMs, chatOnly, catalogSummary, refreshCatalog, healthcheck, healthView };

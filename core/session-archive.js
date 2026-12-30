@@ -37,6 +37,20 @@ function codeAgentProjectsRoot() {
   catch { return null; }
 }
 
+// 添加的多个 CodeAgent 账号各有自己的记录目录（<数据目录>/codeagent-pool/accounts/<id>/projects）。
+// 卡片方式的会话可能只记在卡片独立目录或归档里，一并列出（同一会话多份时下游取最新的）。
+// 恢复时要用回同一个账号，所以带上账号 id。已移出登记的账号接不上，不列。
+function poolProjectRoots() {
+  try {
+    const pool = require('./codeagent-pool'), dataDir = require('./data-dir').getHubDataDir();
+    const { cardHistoryRoots } = require('./codeagent-card-home');
+    return pool.readRegistry(dataDir).accounts.flatMap(a => {
+      const dir = pool.accountDir(dataDir, a.id);
+      return [path.join(dir, 'projects'), ...cardHistoryRoots(dir, { dataDir })].map(root => ({ dir: root, poolAccount: a.id }));
+    });
+  } catch { return []; }
+}
+
 function samePath(a, b) {
   return !!a && !!b && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 }
@@ -46,8 +60,10 @@ async function listAllJsonls({ provider = null } = {}) {
   const seen = new Set();
   // 账号目录和卡片后台独立目录、归档里的记录都算 CodeAgent（卡片会话的记录可能只在后两处）。
   const codeagentRoots = [codeAgentProjectsRoot(), ...codeAgentProjectRoots().slice(1)].filter(Boolean);
-  for (const projectsDir of claudeProjectRoots()) {
-    const rootProvider = codeagentRoots.some(r => samePath(projectsDir, r)) ? 'codeagent' : 'claude';
+  const pools = poolProjectRoots();
+  const roots = [...claudeProjectRoots().filter(dir => !pools.some(p => samePath(p.dir, dir))).map(dir => ({ dir })), ...pools];
+  for (const { dir: projectsDir, poolAccount } of roots) {
+    const rootProvider = poolAccount || codeagentRoots.some(r => samePath(projectsDir, r)) ? 'codeagent' : 'claude';
     if (provider && provider !== rootProvider) continue;
     // DeepSeek 的记录（~/.claude-deepseek）用 Claude 恢复会开错账号，列 Claude 时直接不读，不占 Claude 的名额。
     if (provider === 'claude' && /[\\/]\.claude-deepseek[\\/]/i.test(projectsDir + path.sep)) continue;
@@ -67,7 +83,7 @@ async function listAllJsonls({ provider = null } = {}) {
         seen.add(full);
         try {
           const s = await fs.promises.stat(full);
-          out.push({ path: full, mtime: s.mtimeMs, size: s.size, sessionId: f.slice(0, -6), provider: rootProvider });
+          out.push({ path: full, mtime: s.mtimeMs, size: s.size, sessionId: f.slice(0, -6), provider: rootProvider, ...(poolAccount ? { poolAccount } : {}) });
         } catch {}
       }
     }
@@ -125,7 +141,8 @@ function scanSessionMetadata(filePath) {
         if (!line) continue;
         let entry;
         try { entry = JSON.parse(line); } catch { continue; }
-        if (!meta.cwd && entry.cwd) meta.cwd = entry.cwd;
+        if (!entry || typeof entry !== 'object') continue;
+        if (!meta.cwd && typeof entry.cwd === 'string') meta.cwd = entry.cwd;
         if (!meta.slug && entry.slug) meta.slug = entry.slug;
         if (entry.type === 'custom-title') meta.customTitle = String(entry.customTitle || '').trim() || null; // /rename：后写的为准
         if (entry.type === 'user') {
@@ -175,7 +192,8 @@ async function scanBigSessionMetadata(filePath, size) {
         if (meta.cwd && meta.slug && meta.firstUserMessage) break;
         const t = line.trim(); if (!t) continue;
         let entry; try { entry = JSON.parse(t); } catch { continue; }
-        if (!meta.cwd && entry.cwd) meta.cwd = entry.cwd;
+        if (!entry || typeof entry !== 'object') continue;
+        if (!meta.cwd && typeof entry.cwd === 'string') meta.cwd = entry.cwd;
         if (!meta.slug && entry.slug) meta.slug = entry.slug;
         if (!meta.firstUserMessage && entry.type === 'user') meta.firstUserMessage = extractUserText(entry.message);
       }
@@ -267,12 +285,24 @@ function dedupeBySession(files) {
   return [...best.values()];
 }
 
+function activePoolAccountSet() {
+  try {
+    const pool = require('./codeagent-pool'), dataDir = require('./data-dir').getHubDataDir();
+    return new Set(pool.readRegistry(dataDir).accounts.map(a => a.id));
+  } catch { return null; }
+}
+
 // provider：'codeagent' 只列公司 CodeAgent 的记录，'claude' 只列 Claude 家族，不传就全部（所有项目目录）。
 // force：跳过 30 秒的列表缓存（「重新扫描」）；没变的文件仍复用摘要缓存，变了的才重读。
 async function listRecent(limit = 50, { provider = null, force = false } = {}) {
   const key = `${limit}|${provider || ''}`;
   const slot = _listCache.get(key);
-  if (!force && slot && Date.now() - slot.at < CACHE_TTL_MS) return slot.items;
+  if (!force && slot && Date.now() - slot.at < CACHE_TTL_MS) {
+    const activePools = activePoolAccountSet();
+    return activePools && slot.items.some(it => it.poolAccount && !activePools.has(it.poolAccount))
+      ? slot.items.filter(it => !it.poolAccount || activePools.has(it.poolAccount))
+      : slot.items;
+  }
   const all = dedupeBySession(await listAllJsonls({ provider }));
   all.sort((a, b) => b.mtime - a.mtime);
   // 一句都没问过的记录（在终端里开了 CodeAgent 就用 /sessions 切走，只留下启动行）没有可接的对话：不列，也不占名额。
@@ -288,6 +318,7 @@ async function listRecent(limit = 50, { provider = null, force = false } = {}) {
       metas[i] = {
         sessionId: f.sessionId,
         provider: f.provider,
+        ...(f.poolAccount ? { poolAccount: f.poolAccount } : {}),
         path: f.path,
         mtime: f.mtime,
         size: f.size,

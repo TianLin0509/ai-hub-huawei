@@ -64,6 +64,10 @@ function createResumeSessionHandler(deps) {
     requestModelConfirmation,
   } = deps;
 
+  // 会话文件内容坏了不能让会话打不开（2026-12-30）：坏文件另存，用总表里的那条写回再继续；总表里没有就按没有存档处理。
+  const loadSavedSession = id => require('../../core/session-store').loadSessionFile(id, { strict: true,
+    repairFrom: key => (deps.getLastPersistedSessions?.() || []).find(row => row?.hubId === key) || null });
+
   const hubDataDir = () => (typeof getHubDataDir === 'function' ? getHubDataDir() : require('../../core/data-dir').getHubDataDir());
 
   function addCodexMcpEntry(resumeOpts, entry) {
@@ -105,7 +109,7 @@ function createResumeSessionHandler(deps) {
     const reservedId=meta.hubId;
     // Login may wait on an official CLI/browser. Do this before taking the
     // writer reservation, so the dormant card remains editable during login.
-    const savedAtAuth = require('../../core/session-store').loadSessionFile(reservedId,{strict:true});
+    const savedAtAuth = loadSavedSession(reservedId);
     const pendingMemberModel = require('../../core/pending-member-model');
     const usesPendingModel = runtimeOptions.channelSwap !== true && !!pendingMemberModel.clean(savedAtAuth?.pendingModel);
     const callerOverrides = launchOverrides;
@@ -129,7 +133,7 @@ function createResumeSessionHandler(deps) {
     stopIfDeleted(reservedId);   // 预约期间被删：finally 里按原预约释放
     // This window may have been idle since before another Hub's last turn.
     // Resume the persisted authoritative identity, never its boot-time copy.
-    const saved = require('../../core/session-store').loadSessionFile(meta.hubId,{strict:true});
+    const saved = loadSavedSession(meta.hubId);
     const identityAtOpen = Object.fromEntries(['kind', 'ccSessionId', 'codexSid', 'transcriptPath'].map(key => [key, (saved || meta)[key]]));
     if (saved) meta = {...meta, ...saved, hubId:meta.hubId};
     // 等登录、等预约期间用户又改了待生效的模型：按最新存下的那个起。
@@ -401,6 +405,7 @@ function createResumeSessionHandler(deps) {
       create: (kind, opts) => sessionManager.createSession(kind, opts), opts: {
       ...(reservation ? {_openLeaseNonce:reservation} : {}),
       id: meta.hubId,
+      keepRecordOnLaunchError: true,
       ...require('../../core/session-model-pin').modelPinFields(meta),
       title: meta.title,
       titleRevision: Number(meta.titleRevision) || 0,

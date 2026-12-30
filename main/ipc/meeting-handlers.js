@@ -214,14 +214,24 @@ function registerMeetingIpc(ipcMain, deps) {
     return meetingManager.getAllMeetings();
   });
 
-  ipcMain.handle('remove-meeting-sub', (_e, { meetingId, sessionId } = {}) => editMembers([sessionId], () => {
+  // 会话还在：正在运行、在上次存盘的列表里，或会话文件读得出来。三样都没有才算丢失。
+  const sessionExists = id => !!sessionManager.getSession?.(id)
+    || (getLastPersistedSessions() || []).some(s => (s?.hubId || s?.id) === id)
+    || !!sessionStore.loadSessionFile?.(id);
+
+  // lost：界面上点的是「会话已丢失」那一行。
+  ipcMain.handle('remove-meeting-sub', (_e, { meetingId, sessionId, lost } = {}) => editMembers([sessionId], () => {
     const meeting = meetingManager.getMeeting(meetingId);
     if (!meeting) return { ok: false, reason: 'meeting_not_found' };
     if(global.__deliveryEngine?.handles(meetingId) && global.__deliveryEngine.isBusy(meetingId))return {ok:false,reason:'当前交付任务尚未结束，请结束任务后再移除成员'};
     const subSessions = Array.isArray(meeting.subSessions) ? meeting.subSessions : [];
     const removedIndex = subSessions.indexOf(sessionId);
     if (removedIndex < 0) return { ok: false, reason: 'not_member' };
-    if (meeting.groupChat && subSessions.length <= 1) return { ok: false, reason: 'last_member' };
+    const exists = sessionExists(sessionId);
+    if (lost === true && exists) return { ok: false, reason: 'member_available' };
+    // 最后一位按会话还在的成员算：丢失的位置可以移除，但不能让群里只剩丢失的位置。
+    if (meeting.groupChat && (subSessions.length <= 1
+      || (exists && !subSessions.some(id => id !== sessionId && sessionExists(id))))) return { ok: false, reason: 'last_member' };
 
     if (meeting.groupChat && groupchat && typeof groupchat.getOrchestrator === 'function') {
       try {
@@ -258,12 +268,17 @@ function registerMeetingIpc(ipcMain, deps) {
       });
     }
 
-    // 先登记删除：正在唤醒的成员（CLI 还没起）关不到，靠登记拦住随后的拉起，不留孤儿进程。
-    sessionManager.markSessionDeleted?.(sessionId);
-    sessionManager.closeSession(sessionId);
-    stateStore.markRemovedSession?.(sessionId);
-    sessionStore.deleteSessionFile?.(sessionId);
-    sessionStore.cancelDirty?.(sessionId);
+    // 丢失的成员只去掉群里的位置：盘上若有一份读不出来的会话文件，留着供找回。
+    if (exists) {
+      // 先登记删除：正在唤醒的成员（CLI 还没起）关不到，靠登记拦住随后的拉起，不留孤儿进程。
+      sessionManager.markSessionDeleted?.(sessionId);
+      sessionManager.closeSession(sessionId);
+      stateStore.markRemovedSession?.(sessionId);
+      sessionStore.deleteSessionFile?.(sessionId);
+      sessionStore.cancelDirty?.(sessionId);
+      // 休眠成员关闭时没有 session-closed：上次存盘的那份列表也要去掉它，否则下次保存又写回来。
+      deps.forgetPersistedSession?.(sessionId);
+    }
 
     const freshMeeting = meetingManager.getMeeting(meetingId);
     let persistWarning = null;
@@ -425,8 +440,10 @@ function registerMeetingIpc(ipcMain, deps) {
   ipcMain.handle('close-meeting', async (_e, meetingId, options = {}) => {
     if (options?.confirmed !== true) return { ok: false, error: 'confirm-required', message: '删除群聊要先在确认框里确认，这次什么都没删。' };
     // 成员会话的在途异步写和防抖里的新内容先落定（不阻塞主线程、不和异步写抢标题备份锁），回收站里才是最新版（负责人 #1109 P1-1）。
-    await Promise.all((meetingManager.getMeeting(meetingId)?.subSessions || []).map(sid =>
-      Promise.resolve(sessionStore.flushDirty?.(sid)).catch(error => console.warn('[close-meeting] 成员会话没能先写盘:', sid, error?.message || error))));
+    // 群聊自己的在途写也一样（2026-12-30）：不等它，收进「最近删除」的可能是旧内容。
+    await Promise.all([...(meetingManager.getMeeting(meetingId)?.subSessions || []).map(sid =>
+      Promise.resolve(sessionStore.flushDirty?.(sid)).catch(error => console.warn('[close-meeting] 成员会话没能先写盘:', sid, error?.message || error))),
+    require('../../core/meeting-store.js').flushDirty(meetingId).catch(error => console.warn('[close-meeting] 群聊没能先写盘:', meetingId, error?.message || error))]);
     return closeMeetingConfirmed(meetingId);
   });
   const closeMeetingConfirmed = meetingId => editMembers(meetingManager.getMeeting(meetingId)?.subSessions || [], () => {
@@ -442,6 +459,7 @@ function registerMeetingIpc(ipcMain, deps) {
       stateStore.markRemovedSession(sid);
       sessionStore.deleteSessionFile(sid);
       sessionStore.cancelDirty(sid);
+      deps.forgetPersistedSession?.(sid);
     }
     groupchat.cleanup?.(deps.getHubDataDir(), meetingId);
     stateStore.markRemovedMeeting(meetingId);

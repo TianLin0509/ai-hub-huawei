@@ -359,12 +359,13 @@ function createW3CookieJar({
         signal,
         headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest', Cookie: hdr },
       });
-      if (!cookieHeader && res.setCookie?.length) mergeSetCookies(target, res.setCookie);
       if (res.status === 200) {
         let j = null;
         try { j = JSON.parse(res.text); } catch { j = null; }
         if (j && j.uid) {
           if (!cookieHeader) {
+            // 只在确认登录有效时吸收续期 Cookie：网关 5xx 错误页带的清除头不能删掉凭据。
+            if (res.setCookie?.length) mergeSetCookies(target, res.setCookie);
             verifiedAt = now();
             persist();
           }
@@ -372,7 +373,8 @@ function createW3CookieJar({
         }
         return { ok: false, unauth: true, status: 200 };
       }
-      if ([301, 302, 303, 307, 308, 401, 403].includes(res.status)) {
+      // 门户账号接口在没登录或登录过期时回 421（No login user found.），不是断网。
+      if ([301, 302, 303, 307, 308, 401, 403, 421].includes(res.status)) {
         return { ok: false, unauth: true, status: res.status };
       }
       return { ok: false, netError: true, status: res.status };

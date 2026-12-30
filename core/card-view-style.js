@@ -80,6 +80,7 @@ const FUNCTION_ENTRIES = Object.freeze([
   { id: 'file-library', label: '文件库', selector: '#btn-file-library', group: 'rail', icon: 'folder' },
   { id: 'assistant', label: '助理', selector: '#btn-assistant', group: 'rail', icon: 'spark' },
   { id: 'company-assistant', label: '助理', selector: '#btn-company-assistant', group: 'rail', icon: 'spark' },
+  { id: 'annual-badges', label: '年度徽章', selector: '#btn-annual-badges', group: 'rail', icon: 'spark' },
   { id: 'meeting', label: '会议', selector: '#btn-company-meeting', group: 'rail', icon: 'video' },
   { id: 'ppt', label: 'PPT', selector: '#btn-company-ppt', group: 'rail', icon: 'slides' },
   { id: 'rooms', label: '会议室', selector: '#btn-company-rooms', group: 'rail', icon: 'building' },

@@ -23,7 +23,8 @@ test('点名 Auto、由别家模型作答：固定模型不变，只记实际作
     assert.equal(r?.mismatch ?? null, null);
   }
   assert.equal(s.codeagentActualModel, DS);
-  assert.equal(actual.actualModelStatus(s), `实际在用：${DS}`);
+  assert.equal(s.actualModel.id, DS);
+  assert.equal(actual.actualModelStatus(s), '');
   observe(s, 'Glm-5.3');
   assert.deepEqual([s.fixedModel, s.codeagentActualModel], [GLM, 'Glm-5.3']);
 });
@@ -65,7 +66,8 @@ test('卡片：按原生记录写实际作答的模型，不改所选；读到�
   const patch = await actual.cardAnswerFields(s, client, { startedAt: t0, wait: async () => add(DS, t0 + 10) });
   assert.deepEqual(Object.keys(patch), ['actualModel']);
   Object.assign(s, patch);
-  assert.equal(actual.actualModelStatus(s), `实际在用：${DS}`);
+  assert.equal(s.actualModel.id, DS);
+  assert.equal(actual.actualModelStatus(s), '');
   assert.equal(await actual.cardAnswerFields(s, client), null, '没变化不重复写');
   assert.equal(actual.actualModelStatus({ ...s, currentModel: { id: 'deepseek-other' } }), '');
   assert.equal(await actual.cardAnswerFields(s, null, { wait: async () => {} }), null);
@@ -121,13 +123,13 @@ test('开了 /model 又取消（账号默认是另一个 Auto，或别的会话�
   const f = real(t); f.say('<command-name>/model</command-name>'); f.say('<local-command-stdout>Kept model as ' + DS + '</local-command-stdout>'); f.setDefault(GLM); await f.answer(DS);
   assert.deepEqual(kept(f), [DS, DS, DS, DS]);
   const g = real(t, { fixed: GLM, dflt: DS }); g.say('<command-name>/model</command-name>'); await g.answer(DS);
-  assert.deepEqual(kept(g), [GLM, GLM, GLM, GLM]); assert.equal(actual.actualModelStatus(g.info), `实际在用：${DS}`);
+  assert.deepEqual(kept(g), [GLM, GLM, GLM, GLM]); assert.equal(actual.actualModelStatus(g.info), '');
 });
 test('真换了：不管账号默认被谁改过、过了多久、由谁作答，都跟着改；之后几轮保持', async t => {
   for (const [dflt, by] of [[DS, GLM], [DS, DS], [GLM, 'kimi-k2.5']]) {
     const f = real(t, { dflt }); await f.answer(DS); f.pick(GLM, ' (session only)'); await f.answer(by);
     assert.deepEqual(kept(f), [GLM, GLM, GLM, GLM]);
-    if (by === DS) assert.equal(actual.actualModelStatus(f.info), `实际在用：${DS} · 终端里已切到 ${GLM}`);
+    if (by === DS) assert.equal(actual.actualModelStatus(f.info), '');
     await f.answer(DS); await f.answer(DS); assert.deepEqual(kept(f), [GLM, GLM, GLM, GLM]);
   }
 });
@@ -151,10 +153,10 @@ test('界面刚换模型、还没回答，又去终端换成别的：以终端�
   const at = Date.now() + 1000, r = models.observeModel(f.info, GLM, { at: at + 1000, followActual: true, terminalChoice: { at, label: GLM, model: GLM }, resolveSwitch: a => a });
   assert.deepEqual([r.fields.fixedModel, r.mismatch], [GLM, null]);
 });
-test('#678：终端里换成清单外的模型（含只改本会话的尾注、从 Auto 换、认不出家族），所选不动，每轮旁边都写明实际在用的，不报没生效', async t => {
+test('#678：终端里换成清单外的模型（含只改本会话的尾注、从 Auto 换、认不出家族），所选不动，保留底层 actualModel 记录且不展示「实际在用」，不报没生效', async t => {
   for (const [fixed, label, by] of [[DS, 'GLM-5.3', 'maas-glm-5-3-260814'], [GLM, 'DeepSeek-V4.1', 'maas-deepseek-v4-1'], [MINI, 'Kimi-K2.5 (session only)', 'kimi-k2.5']]) {
     const f = real(t, { fixed, list: [fixed, 'GLM-4.9-X'] }); await f.answer(fixed); f.pick(label);
-    for (let i = 0; i < 3; i++) { await f.answer(by); assert.deepEqual([...kept(f), !!f.info.modelSwitchMismatch], [fixed, fixed, fixed, fixed, false]); assert.equal(actual.actualModelStatus(f.info), `实际在用：${by}`); }
+    for (let i = 0; i < 3; i++) { await f.answer(by); assert.deepEqual([...kept(f), !!f.info.modelSwitchMismatch], [fixed, fixed, fixed, fixed, false]); assert.deepEqual([f.info.actualModel.id, actual.actualModelStatus(f.info)], [by, '']); }
     f.pick(fixed); await f.answer(fixed); assert.deepEqual([...kept(f), actual.actualModelStatus(f.info), f.info.actualModel.offList], [fixed, fixed, fixed, fixed, '', undefined]);
   }
 });
@@ -181,9 +183,9 @@ test('只认 CLI 写的那一行：回答里的教程、用户问话、工具输
   assert.deepEqual(kept(f), [DS, DS, DS, DS]);
   assert.equal(choices.matchList('ascend/' + GLM, [DS, GLM]), GLM); assert.equal(choices.matchList('GLM-5.3', [DS, GLM]), '');
 });
-test('卡片切到终端后仍由别家作答：照写实际作答的模型', () => {
+test('卡片切到终端后仍由别家作答：输入框旁不展示「实际在用」', () => {
   const s = { currentModel: { id: MINI }, actualModel: { id: DS, launchModel: GLM, card: true } };
-  assert.equal(actual.actualModelStatus({ ...s, codeagentRunMode: 'serve' }), ''); assert.equal(actual.actualModelStatus({ ...s, codeagentRunMode: 'pty' }), `实际在用：${DS}`);
+  assert.equal(actual.actualModelStatus({ ...s, codeagentRunMode: 'serve' }), ''); assert.equal(actual.actualModelStatus({ ...s, codeagentRunMode: 'pty' }), '');
 });
 
 test('核对高危 1：恢复来的卡片只记实际作答的模型——不固定模型、不报没生效；记录晚落盘不拿上一轮的说事', async t => {
@@ -202,10 +204,10 @@ test('核对高危 3：启动时 Hub 用菜单选的 A 后来自动换成 B，�
   Object.assign(f.info, { fixedModel: MINI, codeagentUserModel: MINI, currentModel: { id: MINI }, modelPinSource: 'auto-switch', modelSwitchConfirmedAt: at });
   assert.notEqual(f.resume().fixedModel, GLM);
 });
-test('旁注（负责人 #4951）：重启后又在终端换回同一个清单外模型，写实际在用的；接连换两个清单外模型，标记不丢', async t => {
+test('旁注（负责人 #4951）：重启后又在终端换回同一个清单外模型，撤掉未沿用提示且不展示「实际在用」；接连换两个清单外模型，标记不丢', async t => {
   const f = real(t, { fixed: MINI, list: [MINI, DS], actualModel: { id: 'kimi-k2.5', launchModel: MINI, offList: true, restarted: true } });
   assert.match(actual.actualModelStatus(f.info), /没有沿用$/);
-  f.pick('Kimi-K2.5'); for (let i = 0; i < 2; i++) { await f.answer('kimi-k2.5'); assert.equal(actual.actualModelStatus(f.info), '实际在用：kimi-k2.5'); }
-  f.pick('Qwen4-X'); for (let i = 0; i < 2; i++) { await f.answer('qwen4-x'); assert.deepEqual([actual.actualModelStatus(f.info), f.info.actualModel.offList, f.info.actualModel.restarted], ['实际在用：qwen4-x', true, undefined]); }
+  f.pick('Kimi-K2.5'); for (let i = 0; i < 2; i++) { await f.answer('kimi-k2.5'); assert.deepEqual([actual.actualModelStatus(f.info), f.info.actualModel.id], ['', 'kimi-k2.5']); }
+  f.pick('Qwen4-X'); for (let i = 0; i < 2; i++) { await f.answer('qwen4-x'); assert.deepEqual([actual.actualModelStatus(f.info), f.info.actualModel.id, f.info.actualModel.offList, f.info.actualModel.restarted], ['', 'qwen4-x', true, undefined]); }
   assert.deepEqual(kept(f), [MINI, MINI, MINI, MINI]);
 });

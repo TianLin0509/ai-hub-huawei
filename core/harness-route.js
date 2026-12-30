@@ -42,10 +42,11 @@ function claudeValues(values, sel, raw) {
 }
 
 // 单次任务（claude -p）：把连接写进子进程环境；返回 --settings 用的 env 覆盖（盖住用户 settings.json 里的连接），本机 CLI 配置返回 null。
-function applyClaudeOnce(env, sel, { dataDir, tag, raw } = {}) {
+// account：公司模型固定用哪个号（年度徽章送私聊时传 'personal'）；不传按平时自动分配。
+function applyClaudeOnce(env, sel, { dataDir, tag, raw, account = '' } = {}) {
   if (sel.source === 'local' || !sel.source) return null;
   const values = claudeValues({}, sel, raw);
-  if (viaProxy(sel.source)) require('./company-model-proxy').applyClaudeEnv(env, { dataDir, sessionId: tag, model: sel.model, gateway: sel.source === 'gateway' });
+  if (viaProxy(sel.source)) require('./company-model-proxy').applyClaudeEnv(env, { dataDir, sessionId: tag, model: sel.model, gateway: sel.source === 'gateway', ...(account ? { account } : {}) });
   else {
     env.ANTHROPIC_BASE_URL = values.CLAUDE_API_BASE_URL;
     if (values.CLAUDE_API_MODEL) env.ANTHROPIC_MODEL = values.CLAUDE_API_MODEL;

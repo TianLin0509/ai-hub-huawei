@@ -11,6 +11,22 @@ const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 
 const args = process.argv.slice(2);
+// 群问答专用回放，不能走会话、工具或真实模型。
+if (process.env.HUB_ROBOT_PRINT_FIXTURE === '1') {
+  if (args[0] === '--help') {
+    process.stdout.write('Usage: codeagent -p --tools --output-format --no-session-persistence --strict-mcp-config --max-turns\n');
+    process.exit(0);
+  }
+  if (args[0] === '-p') {
+    const at = args.indexOf('--tools');
+    if (at < 0 || args[at + 1] !== '' || !args.includes('--no-session-persistence')) process.exit(35);
+    const prompt = require('node:fs').readFileSync(0, 'utf8');
+    if (!prompt.includes('只答群公告') || !prompt.includes('入口在哪里')) process.exit(36);
+    const result = JSON.stringify({ action: 'draft', reply: '**入口**\n请查看群公告。', basis: '手工录入的规则', confidence: 85 });
+    process.stdout.write(JSON.stringify({ type: 'result', result }) + '\n');
+    process.exit(0);
+  }
+}
 // 真 CLI 读完版本就退出。以前这里也进交互循环，Hub 探测版本后没收掉就留下 node 进程，全机累计 200 多个。
 // 版本和公司实录同格式，正好等于 Hub 的最低版本：不弹升级提醒，也不会再去读 --help。
 // Windows 上管道写入是异步的，写完再退出，否则版本号可能被截掉。

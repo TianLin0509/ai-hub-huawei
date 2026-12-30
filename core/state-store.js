@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { getHubDataDir } = require('./data-dir');
 const { renameSync, rename } = require('./fs-rename-retry');
+const { readTextSync, readText } = require('./safe-read');
 const { acquireLock, acquireLockAsync, releaseLock, releaseLockAsync } = require('./file-lock');
 const { migrateLegacyBranchSessionMeta } = require('./session-title-guards');
 const { healPersistedBranchSessionTitles } = require('./branch-session-titles');
@@ -24,9 +25,63 @@ const CURRENT_VERSION = 1;
 const _removedSessionIds = new Set();
 const { preserveLatestInteraction } = require('./session-recency');
 const _removedMeetingIds = new Set();
+const DELETED_LEDGER_FILE = path.join(STATE_DIR, 'session-tail-deleted.json');
+const DELETED_LEDGER_MAX = 4000;
+let _deletedLedger = null;
 
-function markRemovedSession(hubId) { if (hubId) _removedSessionIds.add(hubId); }
-function markRemovedMeeting(meetingId) { if (meetingId) _removedMeetingIds.add(meetingId); }
+function _readDeletedLedger() {
+  if (_deletedLedger) return _deletedLedger;
+  let sessions = [], meetings = [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(DELETED_LEDGER_FILE, 'utf8'));
+    if (Array.isArray(parsed?.sessions)) sessions = parsed.sessions.filter(x => typeof x === 'string' && x);
+    if (Array.isArray(parsed?.meetings)) meetings = parsed.meetings.filter(x => typeof x === 'string' && x);
+  } catch { /* 首次或无记录 */ }
+  _deletedLedger = { sessions: new Set(sessions), meetings: new Set(meetings) };
+  return _deletedLedger;
+}
+function _writeDeletedLedger() {
+  if (!_deletedLedger) return;
+  try {
+    fs.mkdirSync(STATE_DIR, { recursive: true });
+    const tmp = `${DELETED_LEDGER_FILE}.${process.pid}.tmp`;
+    const payload = {
+      at: Date.now(),
+      sessions: [..._deletedLedger.sessions].slice(-DELETED_LEDGER_MAX),
+      meetings: [..._deletedLedger.meetings].slice(-DELETED_LEDGER_MAX),
+    };
+    fs.writeFileSync(tmp, JSON.stringify(payload));
+    try { renameSync(tmp, DELETED_LEDGER_FILE); }
+    finally { try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {} }
+  } catch (error) { console.warn('[hub] 删除记录没写成：', error && error.message); }
+}
+function recordDeletedSession(hubId) {
+  if (!hubId) return;
+  const ledger = _readDeletedLedger();
+  if (ledger.sessions.has(hubId)) return;
+  ledger.sessions.add(hubId);
+  _writeDeletedLedger();
+}
+function recordDeletedMeeting(meetingId) {
+  if (!meetingId) return;
+  const ledger = _readDeletedLedger();
+  if (ledger.meetings.has(meetingId)) return;
+  ledger.meetings.add(meetingId);
+  _writeDeletedLedger();
+}
+function clearDeletedSession(hubId) {
+  if (!hubId) return;
+  const ledger = _readDeletedLedger();
+  if (ledger.sessions.delete(hubId)) _writeDeletedLedger();
+}
+function clearDeletedMeeting(meetingId) {
+  if (!meetingId) return;
+  const ledger = _readDeletedLedger();
+  if (ledger.meetings.delete(meetingId)) _writeDeletedLedger();
+}
+
+function markRemovedSession(hubId) { if (hubId) { _removedSessionIds.add(hubId); recordDeletedSession(hubId); } }
+function markRemovedMeeting(meetingId) { if (meetingId) { _removedMeetingIds.add(meetingId); recordDeletedMeeting(meetingId); } }
 // 2026-05-07 多方审查 fix：暴露 isMarked* 给 session-store/meeting-store 的 markDirty
 //   做防御。renderer schedulePersist 是 400ms 防抖的，close-meeting 同步标记 removed
 //   后，紧随其后的 persist-sessions IPC 可能仍带着已删 hubId（renderer 的 sessions
@@ -35,7 +90,12 @@ function markRemovedMeeting(meetingId) { if (meetingId) _removedMeetingIds.add(m
 //   注意：成功写入后清理 set，所以这道防御只在 save 周期内有效；正常 save 完成后，
 //   下一轮 persist-sessions 已经 diff 出 sid → 走 removed 路径，文件再次被删。
 // 「最近删除」恢复了群聊（负责人 #1099 P0-2）：撤掉还没写进总表的删除标记。
-function unmarkRemoved(id) { _removedSessionIds.delete(id); _removedMeetingIds.delete(id); }
+function unmarkRemoved(id) {
+  _removedSessionIds.delete(id);
+  _removedMeetingIds.delete(id);
+  const ledger = _readDeletedLedger();
+  if (ledger.sessions.delete(id) || ledger.meetings.delete(id)) _writeDeletedLedger();
+}
 function isMarkedRemovedSession(hubId) { return _removedSessionIds.has(hubId); }
 function isMarkedRemovedMeeting(meetingId) { return _removedMeetingIds.has(meetingId); }
 function _snapshotRemoved() {
@@ -59,7 +119,7 @@ function defaultState() {
 // Confirmed user edits must never turn a failed read into an empty snapshot.
 function _readDiskStateStrict() {
   let contents;
-  try { contents = fs.readFileSync(STATE_FILE, 'utf8'); }
+  try { contents = readTextSync(STATE_FILE); }
   catch (error) { if (error.code === 'ENOENT') return defaultState(); throw error; }
   const parsed = JSON.parse(contents);
   if (parsed.version !== CURRENT_VERSION || !Array.isArray(parsed.sessions) || !Array.isArray(parsed.meetings)) throw new Error('state.json 版本或结构无效，名称未保存');
@@ -107,10 +167,18 @@ function _recoverFromBackup(error, { forSave = false } = {}) {
   return backup ? _normalizeState(backup) : defaultState();
 }
 
-function _readDiskState(opts = {}) {
+// 只有文件不在、或读出来内容是坏的，才走备份恢复。文件在但读不到（被杀毒、同步盘占用，权限被拒）时它多半是好的：
+// 先短暂重试，仍读不到就抛出（2026-12-30）。以前当成损坏，会拿空表或旧备份盖掉完好的总表。
+// waitMs：同步读会占住主线程，默认只等 0.15 秒；启动时窗口还没出来、退出时界面已关，由调用方给长一些。
+const BOOT_READ_WAIT_MS = 2000;
+const QUIT_READ_WAIT_MS = 1000;
+function _readDiskState({ waitMs, ...opts } = {}) {
   let raw;
-  try { raw = fs.readFileSync(STATE_FILE, 'utf-8'); }
-  catch (error) { return _recoverFromBackup(error, opts); }
+  try { raw = readTextSync(STATE_FILE, { waitMs }); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return _recoverFromBackup(error, opts);
+  }
   let parsed;
   try { parsed = _parseValid(raw); }
   catch (error) { return _recoverFromBackup(error, opts); }
@@ -124,8 +192,11 @@ function _readDiskState(opts = {}) {
 
 async function _readDiskStateAsync(opts = {}) {
   let raw;
-  try { raw = await fs.promises.readFile(STATE_FILE, 'utf8'); }
-  catch (error) { return _recoverFromBackup(error, opts); }
+  try { raw = await readText(STATE_FILE); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return _recoverFromBackup(error, opts);
+  }
   let parsed;
   try { parsed = _parseValid(raw); }
   catch (error) { return _recoverFromBackup(error, opts); }
@@ -148,8 +219,70 @@ function _keepEmptyOverBak(count) {
   try { old = fs.readFileSync(BACKUP_FILE, 'utf8'); } catch { /* 没有旧 .bak */ }
   return _entryCount(old) > 0;
 }
+async function _keepEmptyOverBakAsync(count) {
+  if (count !== 0) return false;
+  let old = '';
+  try { old = await fs.promises.readFile(BACKUP_FILE, 'utf8'); } catch { /* 没有旧 .bak */ }
+  return _entryCount(old) > 0;
+}
+
+// 2026-12-30：只有一份 10 分钟一换的 .bak 不够，发现会话变少时它多半已被变少后的总表盖掉。另外两档只复制文件，不解析：
+//   每日首份 .bak.daily-<日期>：当天第一次覆盖总表之前的那份，留最近 5 份；空的总表不占名额。
+//   骤减前 .bak.before-drop-<时刻>：这次写入会让会话加群聊少 5 条以上且超过 20%，先留一份，留最近 5 份，不限频。
+// 只留副本，不拦删除；没留成只记日志，照常保存。调用方都拿着总表的写锁，不会和别的窗口撞名。
+const LAYER_KEEP = 5;
+let _dailyDone = '';
+let _holdBackup = false;   // .bak 里可能还有没接回来的会话（_recoverLostTail 这次没能核对）：本次运行不覆盖它
+function _isDrop(before, after) { return before - after >= 5 && before - after > before * 0.2; }
+function _layerTargets(diskCount, nextCount) {
+  if (!_diskHealthy || !(diskCount > 0)) return [];
+  const targets = [], now = new Date();
+  const day = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+  if (_dailyDone !== day) {
+    if (fs.existsSync(`${BACKUP_FILE}.daily-${day}`)) _dailyDone = day;
+    else targets.push({ prefix: '.daily-', file: `${BACKUP_FILE}.daily-${day}`, day });
+  }
+  if (typeof nextCount === 'number' && _isDrop(diskCount, nextCount)) {
+    let at = now.getTime();
+    while (fs.existsSync(`${BACKUP_FILE}.before-drop-${at}`)) at += 1;
+    targets.push({ prefix: '.before-drop-', file: `${BACKUP_FILE}.before-drop-${at}` });
+  }
+  return targets;
+}
+function _expiredLayers(names, prefix) {
+  const base = path.basename(BACKUP_FILE) + prefix;
+  return names.filter(name => name.startsWith(base) && /^\d+$/.test(name.slice(base.length)))
+    .sort().slice(0, -LAYER_KEEP).map(name => path.join(STATE_DIR, name));
+}
+function _layerFailed(error) { console.warn('[hub] 总表的分层备份没写成，照常保存：', error && error.message); }
+function _backupLayers(diskCount, nextCount) {
+  try {
+    for (const target of _layerTargets(diskCount, nextCount)) {
+      const tmp = target.file + '.tmp';
+      try {
+        fs.copyFileSync(STATE_FILE, tmp);
+        renameSync(tmp, target.file);
+        if (target.day) _dailyDone = target.day;
+        for (const old of _expiredLayers(fs.readdirSync(STATE_DIR), target.prefix)) fs.rmSync(old, { force: true });
+      } catch (error) { _layerFailed(error); try { fs.rmSync(tmp, { force: true }); } catch { /* 下次再清 */ } }
+    }
+  } catch (error) { _layerFailed(error); }
+}
+async function _backupLayersAsync(diskCount, nextCount) {
+  try {
+    for (const target of _layerTargets(diskCount, nextCount)) {
+      const tmp = target.file + '.tmp';
+      try {
+        await fs.promises.copyFile(STATE_FILE, tmp);
+        await rename(tmp, target.file);
+        if (target.day) _dailyDone = target.day;
+        for (const old of _expiredLayers(await fs.promises.readdir(STATE_DIR), target.prefix)) await fs.promises.rm(old, { force: true });
+      } catch (error) { _layerFailed(error); try { await fs.promises.rm(tmp, { force: true }); } catch { /* 下次再清 */ } }
+    }
+  } catch (error) { _layerFailed(error); }
+}
 function _backupBeforeWrite(diskCount) {
-  if (!_diskHealthy || Date.now() - _lastBackupAt < BACKUP_MIN_INTERVAL_MS) return;
+  if (!_diskHealthy || _holdBackup || Date.now() - _lastBackupAt < BACKUP_MIN_INTERVAL_MS) return;
   const tmp = BACKUP_FILE + '.tmp';
   try {
     const raw = typeof diskCount === 'number' ? null : fs.readFileSync(STATE_FILE, 'utf8');
@@ -165,10 +298,10 @@ function _backupBeforeWrite(diskCount) {
   }
 }
 async function _backupBeforeWriteAsync(diskCount) {
-  if (!_diskHealthy || Date.now() - _lastBackupAt < BACKUP_MIN_INTERVAL_MS) return;
+  if (!_diskHealthy || _holdBackup || Date.now() - _lastBackupAt < BACKUP_MIN_INTERVAL_MS) return;
   const tmp = BACKUP_FILE + '.tmp';
   try {
-    if (_keepEmptyOverBak(diskCount)) { _lastBackupAt = Date.now(); return; }
+    if (await _keepEmptyOverBakAsync(diskCount)) { _lastBackupAt = Date.now(); return; }
     await fs.promises.copyFile(STATE_FILE, tmp);
     await rename(tmp, BACKUP_FILE);
     _lastBackupAt = Date.now();
@@ -179,11 +312,14 @@ async function _backupBeforeWriteAsync(diskCount) {
 }
 const _stateCount = s => (Array.isArray(s?.sessions) ? s.sessions.length : 0) + (Array.isArray(s?.meetings) ? s.meetings.length : 0);
 function lastLoadRecovery() { return _loadRecovery; }
-function _resetBackupForTest() { _lastBackupAt = 0; _diskHealthy = false; _loadRecovery = null; _diskCache = null; }
+function _resetBackupForTest() {
+  _lastBackupAt = 0; _diskHealthy = false; _loadRecovery = null; _diskCache = null; _dailyDone = ''; _holdBackup = false;
+  _deletedLedger = null; _removedSessionIds.clear(); _removedMeetingIds.clear();
+}
 
 function _normalizeState(parsed) {
   if (!Array.isArray(parsed.sessions)) parsed.sessions = [];
-  parsed.sessions = parsed.sessions.map((session) => {
+  parsed.sessions = parsed.sessions.filter(s => s && typeof s === 'object').map((session) => {
     const s = migrateLegacyBranchSessionMeta(session);
     if (!s || typeof s !== 'object') return s;
     if (s.codexSid === undefined) s.codexSid = null;
@@ -196,8 +332,9 @@ function _normalizeState(parsed) {
     if (s.kimiSessionDir === undefined) s.kimiSessionDir = null;
     if (typeof s.updatedAt !== 'number') s.updatedAt = 0;  // 老条目视为最古老
     return s;
-  });
+  }).filter(s => s && typeof s === 'object');
   if (!Array.isArray(parsed.meetings)) parsed.meetings = [];
+  parsed.meetings = parsed.meetings.filter(m => m && typeof m === 'object');
   for (const m of parsed.meetings) {
     if (typeof m.updatedAt !== 'number') m.updatedAt = 0;
   }
@@ -207,6 +344,47 @@ function _normalizeState(parsed) {
 
 function load() {
   return _readDiskState();
+}
+
+// 5.6.418–5.6.421：历史会话加载到第一条型号已下架的会话就中断，随后的保存把它和后面的都删了。
+// 升级后第一次启动时，若 .bak 还留着就接回来：起点必须是「总表里缺、型号又确实不可用、也没被用户显式删除」的那条；
+// 若起点之前总表里已经留着另一条型号已下架的会话，说明总表是由不中断的加载器写出的，缺的是用户自己删的。
+// 起点之后还在总表里的（用户重新打开过）跳过，在「最近删除」或删除账本里的不带回。只做一次。
+const TAIL_RECOVERY_MARK = path.join(STATE_DIR, 'session-tail-recovery.json');
+function _stoppedOldLoader(session) {
+  try { require('./session-capabilities').sessionModelId(session, { strict: true }); return false; }
+  catch { return true; }
+}
+function _recoverLostTail(disk) {
+  if (fs.existsSync(TAIL_RECOVERY_MARK)) return;
+  let restored = 0, copy = '';
+  try {
+    const rows = _normalizeState(_parseValid(fs.readFileSync(BACKUP_FILE, 'utf8'))).sessions.filter(s => s?.hubId);
+    const diskById = new Map(disk.sessions.filter(s => s?.hubId).map(s => [s.hubId, s]));
+    const present = new Set(diskById.keys());
+    if (rows.some(s => !present.has(s.hubId))) {
+      // 这次启动的保存会覆盖 .bak：先另存一份，没认出来的也还能手工找回。
+      copy = `${BACKUP_FILE}.kept-${Date.now()}`;
+      fs.copyFileSync(BACKUP_FILE, copy);
+      const trashed = new Set(require('./meeting-trash').listTrash(STATE_DIR).flatMap(t => (t.members || []).map(m => m.sid)));
+      const excluded = new Set([...trashed, ..._readDeletedLedger().sessions]);
+      const from = rows.findIndex(s => !present.has(s.hubId) && !excluded.has(s.hubId) && _stoppedOldLoader(s));
+      const survivedEarlierRetired = from > 0 && rows.slice(0, from).some(s => diskById.has(s.hubId) && _stoppedOldLoader(diskById.get(s.hubId)));
+      const lost = (from < 0 || survivedEarlierRetired) ? [] : rows.slice(from).filter(s => !present.has(s.hubId) && !excluded.has(s.hubId));
+      disk.sessions.push(...lost);
+      restored = lost.length;
+      if (restored) _loadRecovery = { at: Date.now(), tailRestored: restored, copy };
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      console.warn('[hub] 核对会话备份失败：', error.message);
+      // .bak 在但没读到或没另存成（被占用、磁盘满）：它可能是唯一还有全部会话的一份，下次启动再核对，这之前不覆盖。
+      if (error.code) _holdBackup = true;
+      return;
+    }
+  }
+  try { fs.writeFileSync(TAIL_RECOVERY_MARK, JSON.stringify({ at: Date.now(), restored, copy })); }
+  catch (error) { console.warn('[hub] 会话找回标记没写成：', error.message); }
 }
 
 // loadAndSelfHeal — boot path
@@ -222,32 +400,61 @@ function loadAndSelfHeal({ sessionStore, meetingStore, canEditSession = () => tr
   //   两 Hub 同时 boot 时第二个会盖掉第一个还没完成的写。
   // 改为：拿不到锁时只读不写，返回当前盘上 state（仍执行 self-heal 合并扫描，
   //   但不写回磁盘）。下次正常 save 路径会自然把内存合并落盘。
-  const haveLock = fd != null;
+  let haveLock = fd != null;
   try {
-    const disk = _readDiskState();
+    let disk, readError = null;
+    try { disk = _readDiskState({ waitMs: BOOT_READ_WAIT_MS }); }
+    catch (error) {
+      // 总表在但读不到：按各会话、各群聊自己的文件先开起来，这次启动什么都不写（不拿旧备份顶替，免得删掉的又回来）。
+      // main.js 看到 storageWriteError 是占用类错误会提示并每 5 秒重试；写之前会先和盘上那份合并，盘上的条目不丢。
+      console.warn('[hub] 启动时 state.json 读不到，先不写盘：', error.code || '', error.message);
+      readError = error;
+      haveLock = false;
+      disk = defaultState();
+    }
+    const diskCount = _stateCount(disk);
     // 2026-05-07 maintainer：保留盘上原始 cleanShutdown，让 main.js 看到 reboot 是不是
     //   优雅退出。下方 disk.cleanShutdown=false 会立即翻 flag，不能影响这个值。
     const originalCleanShutdown = !!disk.cleanShutdown;
+    if (haveLock) _recoverLostTail(disk);
+    // 这次没能核对备份（没拿到锁、总表读不到）：随后的保存不能先把 .bak 盖掉。
+    else if (!fs.existsSync(TAIL_RECOVERY_MARK) && fs.existsSync(BACKUP_FILE)) _holdBackup = true;
+
+    // 单个文件内容坏了、总表里还有这一条：坏文件另存，用总表里的写回（2026-12-30）。总表里也没有的原样留着，不动。
+    const repairCorrupt = (ids, find, repair) => {
+      if (!haveLock || typeof repair !== 'function') return;
+      for (const id of ids) {
+        const good = find(id);
+        if (!good) continue;
+        try { if (canEditSession(good)) repair(id, good); }
+        catch (error) { console.warn(`[hub] 损坏的记录文件 ${id} 没能修好：`, error.message); }
+      }
+    };
 
     // session orphans — listSessionFilesWithData 内部已 try/catch（损坏 JSON skip）；
     //   再外层裹一道防御，万一目录权限错也不让 boot 死掉。
+    const deletedLedger = _readDeletedLedger();
     if (sessionStore && typeof sessionStore.listSessionFilesWithData === 'function') {
       try {
-        const onDisk = new Set(disk.sessions.map(s => s.hubId));
-        const fromFiles = sessionStore.listSessionFilesWithData();
+        const onDisk = new Set(disk.sessions.map(s => s?.hubId).filter(Boolean));
+        const corrupt = [];
+        const fromFiles = sessionStore.listSessionFilesWithData({ onCorrupt: id => corrupt.push(id) });
         for (const data of fromFiles) {
           if (!data || !data.hubId) continue;
           if (onDisk.has(data.hubId)) {
-            const i = disk.sessions.findIndex(s => s.hubId === data.hubId);
+            const i = disk.sessions.findIndex(s => s?.hubId === data.hubId);
             if (i >= 0) {
               const prior = disk.sessions[i];
               const winner = (data.updatedAt || 0) > (prior.updatedAt || 0) ? { ...prior, ...data } : prior;
               disk.sessions[i] = preserveTitleMetadata(preserveLatestInteraction(winner, prior, data), winner === prior ? data : prior);
             }
+          } else if (deletedLedger.sessions.has(data.hubId)) {
+            if (haveLock) sessionStore.deleteSessionFile?.(data.hubId);
           } else {
             disk.sessions.push({ ...data });
           }
         }
+        repairCorrupt(corrupt, id => disk.sessions.find(s => s?.hubId === id), sessionStore.repairCorruptSessionFile);
       } catch (e) {
         console.warn('[hub] session-store self-heal scan failed:', e.message);
       }
@@ -257,25 +464,40 @@ function loadAndSelfHeal({ sessionStore, meetingStore, canEditSession = () => tr
     // meeting orphans
     if (meetingStore && typeof meetingStore.listMeetingFilesWithData === 'function') {
       try {
-        const onDisk = new Set(disk.meetings.map(m => m.id));
-        const fromFiles = meetingStore.listMeetingFilesWithData();
+        const onDisk = new Set(disk.meetings.map(m => m?.id).filter(Boolean));
+        const corrupt = [];
+        const fromFiles = meetingStore.listMeetingFilesWithData({ onCorrupt: id => corrupt.push(id) });
         meetingBackups = fromFiles;
+        const badTitle = m => typeof m?.title !== 'string' || !m.title.trim();
+        const goodTitle = m => typeof m?.title === 'string' && !!m.title.trim();
+        const badSubs = m => !Array.isArray(m?.subSessions) || !m.subSessions.every(x => typeof x === 'string');
+        const goodSubs = m => Array.isArray(m?.subSessions) && m.subSessions.every(x => typeof x === 'string');
         for (const data of fromFiles) {
           if (!data || !data.id) continue;
           if (onDisk.has(data.id)) {
-            const i = disk.meetings.findIndex(m => m.id === data.id);
+            const i = disk.meetings.findIndex(m => m?.id === data.id);
             if (i >= 0 && (data.updatedAt || 0) > (disk.meetings[i].updatedAt || 0)) {
-              // v2 文件版字段更全（含 title/scene/createdAt/...），覆盖式合并
-              disk.meetings[i] = preserveTitleMetadata({ ...disk.meetings[i], ...data }, disk.meetings[i]);
+              // v2 文件版字段更全（含 title/scene/createdAt/...），覆盖式合并；若文件侧字段损坏则保留总表完好值
+              const prior = disk.meetings[i];
+              let merged = preserveTitleMetadata({ ...prior, ...data }, prior);
+              if (badTitle(merged) && goodTitle(prior)) merged = { ...merged, title: prior.title };
+              if (badSubs(merged) && goodSubs(prior)) merged = { ...merged, subSessions: prior.subSessions };
+              disk.meetings[i] = merged;
             } else if (i >= 0) {
-              disk.meetings[i] = preserveTitleMetadata(disk.meetings[i], data);
+              let healed = preserveTitleMetadata(disk.meetings[i], data);
+              if (badTitle(healed) && goodTitle(data)) healed = { ...healed, title: data.title };
+              if (badSubs(healed) && goodSubs(data)) healed = { ...healed, subSessions: data.subSessions };
+              disk.meetings[i] = healed;
             }
+          } else if (deletedLedger.meetings.has(data.id)) {
+            if (haveLock) meetingStore.deleteMeetingFile?.(data.id);
           } else if ((data.schemaVersion || 0) >= 2) {
             // v2 文件包含完整字段，可单独还原
             disk.meetings.push({ ...data });
           }
           // v1 only 文件无 state.json 条目 → 字段不全，跳过避免画残缺侧边栏
         }
+        repairCorrupt(corrupt, id => disk.meetings.find(m => m?.id === id), meetingStore.repairCorruptMeetingFile);
       } catch (e) {
         console.warn('[hub] meeting-store self-heal scan failed:', e.message);
       }
@@ -322,11 +544,13 @@ function loadAndSelfHeal({ sessionStore, meetingStore, canEditSession = () => tr
     if (haveLock) {
       // 只在拿到锁的情况下写盘，避免与并发 boot 的 Hub 互踩
       // 写失败（磁盘满、目录只读）不致命：用内存状态继续启动，并把原因带给调用方。
-      try { _writeMergedToDisk(disk); }
+      try { _writeMergedToDisk(disk, diskCount); }
       catch (error) {
         console.warn('[hub] loadAndSelfHeal: state.json 写入失败，用内存状态继续：', error && error.code || '', error && error.message);
         disk.storageWriteError = { code: error && error.code || '', message: String(error && error.message || error) };
       }
+    } else if (readError) {
+      disk.storageWriteError = { code: readError.code || '', message: readError.message };
     } else {
       console.warn('[hub] loadAndSelfHeal: lock unavailable, returning in-memory heal without disk write');
     }
@@ -355,7 +579,7 @@ function mergeState(diskState, memState, removed = { sessions: [], meetings: [] 
   for (const id of removed.sessions || []) sessByHubId.delete(id);
 
   const meetByMtgId = new Map();
-  for (const m of diskState.meetings || []) if (!(m.creationPending && !m.subSessions?.length)) meetByMtgId.set(m.id, m);
+  for (const m of diskState.meetings || []) if (m && m.id && !(m.creationPending && !m.subSessions?.length)) meetByMtgId.set(m.id, m);
   for (const m of memState.meetings || []) {
     if (!m || !m.id || (m.creationPending && !m.subSessions?.length)) continue;
     const existing = meetByMtgId.get(m.id);
@@ -410,6 +634,7 @@ function _writeMergedToDisk(state, diskCount) {
   try {
     fs.writeFileSync(tmp, _serializeState(state));
     _backupBeforeWrite(diskCount);
+    _backupLayers(diskCount, _stateCount(state));
     renameSync(tmp, STATE_FILE);
     _diskHealthy = true;
   } finally {
@@ -423,6 +648,7 @@ async function _writeMergedToDiskAsync(state, diskCount) {
   try {
     await fs.promises.writeFile(tmp, _serializeState(state));
     await _backupBeforeWriteAsync(diskCount);
+    await _backupLayersAsync(diskCount, _stateCount(state));
     await rename(tmp, STATE_FILE);
     _diskHealthy = true;
   } finally {
@@ -433,10 +659,10 @@ async function _writeMergedToDiskAsync(state, diskCount) {
 function _stampUpdatedAt(state) {
   const now = Date.now();
   if (Array.isArray(state.sessions)) {
-    for (const s of state.sessions) if (typeof s.updatedAt !== 'number') s.updatedAt = now;
+    for (const s of state.sessions) if (s && typeof s === 'object' && typeof s.updatedAt !== 'number') s.updatedAt = now;
   }
   if (Array.isArray(state.meetings)) {
-    for (const m of state.meetings) if (typeof m.updatedAt !== 'number') m.updatedAt = now;
+    for (const m of state.meetings) if (m && typeof m === 'object' && typeof m.updatedAt !== 'number') m.updatedAt = now;
   }
 }
 
@@ -476,7 +702,7 @@ function saveFailed(state, generation) {
   }
 }
 
-function _saveImpl(state) {
+function _saveImpl(state, { strict = false } = {}) {
   _stampUpdatedAt(state);
 
   // Reserved for boot/final shutdown and tests. It may wait longer than a
@@ -485,11 +711,12 @@ function _saveImpl(state) {
   if (fd == null) {
     saveFailed(null, saveGeneration);
     console.warn('[hub] state save skipped: lock unavailable; refusing unsafe no-lock write');
+    if (strict) throw new Error('state.json 保存锁不可用');
     return;
   }
 
   try {
-    const disk = _readDiskState({ forSave: true });
+    const disk = _readDiskState({ forSave: true, waitMs: QUIT_READ_WAIT_MS });
     const removed = _snapshotRemoved();
     const diskCount = _stateCount(disk);
     const merged = mergeState(disk, state, removed);
@@ -498,6 +725,7 @@ function _saveImpl(state) {
   } catch (e) {
     saveFailed(null, saveGeneration);
     console.warn('[hub] state save failed:', e.message);
+    if (strict) throw e;
   } finally {
     releaseLock(fd, LOCK_FILE);
   }
@@ -577,13 +805,14 @@ function _enqueueSave(state, retry = false) {
   return _saveQueue;
 }
 
-function save(state, { sync = false } = {}) {
+// strict（只对 sync 有效）：没写成就抛出。退出收尾用它，才知道最后这份到底存没存上。
+function save(state, { sync = false, strict = false } = {}) {
   supersedeRetry();
   _pendingState = state;
   if (sync) {
     if (saveDebounceTimer) { clearTimeout(saveDebounceTimer); saveDebounceTimer = null; }
-    _saveImpl(_pendingState);
     _pendingState = null;
+    _saveImpl(state, { strict });
     return;
   }
   if (saveDebounceTimer) return;
@@ -643,7 +872,7 @@ function commitTitle({ type, id, base, getBase = () => base, title, writeBackup,
         updatedAt: Date.now() };
       return guard(() => {
         const after = { ...before, [key]: [...before[key].filter(row => row[identity] !== id), record] };
-        _writeMergedToDisk(after);
+        _writeMergedToDisk(after, _stateCount(before));
         try { writeBackup(record); }
         catch (error) { _writeMergedToDisk(before); throw error; }
         return record;
@@ -671,6 +900,10 @@ module.exports = {
   mergeState,
   markRemovedSession,
   markRemovedMeeting,
+  recordDeletedSession,
+  recordDeletedMeeting,
+  clearDeletedSession,
+  clearDeletedMeeting,
   unmarkRemoved,
   isMarkedRemovedSession,
   isMarkedRemovedMeeting,

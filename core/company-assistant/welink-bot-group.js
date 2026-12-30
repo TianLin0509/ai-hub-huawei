@@ -439,6 +439,26 @@ function matchAccount(account, candidates = [], { creatorAccount = '', creatorDi
   return false;
 }
 
+// 旧绑定只有上次私聊的 owner。换号时原值会保留到 legacyOwner，
+// 此后私聊改写 owner 不能改变群权限。新绑定以扫码或明确授权时的属主为准。
+function botGroupOwner(st) {
+  return st.boundOwner || st.legacyOwner || st.owner || '';
+}
+
+function matchesBotBinding(uid, st) {
+  if (!uid) return false;
+  if (st.boundOwner) return welinkAccount.same(st.boundOwner, uid);
+  return Object.values(st.routes || {}).every(r => {
+    const creator = extractCreatorAccountFromAssistant(r?.assistantAccount);
+    return !creator || welinkAccount.same(creator, uid);
+  });
+}
+
+function matchesBotGroupOwner(uid, st) {
+  const owner = botGroupOwner(st);
+  return (!owner || welinkAccount.same(owner, uid)) && matchesBotBinding(uid, st);
+}
+
 function normalizeReportMode(mode, fallback = 'final') {
   const v = String(mode || '').trim().toLowerCase();
   return REPORT_MODES.includes(v) ? v : fallback;
@@ -683,6 +703,9 @@ module.exports = {
   parseSlashCommand,
   normalizeGroupId,
   extractCreatorAccountFromAssistant,
+  botGroupOwner,
+  matchesBotBinding,
+  matchesBotGroupOwner,
   extractCreatorDigitsFromAssistant,
   matchAccount,
   normalizeReportMode,

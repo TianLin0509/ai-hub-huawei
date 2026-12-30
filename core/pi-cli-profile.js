@@ -110,15 +110,12 @@ function tokenPlanModels() {
 }
 // 每个模型都写 input（反馈 03243735）：pi 读模型时直接调 model.input.includes("image")，registerProvider 这条路不补默认值，缺了就报 reading 'includes'。
 // 本次可用的线路，按默认优先顺序。company 只在公司版、且反代端点在时出现。
-// 这里只借用 DSH 的首选项列出共用线路。旧偏好下架时仍可从当前目录选型号。
-// 不改保存的设置，不处理用户这次点名的型号，不改变网关的校验。
+// 这里只借用 DSH 的首选项列出共用线路。旧偏好下架时用当前默认，仍可从当前目录选型号。
+// 不改保存的设置，不处理用户这次点名的型号。
 function catalogRoute(config, options) {
-  const { dshRoute } = require('./company-model-proxy');
-  try { return dshRoute({ ...options, model: config.dshApiModel }); }
-  catch (error) {
-    if (options.gateway || !config.dshApiModel || error.code !== 'MODEL_NOT_IN_CATALOG') throw error;
-    return dshRoute({ ...options, model: '' });
-  }
+  const proxy = require('./company-model-proxy');
+  const picked = proxy.chooseLaunchModel(config.dshApiModel, options);
+  return proxy.dshRoute({ ...options, model: picked.retired ? '' : picked.id });
 }
 // 公司线路这次为什么算不出来（反代端点没有等），给提示用；算得出来返回空串。
 function companyRouteProblem(config = {}, { dataDir, sessionId } = {}) {

@@ -96,7 +96,7 @@ async function ask({ dataDir, route, model, task, signal, id }) {
     await require('../feature-agent-choice').ensureProxy(route.source);
     signal.throwIfAborted();
     const r = proxy.dshRoute({ dataDir, sessionId: 'review-' + id, model, gateway: route.gateway,
-      gatewayId: route.gatewayId, account: route.account });
+      gatewayId: route.gatewayId, account: route.account, strict: true });
     if (r.model !== model || !/^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(r.baseURL)) throw Error('模型或来源发生变化');
     return await require('../feature-runtime/client').chat({ baseURL: r.baseURL, key: r.key, model, signal,
       messages: [{ role: 'system', content: taskRole }, { role: 'user', content: task }],
@@ -151,6 +151,7 @@ function createPeer({ dataDir, now = Date.now, getSession, run = ask, resolve = 
       finish(job, 'done', { answer, actualModel });
     }).catch(error => {
       const message = error?.code === 'MODEL_MISMATCH' ? '回答模型与指定型号不符或无法核实，未采纳复核意见。'
+        : error?.code === 'MODEL_NOT_IN_CATALOG' ? error.message + '没有发送，也没有改用别的型号。'
         : [401, 403].includes(error?.status) ? '公司模型登录或 API 授权不可用，请查看 Token 页。'
         : error?.status === 429 ? '公司模型暂时限流，请稍后再试。'
           : error?.featureFailure === 'timeout' ? '等待复核超时，未自动重发。'

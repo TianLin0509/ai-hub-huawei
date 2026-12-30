@@ -122,10 +122,9 @@ test('Hub 侧清单现读反代存的目录；没有目录时是内置的两个'
     assert.equal(proxy.companyModels(dataDir)[1].label, 'DeepSeek V4.1 Flash', '目录里菜单名就是上游名时沿用以前的好读名字');
     assert.throws(() => proxy.normalizeModel('glm-5.9', dataDir), /没有 glm-5\.9/);
     if (require('../core/coding-driver').enabled()) {
-      assert.throws(() => proxy.launchModel('glm-5.9', { dataDir }), { code: 'MODEL_NOT_IN_CATALOG', notSent: true });
-    } else {
-      assert.equal(proxy.launchModel('glm-5.9', { dataDir }), 'GLM-5.2-WX', '启动时不认识的落到默认、不报错（同以前）');
+      assert.throws(() => proxy.launchModel('glm-5.9', { dataDir, strict: true }), { code: 'MODEL_NOT_IN_CATALOG', notSent: true });
     }
+    assert.equal(proxy.launchModel('glm-5.9', { dataDir }), 'maas-glm-5-3-260814', '启动时要的版本没有：用同家族最新的，不报错');
     const codex = proxy.codexCatalog(proxy.companyModelIds(dataDir), undefined, proxy.companyModels(dataDir));
     assert.equal(codex.models.length, 3);
     assert.equal(codex.models[0].context_window, 128000, '上下文不超过以前的 128000');

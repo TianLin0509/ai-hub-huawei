@@ -5,7 +5,7 @@
 function restoreMissingMeetingIds(sessions, meetings) {
   const owners = new Map();
   for (const meeting of meetings || []) {
-    for (const id of meeting.subSessions || []) {
+    for (const id of Array.isArray(meeting?.subSessions) ? meeting.subSessions : []) {
       if (!owners.has(id)) owners.set(id, meeting.id);
       else if (owners.get(id) !== meeting.id) owners.set(id, null);
     }

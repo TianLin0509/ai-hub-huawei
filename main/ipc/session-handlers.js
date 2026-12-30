@@ -594,7 +594,15 @@ function registerSessionIpc(ipcMain, deps) {
     }
     // 用户亲手在终端里按的键：启动选模型据此判断「有人接手了」，不再替他重开菜单、删字。
     try { require('../../core/codeagent-model-picker').noteUserInput(sessionId, data); } catch { /* 只影响选模型重试 */ }
-    const sent = sessionManager.writeToSession(sessionId, data);
+    // 主进程入口的兜底：在终端里敲 codex 会当场重拉 CLI，写入本身也可能抛错。ipcMain.on 里没接住的异常会让整个软件退出，
+    // 单个会话的问题只记日志并在它自己的会话里提示。
+    let sent;
+    try { sent = sessionManager.writeToSession(sessionId, data); }
+    catch (error) {
+      console.error('[terminal-input] 会话输入处理失败：', sessionId, error?.stack || error);
+      sendToRenderer('session-notice', { sessionId, level: 'error', noticeKind: 'user-action', message: `这次输入没有处理成功：${error?.message || error}` });
+      return;
+    }
     // 普通 Esc 也能关菜单，仅停止按钮发出的中断键表达了停止意图。
     if (sent !== false && userStop === true && (data === '\x1b' || data === '\x03')) {
       try { global.__resumeCandidates?.noteTurnAborted(sessionId); } catch { /* 只影响自动续跑 */ }
@@ -1885,6 +1893,7 @@ function registerSessionIpc(ipcMain, deps) {
       const active = sessionManager.codeagentPoolActiveCounts()[payload?.id] || 0;
       if (active) throw new Error(`还有 ${active} 个会话在用这个号，先关掉或让它们休眠再移出`);
       require('../../core/codeagent-pool').removeAccount(getHubDataDir(), payload?.id);
+      require('../../core/session-archive').invalidateCache();
       sendToRenderer('codeagent-pool:changed', {});
       return codeagentPoolStatus();
     } catch (error) { return { ok: false, error: error.message }; }
@@ -2874,8 +2883,12 @@ function registerSessionIpc(ipcMain, deps) {
     const pendingModel = options.serveFallback === true ? null : require('../../core/pending-member-model').clean(old.pendingModel);
     const dshPermissionCold = options.reason === 'permission-switch' && !!overrides && old.runtimeBackend === 'acp'
       && /^deepseek-acp(?:-resume)?$/.test(String(old.kind || ''));
+    // 会话记着的型号在它那条公司线路上已下架：旧进程的启动参数里还是旧型号，原地重连后每次发送都会被拒。
+    // 已绑定原生对话的改走「休眠 → 按原会话恢复」，恢复时换成可用的型号并提示一行。
+    const modelCold = !overrides && options.serveFallback !== true && !!nativeSessionIdentity(old)
+      && !!require('../../core/retired-launch-model').changeForSession(old, require('../../core/hub-config').getConfig());
     const channelCold = (!!sessionManager.isChannelManaged?.(sessionId) && (options.reason === 'account-switch' || !!overrides || old.launchConfigPending === true || !!pendingModel))
-      || (options.reason === 'permission-switch' && !!overrides && old.runtimeBackend === 'claude-stream-json') || dshPermissionCold;
+      || (options.reason === 'permission-switch' && !!overrides && old.runtimeBackend === 'claude-stream-json') || dshPermissionCold || modelCold;
     // PTY 跑的 Codex 与 Claude 一样按原生会话 id 恢复；只有 App Server 会话在这里重连。
     if (!channelCold && overrides && (old.runtimeBackend === 'codex-app-server' || old.runtimeBackend === 'claude-stream-json' || (nativeCodex && !nativeCodex.isCliProvider) || sessionManager.getNativeClaude?.(sessionId))) {
       return { ok: false, error: 'restart-overrides-unsupported', message: '原生后端会话不支持按新模型重启' };
@@ -2891,7 +2904,7 @@ function registerSessionIpc(ipcMain, deps) {
     if (!overrides && options.serveFallback !== true && keepsSessionIdentity(old) && !nativeSessionIdentity(old) && (old.launchConfigPending === true || pendingModel)) {
       return relaunchInPlace(old, options).catch(error => ({ ok: false, error: 'relaunch-in-place-failed', message: `会话重启失败：${error?.message || error}` }));
     }
-    if (old.purpose !== 'xresearch-research' && !relaunchAcp && !dshPermissionCold && (old.runtimeBackend === 'codex-app-server' || (nativeCodex && !nativeCodex.isCliProvider))) {
+    if (old.purpose !== 'xresearch-research' && !relaunchAcp && !dshPermissionCold && !modelCold && (old.runtimeBackend === 'codex-app-server' || (nativeCodex && !nativeCodex.isCliProvider))) {
       const native = nativeCodex;
       if (!native) return {ok:false,error:'unmanaged-codex',message:'旧 Codex 进程尚未接管；请先在原会话结束工作并关闭，再恢复'};
       return native.reconnect({useLaunchAccount:true}).then(()=>sessionManager.getSession(sessionId))
@@ -2920,7 +2933,9 @@ function registerSessionIpc(ipcMain, deps) {
     const keepsIdentity = keepsSessionIdentity(old)
       || (options.serveFallback === true && options.cardSwitch === true && /^deepseek-acp(?:-resume)?$/.test(String(old.kind || '')) && old.cardRunMode === 'card');
     // DSH 卡片换权限：上一次按新档恢复失败后连接能力表被清空（acpCapabilities 为空），仍按 DSH 自己的恢复接回原会话（复审 r2 实测：退回原档时报「没有可恢复的原生历史」）。
-    const ownResume = (keepsIdentity || dshPermissionCold) && /^(?:deepseek-acp|codeagent)(?:-resume)?$/.test(String(old.kind || '')) && !!nativeSessionIdentity(old);
+    // 卡片改回终端：唤醒时后台没认出会话（404）就触发回落，那时能力表还没报上来；有原生会话号就按它恢复。
+    // 以前落到下面「关掉再新建」：旧对象还没退完就报「已在本 Hub 打开」，会话从左侧消失。
+    const ownResume = (keepsIdentity || dshPermissionCold || (options.serveFallback === true && !old.codeagentRemote)) && /^(?:deepseek-acp|codeagent)(?:-resume)?$/.test(String(old.kind || '')) && !!nativeSessionIdentity(old);
     if (keepsIdentity && !supportsRecoverableSession(old) && !ownResume && !overrides) {
       return relaunchInPlace(old, options).catch(error => ({ ok: false, error: 'relaunch-in-place-failed', message: `会话重启失败：${error?.message || error}` }));
     }
@@ -2974,6 +2989,12 @@ function registerSessionIpc(ipcMain, deps) {
       const suspended = sessionManager.suspendSession(sessionId, { reason: suspendReason, serveFallback: options.serveFallback === true,
         ...(dshPermissionCold ? { permissionSwitch: true } : {}) });
       if (!suspended || !suspended.ok) {
+        // 连接已断、状态待核对时不让休眠：仍按原来的办法重连，不因为型号下架反而重启不了。
+        const live = modelCold && old.launchConfigPending !== true && !pendingModel && options.relaunch !== true ? nativeCodex || sessionManager.getNativeClaude?.(sessionId) : null;
+        if (live?.reconnect && !live.isCliProvider) {
+          return live.reconnect(live === nativeCodex ? { useLaunchAccount: true } : { stopActive: true }).then(() => sessionManager.getSession(sessionId))
+            .catch(error => ({ ok: false, error: 'native-reconnect-failed', message: error.message }));
+        }
         return { ok: false, error: suspended?.error || 'restart-suspend-failed',
           message: `会话重启失败：${suspended?.message || '无法停止旧进程'}` };
       }
@@ -2992,12 +3013,16 @@ function registerSessionIpc(ipcMain, deps) {
     // 先按要沿用的线路核一次能否启动（如点名的 API 源已被删除）：不行就保留旧卡片、说清原因，不先关掉再建失败让卡片消失。
     try { require('../../core/company-api-config').assertLaunchConfigured(old.kind, require('../../core/hub-config').getConfig(), { ...old, ...require('../../core/api-source-route').carryFields(old) }); }
     catch (error) { return { ok: false, error: error.code || 'launch-not-configured', message: `会话没有重启，原会话保留：${error.message}` }; }
-    // 重启自己关的旧会话不算用户关闭（不撤重建队列）。
-    sessionManager.closeSession(sessionId, { rebuild: true });
+    // 重启自己关的旧会话不算用户关闭（不撤重建队列）；新的没起来时旧会话卡片仍以休眠留在左侧。
+    const failedFresh = (error, prefix = '会话没有重启') => ({ ok: false, error: error?.code || 'restart-failed',
+      message: `${prefix}，原会话卡片还在，可以再唤醒一次：${error?.message || error}` });
+    try { sessionManager.closeSession(sessionId, { rebuild: true, keepRecord: true, keepCard: true }); }
+    catch (error) { return failedFresh(error); }
     // 登记打开时遇到「进程身份核对中」会等后台查完再试（retryWhenOwnershipBusy，审查 P1-4）。
     const createFresh = () => require('../../core/session-open-ownership').retryWhenOwnershipBusy(() => sessionManager.createSession(old.kind, {
       ...reopen,
       id: old.id,
+      keepRecordOnLaunchError: true,
       ...(old.title ? { title: old.title } : {}),
       cwd: old.cwd,
       // 远程会话（SSH 试点）：首连就失败、还没有原生会话可恢复时，「核对连接」按原远程目标重建，仍是远程，不落本机。
@@ -3034,23 +3059,24 @@ function registerSessionIpc(ipcMain, deps) {
       sendToRenderer('session-created', { session: fresh });
       return fresh;
     };
-    // 远程会话（SSH 试点）的会话对象要异步收尾（断开 ssh、收远端 serve），立刻按同一 ID 新建会撞上「会话仍然存在」，
-    // 会话就此消失；先等旧对象真正退出再建（同上面休眠恢复的做法）。
-    // 原生终端的 ConPTY 也会异步退出。不要与尚未释放的旧 ID 抢占同一标签。
-    if (old.nativeCodeAgent === true) {
-      return waitForSessionGone(sessionManager, sessionId).then(gone => {
-        if (!gone) return { ok: false, error: 'restart-exit-timeout', message: '原生终端还在退出，请稍后重新打开。' };
-        return Promise.resolve(createFresh()).then(announce);
-      }).catch(error => ({ ok: false, error: 'restart-failed', message: error.message }));
-    }
+    // 终端进程、远程连接都是异步退出的：旧对象还没释放就按同一 ID 新建，会撞上「会话已打开」，旧卡片随后又退出，会话就此消失
+    // （普通 PowerShell 终端重启以前就是这样没的）。先等旧对象真正退出再建；已经当场退出的直接建。
     if (old.codeagentRemote) {
       return waitForSessionGone(sessionManager, sessionId).then(gone => {
         if (!gone) return { ok: false, error: 'restart-exit-timeout', message: '重新连接失败：旧连接迟迟没有关闭，请稍后再点「核对连接」' };
         return Promise.resolve(createFresh()).then(announce);
-      }).catch(error => ({ ok: false, error: 'remote-relaunch-failed', message: `重新连接失败：${error?.message || error}` }));
+      }).catch(error => ({ ...failedFresh(error, '重新连接失败'), error: 'remote-relaunch-failed' }));
     }
-    const freshResult = createFresh();
-    return freshResult?.then ? freshResult.then(announce) : announce(freshResult);
+    if (old.nativeCodeAgent === true || sessionManager.hasLiveSession?.(sessionId) || sessionManager.sessions?.has?.(sessionId)) {
+      return waitForSessionGone(sessionManager, sessionId).then(gone => {
+        if (!gone) return { ok: false, error: 'restart-exit-timeout', message: '原终端还在退出，请稍后重新打开；原会话卡片还在。' };
+        return Promise.resolve(createFresh()).then(announce);
+      }).catch(error => failedFresh(error));
+    }
+    try {
+      const freshResult = createFresh();
+      return freshResult?.then ? freshResult.then(announce).catch(error => failedFresh(error)) : announce(freshResult);
+    } catch (error) { return failedFresh(error); }
   }
 
   return { lastResizeBySid, createSession: createAutoSession, restartSession, fixCodeAgentModel, confirmSessionModel };

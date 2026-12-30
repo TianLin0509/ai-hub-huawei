@@ -189,7 +189,8 @@ function mergeResumeMetaFields(list, previousSessions) {
 
 function buildMeetingsForState(meetingList, meetingManager) {
   if (!Array.isArray(meetingList)) {
-    return meetingManager.getAllMeetings().filter(m => !(m.creationPending && !m.subSessions?.length));
+    const all = meetingManager.getAllMeetingsForPersist ? meetingManager.getAllMeetingsForPersist() : meetingManager.getAllMeetings();
+    return all.filter(m => !(m.creationPending && !m.subSessions?.length));
   }
   return meetingList.filter(item => {
     const authoritative = item?.id && meetingManager.getMeeting(item.id);
@@ -199,12 +200,16 @@ function buildMeetingsForState(meetingList, meetingManager) {
     if (!rendererMeeting || !rendererMeeting.id) return rendererMeeting;
     const authoritative = meetingManager.getMeeting(rendererMeeting.id);
     if (!authoritative) return rendererMeeting;
+    const rawCorrupt = meetingManager.getPersistedRawFields?.(rendererMeeting.id) || null;
     const { sceneHint: _rendererSceneHint, ...rendererFields } = rendererMeeting;
     return {
       ...rendererFields,
       // Renames are acknowledged by MeetingRoomManager. An older queued
       // renderer snapshot must not roll the name/protection back afterwards.
-      title: typeof authoritative.title === 'string' ? authoritative.title : rendererMeeting.title,
+      title: rawCorrupt && 'title' in rawCorrupt
+        ? rawCorrupt.title
+        : (typeof authoritative.title === 'string' ? authoritative.title : rendererMeeting.title),
+      ...(rawCorrupt && 'subSessions' in rawCorrupt ? { subSessions: rawCorrupt.subSessions } : {}),
       titleRevision: Number(authoritative.titleRevision) || 0,
       scene: rendererMeeting.scene || authoritative.scene,
       ...require('../../core/group-scene-hint').sceneHintFields(authoritative.sceneHint),
@@ -320,6 +325,17 @@ function handlePersistSessions(list, meetingList, deps, { deferStateSave = false
   const uiFields = ['title','userRenamed','pinned','bottomed','completionNotificationEnabled','_connectionIssueAck'];
   const uiSnapshots = deps.sessionManager ? (deps.sessionManager._persistedUiInputs ||= new Map()) : new Map();
   let closedMetadataChanges = 0;
+  // 单个会话文件读不出来不能拖垮整次保存（2026-12-30）：内容坏了，另存后用上次存的那条写回；
+  // 读到更高版本写的记录，跳过这一条、不改它的文件；自动保存时文件暂时被占用，也只跳过这一条，下次再试。
+  // 显式保存（重启前）遇到占用照旧报错，由界面提示。返回 null 表示这一条先跳过。
+  const readSaved = id => {
+    try { return { row: sessionStore.loadSessionFile(id, { strict: true, repairFrom: key => previousSessionsById.get(key) }) }; }
+    catch (error) {
+      if (error.code !== 'RECORD_VERSION' && deferStateSave) throw error;
+      console.warn(`[persist-sessions] 会话 ${id} 的文件这次读不出，先跳过这一条：`, error.message);
+      return null;
+    }
+  };
 
   if (owners) list = list.map(session => {
     if (!session?.hubId || deps.sessionManager.getSession(session.hubId)) return session;
@@ -333,7 +349,12 @@ function handlePersistSessions(list, meetingList, deps, { deferStateSave = false
       return accept({ ...previous });
     }
     const owner = owners.owner(session.hubId);
-    const saved = sessionStore.loadSessionFile(session.hubId,{strict:true});
+    const read = readSaved(session.hubId);
+    if (!read) {
+      sharedViewerIds.add(session.hubId);
+      return previous ? { ...previous } : session; // 不记进 uiSnapshots：这次的界面改动下次保存再试
+    }
+    const saved = read.row;
     if (owner && owner.pid !== process.pid) {
       sharedViewerIds.add(session.hubId);
       return accept(saved || session);
@@ -410,7 +431,7 @@ function handlePersistSessions(list, meetingList, deps, { deferStateSave = false
         else remove();
       } catch (error) {
         if (error.code !== 'SESSION_OCCUPIED') throw error;
-        const saved = sessionStore.loadSessionFile(oldId,{strict:true}) || previousSessionsById.get(oldId);
+        const saved = readSaved(oldId)?.row || previousSessionsById.get(oldId);
         sharedViewerIds.add(oldId);
         if (saved) { list.push(saved); newSessionIds.add(oldId); }
       }

@@ -98,9 +98,35 @@ test('网关：注册帧 → 就绪；create_session 回 session_created；本�
   assert.equal(done.type, 'tool_event');
   assert.equal(done.toolSessionId, 'TS1');
   assert.equal(done.event.type, 'text.done');
-  assert.equal(done.event.properties.content, '两个会话在跑。', '去掉 Markdown，不加【助理】前缀');
+  assert.equal(done.event.properties.content, '**两个**会话在跑。', '机器人私聊的短答保留加粗，不加【助理】前缀');
+  assert.deepEqual(done.event.properties.extParameters, { businessExtParam: { messageType: 'MARKDOWN_MSG' } });
   assert.equal(step.event.type, 'step.done');
   assert.equal(step.event.properties.messageId, done.event.properties.messageId);
+});
+
+test('新绑定机器人 /session 任务正常回到发起的私聊，换绑定后旧回答和错误不能再发', async () => {
+  const { a, asked } = fixture({ phone: { enabled: true, transport: 'bot' }, uid: 'u001' });
+  a.bot.saveCred({ ak: 'AK', sk: 'SK' }); a.bot.save({ createdAt: a.now(), bindingId: 'one', boundOwner: 'u001' });
+  a.tools = { rows: () => [{ id: 'open', title: '排查', state: 'idle' }] };
+  const ws = connectReady(a);
+  const ask = async (id, text) => {
+    ws.frame({ action: 'chat', payload: { text, toolSessionId: id, sendUserAccount: 'u001', messageId: id } });
+    await settleIo(); await a.phone.outbox;
+  };
+  await ask('list', '/session');
+  await ask('task', '/session 1 核实日志');
+  await ask('later', '/session 1 对照原提交');
+  assert.equal(asked.length, 2);
+  ws.sent.length = 0;
+  a.phone.settle({ id: 'c1', state: 'done', a: '核实完毕' });
+  await a.phone.outbox;
+  assert.equal(ws.sent[0].toolSessionId, 'task');
+  assert.equal(ws.sent[0].event.properties.content, '核实完毕');
+  a.bot.save({ bindingId: 'two' });
+  a.phone.settle({ id: 'c2', state: 'error', error: '原任务失败' });
+  await a.phone.outbox;
+  assert.equal(ws.sent.length, 2);
+  a.bot.close();
 });
 
 test('别人私聊、群里 @ 都不交给助理；主动提醒发到最近一次私聊', async () => {
