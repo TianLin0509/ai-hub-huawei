@@ -157,6 +157,7 @@ const sha = f => createHash('sha256').update(fs.readFileSync(f)).digest('hex');
     await click('[data-ab="modal-cancel"]');
     await click('[data-tab="self"]');await click('[data-view="mbti"]');
     ok('职场 MBTI 在我的画像，四项解释与常用表达可见，未调模型',await inScreen('.ab-axis-grid') && await c.eval("document.querySelectorAll('.ab-axis-grid article').length===4 && !!document.querySelector('.ab-mbti-sample') && !!document.querySelector('[data-ab=mbti-start]')"));
+    ok('分析前没有重复的古法引导或证据提醒',!/可选「古法撰写」|证据不足/.test(await text('.ab-mbti')));
     await click('[data-ab="mbti-start"]');await click('[data-ab="modal-local"]');
     await until("!!document.querySelector('[data-ab=mbti-remove],.ab-mbti [role=alert]')",60000);
     assert.equal((await state()).mbti?.agent,'古法撰写',await text('.ab-mbti [role=alert]'));

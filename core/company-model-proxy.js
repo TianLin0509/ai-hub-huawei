@@ -494,6 +494,8 @@ function dshRoute({ dataDir, sessionId, model, account, gateway = false, gateway
   const chosen = launchModel(model, { gateway, dataDir, gatewayId, strict });
   const ids = withModel(gateway ? gatewayModelIds(dataDir, gatewayId) : companyModelIds(dataDir), chosen);
   const known = gateway ? null : companyModels(dataDir);
+  const inputs = new Map((known || []).filter(m => typeof m.textOnly === 'boolean')
+    .map(m => [m.id, m.textOnly ? ['text'] : ['text', 'image']]));
   const contextOf = id => require('./agent-context-windows').valid(contextWindowOverride) ? contextWindowOverride
     : (gateway ? gatewayConfig().contextOf(gwScope(dataDir, gatewayId), id) : dshContextOf(known, id));
   return {
@@ -512,7 +514,7 @@ function dshRoute({ dataDir, sessionId, model, account, gateway = false, gateway
       // 网关路线放到反代的全局上限 32768（Claude Code 走网关一直发 32000，网关接受）。
       // 公司上游也放到 32768（11-28 白天复测：公司上游同样截断过 5 次——DeepSeek 写长 HTML 报告 3 次、GLM-5.3 / GLM-5.2 各 1 次；
       // Claude Code 走公司上游一直发 32000，三个模型都接受；DeepSeek 上游自报单步上限 65536）。
-      models: ids.map(id => ({ id, contextWindow: contextOf(id), maxTokens: 32768, reasoningEfforts: { low: 'low', medium: 'medium', high: 'high' },
+      models: ids.map(id => ({ id, ...(inputs.has(id) ? { input: inputs.get(id) } : {}), contextWindow: contextOf(id), maxTokens: 32768, reasoningEfforts: { low: 'low', medium: 'medium', high: 'high' },
         compat: { supportsDeveloperRole: false, thinkingFormat: 'deepseek', supportsStore: false, maxTokensField: 'max_tokens' } })) },
     disabledPatches: DSH_DISABLED.map(id => ({ id, disabled: true })),
   };

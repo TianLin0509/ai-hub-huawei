@@ -610,6 +610,11 @@ class AcpSession extends EventEmitter {
   }
   // 图片附件从不拦消息（2026-12-04）：客户端未声明接收或超上限的图片不作为附件，原文照常作为文字发出；说明挂在这条用户卡片下。
   _planAttachments(text,options) {
+    // ACP advertises images once per host. Recheck the session's model even
+    // for a message queued before a switch to a text-only model.
+    const imageModels=this.options?.dshImageModels;
+    if(imageModels && !imageModels.includes(this.imageModel || this.options.model))
+      return {...options,attachments:[],imageNote:'',imagesPlanned:true};
     if(options.imagesPlanned)return options;
     const A=require('./acp-attachments');
     const plan=A.planImages(options.attachments || A.imagePaths(text),this.imageModel,this.capabilities);
@@ -899,6 +904,20 @@ class AcpSession extends EventEmitter {
             ? require('./acp-tool-preview').toolPreview(tool,{hubSessionId:this.options.id,threadId:this.threadId,turnId:card.providerTurnId}) : tool),
           name:tool.input.title || (tool.input.type==='acpPlan' ? '执行计划' : tool.input.kind || tool.name)};
           // CodeAgent-Lite 归一过的工具按 Claude 工具名显示（diff、改动文件标签、待办清单）。
+          // DSH supplies the successful edit arguments, but no ACP diff block.
+          // Read them before preview truncation and expose only bounded display lines.
+          const item = tool.input;
+          if (this.options.kind === 'deepseek-acp' && item.type === 'acpTool' &&
+              item.status === 'completed' && !item.isError && !item.hubTool) {
+            const args = item.rawInput;
+            const write = item.title === 'write' && typeof args?.content === 'string';
+            const edit = item.title === 'edit' && typeof args?.old_string === 'string' && typeof args?.new_string === 'string';
+            if ((write || edit) && typeof args.file_path === 'string' && args.file_path && this.options.cwd) {
+              const file_path = path.resolve(this.options.cwd, args.file_path);
+              const diff = require('./claude-edit-diff').editDiff(write ? 'Write' : 'Edit', { ...args, file_path });
+              if (diff) return { ...shown, editDiff: diff, dshFileChange: true };
+            }
+          }
           return shown.input?.hubTool ? require('./acp-tool-preview').hubToolView(shown) : shown;
         })} : {}) }));
     return options.limit >= 0 ? options.fromTail === false ? cards.slice(0, options.limit) : cards.slice(-options.limit) : cards;

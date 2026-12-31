@@ -22,6 +22,10 @@ function read(context,id){
   }catch{ /* Missing or unreadable values must leave the row disabled. */ }
   return '';
 }
+function clear(context,id){
+  if(typeof id!=='string'||!/^[0-9a-f]{64}$/.test(id))throw Error('invalid credential');
+  fs.rmSync(file(context,id),{force:true});
+}
 function store(context,id,value){
   if(!/^[0-9a-f]{64}$/.test(id)||typeof value!=='string'||!value.trim()||value.length>8192||/[\r\n\0]/.test(value))throw Error('invalid credential');
   const dest=file(context,id),tmp=dest+'.'+randomUUID();
@@ -49,7 +53,7 @@ function resolveCredentials(item,context,replacement){
       scope??=digest([item.source,item.name,cfg]);
       const id=digest([scope,ref]);
       value=replacement?.id===id?replacement.value:read(context,id);
-      const field={id,label:variable.test(ref)?ref:'服务凭据 '+(credentials.length+1)};
+      const field={id,label:variable.test(ref)?ref:'服务凭据 '+(credentials.length+1),saved:!!value};
       credentials.push(field);
       if(!value)missing??=field;
     }
@@ -88,4 +92,4 @@ function resolveCredentials(item,context,replacement){
   Object.defineProperty(row,'options',{value:options});
   return {row,missing,credentials};
 }
-module.exports={resolveCredentials,store};
+module.exports={resolveCredentials,store,clear};

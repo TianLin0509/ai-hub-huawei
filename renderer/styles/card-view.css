@@ -1312,6 +1312,8 @@
   text-align: left;
   vertical-align: top;
 }
+:is(.turn-body, .stage-rollup-full) :is(th, td)[align="center"] { text-align: center; }
+:is(.turn-body, .stage-rollup-full) :is(th, td)[align="right"] { text-align: right; }
 :is(.turn-body, .stage-rollup-full) th {
   background: var(--ui-purple-tint-bg);
   color: var(--ui-purple-3);

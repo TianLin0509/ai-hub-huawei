@@ -7,6 +7,13 @@ const path = require('node:path');
 const css = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'styles', 'card-view.css'), 'utf8');
 const base = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'styles', 'base.css'), 'utf8');
 
+test('卡片表格和折叠详情尊重 Markdown 的居中和右对齐列', () => {
+  for (const align of ['center','right']) {
+    const cell = rule(`:is(.turn-body, .stage-rollup-full) :is(th, td)[align="${align}"]`);
+    assert.ok(cell.includes('text-align: ' + align));
+  }
+});
+
 function rule(selector) {
   const at = css.indexOf(selector + ' {');
   assert.ok(at >= 0, `缺少规则 ${selector}`);

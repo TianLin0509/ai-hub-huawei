@@ -190,6 +190,7 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
       form.addEventListener('submit',event=>event.preventDefault());
       button('批准执行',()=>reply({action:'accept',content:{decision:'approve'}}),'primary','plan-approve');
       button('继续讨论',()=>reply({action:'accept',content:{decision:'discuss',feedback:feedback.value}}),'','plan-discuss');
+      button('取消',()=>reply({action:'cancel'}),'quiet','plan-cancel');
     } else if (request.method === 'elicitation/create') {
       form.append(node('strong','需要你的回答'),node('p',p.message || ''));
       const schema = p.requestedSchema || {};

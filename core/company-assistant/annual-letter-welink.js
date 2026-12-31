@@ -47,7 +47,7 @@ function source(studio) {
       })]);
     } finally { clearTimeout(timer); signal.removeEventListener('abort', stop); }
   }
-  async function read(scope, { signal, check, maxChars }) {
+  async function read(scope, { signal, check, maxChars, allowFew = false }) {
     const snap = guard(scope);
     const { archive } = studio.service;
     const index = archive.loadIndex(snap.owner), imported = archive.imports().loadIndex(snap.owner);
@@ -72,20 +72,23 @@ function source(studio) {
     rows.sort((a,b) => a.at-b.at);
     const clean = raw => mask(AB.maskSecrets(raw.normalize('NFKC')))
       .replace(/(?:@[\w\u4e00-\u9fff.-]+|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}|[a-z]{0,4}\d{5,})/gi, '[已隐去]');
-    const n = pickNotes(rows, { maxChars, mask: clean });
+    // 写信需要足够的素材。职场画像和表达统计有多少看多少，也接受只有短句的对话。
+    let n = pickNotes(rows, { maxChars, mask: clean });
+    if (allowFew && !n.notes.length) n = pickNotes(rows, { maxChars, mask: clean, minLength: 2 });
     n.notes = n.notes.filter(row => !AB.hasSecret(row.t) && !AB.isInstruction(row.t) && !mask.hasLeak(row.t));
     n.often = [];
-    if (n.count < 12 || n.notes.length < 3) throw fail('可用的 WeLink 本人发言太少，请先导入更多私聊。');
+    if (allowFew && !n.notes.length) throw fail('没找到你在 WeLink 私聊中的发言。请导入包含本人发言的聊天记录。');
+    if (!allowFew && (n.count < 12 || n.notes.length < 3)) throw fail('可用的 WeLink 本人发言太少，请先导入更多私聊。');
     return { ...n, partial: !!result.partial, usedImports, clean, leaked: text => mask.hasLeak(text) };
   }
   return { current, guard, read, undo, checking: () => !!studio.checking, confirmed };
 }
 
 // 仅把按月计数给页面预览，聊天内容和本机路径均不进入 IPC 响应。
-async function outline(studio, who) {
+async function outline(studio, who, forMbti = false) {
   return studio.historyWork(who, 'letter', async (_snap, signal, check) => {
     const src = source(studio), scope = src.current();
-    const n = await src.read(scope, { signal, check, maxChars: 12000 });
+    const n = await src.read(scope, { signal, check, maxChars: 12000, allowFew: forMbti });
     check();
     const cues = [/问一下|[？?]|能否|是不是|怎么|请问/,/我们|咱们|一起/,/我来|我负责|交给我/,/谢谢|辛苦|感谢/]
       .map(re => n.notes.filter(row => re.test(row.t)).length);

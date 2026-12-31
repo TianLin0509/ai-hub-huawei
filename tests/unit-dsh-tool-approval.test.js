@@ -121,3 +121,71 @@ test('闲置重启保留相同工具授权，列出服务零启动，拒绝、�
   assert.equal((await invoke('A')).isError,true);
   assert.deepEqual(read().filter(e=>e!=='start'),['A','A']);
 });
+
+test('DSH 连续第三次相同命令工具调用不执行，换参数、换服务后重新计数',async t=>{
+  const {client,read}=await openClient(t);
+  client.sessionId='repeat';
+  let sid,id=0,asks=0;
+  client.on('request',m=>{
+    asks++;
+    client.respond(m.id,{outcome:{outcome:'selected',optionId:'always'}});
+  });
+  async function rpc(method,params){
+    const r=await fetch(client.endpoint.url,{method:'POST',headers:{'content-type':'application/json',
+      ...(sid?{'Mcp-Session-Id':sid}:{})},body:JSON.stringify({jsonrpc:'2.0',method,id:++id,params})});
+    sid ||= r.headers.get('Mcp-Session-Id');
+    return (await r.json()).result;
+  }
+  await rpc('initialize',{protocolVersion:'2025-03-26'});
+  const list=server=>rpc('tools/call',{name:'discover',arguments:{server}});
+  const run=(path='A',server='one')=>rpc('tools/call',{name:'invoke',arguments:{server,tool:'A',args:{path}}});
+  await list('one');
+  for(const arg of ['A','A'])assert.equal((await run(arg)).content[0].text,'ok');
+  await list('one');
+  for(let i=0;i<2;i++)assert.match((await run()).content[0].text,/重复/);
+  assert.deepEqual(read().filter(x=>x==='A'),['A','A']);
+  for(const arg of ['B','A','A'])assert.equal((await run(arg)).content[0].text,'ok');
+  await list('two');
+  assert.equal((await run('A','two')).content[0].text,'ok');
+  assert.equal((await run()).content[0].text,'ok');
+  assert.equal(asks,2);
+  assert.equal(read().filter(x=>x==='A').length,7);
+  assert.equal((await run()).content[0].text,'ok');
+  client.tools.resetRepetition();
+  assert.equal((await run()).content[0].text,'ok');
+  assert.equal(asks,2);
+});
+
+test('新提问发出前只清本会话的重复计数，执行中插话不重置',async t=>{
+  const {DshCardSession}=require('../core/dsh-card-session');
+  async function member(sessionId){
+    const {client,read}=await openClient(t);
+    client.sessionId=sessionId;
+    let sid,id=0,asks=0;
+    client.on('request',m=>{asks++;client.respond(m.id,{outcome:{outcome:'selected',optionId:'always'}});});
+    const reply={setHeader(k,v){sid=v;},onAbort(){}};
+    const call=async(method,params)=> (await client.tools._request(client.tools.front,sid||'',{jsonrpc:'2.0',id:++id,method,params},reply)).result;
+    await call('initialize',{protocolVersion:'2025-03-26'});
+    await call('tools/call',{name:'discover',arguments:{server:'one'}});
+    const run=async()=> (await call('tools/call',{name:'invoke',arguments:{server:'one',tool:'A',args:{path:'status'}}})).content[0].text;
+    return {client,run,read,asks:()=>asks};
+  }
+  const a=await member('a'), b=await member('b');
+  const host=a.client.host;
+  host.client={request:async method=>{assert.equal(method,'session/prompt');return [await a.run(),await a.run()];}};
+  b.client.host=host;
+  const prompt=()=>a.client.request('session/prompt',{sessionId:'a',prompt:[{type:'text',text:'看一下作业状态'}]});
+  assert.deepEqual(await prompt(),['ok','ok']);
+  assert.equal(await b.run(),'ok');assert.equal(await b.run(),'ok');
+  assert.deepEqual(await prompt(),['ok','ok']);
+  assert.match(await b.run(),/重复/);
+  host.plan={cancel(){},send:async msg=>assert.equal(msg.type,'steer')};
+  const record={text:'再查一下'};
+  await DshCardSession.prototype.steerQueued.call({client:a.client,host,threadId:'a',
+    active:{steerToken:'turn2'},queueControls:()=>({canSteer:true}),
+    promptQueue:{cancelled:()=>false,save(){},records:[record]}},record);
+  assert.match(await a.run(),/重复/);
+  assert.equal(a.asks(),1);
+  assert.equal(a.read().filter(x=>x==='A').length,4);
+  assert.equal(b.read().filter(x=>x==='A').length,2);
+});

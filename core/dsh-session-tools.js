@@ -12,6 +12,7 @@ const result = (id, value) => ({ jsonrpc:'2.0', id, result:value });
 const content = (id, value, isError=false) => result(id, {
   content:[{ type:'text', text:typeof value === 'string' ? value : JSON.stringify(value) }], isError,
 });
+const repeatError=id=>content(id,'同一工具已连续执行两次相同请求，本次重复调用未执行。请换一种方法或调整参数。',true);
 const invalid = id => ({ jsonrpc:'2.0', id, error:{code:-32601,message:'Method not found'} });
 const server = {type:'string', description:'服务名称，使用查找结果中的原名'};
 const tools = [
@@ -85,12 +86,34 @@ class SessionTools extends McpGateway {
     }
     return env;
   }
-  constructor({load, cwd, env, exclude,consent}) {
+  // One definition object belongs to exactly one server and catalog revision.
+  // A lookup or a denied approval is not an execution. Only advance the streak
+  // immediately before forwarding, after any asynchronous checks have finished.
+  #calls;
+  resetRepetition(){
+    if(this.#calls)this.#calls=new WeakMap();
+  }
+  repeated(sid,definition,args,commit=false){
+    const session=this.sessions.get(sid);
+    if(!this.#calls || !session || !definition)return false;
+    const last=this.#calls.get(session);
+    const same=last?.definition===definition && isDeepStrictEqual(last.args,args);
+    if(same && last.count>=2)return true;
+    if(commit)this.#calls.set(session,{definition,args,count:same?2:1});
+    return false;
+  }
+  constructor({load, cwd, env, exclude,consent,inheritUserEnv,agent}) {
     super({log:()=>{}});
+    if(agent==='dsh')this.#calls=new WeakMap();
     this.load = load;
     this.consent=consent;
     this.cwd = cwd;
     this.env = toolEnvironment(env);
+    // Model routes may clear or override proxy settings. Remote tools use the
+    // user's own route, without passing it back to the CLI or local commands.
+    const proxyEnv=inheritUserEnv ? Object.fromEntries(Object.entries(process.env)
+      .filter(([key])=>/^(?:https?|all|no)_proxy$/i.test(key))) : this.env;
+    Object.defineProperty(this,'httpEnv',{value:inheritUserEnv ? toolEnvironment(proxyEnv) : proxyEnv});
     this.exclude = exclude;
     this.targets = new Map();
     this.pendingApprovals = new Set();
@@ -213,6 +236,16 @@ class SessionTools extends McpGateway {
       const intent=this.describeInvocation(params.arguments);
       if(!intent)return content(id,'请先查找服务当前提供的工具和参数。',true);
       const {connect,definition,card}=intent;
+      // An idle server may now expose a changed definition. Let it reconnect
+      // and refresh the catalog before deciding that this is the same tool.
+      if(definition && this.repeated(sid,definition,args)){
+        // An idle HTTP connection can expire without invalidating its catalog.
+        // A changed catalog has new definition identities and won't match here.
+        if(upstream.remote)return repeatError(id);
+        const live=this.upstreams.get(this._upstreamKey(upstream,sid));
+        if(live && !live.closed && live.proc && live.checkedCatalog===upstream.catalog)
+          return repeatError(id);
+      }
       if (connect && upstream.catalog) return content(id,upstream.catalog);
       const controller=new AbortController();
       const pending={entry:upstream,controller,sid,id};
@@ -265,6 +298,7 @@ class SessionTools extends McpGateway {
         if(connect)return content(id,list);
       }
       if(this.blocked?.()||!upstream.catalog?.includes(definition))return content(id,'工具已变化，请重新查找。',true);
+      if(this.repeated(sid,definition,args,true))return repeatError(id);
       if(decision==='always')upstream.allowed.add(definition);
       const response=await super._request(upstream,sid,{jsonrpc:'2.0',id,method,params:{name:tool,arguments:args}},reply);
       if (response.error) return content(id,'工具调用失败，请检查服务后重试。',true);
@@ -278,11 +312,17 @@ class SessionTools extends McpGateway {
     const key=JSON.stringify([sid,entry.key]);
     let client=this.httpClients.get(key);
     if(!client||client.closed){
-      client=new HttpClient(entry.remote,()=>{
-        entry.catalogRevision=(entry.catalogRevision||0)+1;
-        entry.catalog=null;
-        entry.allowed?.clear();
-      });
+      try {
+        client=new HttpClient(entry.remote,()=>{
+          entry.catalogRevision=(entry.catalogRevision||0)+1;
+          entry.catalog=null;
+          entry.allowed?.clear();
+        },this.httpEnv);
+      } catch(error) {
+        return content(id,error?.code==='MCP_UNSUPPORTED_PROXY'
+          ? '当前代理类型不支持，请使用 HTTP 或 HTTPS 代理。'
+          : '未能连接远程工具，请在资源页检查地址和凭据。',true);
+      }
       client.entry=entry;client.sid=sid;
       this.httpClients.set(key,client);
     }
@@ -321,11 +361,13 @@ class SessionTools extends McpGateway {
       }
       this.refresh();
       if(!valid()||!entry.catalog?.includes(intent.definition))return content(id,'工具已变化，请重新查找。',true);
+      if(this.repeated(sid,intent.definition,args,true))return repeatError(id);
       if(decision==='always')entry.allowed.add(intent.definition);
       dispatched=true;
       const value=await client.send('tools/call',{name:intent.definition.name,arguments:args},this.callTimeoutMs,request);
       return valid()?result(id,value):invalid(id);
-    }catch{
+    }catch(error){
+      if(error?.code==='MCP_LOGIN_REQUIRED')return content(id,require('./mcp-http-client').loginNotice,true);
       return content(id,dispatched?'远程工具结果未知，可能已经执行。请先核对结果，不要直接重试。':
         '未能连接远程工具，请在资源页检查地址和凭据。',true);
     }finally{
@@ -401,6 +443,6 @@ function sessionFactory(env,cwd,existing,dataDir,notice=()=>{},agent='dsh',Gatew
     // YAML aliases may form cycles. Ignore invalid entries here, refresh reports them.
     try {consent(name,row);} catch(error){if(!(error instanceof TypeError || error instanceof RangeError))throw error;}
   }
-  return ()=>new Gateway({load,cwd,env,exclude,consent});
+  return ()=>new Gateway({load,cwd,env,exclude,consent,agent,inheritUserEnv:sourceRoots?.inheritUserEnv===true});
 }
 module.exports={sessionFactory,SessionTools};

@@ -79,15 +79,16 @@ function mbti(voice) {
       if (left !== right) votes[+right].set(day(row.at), i + 1);
     });
     const win = Number(votes[1].size > votes[0].size), sides = [a, b];
-    const best = votes[win], rest = votes[1-win], enough = best.size >= 2 && best.size >= 2 * rest.size;
+    const best = votes[win], rest = votes[1-win], leaning = best.size > rest.size;
     const refs = Array.from(best.values()).slice(0,4);
-    const why = enough ? `有 ${best.size} 天提到${sides[win][1]}，另一侧有 ${rest.size} 天。也可能是当时的任务需要。`
-      : `${a[1]}的表达有 ${votes[0].size} 天，${b[1]}有 ${votes[1].size} 天。还看不出稳定偏好。`;
-    return { axis, pick:enough ? axis[win] : '?', why:prose(why,voice), refs, against:rest.size ? prose('也有时候会' + sides[1-win][1] + '。',voice) : '', counter:Array.from(rest.values()).slice(0,4) };
+    const why = leaning ? `你有 ${best.size} 天提到${sides[win][1]}。`
+      : best.size ? `你既会${a[1]}，也会${b[1]}，两种做法各出现了 ${best.size} 天。` : '';
+    return { axis, pick:leaning ? axis[win] : '?', why:prose(why,voice), refs, against:leaning && rest.size ? prose('也有 ' + rest.size + ' 天会' + sides[1-win][1] + '。',voice) : '', counter:Array.from(rest.values()).slice(0,4) };
   });
   const visible = dimensions.flatMap((d,i) => d.pick === '?' ? [] : [axes[i][1+d.axis.indexOf(d.pick)][1]]);
   const tip = axes[Math.max(0,dimensions.findIndex(d => d.pick !== '?'))][3];
-  const portrait = '讨论工作时，你的发言里能看到这些倾向：' + visible.join('、') + '。仅按表达做趣味观察。';
+  const portrait = visible.length ? '讨论工作时，你倾向于' + visible.join('、') + '。'
+    : '这次没有哪一边更突出。回想最近一次讨论，你更习惯怎么做？';
   return { dimensions, portrait:prose(portrait, voice), tip:prose(tip, voice) };
 }
 

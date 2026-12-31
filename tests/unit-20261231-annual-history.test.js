@@ -101,11 +101,11 @@ test('古法按真实日期、表达和来源选材，不等待未建成的索�
   assert.match(combined,/12 月 6 日/);assert.match(combined,/你和 Agent 对话/);assert.notEqual(combined,pure.state().letter.text);
   mail.close();
 });
-test('古法 MBTI 比较不同日期的表达，同日重复不算多天，证据两可时留问号',async t=>{
+test('古法 MBTI 一天也可表现倾向，同日重复只算一天，两边相同时不捏造偏好',async t=>{
   const voice={notes:['一起讨论实测数据','一起讨论具体例子','先定好排期','我先整理再讨论'].map((v,i)=>({at:now-i*864e5,t:v})),leaked:()=>false,clean:v=>v};
   const parse=()=>Mbti.parse(JSON.stringify(Local.mbti(voice)),voice);
-  let r=parse();assert.equal(r.type,'ES??');assert.equal(r.dimensions[0].counter.length,1);
-  voice.notes[1].at=now;r=parse();assert.equal(r.type,'????');
+  let r=parse();assert.equal(r.type,'ES?J');assert.equal(r.dimensions[0].counter.length,1);
+  voice.notes[1].at=now;r=parse();assert.equal(r.type,'?S?J');assert.equal(r.dimensions[1].refs.length,1);
   const {studio,scope,src,who}=await mailFixture(t);
   studio.createAgent=()=>{throw Error('不得调用模型')};
   await Mbti.analyze(studio,{who,token:scope.token,choice:classic,at:null});
@@ -443,15 +443,87 @@ test('职场 MBTI 只取本人的私聊，反例日期由本机填写，报告�
   Mbti.remove(studio,{...request,at:saved.at});assert.equal(Mbti.view(studio,scope),null);
   await Mbti.analyze(studio,request);studio.importUndo(who);assert.equal(Mbti.view(studio,src.current()),null);
 });
-test('只有同一天的依据不定型，伪造编号、照搬原话、泄露姓名、缺轴和错轴均不存',()=>{
+test('职场 MBTI 不因同日、缺项、长解释或编号异常丢掉整份回复，日期只取能核对的编号',()=>{
   const voice={notes:[1,1,3].map(n=>({at:now-n*86400000,t:'今天的花已经开了记得带上相机去拍一张'})),clean:x=>x,leaked:x=>x.includes('小松')};
   const parse=x=>Mbti.parse(JSON.stringify(x),voice);
-  assert.equal(parse(example()).type,'????');
-  for(const bad of [{refs:[0,9]},{axis:'XX'},{pick:'Z'},{counter:[2]}]){
-    const v=example();Object.assign(v.dimensions[0],bad);assert.throws(()=>parse(v),/未保存/);
+  assert.equal(parse(example()).type,'ENTJ');
+  const v=example();
+  delete v.tip;
+  v.dimensions[0].why='先约大家一起讨论，听听各自想法。'.repeat(12);
+  v.dimensions[0].counter=[2,0,9];
+  v.dimensions[1].refs=[-1,0,'1','3',3,9,{}];
+  delete v.dimensions[2].refs;
+  v.dimensions.pop();
+  const result=Mbti.parse('分析如下：\n\x60\x60\x60json\n'+JSON.stringify(v)+'\n\x60\x60\x60',voice);
+  assert.equal(result.type,'ENT?');assert.equal(result.dimensions.length,4);
+  assert.equal(result.dimensions[0].why.length,v.dimensions[0].why.length);
+  assert.deepEqual(result.dimensions[0].counter,[]);
+  assert.deepEqual(result.dimensions[1].refs,['12-28','12-30']);
+  assert.deepEqual(result.dimensions[2].refs,[]);
+  assert.equal(result.tip,'');
+  assert.equal(parse({type:'infp',portrait:'偏好自己先想一想。'}).type,'INFP');
+  assert.equal(parse({...v,dimensions:[]}).portrait,v.portrait);
+  for(const bad of [{axis:'XX'},{pick:'Z'}]) {
+    const partial=example(); Object.assign(partial.dimensions[0],bad);
+    assert.equal(parse(partial).type,'?NTJ');
   }
-  for(const tip of ['今天的花已经开了记得带上相机去拍一张','小松的发言','查看 https://example.invalid'])assert.throws(()=>parse({...example(),tip}),/未保存/);
-  assert.throws(()=>parse({...example(),dimensions:[]}),/未保存/);
+  const safe=parse({...example(),portrait:'小松的发言',tip:'保留前文。今天的花已经开了，记得带上相机去拍一张。查看 https://example.invalid 密码：Example1234 保留后文。'});
+  assert.doesNotMatch(JSON.stringify(safe),/今天的花|一张|小松|example\.invalid|Example1234/);
+  assert.match(safe.tip,/保留前文.*保留后文/);
+  assert.equal(safe.type,'ENTJ');
+});
+test('职场 MBTI 只有一天的一句短话也能分析，模型直接写文章照常保存，空回复不覆盖旧稿',async t=>{
+  const {studio,root,put,who}=setup(t);
+  put('联系人/小松('+peer+').txt',line(me,'本人','2026-01-01','一起讨论')+line(peer,'小松','2026-01-01','不发送这句'));
+  await studio.importFolder(who,root);
+  const src=Voice.source(studio),scope=src.current(),request={who,token:scope.token,at:null,choice:modelChoice};
+  await assert.rejects(Voice.outline(studio,who),/发言太少/);
+  const stats=await Voice.outline(studio,who,true);
+  assert.equal(stats.used,1);
+  await assert.rejects(src.read(scope,{signal:new AbortController().signal,check(){},maxChars:12000}),/发言太少/);
+  let calls=0;
+  studio.createAgent=()=>({label:'离线回放',chat:async({messages})=>{
+    assert.match(messages[1].content,/一起讨论/);assert.doesNotMatch(messages[1].content,/不发送这句/);
+    return {content:++calls===1?'更像 ENTP。你爱把想法摆出来讨论。\n小松说的密码:DemoPass123，建议先听听另一种思路。':''};
+  }});
+  await Mbti.analyze(studio,request);
+  const result=Mbti.view(studio,scope);
+  assert.equal(result.type,'ENTP');assert.equal(result.used,1);assert.equal(result.days,1);
+  assert.match(result.prose,/先听听另一种思路/);
+  const saved=()=>JSON.parse(fs.readFileSync(studio.file(me,scope.year),'utf8')).mbti.result;
+  assert.deepEqual(saved(),result);
+  assert.doesNotMatch(JSON.stringify(saved()),/小松|DemoPass123|不发送这句/);
+  await assert.rejects(Mbti.analyze(studio,{...request,at:result.at}),/没有返回/);
+  assert.deepEqual(saved(),result);assert.equal(calls,2);
+  await Mbti.analyze(studio,{...request,at:result.at,choice:classic});
+  assert.equal(saved().type[0],'E');assert.equal(calls,2);
+});
+test('职场 MBTI 保留 JSON 前后正文、不同写法和未写完的分析，不从多个类型中武断取首个',()=>{
+  const parse=raw=>Mbti.parse(raw,{notes:[],clean:x=>x,leaked:()=>false});
+  const r=parse('先说结论，你常主动约人讨论。\n{"type":"ENTJ","analysis":"你会拉大家一起找办法。","dimensions":[{"axis":"E/I","reason":"你边聊边想。"}]}\n也会留出独处的时间。');
+  assert.equal(r.type,'ENTJ');assert.equal(r.dimensions[0].why,'你边聊边想。');
+  for (const t of ['主动约人','一起找办法','独处']) assert.ok(r.prose.includes(t));
+  assert.match(parse('{"analysis":"你更倾向于边说边想。"}').prose,/边说边想/);
+  const nested=parse('{"type":"INTJ","overview":"你爱先想清楚","analysis":{"细节":["你先梳理思路。","再拿去讨论。"]},"password":"ShouldStayHidden","refs":["ShouldStayHidden"]}');
+  assert.equal(nested.type,'INTJ');assert.equal(nested.prose,'你爱先想清楚\n\n你先梳理思路。\n\n再拿去讨论。');
+  assert.equal(parse('{"type":"INTJ","overview":"你爱先想清楚"}').prose,'你爱先想清楚');
+  assert.equal(parse('你不像 ENFP，更像 INTJ。').type,'????');
+  const cut=parse('{"type":"ISFP","dimensions":[{"why":"你愿意听不同的声音。"},{"why":"每次讨论时');
+  assert.match(cut.prose,/听不同的声音/);assert.doesNotMatch(cut.prose,/dimensions|why/);
+  assert.equal(cut.type,'ISFP');
+});
+test('职场 MBTI 文章以纯文本展示，空白页不再重复提示古法或问号规则',()=>{
+  const view=require('../renderer/annual-badges-mbti').view;
+  const show=mbti=>view({mbti,season:{year:2026},letter:{welink:'test'},imports:{}},null,false,'',
+    {num:String,esc:t=>String(t).replaceAll('<','&lt;')});
+  assert.doesNotMatch(show(null),/古法撰写|证据不足|待定/);
+  const v={notes:[],clean:x=>x,leaked:()=>false};
+  const essay=Mbti.parse('你擅长收集意见。<img onerror="x">',v);
+  const html=show({...essay,used:10,days:1,agent:'本地回放'});
+  assert.match(html,/你擅长收集意见/);
+  assert.doesNotMatch(html,/<img|\?\?\?\?|待定|可以试试/);
+  const partial=show({...Mbti.parse(JSON.stringify({dimensions:[{axis:'EI',pick:'E',against:'有时自己先想。'}]}),v),used:1,days:1,agent:'本地回放'});
+  assert.match(partial,/偏向 E/);assert.doesNotMatch(partial,/（\s*）/);
 });
 test('停止或中途换账号时，已经返回的倾向不能保存',async t=>{
   const {studio,src,scope,who,auth}=await mailFixture(t);

@@ -317,7 +317,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
   }
   function selfView() {
     const r = st.top?.result, s = r?.self;
-    if (readingType && st.ready) return require('./annual-badges-mbti').view(st, outline, typeRequest, typeError, { esc, num });
+    if (readingType && st.ready) return require('./annual-badges-mbti').view(st, outline?.error && !outline.forMbti ? null : outline, typeRequest, typeError, { esc, num });
     if (readingMerits && st.ready) return Merits.view(st, jobOf('merits'), meritFilter, { esc, num, took, live });
     if (!s?.strengths?.length && r?.report?.persona) return localSelf(r);
     if (!s?.strengths?.length) return (st.ready ? Merits.switcher(false) : '') + Guide.self(st);
@@ -419,7 +419,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     const sheetTop = page.querySelector('.ab-letter-scroll')?.scrollTop || 0;
     const previous = page.querySelector('[data-reader]');
     visiblePair = null;
-    main.innerHTML = groups ? Ranks.render(rank, esc, num) : tab === 'letter' ? Letter.view(st, outline) : tab === 'person' ? personTab() : tab === 'report' && has && j?.state !== 'failed' ? reportView() : live(j) ? progress(j) : j?.state === 'failed' ? failed(j)
+    main.innerHTML = groups ? Ranks.render(rank, esc, num) : tab === 'letter' ? Letter.view(st, outline?.forMbti ? null : outline) : tab === 'person' ? personTab() : tab === 'report' && has && j?.state !== 'failed' ? reportView() : live(j) ? progress(j) : j?.state === 'failed' ? failed(j)
       : tab === 'self' ? selfView() : !has ? cover() : pick >= 0 && st.top.result.people[pick] ? personCard(st.top.result.people[pick], st.top.result, '', { back: true, account: st.top.accounts?.[pick] || '' }) : wall();
     for (const button of page.querySelectorAll('[data-ab="import"]')) button.title = '将操作 WeLink 电脑版，约需几分钟，可随时停止';
     greetings.render();
@@ -522,7 +522,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     let lastChoice;
     try { lastChoice = JSON.parse(store.get(MODEL_KEY)); } catch { /* 旧选择读不到时按可用模型推荐 */ }
     const info = {
-      mbti: ['分析我的职场 MBTI', '只发送你自己在 WeLink 私聊中的发言，按月抽取最多 1.2 万字。过滤忽略名单、已知同事姓名和密码口令，不发送群聊和对方发言。模型会解释四项偏好和反例，结果仅保存在本机。通常需几十秒。' + (rewrite ? '成功后替换旧分析。' : '')],
+      mbti: ['分析我的职场 MBTI', '只发送你自己在 WeLink 私聊中的发言，按月抽取最多 1.2 万字。过滤忽略名单、已知同事姓名和密码口令，不发送群聊和对方发言。模型会解读你的沟通偏好，结果仅保存在本机。通常需几十秒。' + (rewrite ? '成功后替换旧分析。' : '')],
       top: ['写十佳故事与画像', '发送十佳伙伴的姓名、统计和每人最多约 1.5 万字的私聊样本。密码、口令先打码。接口预计 1–2 分钟。'],
       qa: ['问问这一年', `本机先检索到 ${options.hitSegs} 段相关私聊（来自 ${options.hitPeers} 位伙伴，约 ${options.chars} 字），同事姓名已脱敏、密码口令先打码，仅本机私密保存不生成公开图。确认后将问题和抽样片段发给所选模型。`],
       merits: [`${rewrite ? '重新整理' : '整理'} ${st.season.year} 隐形战功`,
@@ -544,7 +544,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
       merits: '从本人发言中找工作线索，结果留给你核实',
       qa: '按关键词列出涉及的月份、伙伴和沟通线索',
       greetings: '按相处细节和选定语气搭配祝福',
-      mbti: '按不同日期的表达比较四组倾向，线索不足时留问号',
+      mbti: '用你私聊中的常用表达，在本机分析四项沟通偏好',
     };
     const replace = (kind === 'letter' || kind === 'combined' || kind === 'mbti' || kind === 'merits' || kind === 'story') && rewrite;
     const localHint = hints[kind] + (replace ? '。写好后替换同一份旧稿' : '');
@@ -716,10 +716,10 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
   }
   async function readOutline() {
     if (!st.letter?.welink || outline?.busy) return;
-    const request = outline = { who: st.who, token: st.letter.welink, scope: st.imports?.historyScope, busy: true };
+    const request = outline = { who: st.who, token: st.letter.welink, scope: st.imports?.historyScope, forMbti: tab === 'self' && readingType, busy: true };
     render();
     try {
-      const r = await need('letter-outline', { who: request.who });
+      const r = await need('letter-outline', { who: request.who, forMbti: request.forMbti });
       if (r.who === request.who && r.year === st.season.year) Object.assign(request, r);
       else request.error = '账号或报告年份已经变化';
     } catch (e) { request.error = e.message; }

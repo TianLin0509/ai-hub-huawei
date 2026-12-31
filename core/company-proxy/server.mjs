@@ -34,6 +34,7 @@ const TO_CHAT = Symbol('gateway-native-to-chat');
 const FELL_BACK = Symbol('gateway-native-fell-back');
 const CHAT_DONE = Symbol('gateway-native-chat-done'); // 回落后 chat 回答完整收尾时调（记「不支持直通」）
 import { createImageRetry, stripExternalMedia } from './image-retry.mjs';
+import { createImageDescriber } from './image-describe.mjs';
 import { completeWithRetry } from './upstream-retry.mjs';
 // 公司模型目录（和 CodeAgent 同一个目录接口，按账号拉）：CommonJS，Hub 主进程也用同一份解析与匹配规则。
 const modelCatalog = createRequire(import.meta.url)('./model-catalog.cjs');
@@ -887,6 +888,13 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
   // ---------- request gate ----------
   const als = new AsyncLocalStorage();
   const sendImages = createImageRetry({ log });
+  // 公司线路拒图后转文字：用当前会话正在用的号，不换号、不动会话原来的分配；在同一个并发名额里做。
+  const describeImage = createImageDescriber({ log,
+    models: () => catalog.models.filter(m => m.textOnly === false || VISION_MODEL.test(m.id)).map(m => m.id),
+    account: () => router.accountFor(als.getStore()?.sessionTag || 'default') || '',
+    call: (body, { signal, account }) => als.run({ ...als.getStore(), visionModel: body.model }, () =>
+      router.complete(body, { signal, sessionTag: als.getStore()?.sessionTag || 'default', kind: 'dsh', pin: account, unlisted: true })),
+  });
   // ---------- API gateway (部门 API key 会话) ----------
   // 首包前排队中的网关请求（按请求记：同一会话常有两个并发请求，先回的那个不能把另一个的排队状态清掉——11-19 黄区实测发现），
   // 给 Hub 显示「网关排队中」：每个会话报等得最久的那个。
@@ -1014,7 +1022,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
             signal: attemptSignal,
           }
         );
-        const response = await sendImages(body, { route: [sessionTag, pin], signal,
+        const response = await sendImages(body, { route: [sessionTag, pin], signal, describe: describeImage,
           complete: request => completeWithRetry(runWithWorkerHeal(request), { signal,
             onRetry: r => { stats.retries++; log(`${kind} ${body.model} upstream ${r.reason}; retry ${r.attempt} in ${r.delayMs}ms`); } }),
         });

@@ -102,7 +102,11 @@ class HostedAcpClient extends EventEmitter {
     if (this.endpoint && ['session/new','session/load','session/resume'].includes(method)) {
       params = {...params,mcpServers:[...(params.mcpServers || []),this.endpoint]};
     }
-    if (method==='session/prompt' && this.tools) this.tools.refresh();
+    if (method==='session/prompt' && this.tools) {
+      this.tools.refresh();
+      // Only a new prompt starts a turn. Steering uses the separate plugin channel.
+      this.tools.resetRepetition?.();
+    }
     if (method==='session/prompt' && this.host.plan)
       return this.host.plan.prompt(this,client,params,timeoutMs);
     if (method === 'session/new') {

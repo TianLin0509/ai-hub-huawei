@@ -107,6 +107,25 @@ test('原生取消只撤销本会话的计划，迟到的批准失效',async()=>
   assert.deepEqual(withdrawn,['dsh-plan:r']);
   await assert.rejects(a.respond('dsh-plan:r',{action:'accept',content:{decision:'approve'}}),/失效/);
 });
+test('计划卡取消不提交草稿、不批准，迟到的批准无效',async()=>{
+  const {a,receive,sent}=setup();
+  let request;
+  a.on('request',r=>{request=r;});
+  receive({type:'review',id:'dismiss',plan:'检查配置'});
+  const src=require('node:fs').readFileSync(require.resolve('../renderer/codex-native-controls.js'),'utf8');
+  const start=src.indexOf("button('批准执行'"), end=src.indexOf('} else if',start);
+  assert.ok(start>=0 && end>start);
+  const buttons=new Map();
+  // 使用卡片的真实点击处理函数，把结果传给当前会话。
+  const render=new Function('button','reply','feedback',src.slice(start,end));
+  render((label,click)=>buttons.set(label,click),result=>a.respond(request.id,result),{value:'未提交'});
+  assert.ok(buttons.has('取消'),'计划卡缺少取消入口');
+  await buttons.get('取消')();
+  assert.equal(sent.at(-1).decision,'cancel');
+  assert.equal(sent.at(-1).feedback,undefined);
+  await assert.rejects(buttons.get('批准执行')(),/失效/);
+});
+
 test('计划确认只能由原会话明确批准，讨论传回反馈，停止后迟到的批准无效',async()=>{
   const {a,b,receive,sent}=setup();
   let request;
@@ -127,4 +146,24 @@ test('计划确认只能由原会话明确批准，讨论传回反馈，停止�
       if(id==='discuss')assert.equal(sent.at(-1).feedback,'先看日志');
     }
   }
+});
+
+test('DSH 内置编辑完成后仅重置本会话外接工具计数，子任务和统一入口本身不重置',async()=>{
+  const {a,b,host}=setup();
+  const {install}=await import('../core/dsh-plan-plugin.mjs');
+  const hooks=new Map(),channel=Object.assign(new EventEmitter(),{
+    connected:true,send(m,cb){host.plan.receive(m);cb();}
+  });
+  install({on(name,fn){hooks.set(name,fn);},effect(){}},channel);
+  let resets=0,other=0,continued=0;
+  a.tools={resetRepetition(){resets++;}};
+  b.tools={resetRepetition(){other++;}};
+  const run=(name,origin)=>hooks.get('tools/post-execute')(
+    {name,agent:{session:{id:'a',header:{origin}}}},{isError:false},()=>++continued);
+  await run('mcp__hubtools__invoke');
+  await run('mcp__hubtools__discover');
+  await run('edit','subagent');
+  assert.equal(resets,0);
+  await run('edit');
+  assert.deepEqual([resets,other,continued],[1,0,4]);
 });

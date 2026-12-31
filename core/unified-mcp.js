@@ -8,7 +8,7 @@ const os = require('node:os');
 const {randomUUID} = require('node:crypto');
 const {scanTomlStatements} = require('./toml-statements');
 const {readNativeMcp} = require('./dsh-native-mcp');
-const {validHttp}=require('./mcp-http-client');
+const {validHttp,httpNotice}=require('./mcp-http-client');
 const {resolveCredentials,store}=require('./mcp-credentials');
 const sources = new Set(['dsh','claude','codex']);
 const agents = new Set(['dsh','claude','codex','codeagent']);
@@ -196,15 +196,17 @@ function preview(context){
       const unsupported=item.unsupported || !remote && (cfg.transport!=='stdio' || typeof cfg.command!=='string' ||
         !cfg.command.trim() || (cfg.args!=null && (!Array.isArray(cfg.args)||cfg.args.some(s=>typeof s!=='string'))) ||
         (cfg.env!=null && (typeof cfg.env!=='object'||Array.isArray(cfg.env)||Object.values(cfg.env).some(v=>typeof v!=='string'))));
-      let missing,credentials,invalid=false;
+      let missing,credentials,notice,invalid=false;
       if(!unsupported&&item.enabled){
         try{
           const resolved=resolveCredentials(item,context);
           ({missing,credentials}=resolved);
           invalid=remote&&!validHttp(resolved.row.options);
+          if(remote&&!invalid&&!missing)notice=httpNotice(resolved.row.options);
         }catch{invalid=true;}
       }
       rows.push({source,name:item.name,enabled:item.enabled,
+        ...(notice?{notice}:{}),
         ...(missing?{missing}:{}),
         ...(credentials?.length?{credentials}:{}),
         reason:unsupported||invalid?'此配置包含暂不支持的连接方式或工具限制':!item.enabled?'原配置已停用':
@@ -254,9 +256,14 @@ function codexEligible(opts,approvalPolicy,sandbox){
   if(opts.permissionMode==='plan'||opts.meetingId||opts.autonomous||opts.purpose)return false;
   return sandbox!=='read-only'||(opts.permissionMode==='default'&&approvalPolicy==='on-request');
 }
-function fillCredential(context,{source,name,id,value}={}){
+function fillCredential(context,{source,name,id,value,clear}={}){
   const item=preview(context).rows.find(r=>r.source===source&&r.name===name&&!r.conflict);
   if(!id||!item?.credentials?.some(field=>field.id===id))throw Error('工具配置已变化，请刷新后重试');
+  if(clear===true){
+    try{require('./mcp-credentials').clear(context,id);}
+    catch{throw Error('无法清除凭据，请检查本机文件权限');}
+    return preview(context);
+  }
   try{
     const raw=(source==='dsh'?readNativeMcp(context.home).servers:readSource(source,context.env,[])).get(keyOf(name));
     const resolved=resolveCredentials(raw,context,{id,value});

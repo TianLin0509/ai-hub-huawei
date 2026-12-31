@@ -381,6 +381,21 @@ test('DSH 首帧放开提交链，排队消息可撤回，未读插话停止后�
   assert.equal(fake.calls.filter(([m])=>m==='session/prompt').length,1);
 });
 
+test('断线和恢复保留插话送达不确定提示，普通排队不误报',()=>{
+  const {AcpPromptQueue}=require('../core/acp-prompt-queue');
+  const session=Object.assign(new (require('node:events').EventEmitter)(),{runtime:{revision:0},persist(){}});
+  const q=new AcpPromptQueue(session);
+  const saved=[{id:'a',text:'补充',status:'steering'},{id:'b',text:'下一条',status:'queued'}];
+  const warning='插话可能已送达，请先核对对话';
+  q.restore(saved);
+  assert.deepEqual(q.snapshot().map(r=>r.reason),[warning,'会话已恢复，请确认后发送']);
+  q.records=saved;
+  q.hold('连接已断开，消息未发送');
+  assert.deepEqual(q.snapshot().map(r=>r.reason),[warning,'连接已断开，消息未发送']);
+  q.restore(q.records);
+  assert.equal(q.snapshot()[0].reason,warning);
+});
+
 test('DSH 原生插话只进入当前会话当前轮，写入前停止会收回，不唤醒空闲会话',async()=>{
   const {install}=await import('../core/dsh-plan-plugin.mjs');
   const ctx=new EventEmitter(), channel=new EventEmitter(), sent=[],got=[];
@@ -475,6 +490,8 @@ test('原生会话写日志时禁止重入，失败后不残留，崩溃恢复�
   ctx.emit('session/event',session,{type:'turn/start'});
   agent.steer=m=>inbox.nextTurn.push(m);
   inbox.remove=()=>{throw Error('store unavailable');};
+  inbox.nextStep.push(saved);
+  assert.doesNotThrow(()=>ctx.emit('agent/created',{agent}));
   assert.doesNotThrow(()=>steer('hub-steer:late'));
   assert.equal(sent.at(-1).type,'cleanupFailed');
   assert.equal(sent.at(-1).sessionId,'a');
@@ -539,4 +556,26 @@ test('已读插话和队列出队一起落盘，关闭数据库后重新读取�
     assert.equal(messages[1].steer,true);
     assert.equal(messages[1].content[0].text,'B');
   } finally {db.close();}
+});
+
+test('DSH 只展示成功写入的文件差异，精简预览和历史一致', () => {
+  const { session, host } = setup();
+  const input = { file_path: 'content-note.txt', old_string: 'OLD-LINE', new_string: 'NEW-LINE' };
+  const op = (id, title, rawInput, status='completed') => ({ id, type:'acpTool', title, rawInput, status, kind:'other' });
+  session.history.set('t', { id:'t', status:'completed', items:[
+    op('1','write',{file_path:input.file_path,content:'alpha\nOLD-LINE\nomega'}),
+    op('2','edit',input,'failed'), op('3','read',input), op('4','edit',input),
+    op('5','edit',input,'inProgress')
+  ] });
+  try {
+    for (const toolPreviews of [true,false]) {
+      const tools=session.readTranscript({toolPreviews}).flatMap(c=>c.toolCalls||[]);
+      const changes=tools.filter(t=>t.editDiff);
+      assert.deepEqual(changes.map(t=>t.name),['write','edit']);
+      assert.equal(changes[0].editDiff.file_path,path.resolve(os.tmpdir(),input.file_path));
+      assert.equal(changes[0].editDiff.added,3);
+      assert.deepEqual(changes[1].editDiff.hunks[0].lines,[['-','OLD-LINE'],['+','NEW-LINE']]);
+      if(toolPreviews) assert.equal(changes[1].input.rawInput,undefined);
+    }
+  } finally { host.stop(); }
 });

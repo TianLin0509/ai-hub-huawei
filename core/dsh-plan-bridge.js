@@ -29,6 +29,11 @@ class PlanBridge {
       if (owner && !owner.closed) owner.emit('dsh-steer',m);
       return;
     }
+    if(m.type==='otherTool'){
+      const owner=this.host.members.get(m.sessionId);
+      if(owner && !owner.closed)owner.tools?.resetRepetition?.();
+      return;
+    }
     if (typeof m.id !== 'string') return;
     const {id,sessionId} = m;
     const member = this.host.members.get(sessionId);

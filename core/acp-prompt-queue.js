@@ -1,5 +1,9 @@
 'use strict';
 const { randomUUID, createHash } = require('node:crypto');
+const steerWarning='插话可能已送达，请先核对对话';
+function holdReason(record, fallback) {
+  return record.status==='steering' || record.reason===steerWarning ? steerWarning : fallback;
+}
 const fingerprint = (text, attachments) => createHash('sha256').update(JSON.stringify([text,attachments || []])).digest('hex');
 
 function visibleQueuedText(text) {
@@ -10,7 +14,7 @@ class AcpPromptQueue {
   constructor(session) { this.session=session;this.records=[];this.launching=null;this.guards=new WeakMap(); }
   // 排队的这条被停止了没有。取消条件是函数，只在本进程里记着，不随记录落盘。
   cancelled(record) { try { const ok=this.guards.get(record);return !!ok && !ok(); } catch { return false; } }
-  restore(records = []) { this.records=records.map(r=>({...r,status:'held',reason:'会话已恢复，请确认后发送'}));this.publish(); }
+  restore(records = []) { this.records=records.map(r=>({...r,status:'held',reason:holdReason(r,'会话已恢复，请确认后发送')}));this.publish(); }
   // 预览只给界面看：剥掉 Hub 自己附带的规则 / 记忆索引块（core/hub-memory-service.js），只留用户原话（与点停止退回输入框同一口径）。
   snapshot() { return this.records.map(record=>{
     const {id,text,status,reason}=record;
@@ -27,7 +31,7 @@ class AcpPromptQueue {
   hold(reason) {
     if(!this.records.length)return;
     const queued = this.records.filter(record => record.status !== 'held');
-    for(const record of this.records) {record.status='held';record.reason=reason;}
+    for(const record of this.records) {record.reason=holdReason(record,reason);record.status='held';}
     this.save();
     for (const record of queued) this.notify('queue-held', record);
   }
@@ -133,4 +137,4 @@ class AcpPromptQueue {
     this.schedule();return {ok:true};
   }
 }
-module.exports={AcpPromptQueue};
+module.exports={AcpPromptQueue,steerWarning};

@@ -92,3 +92,17 @@ test('批量导入跳过同名、先前停用及受限制配置，开关只提�
   panel.click({dataset:{utRow:'1',utAgent:'codex'}});
   assert.deepEqual(calls[1],{agent:'codex',changes:[{name:'Demo',source:'dsh',enabled:true}]});
 });
+test('登录提示只属于当前来源，缺少凭据字段时也能切换来源',async()=>{
+  const rows=[row('demo','claude',[],{notice:'这个服务需要登录授权'}),row('demo','codex')];
+  const panel=createUnifiedPanel({esc,render(){},active:()=>true,ipcRenderer:{
+    async invoke(){return {ok:true,data:{rows}};}
+  }});
+  await panel.load();
+  const draw=()=>panel.view({},760,false);
+  assert.match(draw(),/这个服务需要登录授权/);
+  assert.match(draw(),/data-ut-source="0"/);
+  panel.input({dataset:{utSource:'0'},value:'codex'});
+  assert.doesNotMatch(draw(),/这个服务需要登录授权/);
+  panel.input({dataset:{utSource:'0'},value:'claude'});
+  assert.match(draw(),/这个服务需要登录授权/);
+});

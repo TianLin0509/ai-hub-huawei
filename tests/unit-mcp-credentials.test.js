@@ -46,6 +46,41 @@ test('缺少凭据只提示引用，补填不改用户文件，地址变更后�
   assert.equal(load(),undefined);
   assert.throws(()=>fillCredential(ctx,request),/配置已变化/);
 });
+test('清除本机补填凭据只删除当前字段，不改用户配置和其它引用',t=>{
+  const ctx=fixture(t);
+  const file=path.join(ctx.env.CODEX_HOME,'config.toml');
+  const original='[mcp_servers.demo]\nurl="https://example.invalid/mcp"\nenv_http_headers={A="KEY_A",B="KEY_B"}\n';
+  fs.writeFileSync(file,original);
+  const {name,source,credentials}=preview(ctx).rows[0];
+  const [a,b]=credentials;
+  for(const field of [a,b])fillCredential(ctx,{name,source,id:field.id,value:'fixture-only'});
+  assert.throws(()=>fillCredential(ctx,{name,source,id:'../other',clear:true}),/配置已变化/);
+  const row=fillCredential(ctx,{name,source,id:a.id,clear:true}).rows[0];
+  assert.equal(row.missing.id,a.id);
+  assert.equal(row.credentials.find(f=>f.id===b.id).saved,true);
+  assert.equal(fs.existsSync(path.join(ctx.dataDir,'mcp-credentials',a.id+'.enc')),false);
+  assert.equal(fs.readFileSync(file,'utf8'),original);
+});
+test('资源页清除凭据需确认且不提交输入框值，保留主进程的配置变更提示',async()=>{
+  const item={source:'codex',name:'demo',agents:[],enabled:true,credentials:[{id:'a',label:'DEMO_TOKEN',saved:true}]};
+  const calls=[];
+  const panel=createUnifiedPanel({esc:String,active:()=>true,render(){},ipcRenderer:{async invoke(_,request){
+    if(!request)return {ok:true,data:{rows:[item]}};
+    calls.push({...request});return {ok:false,error:'工具配置已变化，请刷新后重试'};
+  }}});
+  await panel.load();
+  const draw=()=>panel.view({},800,false);
+  draw();panel.click({dataset:{utRepair:'0'}});
+  assert.match(draw(),/清除凭据/);
+  const field={value:'unused'}, b={dataset:{utClear:'0'},closest:()=>({querySelector:()=>field})};
+  panel.click(b);
+  assert.equal(calls.length,0);
+  assert.match(b.textContent,/确认/);
+  panel.click(b);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls,[{name:'demo',source:'codex',id:'a',clear:true}]);
+  assert.match(draw(),/工具配置已变化/);
+});
 test('Codex 内联表保留带逗号等号的头，保留头和不支持的模板不允许启用',t=>{
   const ctx=fixture(t);
   ctx.env.API='literal${part';
@@ -120,4 +155,19 @@ test('就地补填后立即清空输入，不显示 IPC 错误内容',async()=>{
   assert.equal(field.value,'');
   assert.doesNotMatch(draw(),/fixture-only/);
   assert.match(draw(),/保存失败/);
+});
+
+test('存在待补填字段时可选择清除另一项已保存凭据，重绘后保持一致',async()=>{
+  const missing={id:'b',label:'B'};
+  const item={source:'codex',name:'demo',agents:[],enabled:true,missing,credentials:[{id:'a',label:'A',saved:true},missing]};
+  const panel=createUnifiedPanel({esc:String,active:()=>true,render(){},ipcRenderer:{invoke:async()=>({ok:true,data:{rows:[item]}})}});
+  await panel.load();
+  const draw=()=>panel.view({},800,false);
+  draw();panel.click({dataset:{utRepair:'0'}});
+  assert.match(draw(),/data-ut-clear="0" disabled/);
+  const clear={dataset:{utClear:'0'}};
+  panel.input({dataset:{utCredential:''},value:'a',closest:()=>({querySelector:key=>key==='[data-ut-clear]'?clear:null})});
+  assert.equal(clear.disabled,false);
+  assert.match(draw(),/value="a" selected/);
+  assert.doesNotMatch(draw(),/data-ut-clear="0" disabled/);
 });

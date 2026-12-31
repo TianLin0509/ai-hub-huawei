@@ -90,7 +90,7 @@ function registerBadgeStudioIpc(ipcMain, service, { fromMainWindowFrame, sendToR
     },
     'mbti-start': r => require('../../core/company-assistant/annual-badges-mbti').analyze(s, r),
     'mbti-remove': r => require('../../core/company-assistant/annual-badges-mbti').remove(s, r),
-    'letter-outline': r => require('../../core/company-assistant/annual-letter-welink').outline(s, r.who),
+    'letter-outline': r => require('../../core/company-assistant/annual-letter-welink').outline(s, r.who, r.forMbti === true),
     'letter-valid': r => mail?.valid(r.at) ? { ok:true } : { ok:false, error: STALE },
     'model-choices': async () => ({ ok: true, ...await require('../../core/company-assistant/annual-badges-agent').loadModelChoices(s.dataDir) }),
     'letter-start': r => {

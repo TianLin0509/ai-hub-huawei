@@ -132,6 +132,7 @@ function changedFiles(toolCalls) {
       const key = String(part.file_path).replace(/\\/g, '/').toLowerCase();
       const entry = files.get(key) || { path: String(part.file_path), name: path.basename(String(part.file_path).replace(/\\/g, '/')),
         added: 0, removed: 0, hunks: [], failed: false, running: false };
+      if (tool.dshFileChange) entry.dshFileChange = true;
       if (status === 'failed') { entry.failed = true; files.set(key, entry); continue; }
       if (status === 'running' || status === 'pending') entry.running = true;
       entry.added += part.added; entry.removed += part.removed;
@@ -382,7 +383,7 @@ function renderLiveStrip(model, esc, stepsHtml) {
 }
 function renderFileChips(model, esc) {
   if (!model?.files?.length) return '';
-  return `<div class="turn-files" aria-label="本轮改过的文件">${model.files.map(file => `<details class="turn-file${file.running ? ' running' : ''}"><summary class="turn-file-chip" title="${esc(file.path)}">${esc(file.name)} <i>+${esc(file.added)}</i> <u>−${esc(file.removed)}</u></summary>
+  return `<div class="turn-files" aria-label="本轮改过的文件">${model.files.map(file => `<details class="turn-file${file.dshFileChange ? ' dsh-file-change' : ''}${file.running ? ' running' : ''}"><summary class="turn-file-chip" title="${esc(file.path)}">${esc(file.name)} <i>+${esc(file.added)}</i> <u>−${esc(file.removed)}</u></summary>
     <div class="turn-file-diff"><div class="turn-file-path"><a href="#" class="rt-file-link" data-path="${esc(file.path)}">${esc(file.path)}</a></div>${file.hunks.map((h, i) => `<pre class="turn-diff" data-copy-exclude>${h.lines.map(([sign, text]) => `<span class="d${sign === '+' ? 'a' : sign === '-' ? 'r' : 'c'}">${esc(sign + ' ' + text)}</span>`).join('\n')}${h.clipped ? '\n<span class="dc">… 只显示前 200 行</span>' : ''}</pre>${i < file.hunks.length - 1 ? '<hr class="turn-diff-sep">' : ''}`).join('')}</div></details>`).join('')}</div>`;
 }
 function renderDoneChip(model, esc) {

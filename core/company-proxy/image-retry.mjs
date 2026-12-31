@@ -7,6 +7,21 @@ export const IMAGE_REJECTED = Symbol('image-rejected');
 
 const NOTICE = '【HUB-H】上游拒收了图片，本轮已只发文字。\n\n';
 const OMITTED = '[上游拒收图片，未提供图片内容]';
+const shortName = model => String(model).replace(/-CodeAgent/i, '');
+const describedText = d => `[图片转述] 当前模型收不了图片，下面是 ${shortName(d.model)} 看图后转成的文字，请据此回答，不必再读这张图：\n${d.text}\n[图片转述结束]`;
+const describedNotice = (model, missed) => `【HUB-H】当前模型收不了图片，已由 ${shortName(model)} 转成文字${missed ? `（另有 ${missed} 张没转成）` : ''}。\n\n`;
+const urlOf = p => p.image_url?.url || (p.source?.type === 'base64' ? `data:${p.source.media_type};base64,${p.source.data}` : '');
+// 最近一条用户原话，只用来提示看图模型哪些细节重要。
+function questionOf(messages) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role !== 'user') continue;
+    const c = messages[i].content;
+    const text = (typeof c === 'string' ? c : Array.isArray(c) ? c.filter(p => p?.type === 'text' && !/^Image\(s\) returned by/.test(p.text)).map(p => p.text).join(' ') : '')
+      .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').replace(/\s+/g, ' ').trim();
+    if (text) return text;
+  }
+  return '';
+}
 const image = p => p?.type === 'image_url' || p?.type === 'image';
 function digest(p) {
   const data = p.source?.data || p.image_url?.url;
@@ -23,7 +38,10 @@ function mapImages(body, replace, { external = false } = {}) {
     if (!Array.isArray(content)) return content;
     return content.map(p => {
       if (external && p?.type === 'document') return { type: 'text', text: '[文档内容没有传给模型，PDF 请先转成文字]' };
-      if (image(p)) return replace(p, index) ? { type: 'text', text: external ? '[图片未发送到外部地址]' : OMITTED } : p;
+      if (image(p)) {
+        const hit = replace(p, index); // false 留图；字符串换成这段文字；true 换成占位
+        return hit ? { type: 'text', text: external ? '[图片未发送到外部地址]' : typeof hit === 'string' ? hit : OMITTED } : p;
+      }
       if (p?.type === 'tool_result') return { ...p, content: parts(p.content, index) };
       return p;
     });
@@ -45,7 +63,7 @@ export function stripExternalMedia(body) {
   return Array.isArray(body?.messages) ? mapImages(body, () => true, { external: true }) : body;
 }
 
-function noticeBlock(index) {
+function noticeBlock(index, NOTICE) {
   return [
     { type: 'content_block_start', index, content_block: { type: 'text', text: '' } },
     { type: 'content_block_delta', index, delta: { type: 'text_delta', text: NOTICE } },
@@ -53,7 +71,7 @@ function noticeBlock(index) {
   ].map(f => 'event: ' + f.type + '\ndata: ' + JSON.stringify(f) + '\n\n').join('');
 }
 
-async function jsonNotice(response, init) {
+async function jsonNotice(response, init, NOTICE) {
   const bytes = await response.arrayBuffer();
   let value;
   try { value = JSON.parse(new TextDecoder().decode(bytes)); } catch { return new Response(bytes, init); }
@@ -67,12 +85,12 @@ async function jsonNotice(response, init) {
 }
 
 // 仅在降级成功后向第一段可见正文加提示。兼容两种 SSE 和跨帧分块，不改思考、工具参数和计费。
-function withNotice(response) {
+function withNotice(response, NOTICE) {
   if (!response.ok || !response.body) return response;
   const type = response.headers.get('content-type')?.toLowerCase() || '';
   const init = { status: response.status, statusText: response.statusText, headers: new Headers(response.headers) };
   init.headers.delete('content-length');
-  if (type.includes('application/json')) return jsonNotice(response, init);
+  if (type.includes('application/json')) return jsonNotice(response, init, NOTICE);
   if (!type.includes('text/event-stream')) return response;
   let pending = '', shown = false, nextIndex = 0, event = '';
   function line(s) {
@@ -93,7 +111,7 @@ function withNotice(response) {
     if (frame?.type === 'content_block_start' && Number.isSafeInteger(frame.index)) nextIndex = Math.max(nextIndex, frame.index + 1);
     if (prefix || frame?.type === 'message_delta' || frame?.type === 'message_stop') {
       shown = true;
-      return noticeBlock(nextIndex) + original;
+      return noticeBlock(nextIndex, NOTICE) + original;
     }
     const native = frame?.delta?.type === 'text_delta';
     const delta = native ? frame.delta : frame?.choices?.[0]?.delta;
@@ -125,19 +143,21 @@ function withNotice(response) {
   return new Response(stream, init);
 }
 
+// describe({ url, question, signal }) -> { text, model } | null：可选，拒图后请看图模型转成文字；没给或没转成就只发文字。
 export function createImageRetry({ log } = {}) {
-  // 只记拒过的历史图摘要，不存图片。新贴的同一张图仍先发，换模型或来源也重新尝试。
-  const rejected = new Map();
-  return async function send(body, { route, signal, complete }) {
+  // 只记拒过的图的摘要和它的文字描述，不存图片。新贴的同一张图仍先发，换模型或来源也重新尝试。
+  const rejected = new Map(); // 线路 + 模型 -> Map(摘要 -> 描述 | null)
+  return async function send(body, { route, signal, complete, describe }) {
     const messages = body.messages;
     if (!includesImages(body)) return complete(body);
     const key = JSON.stringify([route, body.model]);
     const known = rejected.get(key);
+    const swap = (map, p) => { const d = map.get(digest(p)); return d ? describedText(d) : true; };
     let request = body;
     if (known) {
       const lastAssistant = messages.findLastIndex(m => m.role === 'assistant');
       if (lastAssistant > 0 && messages.some((m, i) => i < lastAssistant && hasImage(m.content))) {
-        request = mapImages(body, (p, i) => i < lastAssistant && known.has(digest(p)));
+        request = mapImages(body, (p, i) => i < lastAssistant && known.has(digest(p)) && swap(known, p));
       }
     }
     const response = await complete(request);
@@ -145,14 +165,27 @@ export function createImageRetry({ log } = {}) {
     if (!response[IMAGE_REJECTED] && !rejectsImages(response.status, await response.clone().text().catch(() => ''))) return response;
     await response.body?.cancel().catch(() => {});
     signal?.throwIfAborted();
-    const hashes = new Set(known);
-    const textOnly = mapImages(request, p => { hashes.add(digest(p)); return true; });
     log?.('image retry HTTP ' + response.status + ' ' + (/^[\w.:/-]{1,128}$/.test(body.model) ? body.model : '-'));
-    const retry = await complete(textOnly);
+    const pictures = new Map(); // 同一张图只转一次
+    mapImages(request, p => { pictures.set(digest(p), p); return false; });
+    const next = new Map(known);
+    const question = describe ? questionOf(messages) : '';
+    await Promise.all([...pictures].map(async ([hash, p]) => {
+      let found = known?.get(hash) || null;
+      if (!found && describe && urlOf(p)) {
+        try { found = await describe({ url: urlOf(p), question, signal }); }
+        catch (error) { if (signal?.aborted) throw error; }
+      }
+      next.delete(hash); next.set(hash, found);
+    }));
+    signal?.throwIfAborted();
+    const retry = await complete(mapImages(request, p => swap(next, p)));
     if (retry.ok) {
-      rejected.set(key, new Set([...hashes].slice(-32)));
+      rejected.delete(key);
+      rejected.set(key, new Map([...next].slice(-32)));
       if (rejected.size > 512) rejected.delete(rejected.keys().next().value);
     }
-    return withNotice(retry);
+    const done = [...pictures.keys()].map(h => next.get(h)).filter(Boolean);
+    return withNotice(retry, done.length ? describedNotice(done[0].model, pictures.size - done.length) : NOTICE);
   };
 }

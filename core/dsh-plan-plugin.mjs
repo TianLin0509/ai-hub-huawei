@@ -17,11 +17,15 @@ export function install(ctx, channel) {
   // agent. Hub retains these drafts separately and never replays them.
   ctx.on('agent/created', ({agent}) => {
     if (agent.session?.header?.origin === 'subagent') return;
-    const inbox=agent.inbox;
-    if (typeof inbox?.remove !== 'function') return;
-    for (const m of [...(inbox.nextStep || []), ...(inbox.nextTurn || [])]) {
-      if (typeof m.id === 'string' && m.id.startsWith('hub-steer:')) inbox.remove(m.id);
-    }
+    try {
+      const inbox=agent.inbox;
+      if (typeof inbox?.remove !== 'function') return;
+      for (const m of [...(inbox.nextStep || []), ...(inbox.nextTurn || [])]) {
+        if (typeof m.id !== 'string' || !m.id.startsWith('hub-steer:')) continue;
+        try { inbox.remove(m.id); }
+        catch { console.warn('DSH 未能清理一条遗留插话，请先核对对话'); }
+      }
+    } catch { console.warn('DSH 未能检查遗留插话，请先核对对话'); }
   }, {global:true});
   ctx.on('session/event', (session, event) => {
     const sessionId = String(session.id);
@@ -76,6 +80,16 @@ export function install(ctx, channel) {
     if (!channel.connected) return;
     channel.send({ hub:'dsh-plan', ...data }, error => { if (error) disconnect(); });
   };
+  // Built-in tools run outside the gateway. A successful intervening edit,
+  // command, etc. makes the next external call a new sequence.
+  ctx.on('tools/post-execute', (exec, result, next) => {
+    const session=exec.agent?.session;
+    if(session?.id && session.header?.origin!=='subagent' && exec.parent===undefined &&
+       !result.isError && exec.name && !exec.name.startsWith('mcp__hubtools__')){
+      send({type:'otherTool',sessionId:String(session.id)});
+    }
+    return next();
+  }, {global:true});
   function disconnect() {
     for (const finish of pending.values()) finish(null);
   }

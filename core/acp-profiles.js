@@ -416,6 +416,7 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
     ...(probeSessionTools ? {probeSessionTools} : {}),
     // 公司代理 / 网关 / 自有接口的模型名可带 / : ( )（与 dshModelNameOk 放宽口径一致），卡片里换模型时同样放行（审查 W2 P1-2）
     ...(companyRoute ? { relaxedModelNames: true } : {}),
+    ...(companyRoute ? { dshImageModels: dshImageModels(companyRoute, config.dshUpstream) } : {}),
     userContextWarning: userContext?.warning || null,
     tokenPlanWait: route.waitForReset ? { missingKey: route.missingKey } : null, model, effort,mcpServers,
     // DSH 非完全放开档：越界申请要用户点「允许一次 / 拒绝」，不能由 Hub 自动批准。
@@ -425,4 +426,9 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
     storeDir: path.join(dataDir, 'acp-history'), home, authMethod, authMeta,
     launch: { command: nodePath, args, cwd: opts.cwd, env, secrets: [key] } };
 }
-module.exports = { dshRuntimeFile, ACP_KINDS, PROVIDER_CLI_KINDS, NATIVE_ACP_KINDS, LABELS, PLAN_BASE_URL, isAcpKind, isPiKind, buildAcpOptions, linkWithRetry, dshModelNameOk, dshOwnModelList, clearOwnRouteProxy, writeJson };
+// A shared ACP host can advertise images even when this route has no catalog.
+function dshImageModels(route, upstream) {
+  if (route.own || upstream === 'gateway') return [];
+  return route.providerConfig.models.filter(m => m.input?.includes('image')).map(m => m.id);
+}
+module.exports = { dshImageModels, dshRuntimeFile, ACP_KINDS, PROVIDER_CLI_KINDS, NATIVE_ACP_KINDS, LABELS, PLAN_BASE_URL, isAcpKind, isPiKind, buildAcpOptions, linkWithRetry, dshModelNameOk, dshOwnModelList, clearOwnRouteProxy, writeJson };

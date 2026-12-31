@@ -30,8 +30,8 @@ function spoken(raw) {
 function spread(n) { return require('./company-assistant/annual-badges').spread(n); }
 
 // rows：[{ text, at }]，按时间先后。返回统计和抽样（总字数不超过 maxChars）。
-function pickNotes(rows, { maxChars = 26000, mask = s => s } = {}) { return choose(rows.map(r => ({ at: r.at, t: spoken(r.text) })), { maxChars, mask }); }
-function choose(rows, { maxChars = 26000, mask = s => s } = {}) {
+function pickNotes(rows, options) { return choose(rows.map(r => ({ at: r.at, t: spoken(r.text) })), options); }
+function choose(rows, { maxChars = 26000, mask = s => s, minLength = MIN } = {}) {
   const shape = t => t.toLowerCase().replace(/\d+/g, '#').replace(/\s+/g, '').slice(0, 60);
   const said = [], exact = new Set(), times = new Map();
   for (const r of rows) {
@@ -52,7 +52,7 @@ function choose(rows, { maxChars = 26000, mask = s => s } = {}) {
   }
   // 每个月先各拿一份等额的字数，没用完的再按月轮流补
   const by = Array.from({ length: 12 }, () => []), seen = new Set();
-  for (const x of own) { const k = shape(x.t); if (x.t.length < MIN || seen.has(k)) continue; seen.add(k); by[local(x.at).getUTCMonth()].push(x); }
+  for (const x of own) { const k = shape(x.t); if (x.t.length < minLength || seen.has(k)) continue; seen.add(k); by[local(x.at).getUTCMonth()].push(x); }
   const queue = by.map(list => spread(list.length).map(i => list[i])), used = Array(12).fill(0), out = []; let total = 0;
   for (let moved = true; moved && total < maxChars;) {
     moved = false;

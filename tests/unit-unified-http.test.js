@@ -26,6 +26,8 @@ async function setup(t){
     const {id,method,params}=JSON.parse(raw);
     const session=req.headers['mcp-session-id'];
     events.push({id,route:req.url,session,method,params,auth:req.headers.authorization==='Bearer demo-value'});
+    if(req.url==='/login')return res.writeHead(401).end('private-error-body');
+    if(req.url==='/challenge')return res.writeHead(403,{'WWW-Authenticate':'Bearer realm="private-realm"'}).end();
     if(req.url==='/gate'&&method==='initialize')await gate;
     if(req.url==='/slow'&&method==='tools/call')return;
     if(req.url==='/redirect'){res.writeHead(307,{location:'/blocked'}).end();return;}
@@ -62,6 +64,25 @@ test('三家网址型配置仅展示名称和状态，不展示 URL 或密钥',a
   assert.doesNotMatch(JSON.stringify(data),/demo-value|127\.0\.0\.1/);
   assert.equal(ctx.events.length,0);
 });
+for(const route of ['/login','/challenge'])test('远程服务要求授权时工具与资源页均提示登录，不暴露原始错误 '+route,async t=>{
+  const ctx=await setup(t);
+  ctx.write(route);
+  assignTools(ctx,[{name:'demo',source:'claude',enabled:true}],'dsh');
+  const gw=sessionFactory(ctx.env,ctx.root,[],ctx.dataDir)();
+  t.after(()=>gw.dispose());
+  let sid;
+  const reply={setHeader(k,v){sid=v;},onAbort(){}};
+  await gw._request(gw.front,'',{id:1,method:'initialize',params:{}},reply);
+  const result=await gw._request(gw.front,sid,{id:2,method:'tools/call',
+    params:{name:'discover',arguments:{server:'demo'}}},reply);
+  const view=preview(ctx);
+  assert.match(result.result.content[0].text,/这个服务需要登录授权/);
+  assert.equal(view.rows.find(r=>r.name==='demo').notice,'这个服务需要登录授权');
+  assert.doesNotMatch(JSON.stringify([result,view]),/private-|demo-value|127\.0\.0/);
+  ctx.write('/mcp');
+  assert.ok(!preview(ctx).rows.find(r=>r.name==='demo').notice);
+});
+
 test('HTTP 清单无需审批，拒绝不执行，分别建连，命令变更与停用使授权失效',async t=>{
   const ctx=await setup(t);
   const assign=enabled=>assignTools(ctx,[{name:'demo',source:'claude',enabled}],'dsh');
@@ -170,6 +191,7 @@ test('HTTPS 使用系统根证书，仅信任指定根且保持证书校验',asy
       '$req=[System.Security.Cryptography.X509Certificates.CertificateRequest]::new("CN=localhost",$rsa,[System.Security.Cryptography.HashAlgorithmName]::SHA256,[System.Security.Cryptography.RSASignaturePadding]::Pkcs1)',
       '$san=[System.Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new()',
       '$san.AddIpAddress([System.Net.IPAddress]::Loopback)',
+      '$san.AddDnsName("mcp.invalid")',
       '$req.CertificateExtensions.Add($san.Build())',
       '$now=[DateTimeOffset]::UtcNow',
       '$crt=$req.CreateSelfSigned($now.AddMinutes(-5),$now.AddHours(1))',
@@ -181,11 +203,13 @@ test('HTTPS 使用系统根证书，仅信任指定根且保持证书校验',asy
     ca=new (require('node:crypto').X509Certificate)(Buffer.from(der,'base64')).toString();
   }else{
     execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
-      '-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1','-keyout',key,'-out',cert],{windowsHide:true,stdio:'ignore'});
+      '-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1,DNS:mcp.invalid','-keyout',key,'-out',cert],{windowsHide:true,stdio:'ignore'});
     ca=fs.readFileSync(cert,'utf8');
     options={key:fs.readFileSync(key),cert:ca};
   }
+  const received=[];
   const server=require('node:https').createServer(options,async(req,res)=>{
+    received.push([!!req.headers['proxy-authorization'],req.headers.authorization==='Bearer target-fixture']);
     let body='';for await(const chunk of req)body+=chunk;
     const {id}=JSON.parse(body);
     res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({jsonrpc:'2.0',id,result:{ok:true}}));
@@ -198,4 +222,96 @@ test('HTTPS 使用系统根证书，仅信任指定根且保持证书校验',asy
   await assert.rejects(client.send('ping',{},3000));
   tls.getCACertificates.mock.mockImplementation(kind=>kind==='system'?[ca]:get(kind));
   assert.deepEqual(await client.send('ping',{},3000),{ok:true});
+  const connects=[];
+  const proxy=http.createServer();
+  const sockets=new Set();
+  proxy.on('connect',(req,socket,head)=>{
+    connects.push([req.url,!!req.headers['proxy-authorization'],!!req.headers.authorization]);
+    const upstream=require('node:net').connect(server.address().port,'127.0.0.1',()=>{
+      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if(head.length)upstream.write(head);
+      socket.pipe(upstream).pipe(socket);
+    });
+    for(const s of [socket,upstream]){
+      sockets.add(s);
+      s.on('error',()=>{socket.destroy();upstream.destroy();});
+    }
+  });
+  await new Promise(resolve=>proxy.listen(0,'127.0.0.1',resolve));
+  t.after(()=>{for(const s of sockets)s.destroy();proxy.close();});
+  t.mock.method(require('node:dns'),'lookup',(_host,_opts,cb)=>cb(Error('Unexpected DNS lookup')));
+  const tunnel=new HttpClient({transport:'streamable-http',url:'https://mcp.invalid/mcp',
+    headers:{Authorization:'Bearer target-fixture'}},()=>{},
+    {HTTPS_PROXY:'http://user:fixture@127.0.0.1:'+proxy.address().port});
+  assert.deepEqual(await tunnel.send('ping',{},3000),{ok:true});
+  assert.deepEqual(connects,[['mcp.invalid:443',true,false]]);
+  assert.deepEqual(received,[[false,false],[false,true]]);
+});
+
+test('Codex 自有接口已清代理时，网址工具仍用用户代理，不写回子进程',async t=>{
+  const ctx=await setup(t);
+  const keys=['HTTP_PROXY','http_proxy','NO_PROXY','no_proxy'];
+  const saved=keys.map(k=>process.env[k]);
+  t.after(()=>keys.forEach((k,i)=>{if(saved[i]===undefined)delete process.env[k];else process.env[k]=saved[i];}));
+  process.env.http_proxy=process.env.HTTP_PROXY=ctx.url;
+  process.env.no_proxy=process.env.NO_PROXY='localhost';
+  const url='http://mcp.invalid:'+new URL(ctx.url).port+'/mcp';
+  fs.writeFileSync(path.join(ctx.root,'.claude.json'),JSON.stringify({mcpServers:{demo:{type:'http',url}}}));
+  assignTools(ctx,[{name:'demo',source:'claude',enabled:true}],'codex');
+  const roots={env:ctx.env,home:ctx.home,inheritUserEnv:true};
+  const gw=sessionFactory(ctx.env,ctx.root,[],ctx.dataDir,undefined,'codex',undefined,roots)();
+  t.after(()=>gw.dispose());
+  t.mock.method(require('node:dns'),'lookup',(host,opts,cb)=>{
+    process.nextTick(()=>opts.all?cb(null,[{address:'127.0.0.1',family:4}]):cb(null,'127.0.0.1',4));
+  });
+  let sid;
+  const reply={setHeader(k,v){sid=v;},onAbort(){}};
+  await gw._request(gw.front,'',{id:1,method:'initialize',params:{}},reply);
+  await gw._request(gw.front,sid,{id:2,method:'tools/call',params:{name:'discover',arguments:{server:'demo'}}},reply);
+  assert.equal(ctx.events[0]?.route,url);
+  for(const key of keys){assert.equal(ctx.env[key],undefined);assert.equal(gw.env[key],undefined);}
+});
+
+for(const agent of ['dsh','codex'])test('网址工具的重复调用保护仅限 DSH，按会话隔离 '+agent,async t=>{
+  const ctx=await setup(t);
+  assignTools(ctx,[{name:'demo',source:'claude',enabled:true}],agent);
+  const gw=sessionFactory(ctx.env,ctx.root,[],ctx.dataDir,undefined,agent)();
+  t.after(()=>gw.dispose());
+  gw.authorize=()=>true;
+  let sid,id=0;
+  const reply={setHeader(k,v){sid=v;},onAbort(){}};
+  const init=()=>gw._request(gw.front,'',{id:++id,method:'initialize',params:{}},reply);
+  const call=(name,extra)=>gw._request(gw.front,sid,{id:++id,method:'tools/call',
+    params:{name,arguments:{server:'demo',...extra}}},reply);
+  const run=args=>call('invoke',{tool:'save',args});
+  await init();
+  await call('discover');
+  await run({x:1,y:2});
+  await run({y:2,x:1});
+  let approvals=0;
+  gw.authorize=()=>{approvals++;return true;};
+  for(const client of gw.httpClients.values())client.stop();
+  gw.httpClients.clear();
+  const third=await run({x:1,y:2});
+  if(agent==='dsh')assert.equal(approvals,0,'闲置连接释放后不再询问重复调用');
+  if(agent==='dsh')assert.match(third.result.content[0].text,/重复/);
+  else assert.equal(third.result.content[0].text,'ok');
+  await init();
+  assert.equal((await run({x:1,y:2})).result.content[0].text,'ok');
+  assert.equal(ctx.events.filter(x=>x.method==='tools/call').length,agent==='dsh'?3:4);
+});
+
+test('仅 SOCKS 代理时返回明确的类型提示，不回显地址或凭据',async t=>{
+  const ctx=await setup(t);
+  ctx.env.ALL_PROXY='socks5://demo:secret@127.0.0.1:1';
+  fs.writeFileSync(path.join(ctx.root,'.claude.json'),JSON.stringify({mcpServers:{demo:{type:'http',url:'https://public.invalid/mcp'}}}));
+  assignTools(ctx,[{name:'demo',source:'claude',enabled:true}],'dsh');
+  const gw=sessionFactory(ctx.env,ctx.root,[],ctx.dataDir)();
+  t.after(()=>gw.dispose());
+  let sid;
+  const reply={setHeader(k,v){sid=v;},onAbort(){}};
+  await gw._request(gw.front,'',{id:1,method:'initialize',params:{}},reply);
+  const result=await gw._request(gw.front,sid,{id:2,method:'tools/call',params:{name:'discover',arguments:{server:'demo'}}},reply);
+  assert.match(result.result.content[0].text,/当前代理类型不支持/);
+  assert.doesNotMatch(JSON.stringify(result),/secret|127\.0\.0|public\.invalid|启动命令/);
 });

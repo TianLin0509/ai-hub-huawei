@@ -158,11 +158,11 @@ export function createAccountRouter({ listAccounts, makeProvider, now = Date.now
 
   const pinError = (code, status, message, extra = {}) => Object.assign(new Error(message), { code, status, ...extra });
   // Pinned session: the pinned account or an error, never another account.
-  function pickPinned(sessionTag, pin, exclude, model) {
+  function pickPinned(sessionTag, pin, exclude, model, unlisted = false) {
     const account = accounts().find(a => a.id === pin);
     if (!account) throw pinError('COMPANY_PINNED_MISSING', 503, 'Pinned account is not in the pool', { account: pin });
     if (account.paused) throw pinError('COMPANY_PINNED_PAUSED', 503, 'Pinned account is paused', { account: pin });
-    if (!accountHasModel(account, model)) throw pinError('COMPANY_PINNED_NO_MODEL', 400, 'Pinned account may not use this model', { account: pin, model });
+    if (!unlisted && !accountHasModel(account, model)) throw pinError('COMPANY_PINNED_NO_MODEL', 400, 'Pinned account may not use this model', { account: pin, model });
     const c = cooling(pin, now(), account, model);
     if (c?.reason === 'rate_limit') {
       throw pinError('COMPANY_PINNED_RATE_LIMITED', 429, 'Pinned account is rate limited', { account: pin,
@@ -179,8 +179,8 @@ export function createAccountRouter({ listAccounts, makeProvider, now = Date.now
     return account;
   }
 
-  function pick(sessionTag, exclude = new Set(), model = '', pin = '') {
-    if (pin) return pickPinned(sessionTag, pin, exclude, model);
+  function pick(sessionTag, exclude = new Set(), model = '', pin = '', unlisted = false) {
+    if (pin) return pickPinned(sessionTag, pin, exclude, model, unlisted);
     const list = accounts();
     const current = sticky.get(sessionTag);
     const currentAccount = list.find(a => a.id === current);
@@ -217,7 +217,8 @@ export function createAccountRouter({ listAccounts, makeProvider, now = Date.now
     return chosen;
   }
 
-  async function complete(body, { signal, sessionTag = 'default', kind, pin = '', trackStream = false } = {}) {
+  // unlisted：看图模型在账号目录里常常不列出，但同一个号能调用，由上游自己判断有没有权限（只和 pin 一起用）。
+  async function complete(body, { signal, sessionTag = 'default', kind, pin = '', trackStream = false, unlisted = false } = {}) {
     const tried = new Set();
     let lastRateLimited = null;
     const dropStashed = async () => { if (lastRateLimited) { const r = lastRateLimited; lastRateLimited = null; try { await r.body?.cancel(); } catch { /* cleanup only */ } } };
@@ -225,7 +226,7 @@ export function createAccountRouter({ listAccounts, makeProvider, now = Date.now
     for (;;) {
       if (signal?.aborted) { await dropStashed(); throw Object.assign(new Error('aborted'), { code: 'ROUTER_ABORTED', status: 499 }); }
       let account;
-      try { account = pick(sessionTag, tried, model, pin); }
+      try { account = pick(sessionTag, tried, model, pin, unlisted); }
       catch (error) { await dropStashed(); throw error; }
       if (!account) {
         if (lastRateLimited) return lastRateLimited;

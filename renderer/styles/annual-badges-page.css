@@ -337,7 +337,10 @@ body #app-body #scene-rail #btn-annual-badges .btn-icon { background:none !impor
 .ab-pair-intro, .ab-pair-status { display:flex; gap:12px; align-items:center; font-size:14px; line-height:1.65; background:#f1e8cf; color:var(--ab-pine); padding:12px 16px; border-radius:14px; }
 .ab-mbti .ab-person-left h2 { letter-spacing:.05em; line-height:1.35; }
 .ab-mbti .ab-person-left .ab-org { max-width:28em; line-height:1.7; }
-.ab-page .ab-mbti .ab-person-right { display:flex; flex-direction:column; gap:16px; justify-content:center; }
+.ab-page .ab-mbti .ab-person-right { display:flex; flex-direction:column; gap:16px; justify-content:safe center; }
+.ab-mbti .ab-person-left { overflow:auto; justify-content:safe center; }
+.ab-mbti .ab-person-left > *, .ab-mbti .ab-person-right > * { flex:none; max-width:100%; overflow-wrap:anywhere; }
+.ab-mbti-prose { white-space:pre-wrap; line-height:1.8; text-align:left; }
 .ab-axis-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
 .ab-axis-grid article { border:1px solid var(--ab-line); border-radius:16px; padding:16px 18px; background:var(--ab-paper); text-align:left; }
 .ab-axis-grid article header { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:6px; }

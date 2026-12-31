@@ -113,7 +113,7 @@ class DshCardSession extends AcpSession {
       await this.host.plan.send({type:'steer', sessionId:this.threadId, token, id, text:record.text});
     } catch (error) {
       if (queue.records.includes(record) && record.status==='steering')
-        this.holdSteer(record,'插话送达情况不明，请先核对对话');
+        this.holdSteer(record,require('./acp-prompt-queue').steerWarning);
       throw error;
     }
     return {ok:true};
@@ -169,7 +169,7 @@ class DshCardSession extends AcpSession {
     delete active.steerToken;
     for (const r of this.promptQueue.records) {
       if (r.steerToken===token && r.status==='steering')
-        this.holdSteer(r,'未确认插话送达，原文已保留，请核对后再发送');
+        this.holdSteer(r,require('./acp-prompt-queue').steerWarning);
     }
     if (this.promptQueue.records.length) this.promptQueue.publish();
   }
