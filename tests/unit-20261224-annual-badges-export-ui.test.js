@@ -8,14 +8,14 @@ function modal(st) {
   return new Function('st', 'TOP', 'im', 'esc', 'num', 'span', code + '\nreturn { startView, runView, doneView, planOf, im };')(
     st, 30, { off: new Map() }, String, String, require('../core/company-assistant/welink-export-view').span);
 }
-test('新用户同步与直接导出都能点，离线只给可用入口', () => {
+test('近期同步移至手动导入末尾，按人补档不再默认调用命令行', () => {
   for (const cliDown of [false, true]) {
     const st = { cliDown, imports: { todo: cliDown ? null : { n: 0, top: 0, list: [] }, autoGroup: true } };
     const m = modal(st), html = m.startView();
-    assert.equal(html.includes('data-ab="backfill"'), !cliDown);
+    assert.doesNotMatch(html, /data-ab="backfill"/);
     assert.match(html, /data-ab="export-start" data-mode="list">从 WeLink 自动导出（按最近会话，最多 30 位）/);
     assert.equal((html.match(/class="ab-btn gold"/g) || []).length, 1);
-    assert.ok(html.includes('class="ab-btn gold" data-ab="' + (cliDown ? 'export-start' : 'backfill') + '"'));
+    assert.ok(html.includes('class="ab-btn gold" data-ab="export-start"'));
     assert.match(html, /自己导出再选 TXT/); assert.match(html, /单独看一个人或群/); assert.match(html, /不发消息/);
     assert.deepEqual(m.planOf('list'), { limit: 30, byList: true });
   }
@@ -47,25 +47,27 @@ test('年度徽章顶部状态条让用户明确感知 welink-cli 正在导出�
 
   const done = cliStrip({ ready: true, cliDown: false, cover: { messages: 25982, from: new Date(2026, 8, 1).getTime(), job: null, lastRun: { ok: true } }, imports: { rows: 14038 } }, 'report');
   assert.equal(done.cls, 'ok');
-  assert.match(done.html, /welink-cli<\/b> 已获取 <b>25,982<\/b> 条近几个月聊天（含群聊/);
+  assert.match(done.html, /本机档案 <b>25,982<\/b> 条/);
   assert.match(done.html, /9 月 1 日/);
-  assert.match(done.html, /WeLink 电脑版另补 <b>14,038<\/b> 条私聊/);
+  assert.match(done.html, /电脑版已导入 <b>14,038<\/b> 条私聊/);
 
   const partialFail = cliStrip({ ready: true, cliDown: false, cover: { messages: 1200, job: null, lastRun: { ok: false } } }, 'report');
   assert.equal(partialFail.cls, 'warn');
-  assert.match(partialFail.html, /上次导出未取全.*1,200/);
+  assert.match(partialFail.html, /上次近期同步未取全.*1,200/);
 
   const singleSync = cliStrip({ ready: true, cliDown: false, cover: { messages: 25982, job: { trigger: 'person', phase: '存消息', done: 0, total: 1, added: 60 } } }, 'person');
   assert.equal(singleSync.cls, 'live');
   assert.match(singleSync.html, /补齐单人近几个月聊天.*已获取 <b>60<\/b> 条/);
 
   const empty = cliStrip({ ready: true, cliDown: false, cover: { messages: 0, job: null } }, 'self');
-  assert.equal(empty.cls, 'warn');
-  assert.match(empty.html, /尚未导出近几个月聊天/);
+  assert.equal(empty.cls, 'ok');
+  assert.match(empty.html, /WeLink 电脑版/);
+  assert.doesNotMatch(empty.html, /welink-cli|backfill/);
 
   const offline = cliStrip({ ready: true, cliDown: true, cover: { messages: 25982 }, imports: { rows: 500 } }, 'person');
-  assert.equal(offline.cls, 'warn');
-  assert.match(offline.html, /welink-cli<\/b> 未连接/);
+  assert.equal(offline.cls, 'ok');
+  assert.doesNotMatch(offline.html, /welink-cli|backfill/);
+  assert.match(offline.html, /手动导入/);
   assert.match(offline.html, /25,982<\/b> 条/);
   assert.match(offline.html, /500<\/b> 条/);
 

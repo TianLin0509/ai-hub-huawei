@@ -61,24 +61,23 @@ const TABS = [['report', '年度报告'], ['top', '年度十佳'], ['self', '我
 const STEPS = { top: [['local', '读本机记录'], ['model', '逐位写徽章'], ['self', '写我的画像']], person: [['export', '从 WeLink 取全年'], ['fetch', '取近几个月'], ['local', '读本机记录'], ['model', '写徽章']] };
 const WORDS_KEY = 'hub.annualBadges.hideWords', HIDE_KEY = 'hub.annualBadges.hideNav', DEPT_KEY = 'hubAnnualBadges.showDept', MODEL_KEY = 'hubAnnualBadges.modelChoice', QUIET_KEY = 'hubAnnualBadges.noAuto', TOP = 30;
 
-const upgradeTip = '<strong class="ab-cli-upgrade">建议先将 WeLink 与 welink-cli 升级到最新版</strong>';
+// 先让用户从电脑版一次取全年。只有已经在运行的近期同步才显示它的进度。
 function cliStrip(st, tab) {
   if (!st?.ready || tab === 'letter') return null;
-  const status = cliStatus(st);
-  const plain = status.html.replace(/<[^>]+>/g, '').trim();
-  const html = status.html.replace('<span class="ab-cli-msg">', `<span class="ab-cli-msg" title="${esc(plain)}">`);
-  return { cls: status.cls, html: upgradeTip + html };
-}
-function cliStatus(st) {
   const c = st.cover || {}, im = st.imports || {};
-  if (st.cliDown) {
-    const local = [c.messages ? `本机已有 <b>${num(c.messages)}</b> 条` : '', im.rows ? `电脑版导入 <b>${num(im.rows)}</b> 条` : ''].filter(Boolean).join(' · ');
-    return {
-      cls: 'warn',
-      html: `<span class="ab-cli-msg"><i class="ab-cli-dot" aria-hidden="true"></i><span><b>welink-cli</b> 未连接${local ? ` · ${local}` : ' · 可直接从 WeLink 电脑版导出全年聊天'}</span></span><span class="ab-cli-actions"><button type="button" class="ab-link" data-ab="import">获取全年消息</button><button type="button" class="ab-link" data-ab="assistant">去连接</button></span>`,
-    };
-  }
-  if (c.job) {
+  const local = [im.rows ? `电脑版已导入 <b>${num(im.rows)}</b> 条私聊` : '', im.groups ? `${num(im.groups)} 个群聊` : '',
+    c.messages ? `本机档案 <b>${num(c.messages)}</b> 条${c.from ? ' · 从 ' + day(c.from) + ' 起' : ''}` : ''].filter(Boolean).join('　');
+  const link = (action, text) => `<button class="ab-link" type="button" data-ab="${action}">${text}</button>`;
+  const busy = (im.historyBusy && !['mbti','letter','story'].includes(im.historyBusy)) || im.run?.running || LIVE.includes(im.auto?.state);
+  const actions = busy ? link('import-manual', '查看进度') :
+    (im.autoAvailable ? link('import', '一键获取全年记录') : '') + link('import-manual', '手动导入') +
+    (im.convs || c.messages ? link('history-list', '按人和群查看') : '');
+  let cls = 'ok', msg = local || '登录 WeLink 电脑版，一次导入私聊、固定群和讨论组';
+  if (busy) {
+    cls = 'live';
+    msg = im.run?.running ? `正在导入 ${Math.min(im.run.done + 1, im.run.total)} / ${im.run.total} 份记录` :
+      im.historyBusy === 'browse' ? '正在按人和群统计' : '正在获取聊天记录';
+  } else if (c.job && !st.cliDown) {
     const single = c.job.trigger === 'person';
     const step = single ? '单人补齐' : c.job.phase === '认人名' ? '正在整理联系人姓名' : c.job.total ? `第 ${Math.min(c.job.done + 1, c.job.total)} / ${c.job.total} 个会话` : esc(c.job.phase || '准备中');
     const fetched = Math.max(c.messages || 0, c.job.added || 0);
@@ -87,31 +86,21 @@ function cliStatus(st) {
       : (c.messages || 0) > (c.job.added || 0) && c.job.added > 0
         ? `本次新获取 <b>${num(c.job.added)}</b> 条，累计已获取 <b>${num(c.messages)}</b> 条`
         : `已获取 <b>${num(fetched)}</b> 条`;
-    return {
-      cls: 'live',
-      html: `<span class="ab-cli-msg"><i class="ab-spin" aria-hidden="true"></i><span><b>${single ? 'welink-cli 正在补齐单人近几个月聊天' : 'welink-cli 正在后台导出近几个月聊天'}</b> · ${step} · ${count}</span></span><span class="ab-cli-actions"><button type="button" class="ab-link" data-ab="import">获取全年消息</button></span>`,
-    };
+    cls = 'live';
+    msg = `<b>${single ? 'welink-cli 正在补齐单人近几个月聊天' : 'welink-cli 正在后台导出近几个月聊天'}</b> · ${step} · ${count}`;
+  } else if (!st.cliDown && c.lastRun?.ok === false && !im.convs) {
+    cls = 'warn';
+    msg = '上次近期同步未取全 · ' + msg;
   }
-  if (c.lastRun && c.lastRun.ok === false) {
-    return {
-      cls: 'warn',
-      html: `<span class="ab-cli-msg"><i class="ab-cli-dot" aria-hidden="true"></i><span><b>welink-cli</b> 上次导出未取全 · 本机已保留 <b>${num(c.messages)}</b> 条近几个月聊天${im.rows ? ` · WeLink 电脑版另补 <b>${num(im.rows)}</b> 条` : ''}</span></span><span class="ab-cli-actions"><button type="button" class="ab-link" data-ab="backfill">重新同步</button><button type="button" class="ab-link" data-ab="import">获取全年消息</button></span>`,
-    };
-  }
-  if (c.messages > 0) {
-    return {
-      cls: 'ok',
-      html: `<span class="ab-cli-msg"><i class="ab-cli-dot" aria-hidden="true"></i><span><b>welink-cli</b> 已获取 <b>${num(c.messages)}</b> 条近几个月聊天（含群聊${c.from ? `，最早到 ${day(c.from)}` : ''}）${im.rows ? ` · WeLink 电脑版另补 <b>${num(im.rows)}</b> 条私聊` : ''}</span></span><span class="ab-cli-actions"><button type="button" class="ab-link" data-ab="backfill">重新同步</button><button type="button" class="ab-link" data-ab="import">获取全年消息</button></span>`,
-    };
-  }
-  return {
-    cls: 'warn',
-    html: `<span class="ab-cli-msg"><i class="ab-cli-dot" aria-hidden="true"></i><span><b>welink-cli</b> 尚未导出近几个月聊天${im.rows ? ` · 已从 WeLink 电脑版导入 <b>${num(im.rows)}</b> 条` : ''}</span></span><span class="ab-cli-actions"><button type="button" class="ab-link" data-ab="backfill">立即同步近几个月</button><button type="button" class="ab-link" data-ab="import">获取全年消息</button></span>`,
-  };
+  return { cls, html: `<span class="ab-cli-msg"><i class="${cls === 'live' ? 'ab-spin' : 'ab-cli-dot'}" aria-hidden="true"></i><span>${msg}</span></span><span class="ab-cli-actions">${actions}</span>` };
 }
 
 function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanels = () => {}, showMessage = () => {}, drawPoster = (...a) => require('./annual-badges-poster').drawPoster(...a) }) {
   let importOpen = false, importNote = '', scanAt = 0;
+  let history = null, busyHistory = '', historySeq = 0, historyResult = null;
+  const Ranks = require('./annual-badges-ranks');
+  let rank = null, outline = null, pairInfo = null;
+  let pendingExport = null, exportIssue = '';
   // 获取全年消息的开始页：选几位、点掉了谁、自己加了谁；done 是已经看过结果的那一次
   const fresh = () => ({ off: new Map(), all: false, manual: false });
   let im = fresh(), done = 0, seen = 0, cliWasSyncing = false, cliStripKey = '';
@@ -120,7 +109,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
   const modal = createBadgeModal({ document });
   const drawer = {
     root: () => page, state: () => st, esc, took, modal, pickModel, need, load, showMessage,
-    remember: choice => store.set(MODEL_KEY, JSON.stringify(choice)),
+    remember: rememberModel,
     copy: text => ipcRenderer.invoke('clipboard:write-text', text),
   };
   const qa = QA.createQA(drawer);
@@ -130,6 +119,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
   });
   let selection = {}, visiblePair = null;
   let readingMerits = false, meritFilter = 'all';
+  let readingType = false, typeRequest = null, typeError = '';
   const store = { get: k => { try { return window.localStorage?.getItem(k); } catch { return null; } }, set: (k, v) => { try { window.localStorage?.setItem(k, v); } catch { /* 只影响下次打开 */ } } };
   const showDept = () => store.get(DEPT_KEY) !== '0';
   const isOpen = () => !!page && !page.hidden;
@@ -203,6 +193,8 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     const rail = document.getElementById('scene-rail');
     if (rail && window.ResizeObserver) new window.ResizeObserver(place).observe(rail); // 左栏收窄、展开时跟着挪
     page.addEventListener('input', e => {
+      if (history && e.target.matches('[data-history-sort]')) { history.order = e.target.value; history.page = 0; renderImport(); return; }
+      if (e.target.matches('[data-history-query]')) { if (!e.isComposing) filterHistory(e.target); return; }
       if (!e.target.matches('[data-ab-query]')) return;
       query = e.target.value;
       if (found || finding || error) {
@@ -213,6 +205,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
       }
     });
     page.addEventListener('compositionend', e => {
+      if (e.target.matches('[data-history-query]')) filterHistory(e.target);
       if (e.target.matches('[data-ab-query][data-refresh]')) { query = e.target.value; render(); }
     });
     page.addEventListener('change', e => { if (e.target.matches('[data-ab-opt]') && share) { share[e.target.dataset.abOpt] = e.target.checked; void paint(); } });
@@ -232,15 +225,11 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
 
   // ---------- 各块内容 ----------
   function coverLine() {
-    const c = st.cover; if (!c) return '';
-    // 获取全年消息的入口一直在（补档进行中、档案还空时也能先导入）
-    const link = '<button type="button" class="ab-link" data-ab="import">获取全年消息</button>';
-    if (st.cliDown) return `<p class="ab-cover-line warn">${c.privates || st.imports?.rows ? `本机记录从 ${day(Math.min(c.from || Infinity, st.imports?.from || Infinity))} 开始` : '本机还没有私聊'}，可直接从 WeLink 电脑版导出，不会发消息。 ${link} <button type="button" class="ab-link" data-ab="assistant">连接消息服务</button></p>`;
-    if (c.job) return `<p class="ab-cover-line"><i class="ab-spin"></i>welink-cli 正在导出近几个月聊天：${c.job.phase === '存消息' && c.job.total ? `第 ${c.job.done + 1} / ${c.job.total} 个会话` : esc(c.job.phase)}，已获取 ${num(Math.max(c.messages || 0, c.job.added || 0))} 条 ${link}</p>`;
-    if (!c.privates && !st.imports?.rows) return `<p class="ab-cover-line warn">本机还没有私聊 <button type="button" class="ab-link" data-ab="backfill">用 welink-cli 先同步近几个月（约 1–3 分钟）</button> ${link}</p>`;
-    const im = st.imports, from = Math.min(c.from || Infinity, im?.from || Infinity);
-    if (im?.rows) return `<p class="ab-cover-line">本机记录从 ${day(from)} 开始，其中 welink-cli 获取 ${num(c.messages)} 条，WeLink 电脑版导出 ${num(im.rows)} 条 <button type="button" class="ab-link" data-ab="import">获取全年消息</button></p>`;
-    return `<p class="ab-cover-line">welink-cli 已获取 ${num(c.messages)} 条近几个月聊天（从 ${day(c.from)} 开始）。${c.from < new Date(st.season.year, 0, 10).getTime() ? '' : '先用这些就能出报告，还想看更早的，再 '}${link}</p>`;
+    const im = st.imports || {};
+    const busy = im.historyBusy || im.run?.running || LIVE.includes(im.auto?.state);
+    const get = im.autoAvailable && !busy;
+    return `<div class="ab-cta">${btn(get ? 'import' : 'import-manual', busy ? '查看获取进度' : get ? '一键获取全年记录' : '手动导入聊天记录', { main: true })}${get ? '<button type="button" class="ab-btn ghost" data-ab="import-manual">手动导入</button>' : ''}</div>
+      <p class="ab-cover-line">${get ? '会操作 WeLink 电脑版，约需几分钟。期间请勿操作 WeLink，可随时停止。' : '聊天记录只在本机解析。'}</p>`;
   }
   function cover() {
     const fan = [[4, -24, 20], [1, -12, 4], [2, 0, 0], [7, 12, 4], [5, 24, 20]];
@@ -248,11 +237,10 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     return `<section class="ab-cover">${Art.confettiSvg(1200, 640, 28)}<div class="ab-cover-text"><p class="ab-kicker">练秋湖畔 · ${st.season.year} 年末限定</p>
       <h2>${top ? '今年的徽章，<br>会颁给谁？' : '这一年，<br>你都和谁说了什么？'}</h2>
       <p class="ab-lead">${top ? '按私聊条数选出十位伙伴，点开徽章看你们的故事。' : '从最晚的一条消息，到和你并肩最多的十位伙伴。'}</p>
-      <p class="ab-cover-line ab-cover-upgrade">${upgradeReminder}</p>
-      ${st.ready ? `<div class="ab-cta"><button type="button" class="ab-btn gold" data-ab="start-local">${st.topOff ? '重新统计' : '打开我的年度报告'}</button><button type="button" class="ab-btn ghost" data-ab="start-top">请 AI 写徽章故事</button></div>
-      ${Guide.cover()}${st.topOff ? '<p class="ab-cover-line warn">你改过忽略名单，原来的十佳里有人不该再出现，请重新颁发</p>' : ''}${coverLine()}
-      <details class="ab-privacy"><summary>会用到哪些内容</summary><p>确认写故事后，才会把伙伴姓名、统计和每位最多约 1.5 万字的私聊样本交给所选模型。密码、口令先打码，结果保存在本机，随时可以删除。</p></details>`
-    : st.checking ? `<p class="ab-cover-line"><i class="ab-spin"></i>${esc(st.reason)}</p>` : `<p class="ab-cover-line warn">${esc(st.reason)}</p><div class="ab-cta"><button type="button" class="ab-btn gold" data-ab="assistant">去助理页连接</button></div>`}</div>
+      ${st.ready ? `${st.cover?.privates || st.imports?.rows ? '<div class="ab-cta"><button type="button" class="ab-btn gold" data-ab="start-local">打开我的年度报告</button><button type="button" class="ab-btn ghost" data-ab="start-top">写徽章故事</button></div>' : coverLine()}
+      ${Guide.cover()}${st.topOff ? '<p class="ab-cover-line warn">你改过忽略名单，原来的十佳里有人不该再出现，请重新颁发</p>' : ''}
+      <details class="ab-privacy"><summary>会用到哪些内容</summary><p>古法只用本机。确认使用 Agent 后，才会把伙伴姓名、统计和每位最多约 1.5 万字的私聊样本交给所选模型。密码、口令先打码，结果保存在本机，随时可以删除。</p></details>`
+    : st.checking ? `<p class="ab-cover-line"><i class="ab-spin"></i>${esc(st.reason)}</p>` : `<p class="ab-cover-line warn">${esc(st.reason)}</p><div class="ab-cta"><button type="button" class="ab-btn gold" data-ab="recheck-login">重新检测</button><button type="button" class="ab-btn ghost" data-ab="assistant">检查助理设置</button></div>`}</div>
       <div class="ab-fan" aria-hidden="true">${fan.map(([i, a, y]) => `<span style="--a:${a}deg;--y:${y}px">${Art.medalSvg(i)}</span>`).join('')}</div>${Guide.location('top')}</section>`;
   }
   function progress(j) {
@@ -304,12 +292,12 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
   function personCard(p, r, title, { back = false, id = '', account = '', write = false, agent = '' } = {}) {
     const name = nameOf(p, title), view = Story.resolve(st, account, selection);
     visiblePair = account ? { ...view, name, who: st.who } : null;
-    const pair = Story.card(view, { esc, num, took, name, year: st.season.year, count: p.n });
+    const pair = Story.card(view, { esc, num, took, name, year: st.season.year, count: p.n, info: pairInfo?.account === account ? pairInfo : null });
     const calls = [p.callMe?.[0] ? `对方叫你「${esc(p.callMe[0].word)}」${num(p.callMe[0].n)} 次` : '', p.callThem?.[0] ? `你叫对方「${esc(p.callThem[0].word)}」${num(p.callThem[0].n)} 次` : ''].filter(Boolean).join('，');
     const row = (k, v) => (v ? `<div><dt>${k}</dt><dd>${v}</dd></div>` : ''), s = p.split;
     return `<section class="ab-person"><div class="ab-person-left">${Art.confettiSvg(460, 640, 20)}${back ? '<button type="button" class="ab-back" data-ab="back">‹ 全部徽章</button>' : ''}
       ${Art.medalSvg(p.i)}<h2>${esc(p.tag)}</h2><h3>${esc(nameOf(p, title))}</h3>${orgOf(p) ? `<p class="ab-org">${esc(orgOf(p))}</p>` : ''}
-      <div class="ab-cta ab-pair-actions">${pair.main}<button type="button" class="ab-btn ${pair.main ? 'ghost' : 'gold'}" data-ab="share-person" data-id="${id}">分享这枚徽章</button>${write ? `<button type="button" class="ab-pair-short" data-ab="again-person" data-story="1">请 AI ${agent && p.relation ? '重写' : '写'}和 TA 的故事（短徽章）</button>` : ''}</div>${agent && p.relation ? `<p class="ab-org">由 ${esc(agent)} 写成</p>` : ''}
+      <div class="ab-cta ab-pair-actions">${pair.main}<button type="button" class="ab-btn ${pair.main ? 'ghost' : 'gold'}" data-ab="share-person" data-id="${id}">分享这枚徽章</button>${write ? `<button type="button" class="ab-pair-short" data-ab="again-person" data-story="1">${agent && p.relation ? '重写' : '写'}和 TA 的故事（短徽章）</button>` : ''}</div>${agent && p.relation ? `<p class="ab-org">由 ${esc(agent)} 写成</p>` : ''}
       ${back ? `<div class="ab-step"><button type="button" data-ab="prev" aria-label="上一位"${pick ? '' : ' disabled'}>‹</button><span>${pick + 1} / ${r.people.length}</span><button type="button" data-ab="next" aria-label="下一位"${pick < r.people.length - 1 ? '' : ' disabled'}>›</button></div>` : ''}</div>
       <div class="ab-person-right ab-pair-right" data-reader="${esc(JSON.stringify([account, view.reading, view.style, view.story?.at]))}">${pair.head}${pair.body || `${!back && r.partial ? '<p class="ab-hint warn">这段聊天还没补全，数字可能偏少 <button type="button" class="ab-link" data-ab="again-person">继续补并重新分析</button></p>' : ''}${back ? fillBar(p, r, account) : ''}<p class="ab-story">${esc(p.story)}</p>${p.pattern ? `<p class="ab-pattern">${esc(p.pattern)}</p>` : ''}
       <div class="ab-tiles">${tilesOf(p).map(([k, v]) => `<div><b>${esc(v)}</b><span>${esc(k)}</span></div>`).join('')}</div>
@@ -329,6 +317,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
   }
   function selfView() {
     const r = st.top?.result, s = r?.self;
+    if (readingType && st.ready) return require('./annual-badges-mbti').view(st, outline, typeRequest, typeError, { esc, num });
     if (readingMerits && st.ready) return Merits.view(st, jobOf('merits'), meritFilter, { esc, num, took, live });
     if (!s?.strengths?.length && r?.report?.persona) return localSelf(r);
     if (!s?.strengths?.length) return (st.ready ? Merits.switcher(false) : '') + Guide.self(st);
@@ -347,7 +336,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
       <div class="ab-mini">${selfTiles(r.people, r.report?.hours).map(([k, t]) => `<span><b>${esc(t)}</b>${esc(k)}</span>`).join('')}</div><div class="ab-cta"><button type="button" class="ab-btn gold" data-ab="share-persona">分享我的画像</button></div></div>
       <div class="ab-person-right">${Merits.switcher(false)}<h4>为什么是「${esc(p.name)}」</h4><ul class="ab-why">${p.dims.map(d => `<li><b>${d.k}</b><span>${esc(d.text)}</span><i><i style="width:${Math.max(6, Math.min(100, d.at))}%"></i></i></li>`).join('')}</ul>
       <dl>${row('最常聊的日子', ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][busy] + `，一共 ${num(w[busy])} 条`)}${row('回话', `一半在 ${v} ${u}内发出，${num(x.reply.quick)} 次不到一分钟`)}${x.phrases.length ? row('口头禅', x.phrases.slice(0, 4).map(q => `${esc(q.w)} ${num(q.n)}`).join('，')) : ''}${row('打过的字', `${num(x.chars)} 个，平均一条 ${Math.round(x.avg)} 个`)}</dl>
-      <div class="ab-more"><p>从十佳伙伴的私聊里，看看你的长处和可以更好的地方。</p><button type="button" class="ab-btn" data-ab="start-top">请 AI 写十佳故事与画像</button></div></div></section>`;
+      <div class="ab-more"><p>从十佳伙伴的私聊里，看看你的长处和可以更好的地方。</p><button type="button" class="ab-btn" data-ab="start-top">写十佳故事与画像</button></div></div></section>`;
   }
   // ---------- 年度报告 ----------
   const hidden = () => { try { return JSON.parse(store.get(WORDS_KEY) || '[]'); } catch { return []; } };
@@ -367,7 +356,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
   function enter() {
     const stage = page.querySelector('.abr-stage'), key = `${slide}|${st.top?.at}`; if (!stage) { drawn = ''; return; }
     const fresh = drawn !== key; drawn = key; stage.classList.toggle('abr-still', !fresh);
-    const short = stage.querySelector('[data-abr-short]'); if (short) short.innerHTML = '想看完整一年，可以<button type="button" class="ab-link" data-ab="import">从 WeLink 补齐</button>';
+    const short = stage.querySelector('[data-abr-short]'); if (short) short.innerHTML = '想看完整一年，可以<button type="button" class="ab-link" data-ab="import" title="将操作 WeLink 电脑版，约需几分钟，可随时停止">一键获取全年记录</button>';
     const tip = stage.querySelector('[data-abr-tip]'); if (tip) tip.innerHTML = `点一下词可以藏起来${hidden().length ? '，<button type="button" class="ab-link" data-ab="word-reset">全部恢复</button>' : ''}`;
     if (!fresh || !window.requestAnimationFrame || window.matchMedia?.('(prefers-reduced-motion:reduce)').matches) return;
     const els = [...stage.querySelectorAll('[data-abr-count]')], t0 = window.performance.now();
@@ -378,7 +367,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     const j = jobOf('person'), cur = st.people.find(p => p.id === personId);
     const hit = found?.people?.map(p => `<button type="button" class="ab-hit" data-ab="analyze" data-account="${esc(p.account)}" data-name="${esc(p.name || p.account)}"${p.group ? ' data-group="1"' : ''}><b>${esc(p.name || (p.group ? '群 ' : '') + p.account)}</b><span>${esc([p.group ? '群' : '', p.name ? p.account : '', p.dept, p.title].filter(Boolean).join(' · '))}</span><small>${p.count ? num(p.count) + ' 条' : '本机暂无'}</small></button>`).join('') || '';
     const auto = !!st.imports?.autoAvailable, ids = st.imports?.autoGroup === false ? '姓名或工号' : '姓名、工号或群号', how = auto ? '点姓名自动操作 WeLink 导出，约半分钟。不发消息，未读会变已读' : '点一下就开始，只在本机统计';
-    const side = `<aside class="ab-side"><div class="ab-search"><input type="search" data-ab-query placeholder="${ids}" aria-label="输入${ids}" value="${esc(query)}"${st.ready ? '' : ' disabled'}><button type="button" class="ab-btn pine" data-ab="search"${finding || !st.ready ? ' disabled' : ''}>${finding ? '查找中' : '查找'}</button></div>
+    const side = `<aside class="ab-side">${st.ready && (st.imports?.convs || st.cover?.messages) ? '<button type="button" class="ab-link" data-ab="history-list">按人和群看本机记录</button>' : ''}<div class="ab-search"><input type="search" data-ab-query placeholder="${ids}" aria-label="输入${ids}" value="${esc(query)}"${st.ready ? '' : ' disabled'}><button type="button" class="ab-btn pine" data-ab="search"${finding || !st.ready ? ' disabled' : ''}>${finding ? '查找中' : '查找'}</button></div>
       ${!found && !error && !finding ? Guide.search(st) : ''}${error ? `<p class="ab-hint warn">${esc(error)}</p>` : ''}${found ? (hit ? `<p class="ab-hint">${how}${found.remote ? '' : '。公司通讯录没连上，只找了本机记录'}</p>${hit}` : `<p class="ab-hint">${found.remote ? `没找到「${esc(found.q)}」，换个写法试试，${st.imports?.autoGroup === false ? '工号' : '工号、群号'}最准` : '公司通讯录没连上，本机也没有这个人。输入带字母的完整工号，可以直接去 WeLink 导'}</p>`) : ''}
       ${st.people.length ? `<h4>已经分析过</h4>${st.people.map(p => { const x = p.result.people[0]; return `<div class="ab-done${p.id === personId ? ' on' : ''}"><button type="button" data-ab="show-person" data-id="${p.id}">${Art.faceSvg(faceOf(p))}<b>${esc(nameOf(x))}</b><span>${esc(x.tag)}</span></button><button type="button" class="ab-x" data-ab="remove" data-id="${p.id}" aria-label="删除" title="删除这份分析">×</button></div>`; }).join('')}` : ''}</aside>`;
     let body;
@@ -402,6 +391,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     page.querySelector('[data-ab-season]').textContent = st.season.on ? `年末限定，还剩 ${st.season.daysLeft} 天` : '';
     page.querySelectorAll('[data-tab]').forEach(b => { b.classList.toggle('on', b.dataset.tab === tab); b.setAttribute('aria-selected', String(b.dataset.tab === tab)); });
     const j = jobOf('top'), has = !!st.top;
+    const groups = tab === 'top' && rank && st.ready;
     const canAsk = st.ready && st.who;
     const ask = canAsk && tab === 'report' ? '<button type="button" class="ab-btn ab-qa-open" data-ab="qa-open">问问这一年</button>' : '';
     const menuItem = canAsk ? '<button type="button" data-ab="qa-open">问问这一年</button>' : '';
@@ -409,14 +399,14 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     const askMenu = canAsk && has ? more + '</div>' : '';
     const letterTools = tab === 'letter' && Letter.tools(st);
     const tools = tab === 'letter' || tab === 'person' ? askMenu : live(j) && has ? `<button type="button" class="ab-btn" data-ab="tab" data-tab="top"><i class="ab-spin"></i>${j.model === false ? '正在统计' : `${esc(j.agent || st.agent)} 正在写故事`} ${j.total ? `${j.done}/${j.total}` : ''}</button>`
-      : has ? `${tab === 'top' && pick < 0 && (!st.top.agent || st.top.result.people.some(p => !p.relation)) ? `<button type="button" class="ab-btn" data-ab="start-top">请 AI ${st.top.agent ? '重写' : '写'}故事</button>` : ''}${tab === 'top' && pick < 0 ? '<button type="button" class="ab-btn ab-gr-open" data-ab="greetings-open">给老搭档拜个年</button><button type="button" class="ab-btn pine" data-ab="share-top">分享榜单</button>' : ''}${more}<button type="button" data-ab="greetings-open">给老搭档拜个年</button><button type="button" data-ab="start-report">重新统计</button><button type="button" data-ab="start-top">请 AI 重写十佳故事与画像</button><button type="button" data-ab="dept">${showDept() ? '不显示部门和级别' : '显示部门和级别'}</button><button type="button" data-ab="backfill">补齐记录</button><button type="button" data-ab="import">获取全年消息</button><button type="button" data-ab="clear">删除全部结果</button><p>${day(st.top.at)}生成${st.top.agent ? '，' + esc(st.top.agent) + ' 分析' : '，本机统计'}</p></div>` : '';
+      : has ? `${tab === 'top' && pick < 0 && (!st.top.agent || st.top.result.people.some(p => !p.relation)) ? `<button type="button" class="ab-btn" data-ab="start-top">${st.top.agent ? '重写' : '写'}故事</button>` : ''}${tab === 'top' && pick < 0 ? '<button type="button" class="ab-btn ab-gr-open" data-ab="greetings-open">给老搭档拜个年</button><button type="button" class="ab-btn pine" data-ab="share-top">分享榜单</button>' : ''}${more}<button type="button" data-ab="greetings-open">给老搭档拜个年</button><button type="button" data-ab="start-report">重新统计</button><button type="button" data-ab="start-top">重写十佳故事与画像</button><button type="button" data-ab="dept">${showDept() ? '不显示部门和级别' : '显示部门和级别'}</button><button type="button" data-ab="import-manual">手动导入与撤销</button><button type="button" data-ab="import">一键获取全年记录</button><button type="button" data-ab="clear">删除全部结果</button><p>${day(st.top.at)}生成${st.top.agent ? '，' + esc(st.top.agent) + ' 分析' : '，本机统计'}</p></div>` : '';
     const right = page.querySelector('[data-ab-right]');
-    right.innerHTML = letterTools || ask + tools;
+    right.innerHTML = groups ? '' : letterTools || ask + tools;
     if (letterTools && canAsk) right.querySelector('[data-ab-menu]')?.insertAdjacentHTML('afterbegin', menuItem);
     const stripEl = page.querySelector('[data-ab-cli-strip]');
     if (stripEl) {
-      // 登录还未就绪时只展示升级提示，不显示同步状态或操作按钮。
-      const strip = cliStrip(st, tab) || (tab !== 'letter' ? { cls: 'tip', html: upgradeTip } : null);
+      const strip = cliStrip(st, tab);
+      if (strip && tab === 'top') strip.html = Ranks.switcher(!!groups) + strip.html;
       const nextKey = strip ? `${strip.cls}|${strip.html}` : '';
       if (nextKey !== cliStripKey) {
         cliStripKey = nextKey;
@@ -429,8 +419,9 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     const sheetTop = page.querySelector('.ab-letter-scroll')?.scrollTop || 0;
     const previous = page.querySelector('[data-reader]');
     visiblePair = null;
-    main.innerHTML = tab === 'letter' ? Letter.view(st) : tab === 'person' ? personTab() : tab === 'report' && has && j?.state !== 'failed' ? reportView() : live(j) ? progress(j) : j?.state === 'failed' ? failed(j)
+    main.innerHTML = groups ? Ranks.render(rank, esc, num) : tab === 'letter' ? Letter.view(st, outline) : tab === 'person' ? personTab() : tab === 'report' && has && j?.state !== 'failed' ? reportView() : live(j) ? progress(j) : j?.state === 'failed' ? failed(j)
       : tab === 'self' ? selfView() : !has ? cover() : pick >= 0 && st.top.result.people[pick] ? personCard(st.top.result.people[pick], st.top.result, '', { back: true, account: st.top.accounts?.[pick] || '' }) : wall();
+    for (const button of page.querySelectorAll('[data-ab="import"]')) button.title = '将操作 WeLink 电脑版，约需几分钟，可随时停止';
     greetings.render();
     qa.render();
     const sheet = page.querySelector('.ab-letter-scroll'); if (sheet) sheet.scrollTop = sheetTop;
@@ -467,14 +458,16 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
       if (who !== undefined) {
         // 弹层独立于主内容，换号时必须同时清除旧名单和已经画好的图片。
         modal.close(); closeImport(); closeShare({ reset: true }); selection = {}; visiblePair = null;
-        readingMerits = false; meritFilter = 'all';
+        readingMerits = readingType = false; meritFilter = 'all'; typeRequest = null; typeError = '';
         wantDraft += 1; found = null; finding = false; query = ''; error = ''; personId = ''; focus = ''; picked = ''; filling = '';
         pick = -1; slide = 0; drawn = ''; done = seen = scanAt = 0; cliWasSyncing = false; cliStripKey = ''; im = fresh();
+        pendingExport = null; exportIssue = '';
       }
       who = st?.who || '';
     }
     const nowFullSync = !!st?.cover?.job && st.cover.job.trigger !== 'person' && !st?.cliDown;
     if (cliWasSyncing && !nowFullSync && isOpen()) {
+      if (importOpen && /^(已启动 welink-cli|单人记录补完后)/.test(importNote)) importNote = '';
       if (!st?.cliDown && st?.cover?.lastRun?.ok === true) {
         showMessage(`welink-cli 导出完成，已获取 ${num(st.cover.messages)} 条近几个月聊天`);
       } else {
@@ -490,6 +483,10 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     if (now !== shown) { shown = now; const m = page?.querySelector('[data-ab-menu]'); if (m) m.hidden = true; }
     // 正在分享的那份结果已经不能给出去（退出登录、换号、改了忽略名单、被重新生成）：收起预览。
     if (share && !entryOf(share.id, share.at)) { closeShare(); showMessage('这份结果已经变了，请重新打开分享'); }
+    if (history && (!st.ready || history.scope !== st.imports?.historyScope || history.who !== st.who)) history = null;
+    if (rank && (!st.ready || rank.scope !== st.imports?.historyScope || rank.who !== st.who || st.imports?.run?.running)) rank = null;
+    if (pairInfo && (!st.ready || pairInfo.scope !== st.imports?.historyScope || pairInfo.who !== st.who || st.imports?.run?.running)) pairInfo = null;
+    if (outline && (!st.ready || outline.scope !== st.imports?.historyScope || outline.who !== st.who || outline.token !== st.letter?.welink || st.imports?.run?.running)) outline = null;
     if (quiet && same) return;
     // 菜单开着、正在分享时不重画，免得点到一半内容跳走。
     if (!page?.querySelector('[data-ab-menu]:not([hidden])')) render(); else { lastRaw = ''; syncNav(); }
@@ -499,7 +496,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
   // 本机有记录、还没出过报告：打开页面就直接统计，不用先点封面。只在本机算；取消过、删过结果、忽略名单刚改过的不替他再出
   async function autoReport() {
     const j = jobOf('top'), mine = st?.who || '';
-    if (!isOpen() || !st?.ready || !mine || auto === mine || store.get(QUIET_KEY) === mine || st.top || st.topOff || j || !(st.cover?.privates || st.imports?.rows)) return;
+    if (!isOpen() || !st?.ready || st.imports?.historyBusy || st.imports?.run?.running || !mine || auto === mine || store.get(QUIET_KEY) === mine || st.top || st.topOff || j || !(st.cover?.privates || st.imports?.rows)) return;
     auto = mine; try { await startTop(false); } catch { return; } await load();
   }
   async function need(action, extra) { const r = await call(action, extra); if (!r?.ok) throw new Error(r?.error || '没有成功，请稍后重试'); return r; }
@@ -512,6 +509,9 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     finally { if (mine === wantDraft) { finding = false; render(); } }
   }
   const entryOf = (id, at) => { const e = id === 'letter' ? st?.letter?.letter : id === 'top' ? st?.top : id === st?.merits?.id ? st?.merits : (st?.people?.find(p => p.id === id) || st?.stories?.find(p => p.id === id) || st?.greetings?.find(p => p.id === id) || st?.qa?.find(p => p.id === id)); return e && (at === undefined || e.at === at) ? e : null; };
+  function rememberModel(choice) {
+    if (choice?.model) store.set(MODEL_KEY, JSON.stringify(choice));
+  }
   function configureModels() {
     close();
     if (typeof window.__hubTokenOpen === 'function') return window.__hubTokenOpen('overview');
@@ -522,23 +522,39 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     let lastChoice;
     try { lastChoice = JSON.parse(store.get(MODEL_KEY)); } catch { /* 旧选择读不到时按可用模型推荐 */ }
     const info = {
-      top: ['请 AI 写十佳故事与画像', '发送十佳伙伴的姓名、统计和每人最多约 1.5 万字的私聊样本。密码、口令先打码。接口预计 1–2 分钟。'],
+      mbti: ['分析我的职场 MBTI', '只发送你自己在 WeLink 私聊中的发言，按月抽取最多 1.2 万字。过滤忽略名单、已知同事姓名和密码口令，不发送群聊和对方发言。模型会解释四项偏好和反例，结果仅保存在本机。通常需几十秒。' + (rewrite ? '成功后替换旧分析。' : '')],
+      top: ['写十佳故事与画像', '发送十佳伙伴的姓名、统计和每人最多约 1.5 万字的私聊样本。密码、口令先打码。接口预计 1–2 分钟。'],
       qa: ['问问这一年', `本机先检索到 ${options.hitSegs} 段相关私聊（来自 ${options.hitPeers} 位伙伴，约 ${options.chars} 字），同事姓名已脱敏、密码口令先打码，仅本机私密保存不生成公开图。确认后将问题和抽样片段发给所选模型。`],
-      merits: [`${rewrite ? '重新整理' : '请 AI 整理'} ${st.season.year} 隐形战功`,
+      merits: [`${rewrite ? '重新整理' : '整理'} ${st.season.year} 隐形战功`,
         '从最常聊的前 10 位伙伴中抽取工作私聊，发送给所选模型，合计最多 1 万字。同事姓名已脱敏，密码、口令先打码。草稿仅本机私密保存，不生成公开海报。' + (rewrite ? '新稿整理成功后才会替换旧稿。' : '')],
-      person: ['请 AI 写和 TA 的故事', '发送这位伙伴的姓名、统计和最多约 1.5 万字的私聊样本。密码、口令先打码。接口预计 20–40 秒。'],
-      story: [`${rewrite ? '重写' : '请 AI 写'}《你与 ${options.name} 的 ${st.season.year}》`,
-        '只发送这一位伙伴的姓名、统计和约 1 万字私聊样本。密码、口令先打码。接口预计 15–25 秒。' + (rewrite ? '写好后将替换这个风格的旧稿。' : '')],
-      letter: [rewrite ? '重写年度来信' : '请 AI 写年度来信', '只发送你对 Agent 说过的话，按月抽取约 2 万字（上限 2.6 万字），密码、口令先打码。接口预计 30–60 秒。' + (rewrite ? '写好后将替换现有来信。' : '')],
+      person: ['写和 TA 的故事', '发送这位伙伴的姓名、统计和最多约 1.5 万字的私聊样本。密码、口令先打码。接口预计 20–40 秒。'],
+      story: [`${rewrite ? '重写' : '写'}《你与 ${options.name} 的 ${st.season.year}》`,
+        '只用这位伙伴的私聊。长对话先给模型看月份、日期和几句线索，再由它点选最多 12 处细读。发送姓名、统计、最多 3,600 字目录和 2 万字片段，密码和口令先打码。选材会多用一次模型。' + (rewrite ? '新稿写好后再替换旧稿。' : '')],
+      letter: [rewrite ? '重写年度来信' : '写年度来信', '只发送你对 Agent 说过的话，按月抽取约 2 万字（上限 2.6 万字），密码、口令先打码。接口预计 30–60 秒。' + (rewrite ? '写好后替换本年度的纯 Agent 来信。结合 WeLink 的来信分开保存。' : '')],
+      combined: [rewrite ? '重写年度来信' : '写年度来信', (st.letter?.available ? '会发送你对 Agent 说过的话（最多 1.4 万字）和' : '会发送') + '你在 WeLink 私聊中发出的文字（最多 1.2 万字）。不取对方发言和群聊，按月抽取并隐藏已知同事姓名、口令和链接。确认后交给所选模型。' + (st.letter?.available ? '若 Agent 对话不足 12 句或索引尚未就绪，只用 WeLink 写信。' : '') + (rewrite ? '写好后替换本年度这个账号的 WeLink 来信。纯 Agent 来信分开保存。' : '')],
     };
     const [title, description] = kind === 'greetings' ? Greetings.disclosure(options) : info[kind];
-    return modal.pick({ title, description, opener, lastChoice, loadChoices: () => need('model-choices'), onSettings: configureModels });
+    const reading = kind === 'story' ? { quick: '按月抽样，仅发送这位伙伴的姓名、统计和约 1 万字私聊样本。密码和口令先打码。', change: on => { options.readYear = on; } } : undefined;
+    const hints = {
+      combined: st.letter?.available ? '按月整理本人私聊发言，参考已有的本机 Agent 对话' : '按月整理你在 WeLink 私聊中的发言',
+      letter: '只统计你在本机 Agent 对话中的发言',
+      top: '按私聊节奏和常用表达，写十佳故事和你的画像',
+      person: '用已有私聊写短徽章，暂不补取新消息',
+      story: '按月抽样，选出你们聊天的几个片段',
+      merits: '从本人发言中找工作线索，结果留给你核实',
+      qa: '按关键词列出涉及的月份、伙伴和沟通线索',
+      greetings: '按相处细节和选定语气搭配祝福',
+      mbti: '按不同日期的表达比较四组倾向，线索不足时留问号',
+    };
+    const replace = (kind === 'letter' || kind === 'combined' || kind === 'mbti' || kind === 'merits' || kind === 'story') && rewrite;
+    const localHint = hints[kind] + (replace ? '。写好后替换同一份旧稿' : '');
+    return modal.pick({ localHint, title, description, opener, reading, lastChoice, loadChoices: () => need('model-choices'), onSettings: configureModels });
   }
   async function startAnalysis(request, opener) {
     const who = st?.who, choice = request.model && !request.group ? await pickModel(request.kind, opener) : undefined;
     if (choice === null) return null;
     const r = await need('start', { ...request, who, choice, showDept: showDept() });
-    if (choice) store.set(MODEL_KEY, JSON.stringify(choice));
+    if (choice) rememberModel(choice);
     return r.job;
   }
   const startTop = (model, opener) => startAnalysis({ kind: 'top', model }, opener);
@@ -549,11 +565,33 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     return job;
   }
 
+  async function typeAction(action, opener) {
+    if (tab !== 'self' || !readingType || !st.ready || share) return;
+    const who = st.who, token = st.letter?.welink, at = st.mbti?.at ?? null;
+    if (action === 'mbti-cancel') return need('history-stop', { who });
+    if (!token || typeRequest) return;
+    const same = () => isOpen() && who === st.who && token === st.letter?.welink;
+    if (action === 'mbti-remove') {
+      if (!at || !await modal.confirm({title:'删除这份职场 MBTI 分析？',description:'会删除这份分析，不影响聊天记录、沟通画像和年度来信。',action:'删除分析',opener}) || !same()) return;
+      await need(action,{who,token,at}); typeError = ''; return load();
+    }
+    if (action !== 'mbti-start') return;
+    const choice = await pickModel('mbti', opener, at != null);
+    if (!choice || !same() || !readingType || tab !== 'self' || typeRequest) return;
+    const current = typeRequest = { who, token }; typeError = ''; render();
+    try {
+      await need(action, { who, token, at, choice });
+      if (same()) { rememberModel(choice); if (!readingType) showMessage('职场 MBTI 已写好，在「我的画像」查看。'); }
+    } catch (e) { if (same() && current === typeRequest) typeError = e.message; }
+    finally { if (typeRequest === current) typeRequest = null; if (isOpen()) await load(); }
+  }
+
   async function meritsAction(action, opener) {
     if (!isOpen() || tab !== 'self' || !st.ready || share) return;
     const { view, category, i, id, at } = opener.dataset;
     if (action === 'merits-view') {
       readingMerits = view === 'merits';
+      readingType = view === 'mbti';
       return render();
     }
     if (!readingMerits) return;
@@ -569,7 +607,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
       if (!choice || !same() || live(jobOf('merits'))) return;
       opener.disabled = true;
       await need('merits-start', { who: owner, choice });
-      store.set(MODEL_KEY, JSON.stringify(choice));
+      rememberModel(choice);
       return load();
     }
     if (!draft) return;
@@ -596,18 +634,29 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     const same = () => isOpen() && owner === st?.who && visiblePair?.account === account && visiblePair?.name === name;
     const select = data => { selection = { account, style, data }; render(); };
     if (action === 'story-view') return select(opener.dataset.view === 'data');
+    if (action === 'story-outline') {
+      const request = pairInfo = { who: owner, account, scope: st.imports?.historyScope, busy: true };
+      render();
+      try {
+        const data = await need('story-outline', { who: owner, account });
+        if (data.who === owner) Object.assign(request, data);
+      } catch (e) { request.error = e.message; }
+      finally { request.busy = false; if (pairInfo === request && same()) render(); }
+      return;
+    }
     const target = Story.resolve(st, account, { account, style });
     const cached = target.style === style ? target.story : undefined;
     if (action === 'story-style' && (cached || target.job?.style === style)) return select(false);
     if (action === 'story-open' || action === 'story-style' || action === 'story-rewrite') {
       if (active) return showMessage('这一篇还在写，请等写好或取消后再试');
-      const choice = await pickModel('story', opener, { name, rewrite: !!cached });
+      const options = { name, rewrite: !!cached, readYear: true };
+      const choice = await pickModel('story', opener, options);
       if (!choice || !same()) return;
       const latest = Story.resolve(st, account, { account, style });
       const latestDraft = latest.style === style ? latest.story : undefined;
       if (latest.active || latestDraft?.id !== cached?.id || latestDraft?.at !== cached?.at) return showMessage('故事已经变化，请重新选择');
-      await need('story-start', { who: owner, account, name, style, choice });
-      if (same()) { selection = { account, style }; store.set(MODEL_KEY, JSON.stringify(choice)); }
+      await need('story-start', { who: owner, account, name, style, choice, readYear: options.readYear });
+      if (same()) { selection = { account, style }; rememberModel(choice); }
       return load();
     }
     if (!story || !entryOf(story.id, story.at)) return;
@@ -641,6 +690,56 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     return paint();
   }
 
+  async function rankAction(name, button) {
+    if (!st.ready || tab !== 'top') return;
+    if (name === 'rank-people') { rank = null; pick = -1; return render(); }
+    if (name === 'rank-stop') return need('history-stop', { who: st.who });
+    if (name === 'rank-sort' && rank) { rank.by = button.dataset.id; return render(); }
+    if (name === 'rank-open' && rank) {
+      const current = rank;
+      const item = current.entries[Number(button.dataset.id)];
+      if (item) await openLocal(item, button, () => rank === current && tab === 'top');
+      return;
+    }
+    if (rank?.busy || name !== 'rank-groups') return;
+    pick = -1;
+    const current = rank = { who: st.who, scope: st.imports?.historyScope, busy: true, entries: [], by: 'mineDays' };
+    render();
+    try {
+      const data = await need('history-list', { who: current.who, groupsOnly: true });
+      if (rank !== current || data.who !== current.who || current.scope !== st.imports?.historyScope) return;
+      current.entries = data.entries.filter(x => x.type !== 'person');
+      if (!current.entries.some(x => x.mineDays)) current.by = 'n';
+      current.partial = data.partial;
+    } catch (e) { current.error = e.message; }
+    finally { current.busy = false; if (rank === current) render(); }
+  }
+  async function readOutline() {
+    if (!st.letter?.welink || outline?.busy) return;
+    const request = outline = { who: st.who, token: st.letter.welink, scope: st.imports?.historyScope, busy: true };
+    render();
+    try {
+      const r = await need('letter-outline', { who: request.who });
+      if (r.who === request.who && r.year === st.season.year) Object.assign(request, r);
+      else request.error = '账号或报告年份已经变化';
+    } catch (e) { request.error = e.message; }
+    finally { request.busy = false; if (outline === request) render(); }
+  }
+  async function openLocal(item, button, valid) {
+    const who = st.who;
+    button.disabled = true;
+    try {
+      const r = await need('history-open', { who, name: item.name, account: item.account, group: item.type !== 'person' });
+      if (st.who !== who || !valid()) return;
+      closeImport(); tab = 'person'; query = ''; found = null; personId = ''; focus = r.job.id; wantDraft++;
+      await load();
+      if (st.who === who && focus === r.job.id && tab === 'person' && !st.jobs.some(j => j.id === focus)) {
+        const entry = st.people.find(p => p.account === item.account && !!p.group === (item.type !== 'person'));
+        if (entry) { focus = ''; personId = entry.id; render(); }
+      }
+    } finally { button.disabled = false; }
+  }
+
   async function act(name, b) {
     const menu = page.querySelector('[data-ab-menu]');
     if (name === 'menu') { menu.hidden = !menu.hidden; return; }
@@ -650,6 +749,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     if (name.startsWith('qa-')) return qa.act(name, b);
     if (name.startsWith('greetings-')) return greetings.act(name, b);
     if (name.startsWith('merits-')) return meritsAction(name, b);
+    if (name.startsWith('mbti-')) return typeAction(name, b);
     if (name.startsWith('story-')) return storyAction(name, b);
     if (name === 'postcard-type' || name === 'postcard-scene') {
       if (share?.kind !== 'postcard' || share.busy) return;
@@ -662,7 +762,11 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
       return paint();
     }
     if (['tab', 'pick', 'prev', 'next', 'back', 'show-person'].includes(name)) selection = {};
-    if (name === 'tab') { if (importOpen) closeImport(); tab = b.dataset.tab; readingMerits = false; pick = -1; return render(); }
+    if (name.startsWith('rank-')) return rankAction(name, b);
+    if (name === 'configure-models') return configureModels();
+    if (name === 'letter-outline') return readOutline();
+    if (name === 'outline-stop') return need('history-stop', { who: st.who });
+    if (name === 'tab') { if (importOpen) closeImport(); tab = b.dataset.tab; readingType = readingMerits = false; pick = -1; return render(); }
     if (name === 'pick') { pick = Number(b.dataset.i); picked = st.top?.accounts?.[pick] || ''; return render(); }
     if (name === 'back') { pick = -1; return render(); }
     if (name === 'prev' || name === 'next') { pick = Math.min(people.length - 1, Math.max(0, pick + (name === 'next' ? 1 : -1))); picked = st.top?.accounts?.[pick] || ''; return render(); }
@@ -714,7 +818,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     if (name === 'remove') { await need('remove', { id, who: st?.who }); if (personId === id) personId = ''; return load(); }
     if (name === 'clear') {
       const who = st?.who;
-      if (!await modal.confirm({ title: '删除全部徽章结果？', description: '将删除已生成的徽章、双人故事、定制祝福、隐形战功、记忆问答、画像和年度报告。聊天记录与年度来信会保留。', action: '删除全部结果', opener })) return;
+      if (!await modal.confirm({ title: '删除全部徽章结果？', description: '将删除已生成的徽章、双人故事、定制祝福、隐形战功、记忆问答、画像（含职场 MBTI）和年度报告。聊天记录与年度来信会保留。', action: '删除全部结果', opener })) return;
       const previous = store.get(QUIET_KEY) || '';
       store.set(QUIET_KEY, who || '');
       try { await need('remove', { id: 'all', who }); }
@@ -722,48 +826,69 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
       pick = -1; personId = ''; return load();
     }
     if (name === 'backfill') {
-      if (st.cliDown) return act('import', b);
+      if (st.cliDown) return act('assistant', b);
       b.disabled = true;
       try {
         const r = await need('backfill', { who: st.who });
-        if (importOpen) importNote = '';
-        else showMessage(r.waiting ? '正在补某个人的记录，等它做完就用 welink-cli 同步全部' : '已启动 welink-cli 后台导出近几个月聊天');
+        const msg = r.waiting ? '单人记录补完后将同步近期聊天' : '已启动 welink-cli 同步近期聊天';
+        if (importOpen) importNote = msg;
+        else showMessage(msg);
       } catch (e) { if (importOpen) importNote = e.message; else showMessage(e.message); }
       finally { b.disabled = false; }
       return load();
     }
     if (name === 'dept') { store.set(DEPT_KEY, showDept() ? '0' : '1'); return render(); }
+    if (name === 'recheck-login') {
+      b.disabled = true; b.textContent = '正在检测…';
+      try { await need('opened'); await load(); }
+      finally { b.disabled = false; b.textContent = '重新检测'; }
+      return;
+    }
     if (name === 'assistant') { close(); return document.getElementById('btn-company-assistant')?.click(); }
-    if (name === 'import' || name === 'import-manual') { importOpen = true; im.manual = name === 'import-manual'; importNote = ''; renderImport(); void call('scan').catch(() => {}); return; }
+    if (name.startsWith('history-')) return handleHistory(name, b);
+    if (name === 'import' || name === 'import-manual') {
+      const m = st.imports || {};
+      if (name === 'import' && m.autoAvailable && !busyHistory && !m.historyBusy && !m.run?.running && !LIVE.includes(m.auto?.state)) {
+        return handleHistory('history-export', b);
+      }
+      importOpen = true; im.manual = true; importNote = exportIssue; exportIssue = ''; historyResult = null;
+      renderImport(); void call('scan').catch(() => {}); return;
+    }
     if (name === 'import-close') return closeImport();
     if (name.startsWith('im-')) return pickAct(name, b);
     // 补到年初的几个按钮：带上页面看到的账号；失败落一句人话，按钮恢复可点
     if (/^(export-start|export-stop|export-pause|export-resume|import-allow|import-stop|import-pick|import-undo)$/.test(name)) {
       const who = st?.who;
-      if (name === 'import-undo' && !await modal.confirm({ title: '撤销导出补档？', description: '将删除从 WeLink 导出补进来的记录和相关徽章、报告，并停止自动认领。原有聊天记录会保留。', action: '撤销补档', opener })) return;
+      if (name === 'import-undo' && !await modal.confirm({ title: '撤销导出补档？', description: '将删除从 WeLink 导出补进来的记录和用过这些记录的徽章、报告、来信与职场 MBTI，并停止自动认领。原有聊天记录会保留。', action: '撤销补档', opener })) return;
       b.disabled = true;
       try {
         if (name === 'export-start') { await need(name, { who, ...planOf(b.dataset.mode) }); importNote = ''; im = fresh(); }
         else if (name.startsWith('export-')) { await need(name, { who }); importNote = ''; }
         else if (name === 'import-pick') { importNote = '正在选择文件…'; renderImport(); const r = await need('import-pick', { who }); importNote = r.canceled ? '' : resultText(r); }
-        else if (name === 'import-undo') { await need('import-undo', { who }); importNote = '已撤销，导出补的记录已删除'; }
+        else if (name === 'import-undo') { await need('import-undo', { who }); historyResult = null; importNote = '已撤销，导出补的记录已删除'; }
         else { await need('import-allow', { on: name === 'import-allow', who }); importNote = name === 'import-allow' ? '已允许：之后在 WeLink 导出的聊天记录会自动补进来' : '已停止自动认领，已补的记录保留'; }
       } catch (e) { importNote = e.message; }
       finally { b.disabled = false; }
       return load();
     }
-    if (name === 'letter-start') {
-      const at = st.letter?.letter?.at ?? null, choice = await pickModel('letter', opener, at !== null);
-      if (!choice) return;
-      await need('letter-start', { choice, at }); store.set(MODEL_KEY, JSON.stringify(choice)); return load();
+    if (name === 'letter-start' || name === 'letter-combined') {
+      const combined = name === 'letter-combined', owner = st.who, token = st.letter?.welink;
+      if (combined && (!owner || !token)) throw new Error('请重新打开，确认 WeLink 账号');
+      const at = st.letter?.letter?.at ?? null, choice = await pickModel(combined ? 'combined' : 'letter', opener, at !== null);
+      if (!choice || combined && (st.who !== owner || token !== st.letter?.welink)) return;
+      await need('letter-start', { choice, at, ...(combined ? { who: owner, welink: token } : {}) }); rememberModel(choice); return load();
     }
     if (name === 'letter-cancel') { b.disabled = true; await need('letter-cancel'); return load(); }
     if (name === 'letter-remove') {
       const at = st.letter?.letter?.at;
-      if (at === undefined || !await modal.confirm({ title: '删除这封年度来信？', description: '删除后无法找回这封信。以后仍可以从年度来信页写一封新信。', action: '删除来信', opener })) return;
+      if (at === undefined || !await modal.confirm({ title: '删除这封年度来信？', description: '只删除眼前这封信，删除后无法找回。如果还留着另一种来源的信，页面会显示那一封。', action: '删除来信', opener })) return;
       await need('letter-remove', { at }); return load();
     }
-    if (name === 'letter-copy') { await window.navigator.clipboard.writeText(Letter.plain(st)); return showMessage('已复制全文'); }
+    if (name === 'letter-copy') {
+      const letter = st.letter?.letter; if (!letter) return;
+      if (letter.sources) { await need('letter-valid', { at: letter.at }); if (st.letter?.letter?.at !== letter.at) return; }
+      await window.navigator.clipboard.writeText(Letter.plain(st)); return showMessage('已复制全文');
+    }
     if (name === 'letter-share') return openLetter();
     if (name === 'share-top') return openShare('top');
     if (name === 'share-self') return openShare('self');
@@ -846,7 +971,10 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     try {
       await s.painting;
       if (share !== s) return;
-      if (s.kind === 'letter') { if (!entryOf(s.id, s.at)) throw new Error('这封信已经变了，请重新打开'); } else if (kind === 'copy' || s.kind === 'postcard') await need('check', { id: s.id, at: s.at });
+      if (s.kind === 'letter') {
+        if (!entryOf(s.id, s.at)) throw new Error('这封信已经变了，请重新打开');
+        if (s.letter.sources && kind === 'copy') await need('letter-valid', { at: s.at });
+      } else if (kind === 'copy' || s.kind === 'postcard') await need('check', { id: s.id, at: s.at });
       if (share !== s) return; // 校验期间可能关闭或换了一张图
       const url = page.querySelector('[data-ab-canvas]').toDataURL('image/png');
       if (kind === 'copy') {
@@ -870,7 +998,64 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     const head = r.added ? `补进 ${num(r.added)} 条，涉及 ${num(r.convs)} 个会话` : r.convs ? '这些记录本机都有了，没有新增' : '没有补进新记录';
     return head + (bad ? `；${bad}` : '') + (r.stopped ? `；${r.stopped}，剩下的没处理` : '');
   }
-  function closeImport() { done = seen || done; importOpen = false; importNote = ''; im.manual = false; renderImport(); }
+  function filterHistory(input) {
+    if (!history) return;
+    history.filter = input.value; history.page = 0;
+    const caret = input.selectionStart;
+    renderImport();
+    const next = page.querySelector('[data-history-query]'); next?.focus(); next?.setSelectionRange(caret, caret);
+  }
+  async function handleHistory(action, button) {
+    const who = st.who, m = st.imports;
+    if (action === 'history-stop') { button.disabled = true; try { await need(action, { who }); } finally { await load(); } return; }
+    if (busyHistory || m.historyBusy) return;
+    if (action === 'history-back') { history = null; historyResult = null; importNote = ''; return renderImport(); }
+    if (history) {
+      if (action === 'history-tab') { history.type = button.dataset.id; history.page = 0; history.order = 'n'; history.filter = ''; }
+      if (action === 'history-prev') history.page--;
+      if (action === 'history-next') history.page++;
+      if (action === 'history-open') {
+        const current = history, item = history.entries[Number(button.dataset.id)];
+        if (!item) return;
+        try { return await openLocal(item, button, () => importOpen && history === current); }
+        catch (e) { importNote = e.message; }
+      }
+      return renderImport();
+    }
+    const seq = ++historySeq, valid = () => seq === historySeq && st?.who === who && importOpen;
+    // 关闭进度窗只隐藏界面。整年导出的回执仅向同一账号、同一次请求显示。
+    const ticket = action === 'history-export' ? (pendingExport = {}) : null;
+    const inBackground = () => ticket && pendingExport === ticket && st?.who === who && !valid();
+    const notify = (message, failed) => {
+      if (importOpen && im.manual && !history && !busyHistory) { importNote = message; renderImport(); return; }
+      if (failed) exportIssue = message;
+      if (isOpen()) showMessage(failed ? message + '。点「手动导入」查看图解' : message);
+    };
+    if (action !== 'history-list') exportIssue = '';
+    importOpen = true; im.manual = true; importNote = ''; historyResult = null;
+    busyHistory = action === 'history-list' ? 'browse' : action === 'history-export' ? 'export' : 'folder';
+    renderImport();
+    try {
+      const r = await need(action, { who });
+      if (r.canceled) return;
+      if (!valid()) { if (inBackground()) notify(resultText(r), !r.convs && !r.stopped); return; }
+      if (action === 'history-list') {
+        if (r.who !== who || m.historyScope !== st.imports?.historyScope) throw new Error('记录范围已变化，请重新查看');
+        if (!r.entries?.length) throw new Error(r.partial ? '有记录未能读全，请检查本机档案' : '本机还没有当年可统计的会话');
+        history = { ...r, scope: m.historyScope, type: r.entries[0].type, filter: '', page: 0 };
+      } else {
+        importNote = [resultText(r), r.unreadable && `${r.unreadable} 个项目无法读取`, r.other && `跳过 ${r.other} 个非 TXT 文件`].filter(Boolean).join('。');
+        if (r.convs && !r.stopped) historyResult = r;
+      }
+    } catch (e) {
+      if (valid()) importNote = e.message;
+      else if (inBackground()) notify(e.message, e.message !== '已停止');
+    } finally {
+      if (ticket && pendingExport === ticket) pendingExport = null;
+      if (valid()) { busyHistory = ''; await load(); renderImport(); }
+    }
+  }
+  function closeImport() { historySeq++; history = null; historyResult = null; busyHistory = ''; done = seen || done; importOpen = false; importNote = ''; im.manual = false; renderImport(); }
   // 名单先截取再去掉，不让没看见的下一位自动递补。
   function plan() {
     const t = st.imports?.todo, batch = (t?.list || []).slice(0, im.all ? TOP : (t?.firstBatch || 10));
@@ -900,7 +1085,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
   const btn = (act, text, { main, off, data = '' } = {}) => `<button type="button" class="ab-btn${main ? ' gold' : ''}" data-ab="${act}"${data}${off ? ' disabled' : ''}>${text}</button>`;
   const undo = busy => (st.imports.has ? `<button type="button" class="ab-link" data-ab="import-undo"${busy ? ' disabled' : ''}>撤销导出补的记录</button>` : '');
   const privacy = '<details class="ab-privacy"><summary>会用到哪些内容</summary><p>导出的 TXT 只在这台电脑上解析，补完就删掉 Hub 自己导出的那份；你自己导出的文件不动。只收含有你本人发言、能认出是和谁聊的文件，忽略名单里的会话不收；原来的聊天记录不改，补进来的随时可以一键撤销。补进来的记录和本机记录一样参与年度徽章分析，写徽章故事时同样交给你选的助理后端。</p></details>';
-  const upgradeReminder = '先将 WeLink 电脑版和 welink-cli 升级到最新版';
+  const upgradeReminder = '请先打开并登录 WeLink 电脑版';
   function startView() {
     const job = st.cover?.job, desk = st.cliDown, p = plan(), empty = !p.t?.top;
     const progress = job && !desk ? `<p class="ab-hint" role="status"><i class="ab-spin"></i>welink-cli 正在导出近几个月聊天 · ${job.total ? `已同步 ${job.done} / ${job.total} 个会话` : esc(job.phase)} · 已存 ${num(job.added)} 条</p>` : '';
@@ -916,9 +1101,9 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     if (empty) {
       const has = st.cover?.privates || st.imports?.rows;
       return `<h2>${broken ? '本机记录暂时读不全' : has ? '从 WeLink 电脑版补到年初' : '本机还没有私聊记录'}</h2>
-        ${progress || (desk ? '<p class="ab-hint">登录 WeLink 电脑版即可导出，不需要连接消息服务。</p>' : '<p class="ab-hint">先同步近几个月，拿到常聊名单后就能按人补全年。</p>')}
+        ${progress || '<p class="ab-hint">可以从 WeLink 电脑版最近的会话中选择。</p>'}
         ${know}
-        <div class="ab-im-foot">${desk || job ? '' : btn('backfill', '一键补齐近几个月（约 1–3 分钟）', { main: true })}${byList(!!desk || !!job)}</div>
+        <div class="ab-im-foot">${byList(true)}</div>
         <div class="ab-im-foot">${links}${has ? link('im-restat', '看年度报告') : ''}</div>`;
     }
     const ask = againOf(st.imports?.auto, 'unsure');
@@ -955,10 +1140,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
       <div class="ab-im-foot">${a.done || a.added ? btn('im-restat', st.top ? '看年度报告' : '出年度报告', { main: true }) : ''}${again.length ? btn('export-start', `只补没导的 ${again.length} 位`, { data: ' data-mode="again"' }) : ''}${btn('im-again', '重新选人', { main: !a.done && !a.added })}${miss || v.why ? '<button type="button" class="ab-link" data-ab="im-manual">手动选 TXT 导入</button>' : ''}</div>`;
   }
   function manualView(run) {
-    const m = st.imports, y = st.season.year;
-    return `<h2>自己导出，再选文件</h2><ol class="ab-im-steps"><li>${upgradeReminder}</li><li>在 WeLink 电脑版打开要补的聊天，点上方「聊天记录」图标</li><li>点「高级搜索」，再点右上角「导出」</li><li>选「TXT」，开始日期选 ${y} 年 1 月 1 日，保存到默认位置</li></ol>
-      <p class="ab-hint">${m.auth ? '之后导到默认位置的会自动补进来' : '嫌一份份选麻烦，可以让 Hub 自动认领：只读「文档\\HistoryRecord」里从现在起新导出的 TXT'}</p>
-      <div class="ab-im-foot">${btn('import-pick', '选择已导出的文件', { main: true, off: run?.running })}${m.auth ? btn('import-stop', '停止自动认领') : btn('import-allow', '自动认领我导出的')}${m.autoAvailable ? '<button type="button" class="ab-link" data-ab="im-back">返回</button>' : ''}</div>`;
+    return require('./annual-badges-history').view({ st, run, history, result: historyResult, notice: importNote, busy: busyHistory, esc, num, btn });
   }
   let importHtml = '';
   function renderImport() {
@@ -966,15 +1148,15 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     if (!importOpen || !st?.ready) { layer.hidden = true; layer.replaceChildren(); importHtml = ''; return; }
     const m = st.imports || {}, run = m.run, a = m.auto, live = LIVE.includes(a?.state), view = live ? 'run' : im.manual || !m.autoAvailable ? 'manual' : a?.endedAt && a.endedAt !== done ? 'done' : 'start';
     // 操作提示和自己选的那批文件的结果分开写，都给出来（同一句不重复）；自动导的有自己的进度和结果
-    const status = view === 'run' || view === 'done' ? esc(importNote) : run?.running ? `<i class="ab-spin"></i>正在导入第 ${Math.min(run.done + 1, run.total)} / ${run.total} 份` : [importNote, run && view === 'manual' ? resultText(run) : ''].filter((x, i, l) => x && l.indexOf(x) === i).map(esc).join('<br>');
-    const have = m.rows ? `<p class="ab-im-have">已补 <b>${num(m.rows)}</b> 条，最早到 ${day(m.from)}；${m.privates} 个私聊里 ${m.reached} 个补到了 1 月初 ${undo(run?.running || live)}</p>` : m.has ? `<p>${undo(run?.running || live)}</p>` : '';
+    const status = m.historyBusy || busyHistory || history || view !== 'manual' ? esc(importNote) : run?.running ? `<i class="ab-spin"></i>正在导入第 ${Math.min(run.done + 1, run.total)} / ${run.total} 份` : !importNote && run && !historyResult ? esc(resultText(run)) : '';
+    const have = history || m.historyBusy || busyHistory ? '' : m.rows ? `<p class="ab-im-have">私聊已补 <b>${num(m.rows)}</b> 条，最早到 ${day(m.from)}；${m.privates} 个私聊里 ${m.reached} 个补到了 1 月初 ${undo(run?.running || live)}</p>` : m.has ? `<p>${undo(run?.running || live)}</p>` : '';
     const v = exportView(a), html = `<div class="ab-dialog ab-im" role="dialog" aria-modal="true" aria-label="获取全年消息"><button type="button" class="ab-x" data-ab="import-close" aria-label="关闭" title="关闭">×</button>
-      ${view === 'run' ? runView(v) : view === 'done' ? doneView(a, v) : view === 'manual' ? manualView(run) : startView()}${status ? `<p class="ab-hint" role="status">${status}</p>` : ''}${view === 'done' || live ? '' : have}${view === 'run' || view === 'done' ? '' : privacy}</div>`;
+      ${view === 'run' ? runView(v) : view === 'done' ? doneView(a, v) : view === 'manual' ? manualView(run) : startView()}${status ? `<p class="ab-hint" role="status">${status}</p>` : ''}${view === 'done' || live ? '' : have}${view === 'run' || view === 'done' || history || m.historyBusy || busyHistory ? '' : privacy}</div>`;
     if (view === 'done') seen = a.endedAt;
     layer.hidden = false; if (html === importHtml) return; importHtml = html; // 内容没变就不重画，免得点到一半按钮被换掉
-    const open = layer.querySelector('details')?.open, top = layer.querySelector('.ab-chips')?.scrollTop || 0;
+    const open = [...(layer.querySelectorAll?.('details[open]') || [])].map(d => d.className), top = layer.querySelector('.ab-chips')?.scrollTop || 0;
     layer.innerHTML = html;
-    if (open) { const d = layer.querySelector('details'); if (d) d.open = true; }
+    for (const d of layer.querySelectorAll?.('details') || []) if (open.includes(d.className)) d.open = true;
     const c = layer.querySelector('.ab-chips'); if (c) c.scrollTop = top;
   }
   function closeShare({ reset = false } = {}) {
@@ -1006,6 +1188,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
   }
   function close() {
     if (!isOpen()) return;
+    rank = null; outline = null; pairInfo = null; readingType = false; typeError = '';
     modal.close(); closeShare({ reset: true }); closeImport(); readingMerits = false; page.hidden = true; document.body.classList.remove('annual-badges-page-open');
     window.removeEventListener('resize', place); clearInterval(ticker); ticker = null;
   }
@@ -1018,7 +1201,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
   });
   ipcRenderer.on('annual-badges:changed', (_e, info) => {
     // 右下角小条点了「看结果」：把这一页和结果翻出来
-    if (info?.show === 'import') { void (isOpen() ? load() : open()).then(() => { if (st?.ready) { closeShare({ reset: true }); importOpen = true; im.manual = false; done = 0; renderImport(); } }, () => {}); return; }
+    if (info?.show === 'import') { void (isOpen() ? load() : open()).then(() => { if (st?.ready) { closeShare({ reset: true }); importOpen = true; im.manual = !st.imports?.auto?.endedAt; done = 0; renderImport(); } }, () => {}); return; }
     if (info?.show === 'report') { void (isOpen() ? load() : open()).then(() => { closeShare({ reset: true }); closeImport(); tab = 'report'; slide = 0; pick = -1; drawn = ''; auto = null; store.set(QUIET_KEY, ''); render(); void autoReport(); }, () => {}); return; }
     void load().catch(() => {});
     const f = info?.finished; if (!f) return;

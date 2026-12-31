@@ -34,7 +34,7 @@ function createBadgeModal({ document }) {
   let dismiss;
   const close = () => dismiss?.();
 
-  function open(picking, { title, description, opener, action, loadChoices, lastChoice, onSettings }) {
+  function open(picking, { title, description, opener, action, loadChoices, lastChoice, onSettings, reading, localHint }) {
     close();
     const trigger = opener || document.activeElement;
     const page = trigger?.closest('#annual-badges-page');
@@ -47,11 +47,14 @@ function createBadgeModal({ document }) {
     dialog.setAttribute('aria-describedby', 'ab-modal-desc');
     dialog.innerHTML = `<header class="ab-md-head"><span class="ab-md-mark" aria-hidden="true">${Art.resolveColors(Art.medalSvg(0, { blank: true }))}</span>
       <h2 id="ab-modal-title"></h2><button type="button" class="ab-md-close" data-ab="modal-close" aria-label="关闭">×</button></header>
-      <div class="ab-md-scroll"><p id="ab-modal-desc"></p><section class="ab-md-picker" aria-label="分析模型">
+      <div class="ab-md-scroll">${picking ? `<section class="ab-md-local">
+        <div><strong>本机 CPU · 非 Agent 模式</strong><p class="ab-md-hint"></p></div>
+        <button type="button" data-ab="modal-local" aria-describedby="ab-local-note">古法撰写</button>
+      </section><h3 class="ab-md-online">使用 Agent</h3>` : ''}<p id="ab-modal-desc"></p><section class="ab-md-picker" aria-label="分析模型">
         <h3>分析模型</h3><p class="ab-md-notice" role="status" aria-live="polite"></p>
         <div id="ab-modal-choices"></div><button type="button" class="ab-md-more" data-ab="modal-more" aria-controls="ab-modal-choices" aria-expanded="false" hidden></button></section></div>
       <footer class="ab-md-foot"><span class="ab-md-recipient" aria-live="polite" hidden></span><button type="button" class="ab-md-cancel" data-ab="modal-cancel">取消</button>
-        <button type="button" class="ab-md-primary" data-ab="modal-settings" hidden>去配置模型</button>
+        <button type="button" class="ab-md-primary" data-ab="modal-settings" hidden>去 Token 页配置 Agent</button>
         <button type="button" class="ab-md-primary" data-ab="modal-confirm"></button></footer>`;
     const find = s => dialog.querySelector(s);
     const primary = find('[data-ab="modal-confirm"]'), settings = find('[data-ab="modal-settings"]');
@@ -59,10 +62,25 @@ function createBadgeModal({ document }) {
     const notice = find('.ab-md-notice'), list = find('#ab-modal-choices'), recipient = find('.ab-md-recipient');
     find('h2').textContent = title;
     find('#ab-modal-desc').textContent = description;
+    if (reading) {
+      const label = document.createElement('label'), toggle = document.createElement('input');
+      toggle.type = 'checkbox'; toggle.checked = true; toggle.dataset.abReading = '';
+      label.className = 'ab-reading'; label.append(toggle, ' 让 AI 挑选片段');
+      find('#ab-modal-desc').after(label);
+      toggle.addEventListener('change', () => {
+        reading.change(toggle.checked);
+        find('#ab-modal-desc').textContent = toggle.checked ? description : reading.quick;
+      });
+    }
     find('.ab-md-picker').hidden = !picking;
     primary.disabled = picking;
     primary.textContent = picking ? '开始' : action;
-    if (picking) notice.textContent = '正在读取可用模型…';
+    if (picking) {
+      const hint = find('.ab-md-hint');
+      hint.id = 'ab-local-note';
+      hint.textContent = (localHint || '按本机记录整理') + '。不发送聊天记录，不消耗 Token。';
+      notice.textContent = '正在读取可用模型…';
+    }
 
     return new Promise(resolve => {
       let finished = false, selected = null, expanded = false;
@@ -164,6 +182,7 @@ function createBadgeModal({ document }) {
 
       dismiss = () => finish(cancelValue);
       cancel.onclick = dismiss;
+      if (picking) find('[data-ab="modal-local"]').onclick = () => finish({ mode: 'local' });
       find('[data-ab="modal-close"]').onclick = dismiss;
       dialog.addEventListener('cancel', e => { e.preventDefault(); finish(cancelValue); });
       dialog.addEventListener('keydown', e => {
@@ -197,14 +216,14 @@ function createBadgeModal({ document }) {
         groups = catalog.groups;
         preferred = catalog.preferred;
         selected = preferredChoice(groups, lastChoice, preferred);
-        notice.textContent = !selected ? catalog.reason || '当前没有可用模型，请先登录账号或配置接口。'
+        notice.textContent = !selected ? '还没有可用模型，可直接选「古法撰写」。'
           : lastChoice && !sameChoice(lastChoice, selected) ? '上次用的模型当前不可用，请确认本次选择。' : '';
         notice.hidden = !notice.textContent;
         draw();
       }).catch(() => {
         if (finished) return;
         notice.hidden = false;
-        notice.textContent = '暂时读不到模型清单，请到模型设置检查连接后再试。';
+        notice.textContent = '暂时读不到模型清单，仍可选「古法撰写」。';
         setPrimary();
       }).finally(() => clearTimeout(catalogTimer));
     });

@@ -11,7 +11,7 @@ const NEVER_KEY = 'hub.nativeNotice.never';
 
 // Each form is bound to one server request and transport epoch. A state repaint
 // never replaces typed answers, and a second click cannot reply twice.
-function createCodexNativeControls({ sessionId, invoke, document: doc = document, openExternal, openBackstage, restoreDraft, reviewToggle, stallAction }) {
+function createCodexNativeControls({ sessionId, invoke, document: doc = document, openExternal, openBackstage, restoreDraft, queueBubble, queueVisible, reviewToggle, stallAction }) {
   const element = doc.createElement('section');
   element.className = 'codex-native-controls';
   element.hidden = true;
@@ -330,7 +330,7 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     const withdraw=queueOrder && info.kind==='own' && typeof restoreDraft==='function';
     const row=node('div',null,'acp-queued-prompt'+(held?' is-held':''));
     row.dataset.submissionId=entry.id;row.dataset.kind=info.kind;
-    const stateText=held?'已暂停':queueOrder?`排队中 · 第 ${order} 条`:'待发送';
+    const stateText=entry.status==='steering'?'插话':held?'已暂停':queueOrder?`排队中 · 第 ${order} 条`:'待发送';
     const tag=node('span',null,'acp-queued-tag'),tagText=node('span',stateText);tag.append(tagText);
     tag.title=held?`已暂停：${warningText(entry.reason) || '等你确认后发送'}`:'AI 正在回答上一条，这一轮结束后自动发出';
     const main=node('button',null,'acp-queued-main');main.type='button';main.title='点开看全文';main.setAttribute('aria-expanded','false');
@@ -361,14 +361,25 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
       }catch(err){loaded=false;full.textContent='';full.hidden=true;toggleClass(row,'is-open',false);main.setAttribute('aria-expanded','false');error.textContent=`读取全文失败：${err.message}`;}
     });
     // 绝不「没有响应」：点下去这一行立刻写明在做什么，失败恢复原样并给出原因。
+    // DSH moves these buttons to the message bubble after construction.
+    // Keep references instead of looking them up in the now empty row.
+    let busy=false, buttons=[];
     const run=async (busyText,work,button)=>{
-      const buttons=[...row.querySelectorAll('button')].filter(b=>b!==main),wasDisabled=buttons.map(b=>b.disabled),label=button?.textContent;
+      if (busy) return;
+      busy=true;
+      const wasDisabled=buttons.map(b=>b.disabled),label=button?.textContent;
       buttons.forEach(b=>{b.disabled=true;});error.textContent='';toggleClass(row,'is-busy',true);tagText.textContent=busyText;
       if(button)button.textContent=busyText;
       try{await work();}
-      catch(err){error.textContent=warningText(err.message);toggleClass(row,'is-busy',false);tagText.textContent=stateText;if(button)button.textContent=label;buttons.forEach((b,i)=>{b.disabled=wasDisabled[i];});}
+      catch(err){busy=false;error.textContent=warningText(err.message);toggleClass(row,'is-busy',false);tagText.textContent=stateText;if(button)button.textContent=label;buttons.forEach((b,i)=>{b.disabled=wasDisabled[i];});}
     };
     const queueAction=action=>invoke('acp:queue',{sessionId,id:entry.id,epoch:runtime.epoch,action});
+    if(entry.canSteer && info.kind==='own') {
+      const steer=node('button','插话','channel-queued-action channel-queued-steer');
+      steer.type='button';steer.dataset.queueAction='steer';
+      steer.addEventListener('click',()=>run('插话中…',()=>queueAction('steer'),steer));
+      actions.append(steer);
+    }
     if(held) {
       const resume=node('button','确认发送','acp-queued-resume');resume.type='button';resume.dataset.queueAction='resume';
       resume.disabled=runtime.connection!=='connected' || runtime.submission?.status==='unknown';
@@ -387,9 +398,17 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
       const extra=(result?.attachmentPaths || []).filter(file=>!body.includes(file)).map(file=>`"${file}"`);
       restoreDraft([body,...extra].filter(Boolean).join('\n'));
     }));
-    actions.append(remove);
+    if(entry.status!=='steering')actions.append(remove);
+    buttons=[...actions.querySelectorAll('button')];
     row.append(tag,main,actions,full,error);
     return row;
+  }
+  const bubbles=new Map();
+  function clearBubble(id) {
+    const bubble=bubbles.get(id);
+    if (!bubble) return;
+    bubbles.delete(id);
+    if (bubble.card.dataset.optimistic==='true') bubble.card.remove();
   }
   let reviewOpen = false;
   reviewToggle?.addEventListener('click', () => { reviewOpen = !reviewOpen; repaint(); });
@@ -405,8 +424,9 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     const cancelling = runtime?.cancellation?.status === 'pending';
     const requests = runtime && runtime.connection === 'connected' && !cancelling ? runtime.requests || [] : [];
     const choices = session.nativeThreadChoices || [];
+    const canMount = !!queueBubble && (!queueVisible || queueVisible());
     const next = JSON.stringify([
-      session.codeagentRunMode,
+      canMount, session.codeagentRunMode,
       runtime && runtime.epoch,
       runtime?.turnId,
       requests,
@@ -435,7 +455,7 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
       runtime?.liteSubtasks,
       runtime?.liteParity,
     ]);
-    if (signature === next) return;
+    if (signature === next && ![...bubbles.values()].some(b=>!b.card.isConnected)) return;
     signature = next;
     // Reuse the actual form nodes. Resolving another request must preserve
     // focus, secret answers, draft text and a reply already in flight.
@@ -522,14 +542,24 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     }
     const queued=runtime?.queued || [];
     const queueKeys=new Set();
+    for(const id of bubbles.keys()) if(!queued.some(r=>r.id===id && r.dshQueue)) clearBubble(id);
     // 排队状态可见（CodeAgent-Lite queueOrder）：写明第几条，「撤回」把原文放回输入框。
     const queueOrder=liteOn(session,'queueOrder');
     let queueIndex=0;
     for(const entry of queued) {
       const order=entry.status==='queued' ? ++queueIndex : 0;
-      const key=JSON.stringify([runtime.epoch,entry.id,entry.status,entry.reason,runtime.connection,runtime.submission?.status,queueOrder?order:0]);
+      const key=JSON.stringify([runtime.epoch,entry.id,entry.status,entry.reason,runtime.connection,runtime.submission?.status,queueOrder?order:0,entry.canSteer]);
+      const own=entry.dshQueue && queuedPromptSummary(entry.preview || '').kind==='own';
+      if (own && canMount && entry.status!=='held') {
+        const prev=bubbles.get(entry.id);
+        if (prev?.key===key && prev.card.isConnected) continue;
+        const row=renderQueued(entry,runtime,{queueOrder:true,order});
+        const card=queueBubble(entry,row);
+        if(card){bubbles.set(entry.id,{key,card});continue;}
+      }
+      clearBubble(entry.id);
       queueKeys.add(key);
-      if(!queueForms.has(key))queueForms.set(key,renderQueued(entry,runtime,{queueOrder,order}));
+      if(!queueForms.has(key))queueForms.set(key,renderQueued(entry,runtime,{queueOrder:queueOrder || own,order}));
       children.push(queueForms.get(key));
     }
     for(const key of queueForms.keys())if(!queueKeys.has(key))queueForms.delete(key);
@@ -656,7 +686,10 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     else if (liteTicker) { clearInterval(liteTicker); liteTicker = null; }
     element.classList?.toggle('native-controls-quiet', element.childElementCount > 0 && [...element.children].every(child => child.classList?.contains('native-quiet-request')));
   }
-  function dispose() { clearInterval(liteTicker); liteTicker = null; }
+  function dispose() {
+    clearInterval(liteTicker); liteTicker = null;
+    for (const id of bubbles.keys()) clearBubble(id);
+  }
   return { element, update, dispose };
 }
 module.exports = { createCodexNativeControls };

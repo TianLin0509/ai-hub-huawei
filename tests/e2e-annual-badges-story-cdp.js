@@ -95,7 +95,10 @@ async function run() {
       await until('!f.st.jobs.length'); await click('[data-tab="top"]'); await click('.ab-card[data-i="1"]'); await shot('十佳入口');
       await act('story-open');
       await until("document.querySelector('dialog[open]')?.innerText.includes('云朵卷')");
-      assert.match(await c.eval("document.querySelector('#ab-modal-desc').innerText"), /约 1 万字.*密码、口令.*15–25 秒/);
+      assert.match(await c.eval("document.querySelector('#ab-modal-desc').innerText"), /最多 12 处.*2 万字.*密码和口令/);
+      assert.ok(await c.eval("document.querySelector('.ab-reading input').checked"));
+      await click('.ab-reading input');
+      assert.match(await c.eval("document.querySelector('#ab-modal-desc').innerText"), /按月抽样.*1 万字/);
       await act('modal-cancel'); assert.equal(await c.eval('f.st.jobs.length'), 0);
       await act('story-open'); await act('modal-confirm'); await until('!!f.st.jobs.length');
       assert.equal(await c.eval('f.st.jobs[0].account'), 'demo-1');

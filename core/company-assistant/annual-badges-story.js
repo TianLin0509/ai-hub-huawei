@@ -13,7 +13,7 @@ const unsafe = s => control.test(s) || isInstruction(s) || hasSecret(s);
 const compact = s => s.normalize('NFKC').replace(/[\s\p{P}]/gu, '');
 
 // 每月轮流选一段，优先双向交流，月内按时间铺开。分段号、日期、说话人和换行一起计入字数。
-function prepareMaterial(sample) {
+function prepareMaterial(sample, budget = 10000) {
   const groups = new Map(), selected = [];
   for (const [order, seg] of (sample?.segs || []).entries()) {
     const lines = [];
@@ -31,12 +31,12 @@ function prepareMaterial(sample) {
     groups.get(month)[both ? 0 : 1].push({ id: seg.id, order, month, lines });
   }
   const months = [...groups.values()].map(parts => parts.flatMap(p => spread(p.length).map(i => p[i])));
-  let left = 10001; // 最后一段不用尾换行
+  let left = budget + 1; // 最后一段不用尾换行
   for (let round = 0; months.some(m => m[round]) && left > 20; round++) {
     for (const m of months) {
       const seg = m[round]; if (!seg) continue;
       // 单段特别长时给其他月份留位置。截在完整消息边界。
-      const limit = Math.min(left, Math.max(800, Math.floor(10000 / Math.max(2, months.length))));
+      const limit = budget > 10000 ? left : Math.min(left, Math.max(800, Math.floor(10000 / Math.max(2, months.length))));
       let size = seg.id.length + 1;
       const rows = [];
       for (const row of seg.lines) {
@@ -66,7 +66,7 @@ function prompt({ year, name, style, scope }, mat) {
       '正文自然写成 2–4 段，共 350–600 字，材料少就写短些。每段 refs 列出依据的实际段号，至少一个，不在正文标号。\n' +
       '给两人颁一个专属的年度默契奖，再以“我”的口吻给对方写一段感谢和祝福。award 和 wish 可能直接送给对方，统一用“你”称呼对方，不写对方的姓名、简称或称呼；全文避开第三方姓名、项目机密细节、内部链接、工号和私人信息。\n' +
       '{"title":"不超过24字","paragraphs":[{"text":"自然叙述","refs":["s1"]}],"award":{"title":"不超过14字","text":"不超过60字"},"wish":"60–140字"}\n' +
-      year + ' 年的私聊，' + scope.from + ' 至 ' + scope.to + '，共 ' + scope.messages + ' 条。以下是按月抽样的片段（月日 时分 发言方）：\n' + mat.text }];
+      year + ' 年的私聊，' + scope.from + ' 至 ' + scope.to + '，共 ' + scope.messages + ' 条。' + (mat.chosen ? '你刚才选择的片段为 ' + mat.chosen.join('、') + '。结合各月补充片段，优先找同一话题先后几次出现的变化，若没有下文就不要补结局。' : '以下是按月抽样的片段。') + '（月日 时分 发言方）\n' + mat.text }];
 }
 
 function echoes(value, corpus) {

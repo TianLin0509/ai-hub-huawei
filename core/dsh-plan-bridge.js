@@ -23,7 +23,13 @@ class PlanBridge {
     });
   }
   receive(m) {
-    if (!this.proc || m?.hub !== 'dsh-plan' || typeof m.id !== 'string') return;
+    if (!this.proc || m?.hub !== 'dsh-plan') return;
+    if (['running','recorded','read','rejected','ended','cleanupFailed'].includes(m.type) && m.token) {
+      const owner = this.host.members.get(m.sessionId);
+      if (owner && !owner.closed) owner.emit('dsh-steer',m);
+      return;
+    }
+    if (typeof m.id !== 'string') return;
     const {id,sessionId} = m;
     const member = this.host.members.get(sessionId);
     const entry = this.pending.get(id);

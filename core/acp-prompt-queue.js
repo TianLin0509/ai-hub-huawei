@@ -12,7 +12,11 @@ class AcpPromptQueue {
   cancelled(record) { try { const ok=this.guards.get(record);return !!ok && !ok(); } catch { return false; } }
   restore(records = []) { this.records=records.map(r=>({...r,status:'held',reason:'会话已恢复，请确认后发送'}));this.publish(); }
   // 预览只给界面看：剥掉 Hub 自己附带的规则 / 记忆索引块（core/hub-memory-service.js），只留用户原话（与点停止退回输入框同一口径）。
-  snapshot() { return this.records.map(({id,text,status,reason})=>({id,preview:visibleQueuedText(text).slice(0,1200),length:text.length,status,reason})); }
+  snapshot() { return this.records.map(record=>{
+    const {id,text,status,reason}=record;
+    return {id,preview:visibleQueuedText(text).slice(0,1200),length:text.length,status,reason,
+      ...this.session.queueControls?.(record)};
+  }); }
   publish() {
     const s=this.session;
     s.runtime={...s.runtime,queued:this.snapshot(),revision:s.runtime.revision+1};
@@ -115,6 +119,8 @@ class AcpPromptQueue {
     if(epoch!==s.runtime.epoch || s.closed)throw new Error('待发送消息来自旧连接');
     const record=this.records.find(r=>r.id===id);if(!record)throw new Error('消息已发送或移除');
     if(this.launching===record)throw new Error('消息正在提交，请等待确认');
+    if(record.status==='steering')throw new Error('正在插话，请等待本步结束');
+    if(action==='steer' && s.steerQueued)return s.steerQueued(record);
     const previous=this.records.map(entry=>({...entry}));
     if(action==='remove')this.records=this.records.filter(r=>r!==record);
     else if(action==='resume') {

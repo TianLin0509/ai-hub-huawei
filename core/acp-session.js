@@ -229,7 +229,7 @@ class AcpSession extends EventEmitter {
     if (!this.preservePending) this.promptQueue.restore(saved.pendingPrompts);
     else this.promptQueue.publish();
   }
-  persist({ onlyTurn, metadataOnly = false } = {}) {
+  persist({ onlyTurn, metadataOnly = false, appendedItem } = {}) {
     if (!this.storePath || !this.threadId) return;
     const current = this.history.get(this.runtime.turnId);
     if (current) current.items = [...this.items.values()];
@@ -241,7 +241,8 @@ class AcpSession extends EventEmitter {
       profileId: this.options.profileId, cwd: this.options.cwd, sessionId: this.threadId,
       submission: this.runtime.submission, configOptions:this.configOptions,
       pendingPrompts:this.promptQueue.records,
-      receipts: [...this.receipts], turns: metadataOnly ? [] : changed ? [changed] : [...this.history.values()] }); }
+      receipts: [...this.receipts], turns: metadataOnly ? [] : changed ? [changed] : [...this.history.values()] },
+      appendedItem && {turnId:onlyTurn, item:appendedItem}); }
     catch (error) { this.storageError = error; throw error; }
   }
   async _start() {

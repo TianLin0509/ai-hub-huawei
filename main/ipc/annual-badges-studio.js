@@ -26,7 +26,6 @@ async function savePng(event, request, choose = chooseImage, valid = () => true,
 }
 function registerBadgeStudioIpc(ipcMain, service, { fromMainWindowFrame, sendToRenderer, studio, letter } = {}) {
   // 年度来信不依赖 WeLink：没登录也能写
-  const mail = letter || service.deps && new (require('../../core/company-assistant/annual-letter').AnnualLetter)({ dir: service.dir, dataDir: service.deps.dataDir, notes: service.deps.yearNotes || null, hide: () => { const c = service.settings?.() || {}; return [...(c.ignoreKeywords || []), ...(c.ignoreConversations || []).map(x => x?.name)].filter(Boolean); }, emit: info => sendToRenderer('annual-badges:changed', info) });
   // 导出时的右下角小条：第一次点开始才建；隔离测试里照常渲染，不在桌面上露出来
   let strip = null;
   const stripFor = event => {
@@ -42,6 +41,8 @@ function registerBadgeStudioIpc(ipcMain, service, { fromMainWindowFrame, sendToR
   };
   const s = studio || new BadgeStudio({ service, deskAccount: () => { const c = service.welinkAccounts?.()?.client; return c?.via === 'logininfo' ? c.account : ''; /* 只认此刻登着的；桌面端退出后留下的旧目录不算 */ }, dataDir: service.deps.dataDir, emit: info => { strip?.update(s.exportShown?.() ?? null); sendToRenderer('annual-badges:changed', info || {}); }, documents: () => process.env.CLAUDE_HUB_DOCUMENTS_DIR || require('electron').app.getPath('documents'),
     idle: () => { const { powerMonitor } = require('electron'); let seconds = 0, locked = false; try { seconds = powerMonitor.getSystemIdleTime(); locked = powerMonitor.getSystemIdleState(1) === 'locked'; } catch { seconds = 0; locked = null; /* 拿不到就当用户在用、不动 */ } return { seconds, locked }; } });
+  const voice = service.deps && !letter ? require('../../core/company-assistant/annual-letter-welink').source(s) : null;
+  const mail = letter || service.deps && new (require('../../core/company-assistant/annual-letter').AnnualLetter)({ dir: service.dir, dataDir: service.deps.dataDir, welink: voice, notes: service.deps.yearNotes || null, hide: () => { const c = service.settings?.() || {}; return [...(c.ignoreKeywords || []), ...(c.ignoreConversations || []).map(x => x?.name)].filter(Boolean); }, emit: info => sendToRenderer('annual-badges:changed', info) });
   s.letter = mail; // 随页签一起关：退出 Hub 时停下正在写的信
   async function pickFiles(r, parent) {
     // 打开选择框前记下是谁在选：选的过程中换了号，选完不往新账号里写
@@ -51,7 +52,7 @@ function registerBadgeStudioIpc(ipcMain, service, { fromMainWindowFrame, sendToR
     if (pick.canceled || !pick.filePaths?.length) return { ok: true, canceled: true };
     const fsx = require('node:fs');
     const files = pick.filePaths.slice(0, 500).map(p => {
-      const file = { path: p, name: path.basename(p) };
+      const file = { path: p, name: path.basename(p), category: require('../../core/company-assistant/welink-history').category(p) };
       try { const st = fsx.statSync(p); return { ...file, size: st.size, mtimeMs: st.mtimeMs }; }
       catch { return file; } // 文件暂时占用也交给读取端退避重试
     });
@@ -60,15 +61,47 @@ function registerBadgeStudioIpc(ipcMain, service, { fromMainWindowFrame, sendToR
     return { ...out, left: pick.filePaths.length - files.length };
   }
   const actions = {
-    state: () => ({ ...s.state(), letter: mail?.state() || null }),
+    'history-folder': async (r, event) => {
+      s.importNeed(r.who);
+      const { dialog, BrowserWindow, app } = require('electron');
+      const docs = process.env.CLAUDE_HUB_DOCUMENTS_DIR || app.getPath('documents');
+      const root = require('node:path').join(docs, 'HistoryRecord');
+      const pick = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), {
+        title: '选择 WeLink 导出的 HistoryRecord 文件夹', properties: ['openDirectory'],
+        defaultPath: require('node:fs').existsSync(root) ? root : docs,
+      });
+      if (pick.canceled || !pick.filePaths?.length) return { ok: true, canceled: true };
+      return s.importFolder(r.who, pick.filePaths[0]);
+    },
+    'history-list': r => s.browseHistory(r.who, r.groupsOnly === true),
+    'history-export': r => s.importFolder(r.who, '', true),
+    'history-stop': r => { s.stopHistory(r.who); return { ok: true }; },
+    'history-open': r => ({ ok: true, job: s.start({ kind: 'person', account: String(r.account || ''), name: String(r.name || ''), group: r.group === true, who: r.who, localOnly: true }) }),
+    state: () => {
+      const view = s.state(), info = mail?.state() || null;
+      if (info && voice && view.ready && (view.imports?.rows || view.cover?.privates)) {
+        const link = voice.current();
+        if (link && link.who === view.who) {
+          info.welink = link.token;
+          view.mbti = require('../../core/company-assistant/annual-badges-mbti').view(s, link);
+        }
+      }
+      return { ...view, letter: info };
+    },
+    'mbti-start': r => require('../../core/company-assistant/annual-badges-mbti').analyze(s, r),
+    'mbti-remove': r => require('../../core/company-assistant/annual-badges-mbti').remove(s, r),
+    'letter-outline': r => require('../../core/company-assistant/annual-letter-welink').outline(s, r.who),
+    'letter-valid': r => mail?.valid(r.at) ? { ok:true } : { ok:false, error: STALE },
     'model-choices': async () => ({ ok: true, ...await require('../../core/company-assistant/annual-badges-agent').loadModelChoices(s.dataDir) }),
     'letter-start': r => {
       if (r.choice === undefined) s.agent = null; // 老入口核对的是助理此刻的选择
-      return { ok: true, letter: mail.start(String(r.agent || ''), r.choice, r.at) };
+      const include = r.welink ? { who: r.who, token: r.welink } : null;
+      return { ok: true, letter: mail.start(String(r.agent || ''), r.choice, r.at, include) };
     },
     'letter-cancel': () => { mail.cancel(); return { ok: true }; },
     'letter-remove': r => { mail.remove(r.at); return { ok: true }; },
     'letter-save': (r, event) => savePng(event, { png: r.png, name: r.name }, undefined, () => mail.valid(r.at), '这封信已经换了一封，请重新存图'),
+    'story-outline': r => require('../../core/company-assistant/annual-badges-reading').outline(s, r.who, String(r.account || '')),
     'story-start': r => ({ ok: true, job: s.startStory(r) }),
     'story-remove': r => { s.removeStory(r); return { ok: true }; },
     'greetings-start': r => ({ ok: true, job: s.startGreetings(r) }),
@@ -78,7 +111,7 @@ function registerBadgeStudioIpc(ipcMain, service, { fromMainWindowFrame, sendToR
     'qa-preview': r => s.previewQa(r),
     'qa-ask': r => ({ ok: true, job: s.startQa(r) }),
     'qa-remove': r => { s.removeQa(r); return { ok: true }; },
-    start: (r, event) => r.kind === 'story' ? { ok: true, job: s.startStory(r) } : (r.kind === 'person' && r.full === true && stripFor(event), { ok: true, job: s.start({ kind: ['person', 'merits', 'qa'].includes(r.kind) ? r.kind : 'top', account: String(r.account || ''), name: String(r.name || ''), group: r.group === true, model: r.model !== false, choice: r.choice, showDept: r.showDept !== false, full: r.full === true, who: r.who }) }),
+    start: (r, event) => r.kind === 'story' ? { ok: true, job: s.startStory(r) } : (r.kind === 'person' && r.full === true && r.choice?.mode !== 'local' && stripFor(event), { ok: true, job: s.start({ kind: ['person', 'merits', 'qa'].includes(r.kind) ? r.kind : 'top', account: String(r.account || ''), name: String(r.name || ''), group: r.group === true, model: r.model !== false, choice: r.choice, showDept: r.showDept !== false, full: r.full === true, who: r.who }) }),
     'refresh-report': r => ({ ok: true, job: s.refreshReport({ showDept: r.showDept !== false }) }),
     cancel: r => { s.cancel(String(r.id || '')); return { ok: true }; },
     remove: r => { s.remove(String(r.id || ''), String(r.who || '')); return { ok: true }; },
@@ -106,7 +139,7 @@ function registerBadgeStudioIpc(ipcMain, service, { fromMainWindowFrame, sendToR
     if (!run) return { ok: false, error: '不认识的操作' };
     try { return await run(request, event); }
     catch (e) {
-      if (['merits-start', 'merits-remove', 'qa-ask', 'qa-preview', 'qa-remove'].includes(request.action))
+      if (['mbti-start', 'mbti-remove', 'merits-start', 'merits-remove', 'qa-ask', 'qa-preview', 'qa-remove'].includes(request.action))
         return { ok: false, error: e.user ? e.message : '没有成功，请稍后重试。' };
       if (!e.user) console.warn('[annual-badges]', e.message);
       return { ok: false, error: e.user || /请|档案/.test(e.message) ? e.message : '没有成功，请稍后重试。' };

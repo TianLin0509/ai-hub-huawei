@@ -139,11 +139,16 @@ test('档案只补一个人：翻到服务器给不出为止，写进同一份�
   assert.equal(archive.job, null);
 });
 
-test('打开页面自动补记录：6 小时内补过、正在补都不重复', t => {
-  const { studio, archive } = setup(t); let n = 0, last = null;
-  archive.start = () => { n++; return Promise.resolve(); }; archive.status = () => ({ lastRun: last });
-  assert.equal(studio.opened(), true); last = { at: now - 3600000 }; assert.equal(studio.opened(), false);
-  last = { at: now - 7 * 3600000 }; archive.job = {}; assert.equal(studio.opened(), false); archive.job = null; assert.equal(studio.opened(), true); assert.equal(n, 2);
+test('直接打开或重新进入都不拉近期消息，只有主动选择才调用命令行', async t => {
+  const { studio, archive } = setup(t); let n = 0;
+  archive.start = () => { n++; return Promise.resolve(); };
+  assert.equal(studio.opened(), false);
+  await studio.checking;
+  assert.equal(studio.opened(), false);
+  await studio.checking;
+  assert.equal(n, 0);
+  studio.backfill(studio.state().who);
+  assert.equal(n, 1);
 });
 
 test('IPC 只认主窗口；只写选中的 PNG', async t => {

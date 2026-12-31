@@ -241,6 +241,7 @@ function driveOnce(conv, { who = null, list = false, max = 0, attended = false, 
     if (conv.group && !GROUP_LINK) return resolve({ ok: false, reason: 'no-group' });
     try { const root = workDir || path.join(require('node:os').tmpdir(), 'hub-welink-export'); sweep(root); fs.mkdirSync(root, { recursive: true }); dir = fs.mkdtempSync(path.join(root, 'x-')); active.add(dir); } catch { return resolve({ ok: false, reason: 'work-dir' }); }
     const args = [...PS_ARGS, '-Since', ymd(since), '-Out', dir];
+    if (conv.allChats) args.push('-AllChats');
     if (who) { args.push('-Scan'); try { fs.writeFileSync(path.join(dir, 'who.tsv'), who.map((w, i) => [i, w.id, w.name, w.uniqueName ? 1 : 0].map(v => String(v ?? '').replace(/[\t\r\n]/g, ' ')).join('\t')).join('\n')); } catch { cleanup(); return resolve({ ok: false, reason: 'work-dir' }); } }
     if (list) { args.push('-Scan', '-Roster'); if (max > 0) args.push('-Max', String(max)); }
     if (conv.at > 0) args.push('-FromAt', String(Math.round(conv.at)));
@@ -293,7 +294,7 @@ function driveOnce(conv, { who = null, list = false, max = 0, attended = false, 
         if (Number.isSafeInteger(raw?.[key]) && raw[key] >= 0) timing[key] = raw[key];
       }
       Object.assign(r, timing);
-      note(log, { ...timing, at: t0, ms: Date.now() - t0, kind: who || list ? 'scan' : 'one', ok: !!r.ok, stop: !!r.stop,
+      note(log, { ...timing, at: t0, ms: Date.now() - t0, kind: conv.allChats ? 'history' : who || list ? 'scan' : 'one', ok: !!r.ok, stop: !!r.stop,
         reason: r.reason, step, category: r.category, exitCode: r.exitCode, env: changed,
         line: Number.isSafeInteger(raw?.line) ? raw.line : undefined, by: r.by,
         pages: Number.isSafeInteger(raw?.pages) ? raw.pages : undefined, folder: r.folder, trace });
@@ -326,7 +327,7 @@ function driveOnce(conv, { who = null, list = false, max = 0, attended = false, 
         const step = x.slice(7);
         if (!writing && (step === 'file' || step === 'writing')) {
           writing = true; clearTimeout(timer);
-          timer = setTimeout(timedOut, 320000); timer.unref?.(); // 完整给文件 300 秒，再留收尾时间
+          timer = setTimeout(timedOut, conv.allChats ? 1820000 : 320000); timer.unref?.(); // 整批最多 30 分钟，单份 5 分钟，另留收尾时间
         }
         onStep?.(step);
       }
@@ -368,7 +369,7 @@ function driveOnce(conv, { who = null, list = false, max = 0, attended = false, 
       raw = r;
       if (!REASONS.has(r.reason)) r.reason = 'failed';
       if (!['left', 'error', 'mixed', 'closed', 'none'].includes(r.folder)) r.folder = '';
-      if (!['id', 'name', 'link'].includes(r.by)) r.by = '';
+      if (!['id', 'name', 'link'].includes(r.by) && !(conv.allChats && r.by === 'history')) r.by = '';
       if (!STEPS.has(r.step)) r.step = undefined;
       if (r.incomplete === true || r.reason === 'no-scrollbar') return finish({ ok: false, incomplete: true, stop: !!r.stop, reason: 'no-scrollbar' });
       if (r.ok && list) {
@@ -382,6 +383,10 @@ function driveOnce(conv, { who = null, list = false, max = 0, attended = false, 
         cleanup(); return finish(people ? { ok: true, people, cut } : { ok: false, reason: 'no-list' });
       }
       if (r.ok && who) { cleanup(); return finish({ ok: true, red: [].concat(r.red ?? []), seen: [].concat(r.seen ?? []) }); }
+      if (r.ok && conv.allChats) {
+        if (r.dateOk !== true || r.by !== 'history' || r.step !== 'done') return finish({ ok: false, reason: 'date-mismatch' });
+        return finish({ ok: true, dir, since, by: 'history', step: 'done', folder: r.folder || '' });
+      }
       if (r.ok) {
         // 文件名带姓名，驱动不输出；自己到临时目录里拿，得正好一个
         try { const found = fs.readdirSync(dir, { recursive: true }).filter(n => /\.txt$/i.test(n)); if (found.length !== 1) throw new Error('count'); const file = path.join(dir, found[0]);

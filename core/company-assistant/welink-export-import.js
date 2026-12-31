@@ -438,21 +438,49 @@ module.exports = { altId, alternateIds, adopt: (...a) => adopt(...a), digits, fi
 // 导出里得有本人的发言（换过号、别人的导出不收）；忽略名单里的会话一条不存（导出里的名字、档案名、通讯录名都核对）。
 // 返回 { ok, reason?, conv?, stats? }；reason：not-export 不是聊天记录导出 / no-self 没有本人发言 / unknown-conv 认不出是哪个会话 /
 // mismatch 和要导的会话对不上 / ignored 在忽略名单 / too-big 文件过大 / account 账号变了
-function importOne({ archive, owner, buf, fileName = '', target = null, isMine, excluded = () => false, now = Date.now(), since = 0, peer: want = '', self = '', own = false, verified = false, diag = {} }) {
+function importOne({ archive, owner, buf, fileName = '', category = '', target = null, isMine, excluded = () => false, now = Date.now(), since = 0, peer: want = '', self = '', own = false, historyOwner = false, verified = false, diag = {} }) {
   if (!buf || buf.length > MAX_BYTES) return { ok: false, reason: 'too-big' };
   const store = archive.imports(), sha = createHash('sha256').update(buf).digest('hex');
   const idx = store.loadIndex(owner);
   // 已导入过的同一份文件：手动选、自动认领时直接算完成；自动导出给了目标时仍要先核对目标（防止拿到别人的旧文件当成功）
-  if (idx.files?.[sha] && !target && !want) return { ok: true, dup: true, conv: idx.files[sha].conv, stats: idx.files[sha] };
+  if (idx.files?.[sha] && !category && !target && !want) return { ok: true, dup: true, conv: idx.files[sha].conv, stats: idx.files[sha] };
   const parsed = parse(buf);
   diag.rows = parsed.rows.length;
   if (!parsed.rows.length) return { ok: false, reason: 'not-export' };
   if (self) for (const r of parsed.rows) if (norm(r.account) === norm(self)) r.account = owner;
-  // 只潜水、没说过话的群：Hub 自己按群号导的、文件名里的群号也一致，才放过
-  if (!parsed.rows.some(r => r.account && isMine(r.account)) && !(own && target?.group && groupNo(fileName) === String(target.id))) return { ok: false, reason: 'no-self' };
+  // 手选的记录始终要求本人发言。本人客户端刚导出的实名群号可认领只看没发言的群。
+  const groupFile = category === 'fixed' || category === 'discussion';
+  const numbered = groupFile && /^\d{5,20}$/.test(groupNo(fileName));
+  if (!parsed.rows.some(r => r.account && isMine(r.account)) && !(historyOwner && numbered && !target) && !(own && target?.group && groupNo(fileName) === String(target.id))) return { ok: false, reason: 'no-self' };
   const aIdx = archive.loadIndex(owner);
-  let conv = identify({ rows: parsed.rows, fileName, index: aIdx, isMine, target, verified: own && verified, diag, archived: id => archive.read(owner, id) });
+  // 整目录导出的群可能不在近期档案里。只认明确分类和完整群号，不根据发言人数猜群。
+  if (groupFile && !target && !numbered) return { ok: false, reason: 'unknown-conv' };
+  // 只有本人发言的私聊，只有本次直接导出的联系人目录和完整的账号能确定收件人。
+  if (category === 'person' && historyOwner && !target && parsed.rows.every(r => !r.account || isMine(r.account) || notice(r))) {
+    const account = tagOf(fileName);
+    if (/^(?:[a-z]\d{8}|[a-z]{2,4}\d{6,8})$/i.test(account) && !isMine(account) &&
+        ![aIdx, idx].some(v => v.convs[account]?.group === true)) {
+      const name = fileName.replace(/\s*[(（][a-z0-9]+[)）](?:\(\d{1,3}\))?\.txt$/i, '').trim().slice(0, 100);
+      if (name) target = { id: account, name, group: false };
+    }
+  }
+  if (groupFile && !target) {
+    const id = groupNo(fileName);
+    if (id) {
+      if (isMine(id) || [aIdx, idx].some(v => v.convs[id]?.group === false)) return { ok: false, reason: 'mismatch' };
+      const name = fileName.replace(/\.txt$/i, '').replace(/\s*\(\d{1,3}\)$/, '').trim().replace(/[(（]\d+[)）]$/, '').trim().slice(0, 100);
+      target = { id, name: aIdx.convs[id]?.name || name || id, group: true };
+    }
+  }
+  let conv = identify({ rows: parsed.rows, fileName, index: aIdx, isMine, target, verified: (own && verified) || (historyOwner && category === 'person' && !!target), diag, archived: id => archive.read(owner, id) });
   if (!conv) return { ok: false, reason: target ? 'mismatch' : 'unknown-conv' };
+  if ((category && groupFile !== !!conv.group) || (category && !conv.group && !require('./identity').safeAccount(conv.id))) return { ok: false, reason: 'mismatch' };
+  if (category === 'person') {
+    const explicit = tagOf(fileName) || groupNo(fileName);
+    // 只允许七位文件名补回正文中已查实的 wx 前缀，八位员工号和不同前缀仍拒绝。
+    const shortWx = /^\d{7}$/.test(explicit) && /^[a-z]?wx\d{7}$/i.test(conv.id) && fits(digits(conv.id), explicit);
+    if (explicit && /^[a-z]{0,4}\d{5,12}$/i.test(explicit) && !shortWx && !samePeer(explicit, conv.id)) return { ok: false, reason: 'mismatch' };
+  }
   if (target?.fromList && /^wx/i.test(conv.id)) {
     const tag = fullWx(conv.id, tagOf(fileName) || groupNo(fileName));
     const writers = new Set(parsed.rows.filter(r => r.account && !isMine(r.account) && !notice(r))
@@ -480,6 +508,12 @@ function importOne({ archive, owner, buf, fileName = '', target = null, isMine, 
   if (want && (conv.group || ![conv.id, conv.alt, ...(conv.alts || [])].some(id => id && fits(want, id)))) { diag.subReason = 'want-digits'; return { ok: false, reason: 'mismatch' }; }
   if (target && idx.files?.[sha] && idx.files[sha].conv !== h16(conv.id)) { diag.subReason = 'file-owner'; return { ok: false, reason: 'mismatch' }; }
   if (!conv.group) conv = { ...conv, id: archive.keyOf(aIdx, conv.id) };
+  if (category) {
+    const previous = idx.convs[conv.id];
+    if ((previous && (previous.group !== !!conv.group || (previous.category && previous.category !== category))) ||
+        (aIdx.convs[conv.id] && aIdx.convs[conv.id].group !== !!conv.group) ||
+        (idx.files?.[sha] && idx.files[sha].conv !== h16(conv.id))) return { ok: false, reason: 'mismatch' };
+  }
   // 对方账号写法不同、但已确认是同一位的，统一成档案里的写法再对照
   const writers = new Map(), asPeer = new Map();
   if (!conv.group) for (const r of parsed.rows) if (r.account && !isMine(r.account)) {
@@ -494,6 +528,17 @@ function importOne({ archive, owner, buf, fileName = '', target = null, isMine, 
   const names = [listName, conv.name, aIdx.convs[conv.id]?.name, aIdx.names?.[conv.id], peerName, String(fileName).replace(/\.[^.]+$/, '')].filter(Boolean);
   if (excluded(conv.id, { name: names[0] || '', group: !!conv.group }) || names.some(n => excluded(conv.id, { name: n, group: !!conv.group })) || [...writers].some(([id, name]) => excluded(id, { name: name || names[0] || '', group: false }))) return { ok: false, reason: 'ignored' };
   if (archive.owner() !== owner) return { ok: false, reason: 'account' };
+  if (category && idx.files?.[sha]) {
+    const existing = idx.convs[conv.id];
+    if (!existing) return { ok: false, reason: 'mismatch' };
+    const mark = idx.files[sha];
+    if (!existing.category || (since > 0 && (!mark.since || since < mark.since))) {
+      existing.category = category;
+      if (since > 0) mark.since = Math.min(mark.since || since, since);
+      store.saveIndex(owner, idx);
+    }
+    return { ok: true, dup: true, group: !!conv.group, conv: idx.files[sha].conv, stats: idx.files[sha] };
+  }
   const { rows, stats } = plan(archive.read(owner, conv.id), parsed.rows, { isMine, peer: conv.group ? '' : conv.id, convId: conv.id, names: aIdx.names || {} });
   // 先记下导入文件原来的长度：索引写失败就把这次追加的行截掉，不留没登记的正文
   const file = store.file(owner, conv.id);
@@ -502,6 +547,7 @@ function importOne({ archive, owner, buf, fileName = '', target = null, isMine, 
   let added = 0;
   try { added = store.append(owner, conv.id, rows); } catch (e) { undo(); throw e; } // 追加写到一半失败（磁盘满）也截回去
   const m = idx.convs[conv.id] || { name: names[0] || '', group: !!conv.group };
+  if (category) m.category = category;
   m.names = [...new Set([...(m.names || [m.name]), ...names].filter(Boolean))].slice(-50); // 用过的名字都留着：忽略其中任何一个都算
   const peerAlts = conv.group ? [] : [...new Set([conv.alt, ...(conv.alts || []), ...writers.keys()].filter(a => a && !isMine(a) && norm(a) !== norm(conv.id)).map(norm))];
   if (peerAlts.length) m.alts = [...new Set([...(m.alts || []), ...peerAlts])].slice(-10);
@@ -548,7 +594,7 @@ function findExports(documents, { maxFiles = 2000 } = {}) {
       if (out.length >= maxFiles) return;
       const p = path.join(dir, d.name);
       if (d.isDirectory() && depth < 2) walk(p, depth + 1);
-      else if (d.isFile() && /\.txt$/i.test(d.name)) { try { const st = fs.statSync(p); out.push({ path: p, name: d.name, size: st.size, mtimeMs: st.mtimeMs }); } catch { /* 刚被删 */ } }
+      else if (d.isFile() && /\.txt$/i.test(d.name)) { try { const st = fs.statSync(p); out.push({ path: p, name: d.name, category: require('./welink-history').category(p), size: st.size, mtimeMs: st.mtimeMs }); } catch { /* 刚被删 */ } }
     }
   };
   for (const t of tops) walk(path.join(documents, t.name), 1);

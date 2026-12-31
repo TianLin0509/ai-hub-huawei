@@ -687,7 +687,10 @@ test('零私聊时不论消息服务是否在线都可以直接读列表，单�
     const v = s.state();
     assert.equal(v.ready, true); assert.equal(v.cliDown, state !== 'online');
     if (v.cliDown) {
-      assert.equal(s.fill(), false);
+      const sync = t.mock.method(x.service.archive, 'start', async () => {});
+      assert.equal(s.opened(), false);
+      await s.checking;
+      assert.equal(sync.mock.callCount(), 0, '桌面端可用时，打开年度徽章不启动近期同步');
       for (const id of ['a00123456', '00123456']) assert.equal((await s.search(id)).people[0].account, id);
     }
     const calls = [];

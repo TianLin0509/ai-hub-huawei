@@ -4384,7 +4384,15 @@ async function loadSessionHistoryToOverlay(sessionId, opts = {}) {
   const run = loadSessionHistoryToOverlayUnserialized(sessionId, opts);
   fullLoads.set(sessionId, run);
   try { return await run; }
-  finally { if (fullLoads.get(sessionId) === run) fullLoads.delete(sessionId); }
+  finally {
+    if (fullLoads.get(sessionId) === run) {
+      fullLoads.delete(sessionId);
+      // A full history mount may have replaced the optimistic queue bubbles.
+      if (sessionId===activeSessionId && currentView==='card' &&
+          sessions.get(sessionId)?.nativeRuntime?.queued?.some(entry=>entry.dshQueue) &&
+          typeof updateFloatingBarState==='function') updateFloatingBarState();
+    }
+  }
 }
 
 async function loadSessionHistoryToOverlayUnserialized(sessionId, opts = {}) {
@@ -7328,6 +7336,12 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       const result = await window.__hubOpenBackstage?.(sessionId);
       if (!result?.ok) throw new Error('没能切到后台终端，请点顶栏的「后台」');
     },
+    queueVisible: () => activeSessionId===sessionId && currentView==='card',
+    queueBubble: (entry,row) => {
+      if (activeSessionId!==sessionId || currentView!=='card') return null;
+      const card=mountOptimisticUserCard(sessionId,entry.preview,sessions.get(sessionId)?.kind,{clientSubmissionId:entry.id});
+      return channelUi.markDshQueued(card,entry,row) ? card : null;
+    },
     // CodeAgent-Lite 排队消息「撤回」：原文放回输入框（已有草稿就接在后面），光标放到末尾。
     restoreDraft: text => {
       const current = readContenteditablePlainText(inputBox).trim();
@@ -8781,7 +8795,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       if (delivery.status === 'confirmed' || delivery.status === 'content-mismatch') return;
       // DSH 执行中插话：原生 user/message 可能要等当前步骤结束才落盘，不能把
       //   这句话当成「已在执行」的空等。气泡先标「插话」，终端与卡片都如实显示。
-      if (result?.sendStatus === 'steered') {
+      if (result?.sendStatus === 'steered' && session?.runtimeBackend !== 'acp') {
         const head = optimisticCard && optimisticCard.querySelector && optimisticCard.querySelector('.turn-head');
         if (head && !head.querySelector('.turn-steer-chip')) {
           const chip = document.createElement('span');

@@ -14,7 +14,7 @@
 #  - 只在本机运行；输出只有步骤名和结果，不含会话内容、人名和账号。
 # 坐标都按界面上认出的文字和图标间距推算（u ＝ 界面缩放），不写死像素。
 # -SelfTest：跑让路、日历、图标识别的场景（单测 tests/unit-20261223-welink-export-driver-gate.test.js 调用），不碰真实窗口。
-param([string]$Name='', [string]$Id='', [string]$Since='', [string]$Out='', [switch]$Group,[switch]$ByName, [string]$Link='', [switch]$Scan, [switch]$Roster, [int]$Max=0, [int]$FromAt=0, [switch]$Attended, [switch]$Visible, [switch]$Raise, [switch]$SelfFront, [uint32]$PrevInput=0, [switch]$Warm, [double]$Scale=0,[string]$WarmKey,[string]$OwnPids,[switch]$Probe, [switch]$SelfTest, [switch]$Worker)
+param([string]$Name='', [string]$Id='', [string]$Since='', [string]$Out='', [switch]$AllChats, [switch]$Group,[switch]$ByName, [string]$Link='', [switch]$Scan, [switch]$Roster, [int]$Max=0, [int]$FromAt=0, [switch]$Attended, [switch]$Visible, [switch]$Raise, [switch]$SelfFront, [uint32]$PrevInput=0, [switch]$Warm, [double]$Scale=0,[string]$WarmKey,[string]$OwnPids,[switch]$Probe, [switch]$SelfTest, [switch]$Worker)
 if($Visible){ $Attended=$true }
 # 姓名和工号走环境变量，不出现在进程命令行里
 if(!$Name){ $Name=[string]$env:WLDRV_NAME; $Id=[string]$env:WLDRV_ID }; $Alt=[string]$env:WLDRV_ALT; $env:WLDRV_NAME=$null; $env:WLDRV_ID=$null; $env:WLDRV_ALT=$null
@@ -604,6 +604,7 @@ function Warm-ScaleOk([bool]$hasToolbar,[bool]$hasAdv,[double]$navX,[double]$wan
 function Skip-Nav($toolbar,$restored,$moved,$scanning){ $toolbar -and !$restored -and !$moved -and !$scanning }
 # 只有文件增长才重置 60 秒预算，不能靠改时间戳无限延长。
 function File-Budget($elapsed,$progress){ $elapsed -lt 300000 -and $elapsed-$progress -lt 60000 }
+function History-Budget($elapsed,$progress){ $elapsed -lt 1800000 -and $elapsed-$progress -lt 180000 }
 function Stable-File([long]$elapsed,$popped){ $elapsed -ge 4500 -or ($elapsed -ge 250 -and (& $popped)) }
 function Until([int]$ms,[scriptblock]$test,[int]$tick=40){ $end=[DateTime]::UtcNow.AddMilliseconds($ms); do{ Ok; $r=& $test; if($null -ne $r){ return $r }; Rest $tick } while([DateTime]::UtcNow -lt $end); $null }
 # 一次等待一份记录。每次点击后重新进入，窄条、整窗和日期多倍率各自独立。
@@ -625,6 +626,46 @@ function Until-Date($ms,$recognize,[switch]$keep){
   }
 }
 # 导出的文件写完没有。$w 是跨多次查看要记住的东西（上次的大小、从什么时候起没变），放在哈希表里：代码块里直接赋值传不出来
+# 全部会话会陆续写出很多文件。只有本次目录出现完成窗口且数量、大小和更新时间稳定，才交给导入。
+# 仅在实测的四行格式框里确认 TXT。对照下方三行，排除图标、底色或备份格式被选中。
+function History-Radio($image,$txt,$title,$factor,[switch]$Selected){
+  $x=[int]($title.X+7*$factor); $y=[int]$txt.Y
+  if($factor -lt 0.9 -or $factor -gt 4 -or [Math]::Abs(($txt.L-$x)/$factor-49) -gt 9 -or
+     [Math]::Abs(($y-$title.Y)/$factor-110) -gt 9){ return $false }
+  $r=[int](10*$factor)
+  if($x -lt $r -or $x+$r -ge $image.Width -or $y -lt $r -or $y+154*$factor -ge $image.Height){ return $false }
+  $chosen=-1
+  foreach($i in 0..3){
+    $cy=[int]($y+48*$i*$factor); $blue=0; $ink=0
+    for($xx=$x-$r;$xx -le $x+$r;$xx++){for($yy=$cy-$r;$yy -le $cy+$r;$yy++){
+      $c=$image.GetPixel($xx,$yy)
+      if($c.B -gt 160 -and $c.B-$c.R -gt 60){ $blue++ }
+      if($c.R -lt 238){ $ink++ }
+    }}
+    if($ink -lt 9*$factor*$factor){ return $false }
+    if($blue -gt 30*$factor*$factor){
+      if($chosen -ne -1 -or $blue -gt 170*$factor*$factor){ return $false }
+      $chosen=$i
+    }
+  }
+  if($Selected){ return ($chosen -eq 0) }
+  if($chosen -lt 0){ return $false }
+  ,@($x,$y)
+}
+function History-Written($w,$dir,$popped){
+  $a=@(Get-ChildItem -LiteralPath $dir -File -Filter *.txt -Recurse -ErrorAction Stop)
+  if(& $popped){ $w.opened=$true }
+  if(!$a.Count){ return $false }
+  $total=[long]0; $last=[long]0
+  foreach($f in $a){ $total+=$f.Length; $last=[Math]::Max($last,$f.LastWriteTimeUtc.Ticks) }
+  if($null -eq $w.first){ $w.first=$w.clock.ElapsedMilliseconds }
+  if($w.size -ne $total -or $w.count -ne $a.Count -or $w.stamp -ne $last){
+    $w.size=$total; $w.count=$a.Count; $w.stamp=$last; $w.progress=$w.clock.ElapsedMilliseconds; $w.same.Restart(); return $false
+  }
+  if(!$total -or $w.same.ElapsedMilliseconds -lt 3500 -or !$w.opened){ return $false }
+  try{ [IO.File]::Open(($a | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).FullName,'Open','Read','None').Dispose() }catch{ return $false }
+  $true
+}
 function Written($w,$dir,$popped){
   $a=@(Get-ChildItem -LiteralPath $dir -Recurse -File -Filter *.txt -ErrorAction SilentlyContinue)
   if($w.clock -and $a.Count -and $null -eq $w.first){ $w.first=$w.clock.ElapsedMilliseconds }
@@ -1072,7 +1113,7 @@ function Invoke-Probe(){
   Out-Result $reply
 }
 function Invoke-Export {
-  param([string]$Name,[string]$Id,[string]$Alt,[string]$Since,[string]$Out,[switch]$Group,[switch]$ByName,[string]$Link,[switch]$Scan,[switch]$Roster,[int]$Max,[int]$FromAt,[switch]$Attended,[switch]$Visible,[switch]$Raise,[switch]$SelfFront,[uint32]$PrevInput,[switch]$Warm,[double]$Scale,[string]$WarmKey,[string]$OwnPids)
+  param([string]$Name,[string]$Id,[string]$Alt,[string]$Since,[string]$Out,[switch]$AllChats,[switch]$Group,[switch]$ByName,[string]$Link,[switch]$Scan,[switch]$Roster,[int]$Max,[int]$FromAt,[switch]$Attended,[switch]$Visible,[switch]$Raise,[switch]$SelfFront,[uint32]$PrevInput,[switch]$Warm,[double]$Scale,[string]$WarmKey,[string]$OwnPids)
 $script:english=$false; $script:u=0
 $mainW=$histW=$mainToolbar=$histU=$rxU=$dpiMain=$dpiHist=$null
 $script:made=@{ hist=[IntPtr]::Zero; dlg=[IntPtr]::Zero; fold=[IntPtr]::Zero; moved=$null; normal=$null }
@@ -1098,13 +1139,20 @@ try{
   # 可见模式（有右下角进度与暂停卡片）不再因键鼠活动或 WeLink 在前台自动打断，由本人需要时手动点「暂停 / 停止」
   if(Test-Path -LiteralPath (Join-Path $Out 'stop')){ Quit 'aborted' $true }
   $r=$gate.Begin(); if($r -ne 'ok'){ Quit $r $true }
-  if((!$Name -and !$Scan -and !$Group -and !$Link) -or $Since -notmatch '^\d{4}-\d{2}-\d{2}$' -or !$Out -or !(Test-Path -LiteralPath $Out -PathType Container)){ Quit 'args' }
+  if((!$AllChats -and !$Name -and !$Scan -and !$Group -and !$Link) -or $Since -notmatch '^\d{4}-\d{2}-\d{2}$' -or !$Out -or !(Test-Path -LiteralPath $Out -PathType Container)){ Quit 'args' }
   $from=[datetime]::ParseExact($Since,'yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture); $to=(Get-Date).Date
   try{ Init-Ocr }catch{ Quit 'no-ocr' $true }; $script:u=1.0
   # 1 主窗口：可以被挡住；最小化的先不激活地还原、放到最底下，做完再最小化回去；收进托盘的不行
   $step='window'; $unfolded=$false
   # 设置、转发这类小窗也可能开着，主窗口反而最小化了：按没最小化时的大小挑最大的那个
   $main=@(Main-Window)
+  if($AllChats){
+    # 整批导出不按人点聊天标题，必须只有一个客户端实例可供确认。
+    $clients=@(Get-CimInstance Win32_Process -Filter "Name='WeLinkPC.exe'" -ErrorAction Stop | Where-Object SessionId -eq ([WLDrv.RealSys]::MY_SID))
+    if(!$clients.Count){ Quit 'not-running' $true }
+    if(@($clients | Where-Object { $_.ParentProcessId -notin $clients.ProcessId }).Count -ne 1 -or
+       ($main.Count -gt 0 -and [WLDrv.Win]::Owner($main[0].h) -notin $clients.ProcessId)){ Quit 'other-window' $true }
+  }
   if($main.Count -and [WLDrv.Win]::IsIconic($main[0].h)){
     $unfolded=$true; $m0=$main[0].h; Ok
     if($Visible){ [WLDrv.Win]::Unfold($m0,$true) }
@@ -1158,6 +1206,25 @@ try{
       }
     }
   } finally { $mainSnap.Dispose() }
+  if($AllChats){
+    if($Scan -or $Group -or $Link -or $Warm){ Quit 'args' }
+    if(!$nav){ $nav=Until 3000 { Nav-Find $mainW $mainWide $mainTall } }
+    if(!$nav){ Quit 'no-nav' }
+    $script:u=$nav.X/32.0; $u=$script:u
+    if($u -lt 0.9 -or $u -gt 4 -or $nav.Y -lt 108*$u -or $nav.Y -gt 148*$u){ Quit 'scale' }
+    $rail=@(Read-Area $mainW 0 0 ([int]($u*62)) ([int]($u*370)) | Where-Object { $_.T -in '邮件','会议','云空间','通讯录' })
+    if(!$rail.Count){ Quit 'no-nav' }
+    $step='history'
+    Tap $mainW @($nav.X,($nav.Y-90*$u))
+    $menuItem=Until 3500 {
+      $menu=@(Read-Area $mainW 0 0 ([int]($u*450)) ([int]($u*465)) $false 1.25)
+      $items=@($menu | Where-Object { $_.T -eq '聊天记录' -and $_.X -gt 62*$u -and $_.X -lt 230*$u -and $_.Y -lt 230*$u })
+      if($items.Count -eq 1 -and @($menu | Where-Object { $_.T -in '状态','收藏','设置','帮助与反馈','退出登录' -and $_.Y -gt $items[0].Y }).Count -ge 2){ $items[0] }
+    }
+    if(!$menuItem -or @(Hists).Count){ Quit 'no-advanced' }
+    $script:asked=$true; Tap $mainW @($menuItem.X,$menuItem.Y)
+    $hit=@{by='history'}
+  }else{
   if($warmOk){
     $script:u=$Scale; $script:facts.warm=1
     $u=$script:u
@@ -1437,6 +1504,8 @@ try{
     Confirm-Chat $snap ([int]($mainWide-340*$u))
   }finally{ $snap.Dispose() }
   $script:asked=$true; Tap $mainW @($go.X,$go.Y)
+  # 单会话的历史入口到此结束，下面两种入口共用同一个导出窗口。
+  }
   $script:waitingHist=$false
   $histW=Until 9000 { $a=@(Hists); if($a.Count){ $a[0] } }
   if(!$histW){ Quit 'no-history-window' }
@@ -1462,7 +1531,15 @@ try{
   if(!$dlg){ Quit 'no-export-dialog' }
   if($histU -lt 1.25 -and $dlgPoll.n % 4 -eq 0){ $dialogZoom=1.5 }
   $titleHit=@($dlg | Where-Object { $_.T -match '导出聊天信息' } | Select-Object -First 1); $titleY=if($titleHit.Count){ [int]$titleHit[0].Y }else{ 0 }
-  $txt=@($dlg | Where-Object { $_.T -match '^TXT' } | Sort-Object X)[0]; Tap $histW @($txt.X,$txt.Y); Rest 150
+  $txt=@($dlg | Where-Object { $_.T -match '^TXT' } | Sort-Object X)[0]
+  if($AllChats){
+    Rest 250
+    $frame=[WLDrv.Win]::Shot($histW); if(!$frame){ Quit 'window' }
+    try{ $dot=History-Radio $frame $txt $titleHit[0] $histU }finally{ $frame.Dispose() }
+    if(!$dot){ Quit 'no-export-dialog' }
+    Tap $histW $dot
+  }else{ Tap $histW @($txt.X,$txt.Y) }
+  Rest 150
   # 7 日期：开始＝年初，结束＝今天；读回来两头都对才继续
   $step='date'
   $inv=[Globalization.CultureInfo]::InvariantCulture; $f0=$from.ToString('yyyy/MM/dd',$inv); $f1=$to.ToString('yyyy/MM/dd',$inv); $wantMon=$from.ToString('yyyy/MM/',$inv)
@@ -1542,6 +1619,15 @@ try{
     }
     if($c){
     $want=$from.Year*12+$from.Month-1
+    # 当月在右栏时，Day 会自动使用右栏，不需要向前翻页。
+    if($AllChats -and $c.m -eq $want-2){
+      # 初始选中三个月前的月初。在右栏再往后一个月时，先核对右翻后的两个月份。
+      $p=[WLDrv.Find]::Prev($c.l,$c.r,$c.y,$false)
+      Tap $histW @(($c.r+$c.l-$p[0]),$p[1])
+      $c=Until-Date 3000 { $look=& $cal; if($look -and $look.m -eq $want-1){ $look } }
+      if(!$c){ Quit 'calendar' }
+    }
+    if($AllChats -and $c.m -eq $want-1){ $want=$c.m }
     # 差几格就连着翻几格，翻完只读月份那一条核对；丢了点击、没翻到位的，下面再一格一格补
     $band={ param([Drawing.Bitmap]$frame=$null) $legacyOcr=$true; $a=@(Read-Area $histW ([int]($histSize[0]*0.18)) ([int]($c.y-20*$histU)) ([int]($histSize[0]*0.82)) ([int](40*$histU)) $false $(if($histU -ge 2){1.0}else{2.0}) 1 $frame | ForEach-Object { $k=[WLDrv.Find]::Month($_.T); if($k -ge 0){ [pscustomobject]@{x=$_.X;m=$k} } } | Sort-Object x); if($a.Count -ge 2 -and $a[-1].m -eq $a[0].m+1){ @{l=$c.l;r=$c.r;y=$c.y;m=$a[0].m} } }
     $monthHash={ [WLDrv.Pix]::CropHash($sSnap,[int]($histSize[0]*0.18),[int]($c.y-20*$histU),[int]($histSize[0]*0.82),[int](40*$histU)) }
@@ -1584,6 +1670,11 @@ try{
         $okTitle=$false
         if($titleY -gt 0){ $okTitle=@(Read-Area $histW ([int]($histSize[0]*0.18)) ([int][math]::Max(0,$titleY-26*$histU)) ([int]($histSize[0]*0.64)) ([int](52*$histU)) $false 0 1 $cSnap | Where-Object { $_.T -match '导出聊天信息' }).Count -gt 0 }
         if(!$okTitle){ $okTitle=@(& $read $cSnap $dialogZoom | Where-Object { $_.T -match '导出聊天信息' }).Count -gt 0 }
+        if($okTitle -and $AllChats){
+          if(!(History-Radio $cSnap $txt $titleHit[0] $histU -Selected)){ Quit 'no-export-dialog' }
+          $readBack=& $seenAt $bandY $false $cSnap
+          if(!$readBack.Contains($f0) -or !$readBack.Contains($f1)){ Quit 'date-mismatch' }
+        }
         if($okTitle){ ,@([int](($q[0]+$q[2])/2),[int](($q[1]+$q[3])/2)) }
       }
     } finally { if($ownButtonFrame){ $cSnap.Dispose() } }
@@ -1620,12 +1711,14 @@ try{
   $w=@{size=[long]-1;high=0;progress=0;clock=[Diagnostics.Stopwatch]::StartNew();same=[Diagnostics.Stopwatch]::StartNew()}
   while($true){
     Ok
-    if(!(File-Budget $w.clock.ElapsedMilliseconds $w.progress)){ Quit 'no-file' }
-    $ready=Written $w $Out { if(![WLDrv.Win]::HasExplorer()){ return $false }; Popped { Folder-Windows } $root }
+    $inTime=if($AllChats){ History-Budget $w.clock.ElapsedMilliseconds $w.progress }else{ File-Budget $w.clock.ElapsedMilliseconds $w.progress }
+    if(!$inTime){ Quit 'no-file' }
+    if($AllChats){ $ready=History-Written $w $Out { Popped { Folder-Windows } $root } }
+    else{ $ready=Written $w $Out { if(![WLDrv.Win]::HasExplorer()){ return $false }; Popped { Folder-Windows } $root } }
     if($null -ne $w.changed){ $script:facts.txtStopMs=$w.changed }
     if($null -ne $w.first){ $script:facts.txtFirst=$w.first }
     if($ready){ $script:facts.txtReady=$w.clock.ElapsedMilliseconds-$w.first; break }
-    Rest 100
+    if($AllChats){ Rest 800 }else{ Rest 100 }
   }
   $script:doneInput=$real.LastInput()
   $result=@{ ok=$true; dateOk=$true; by=$hit.by; verified=(!$Group -and (($Link -and $there -in 'id','id+','alt') -or (!$Link -and $hit.by -eq 'id' -and $there -in 'id','id+'))); step='done'; scale=[math]::Round($script:u,4); warmKey=$mainKey }

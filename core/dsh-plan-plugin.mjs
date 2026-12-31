@@ -10,6 +10,68 @@ export function apply(ctx) {
 
 export function install(ctx, channel) {
   const pending = new Map();
+  // Only an open root turn can receive steering. The token prevents a delayed
+  // click from waking an idle agent or injecting into its next turn.
+  const turns = new Map();
+  // DSH restores inbox splices from its own journal before it drives the
+  // agent. Hub retains these drafts separately and never replays them.
+  ctx.on('agent/created', ({agent}) => {
+    if (agent.session?.header?.origin === 'subagent') return;
+    const inbox=agent.inbox;
+    if (typeof inbox?.remove !== 'function') return;
+    for (const m of [...(inbox.nextStep || []), ...(inbox.nextTurn || [])]) {
+      if (typeof m.id === 'string' && m.id.startsWith('hub-steer:')) inbox.remove(m.id);
+    }
+  }, {global:true});
+  ctx.on('session/event', (session, event) => {
+    const sessionId = String(session.id);
+    if (session.header?.origin === 'subagent') return;
+    if (event.type === 'turn/start') {
+      const agent = ctx.agents.get(sessionId);
+      if (typeof agent?.steer !== 'function' || typeof agent.inbox?.remove !== 'function' || !Array.isArray(agent.inbox.nextTurn) || !Array.isArray(agent.inbox.nextStep)) return;
+      const token = randomUUID();
+      turns.set(sessionId,{agent, token, ids:new Set(), written:new Set()});
+      send({type:'running', sessionId, token, at:Date.now()});
+      return;
+    }
+    const turn = turns.get(sessionId);
+    if (!turn) return;
+    const {ids, token, agent} = turn;
+    // Inbox claim can roll back. Even user/message precedes the model call.
+    // Acknowledge only once a reply for that same step has been committed.
+    if (event.type === 'step/start') {
+      turn.step = event.data.step;
+      turn.number = event.data.turn;
+      turn.written.clear();
+    }
+    if (event.type === 'user/message' && ids.has(event.data.id)) {
+      turn.written.add(event.data.id);
+      // The native journal now supplies this message on every continuation,
+      // even if the current model response is aborted. Never offer to resend.
+      send({type:'recorded',sessionId,token,id:event.data.id});
+    }
+    if (event.type === 'assistant/message' && !event.data.interrupted &&
+        turn.step !== undefined && event.data.turn === turn.number && event.data.step === turn.step) {
+      for (const id of turn.written) {
+        ids.delete(id);
+        send({type:'read', sessionId, token, id});
+      }
+      turn.written.clear();
+    }
+    if (event.type === 'turn/end') {
+      turns.delete(sessionId);
+      // session/event runs inside append(). inbox.remove itself appends a
+      // splice, so wait until the current synchronous append has returned.
+      queueMicrotask(() => {
+        try {
+          for (const id of ids) agent.inbox.remove(id);
+          send({type:'ended', sessionId, token});
+        } catch {
+          send({type:'cleanupFailed', sessionId, token});
+        }
+      });
+    }
+  }, {global:true});
   const send = data => {
     if (!channel.connected) return;
     channel.send({ hub:'dsh-plan', ...data }, error => { if (error) disconnect(); });
@@ -19,6 +81,30 @@ export function install(ctx, channel) {
   }
   function message(m) {
     if (m?.hub !== 'dsh-plan') return;
+    if (m.type === 'steer') {
+      const {id, sessionId, token, text} = m;
+      const turn = turns.get(sessionId);
+      if (turn && turn.token === token && turn.agent.status === 'running'
+          && ctx.agents.get(sessionId) === turn.agent && typeof text === 'string' && text.trim()) {
+        turn.ids.add(id);
+        try {
+          turn.agent.steer({id,role:'user',content:[{type:'text',text}],source:{kind:'user'}});
+          // A cancelled turn may divert input to the next turn. Never allow
+          // a second automatic delivery after returning a draft to the user.
+          if (!turn.agent.inbox.nextTurn.some(item=>item.id===id)) return;
+        } catch {
+          // A failed append can leave a partially enqueued message.
+        }
+        try { turn.agent.inbox.remove(id); }
+        catch {
+          send({type:'cleanupFailed',sessionId,token});
+          return;
+        }
+        turn.ids.delete(id);
+      }
+      send({type:'rejected',id,sessionId,token});
+      return;
+    }
     if (m.type === 'answer') return pending.get(m.id)?.(m);
     if (m.type !== 'set' || typeof m.active !== 'boolean') return;
     const { id, sessionId } = m;

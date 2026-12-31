@@ -1697,5 +1697,7 @@
   "打开这个会话的后台终端，看 CodeAgent 停在哪里": "Open this session's terminal to see where CodeAgent is",
   "软件内登录": "Sign in inside app",
   "上个版本漏加载的 {0} 个历史会话已经找回，左侧可以照常打开。": "Recovered {0} historical session(s) missed by the previous version. You can open them from the sidebar as usual.",
-  "历史会话列表尚未加载完成，暂不重启以免覆盖数据": "Session history has not finished loading yet; skipping restart to avoid overwriting data"
+  "历史会话列表尚未加载完成，暂不重启以免覆盖数据": "Session history has not finished loading yet; skipping restart to avoid overwriting data",
+  "等待 DSH 在当前步骤结束后读取": "DSH will read this after the current step",
+  "当前轮结束后发送": "Sends after the current turn ends"
 }

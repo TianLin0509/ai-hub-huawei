@@ -29,7 +29,7 @@ function nativeTranscriptTurns(threadId, turns) {
         .map(i=>({type:'image',path:i.path || null,url:i.url || null}));
       const raw=(item.content || []).filter(i=>i.type==='text').map(i=>i.text).join('\n');
       const text=displayUserText(raw) || (!raw.trim() && attachments.length ? '[图片]' : '');
-      if(text)cards.push({id:threadId+':'+item.id,role:'user',text,ts,source:BACKEND,clientSubmissionId:item.clientId,
+      if(text)cards.push({id:threadId+':'+item.id,role:'user',text,ts,source:BACKEND,clientSubmissionId:item.clientId,...(item.steer ? {steer:true}:{}),
         displayTurnKey:threadId+':'+turn.id,itemOrder,attachments,...hubAttachedFields(raw),...(item.hubNotice ? {hubNotice:String(item.hubNotice)} : {})});
     }
     const messages=items.filter(i=>i.type==='agentMessage');

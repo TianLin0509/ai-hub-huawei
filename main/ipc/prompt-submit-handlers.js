@@ -25,14 +25,22 @@ const CODEAGENT_SEND_TIMEOUT_MS = 120000;
 //   分块投喂下两条 payload 会交错成一团乱码 —— 这是分块引入的新风险，入口挡掉。
 const _queues = new Map();
 
-function enqueue(sessionId, task) {
+function enqueue(sessionId, task, watchBinding) {
   const prev = _queues.get(sessionId) || Promise.resolve();
   // task 内部自己 catch，所以链上不会有 rejection；仍加 catch 兜底防队列断裂。
-  const next = prev.then(task);
-  const tail = next.catch(() => {});
+  // Once DSH has durably attached this exact input to an active turn, its
+  // own queue can accept the next message. Keep the caller's real ACK intact.
+  let release, unsubscribe;
+  const bound = watchBinding && new Promise(resolve => { release = resolve; });
+  const next = prev.then(() => {
+    if (watchBinding) unsubscribe = watchBinding(release);
+    return task();
+  });
+  const tail = (bound ? Promise.race([next,bound]) : next).catch(() => {});
   _queues.set(sessionId, tail);
   // 队尾还是自己时才摘链，否则会把排在后面的人一起丢掉。
   tail.then(() => {
+    unsubscribe?.();
     if (_queues.get(sessionId) === tail) _queues.delete(sessionId);
   });
   return next;
@@ -519,6 +527,17 @@ function registerPromptSubmitIpc(ipcMain, deps) {
       ? request.clientSubmissionId.slice(0, 160) : '';
     latestRequestBySid.set(sessionId, clientSubmissionId);
     lastPromptBySid.set(sessionId, text);
+    const watchBinding = clientSubmissionId && !text.trimStart().startsWith('/') ? release => {
+      const card = sessionManager.getNativeSession?.(sessionId);
+      if (typeof card?.steerQueued !== 'function') return;
+      const bound = event => {
+        if (event.type === 'submission-bound' && event.clientSubmissionId === clientSubmissionId &&
+            card.active?.id === clientSubmissionId && card.active.turnId === event.turnId &&
+            sessionManager.getNativeSession(sessionId) === card) release();
+      };
+      card.on('lifecycle',bound);
+      return () => card.off('lifecycle',bound);
+    } : null;
     return enqueue(sessionId, async () => {
       // ACP 试点会话没有常驻终端输入框，不做 PTY 输入检查。
       // 空格在 WeLink 连接页是连接 / 断开开关：命令末尾的空格不带进去。停在那一页时不送字，由 codeagent-input-guard 的 check 统一拦（群聊、组队、选完模型后补查都走它）。
@@ -614,7 +633,7 @@ function registerPromptSubmitIpc(ipcMain, deps) {
         if (awaitLateLocalAck) armLateLocalCommandAck(clearObserver, sessionId, clientSubmissionId, localCommand);
         else clearObserver?.dispose();
       }
-    });
+    }, watchBinding);
   };
 
   // 迟到确认只收敛这一条提交：renderer 按 clientSubmissionId 匹配回执，之后另一条真正

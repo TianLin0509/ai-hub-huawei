@@ -62,9 +62,10 @@ test('卡片模式：max_tokens 算完成；拦下、出错都换成人话', () 
   AcpSession.prototype.finish = function (active, status, error) { calls.push([status, error]); };
   try {
     const finish = DshCardSession.prototype.finish;
-    finish.call({}, {}, 'failed', '原生执行停止：max_tokens', { stopReason: 'max_tokens' });
-    finish.call({}, {}, 'failed', '原生执行停止：refusal', { stopReason: 'refusal' });
-    finish.call({}, {}, 'failed', '502: {"error":{"message":"公司模型的号都被暂停了"}}');
+    const session = { endSteering() {} };
+    finish.call(session, {}, 'failed', '原生执行停止：max_tokens', { stopReason: 'max_tokens' });
+    finish.call(session, {}, 'failed', '原生执行停止：refusal', { stopReason: 'refusal' });
+    finish.call(session, {}, 'failed', '502: {"error":{"message":"公司模型的号都被暂停了"}}');
   } finally { AcpSession.prototype.finish = original; }
   assert.deepEqual(calls, [['completed', null], ['failed', BLOCKED_TEXT], ['failed', '公司模型的号都被暂停了']]);
 });

@@ -155,6 +155,32 @@ function createChannelUi({ document: doc, ipcRenderer, getSession = () => null, 
 
   // 引擎在当前步骤结束后（纯文字回答则本轮结束后）才读到。气泡写明「排队中」，带「撤回」「打断并发送」（真机 A15：此前静默）。
   // 不进 queuedCards：它不在待发箱里，待发箱清空时不该被去掉；引擎读到后正式记录到达，临时气泡由权威记录替换。
+  function markDshQueued(card,entry,row) {
+    const head=card?.querySelector('.turn-head');
+    if (!head) return false;
+    card.dataset.dshQueue='true';
+    head.querySelectorAll('[data-dsh-queue]').forEach(node=>node.remove());
+    const chip=row.querySelector('.acp-queued-tag span');
+    chip.className='turn-branch-chip channel-queued-chip';
+    chip.dataset.dshQueue='true';
+    chip.textContent=entry.status==='steering'?'插话':'排队中';
+    chip.title=entry.status==='steering'?'等待 DSH 在当前步骤结束后读取':'当前轮结束后发送';
+    head.append(chip);
+    for(const button of row.querySelectorAll('[data-queue-action]')) {
+      button.dataset.dshQueue='true';
+      if(button.dataset.queueAction==='remove'){
+        button.className='channel-queued-action channel-queued-withdraw';
+        button.textContent='撤回';
+      }
+      button.addEventListener('click',event=>event.stopPropagation());
+      head.append(button);
+    }
+    const error=row.querySelector('.acp-queued-error');
+    error.dataset.dshQueue='true';
+    head.append(error);
+    return true;
+  }
+
   function markSteered(sessionId, card, { clientSubmissionId = '', text = '' } = {}) {
     if (!card || !sessionId || !clientSubmissionId) return false;
     if (card.querySelector && card.querySelector('.channel-queued-chip')) return true;
@@ -476,6 +502,7 @@ function createChannelUi({ document: doc, ipcRenderer, getSession = () => null, 
     handleSubmitResult,
     markQueued,
     markSteered,
+    markDshQueued,
     refreshState,
     paintDecisions,
     getSession,

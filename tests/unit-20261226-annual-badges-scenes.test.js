@@ -90,13 +90,15 @@ test('画像预览不虚构个人结论，按记录状态保留原有操作', ()
   const st = { ready: true };
   const empty = Guide.self(st);
   assert.equal((empty.match(/<dt>/g) || []).length, 4);
-  assert.match(empty, /data-ab="start-local"/);
+  assert.match(empty, /data-ab="import-manual"/);
+  assert.match(Guide.self({ ready: true, imports: { autoAvailable: true } }), /data-ab="import">一键获取全年记录/);
+  assert.match(Guide.self({ ready: true, cover: { privates: 2 } }), /data-ab="start-local"/);
   st.top = { result: {} };
   assert.match(Guide.self(st), /data-ab="start-report"/);
   st.top.result.report = {};
   assert.match(Guide.self(st), /100 条私聊、有 30 次有效回复和 20 次对话开场/);
   assert.match(Guide.self(st), /data-ab="start-top"/);
-  assert.match(Guide.self({ ready: false }), /data-ab="assistant"/);
+  assert.match(Guide.self({ ready: false }), /WeLink 电脑版[\s\S]*data-ab="recheck-login"/);
 });
 
 test('单独看按实际可用范围提示，点选前说清耗时和未读状态', () => {

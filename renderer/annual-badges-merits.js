@@ -8,7 +8,8 @@ const fields = [
 function switcher(reading) {
   return `<div class="ab-pair-pills ab-self-pills" role="group" aria-label="我的画像">
     <button type="button" data-ab="merits-view" data-view="profile" aria-pressed="${!reading}">沟通画像</button>
-    <button type="button" data-ab="merits-view" data-view="merits" aria-pressed="${reading}">隐形战功（述职素材）</button></div>`;
+    <button type="button" data-ab="merits-view" data-view="mbti" aria-pressed="${reading === 'mbti'}">职场 MBTI</button>
+    <button type="button" data-ab="merits-view" data-view="merits" aria-pressed="${reading === true}">隐形战功（述职素材）</button></div>`;
 }
 
 // 只复制复盘文字，保留核实提示，不带伙伴编号、引用标识和任务信息。
@@ -50,7 +51,7 @@ function card(item, i, attrs, esc) {
 function view(st, job, filter, helpers) {
   const { esc, num, live } = helpers, year = esc(st.season.year), draft = st.merits;
   const attrs = draft ? `data-id="${esc(draft.id)}" data-at="${esc(draft.at)}"` : '';
-  const start = live(job) ? '' : `<button type="button" class="ab-btn ${draft ? 'ghost' : 'gold'}" data-ab="merits-start" ${attrs}>${draft ? '重新整理' : `请 AI 整理 ${year} 隐形战功`}</button>`;
+  const start = live(job) ? '' : `<button type="button" class="ab-btn ${draft ? 'ghost' : 'gold'}" data-ab="merits-start" ${attrs}>${draft ? '重新整理' : `整理 ${year} 隐形战功`}</button>`;
   const tools = draft ? `<div class="ab-cta"><button type="button" class="ab-btn gold" data-ab="merits-copy" ${attrs}>复制整份述职草稿</button>
     ${start}<button type="button" class="ab-merits-remove" data-ab="merits-remove" ${attrs}>删除</button></div>` : '';
   const status = progress(job, draft, helpers);

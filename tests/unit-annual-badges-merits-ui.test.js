@@ -62,12 +62,12 @@ async function setup(t, saved = false) {
 test('默认沟通画像，保留本机和 AI 分享，切换到当年私密引导且换号复位', async t => {
   const f = await setup(t);
   assert.match(f.html(), /share-persona.*分享我的画像/s);
-  assert.match(f.html(), /aria-pressed="true">沟通画像.*隐形战功（述职素材）.*ab-why.*请 AI 写十佳故事与画像/s);
+  assert.match(f.html(), /aria-pressed="true">沟通画像.*隐形战功（述职素材）.*ab-why.*写十佳故事与画像/s);
   f.st.top.result.self = { strengths: [{ t: '倾听', basis: '先提问' }], blindspots: [] };
   await f.update();
   assert.match(f.html(), /share-self.*沟通画像.*你的长处/s);
   await f.select();
-  assert.match(f.html(), /高频工作私聊.*仅本机私密保存，不出公开海报.*请 AI 整理 2031 隐形战功/s);
+  assert.match(f.html(), /高频工作私聊.*仅本机私密保存，不出公开海报.*整理 2031 隐形战功/s);
   assert.doesNotMatch(f.html(), /share-|postcard|明信片|分享我的画像/);
   f.st.who = 'other'; await f.update();
   assert.match(f.html(), /aria-pressed="true">沟通画像/);

@@ -154,7 +154,8 @@ $probeBody=$x.Substring($probeStart,$probeEnd-$probeStart).Replace('[WLDrv.Win]'
 $Probe=$true
 $r.probe=& ([scriptblock]::Create($x.Substring($x.LastIndexOf('if($Probe){ Invoke-Probe; return }'))))
 $start=$x.IndexOf("  # 5 聊天记录")
-$end=$x.IndexOf('  $histW=Until',$start)
+$end=$x.IndexOf('  # 单会话的历史入口到此结束',$start)
+if($start -lt 0 -or $end -le $start){throw 'history section missing'}
 $mock=$x.Substring($start,$end-$start).Replace('[WLDrv.Win]','[FakeDesktop]')
 $mainW=[IntPtr]17; $mainKey=Window-Key $mainW; $mainWide=1875; $RX=456; $u=1.5; $there='id+'
 $r.history=@(foreach($Group in $true,$false){
@@ -236,6 +237,26 @@ $r.tap=@(foreach($mainKey in '19:1875:1080:120','17:1874:1080:120','17:1875:1080
   [FakeDesktop]::calls=''
   try{ Tap $mainW @(30,40) }catch{ "$([FakeDesktop]::calls)/$($_.Exception.GetBaseException().Message)" }
 })
+$r.formats=@(foreach($row in 0..3){
+  $modal=[Drawing.Bitmap]::new(1214,920)
+  $ink=[Drawing.Graphics]::FromImage($modal)
+  try{
+    $ink.Clear([Drawing.Color]::White)
+    foreach($i in 0..3){
+      $y=350+72*$i
+      $ink.DrawEllipse([Drawing.Pens]::Gray,327,($y-10),21,21)
+      if($i -eq $row){ $ink.FillEllipse([Drawing.Brushes]::DodgerBlue,329,($y-8),17,17) }
+      $ink.FillRectangle([Drawing.Brushes]::DodgerBlue,367,($y-13),27,27)
+    }
+    $line=[WLDrv.Line]::new('TXT',618,350,411,825)
+    # 标题的 OCR 中心点是 327，格式文字的左缘是 411。两者必须独立落在对应的圆点附近。
+    $title=[WLDrv.Line]::new('导出聊天信息',327,186,252,402)
+    $point=History-Radio $modal $line $title 1.5
+    $selected=History-Radio $modal $line $title 1.5 -Selected
+    "$($point -join ',')/$selected"
+  }finally{ $ink.Dispose(); $modal.Dispose() }
+})
+$r.historyBudget=@((History-Budget 450000 420000),(History-Budget 550000 310000),(History-Budget 1800000 1799999))
 $r | ConvertTo-Json -Depth 5 -Compress
 `;
   const text = run(['-Command', 'Add-Type -AssemblyName System.Drawing; [Console]::InputEncoding=[Text.Encoding]::UTF8; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); & ([scriptblock]::Create([Console]::In.ReadToEnd()))'],
@@ -288,6 +309,10 @@ check('只读体检不触发任何窗口操作，诊断不包含 OCR 原文，�
   assert.equal(out.ok,true); assert.equal(out.env.dpiMain,120); assert.equal(out.env.u,1.5);
   assert.equal(out.env.toolbarN,5); assert.ok(Math.abs(out.env.rxU - 304) <= 2);
   assert.ok(!/::(?:Raise|Open|Push|SetText|Hover|Down|MoveHeld|Up|Unfold|Edge|ToBack)\(|\bTap\b/.test(ps.split('function Invoke-Probe(){')[1].split('function Invoke-Export {')[0]));
+});
+check('整批只在 TXT 圆点选中时确认，其余三个图标同为蓝色也不能导出', () => {
+  assert.deepEqual(results().historyBudget, [true,false,false]);
+  assert.deepEqual(results().formats, ['338,350/True','338,350/False','338,350/False','338,350/False']);
 });
 check('正常私聊和群聊各点历史与高级搜索一次，点前切错标题均零点击', () => {
   assert.deepEqual(results().history,['ok-2','wrong-chat-0','ok-2','wrong-chat-0']);

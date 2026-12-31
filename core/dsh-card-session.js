@@ -35,6 +35,11 @@ class DshCardSession extends AcpSession {
         probe.notify = notify;
         queueMicrotask(()=>notify(probe.warning || ''));
       }
+      client.on('dsh-steer', message => {
+        if (this.client !== client || !this.active || this.closed) return;
+        try { this.steerEvent(message); }
+        catch (error) { this.emit('action-error', '插话状态保存失败：' + error.message); }
+      });
       client.on('tools-unavailable',()=>{
         if (this.client !== client) return;
         this.options.createSessionTools = null;
@@ -69,6 +74,8 @@ class DshCardSession extends AcpSession {
       if (Number(row.at) && Number(row.at) <= live.committedAt) return;
       // 早于本轮开始的帧属于上一轮（迟到），不显示进这一轮。
       if (Number(row.at) && Number(this.active.at) && Number(row.at) < Number(this.active.at)) return;
+      if (Number(row.at) && !this.active.cancelling && !this.active.accepted)
+        this.acknowledge({preserveUnknown:true});
       live.attempts.set(key, { at: Date.now(), text: '', thinking: '' });
       return;
     }
@@ -85,6 +92,86 @@ class DshCardSession extends AcpSession {
     this.items.set(id, item);
     this.contentRevision++;
     this.emit('items');
+  }
+
+  queueControls(record) {
+    if (!this.active && record.status !== 'held') return;
+    return {dshQueue:true, canSteer:Boolean(this.active?.steerToken && !this.active.cancelling
+      && record.status === 'queued' && !record.attachments.length && !record.requireTranscriptIdentity
+      && this.host.plan && !this.storageError && this.runtime.connection === 'connected')};
+  }
+
+  async steerQueued(record) {
+    const queue=this.promptQueue;
+    if (!this.queueControls(record)?.canSteer || queue.cancelled(record))
+      throw new Error('这条消息暂时不能插话');
+    const id='hub-steer:'+require('node:crypto').randomUUID(), token=this.active.steerToken;
+    Object.assign(record,{status:'steering',steerId:id,steerToken:token});
+    try {
+      // Mark non-replayable on disk before the child can observe it.
+      queue.save();
+      await this.host.plan.send({type:'steer', sessionId:this.threadId, token, id, text:record.text});
+    } catch (error) {
+      if (queue.records.includes(record) && record.status==='steering')
+        this.holdSteer(record,'插话送达情况不明，请先核对对话');
+      throw error;
+    }
+    return {ok:true};
+  }
+
+  holdSteer(record, reason) {
+    record.status='held';
+    record.reason=reason;
+    this.promptQueue.save();
+    this.promptQueue.notify('queue-held',record);
+  }
+
+  steerEvent(message) {
+    const {type,token,id}=message, active=this.active, queue=this.promptQueue;
+    if (type==='running') {
+      if (active.cancelling || message.at < active.at) return;
+      active.steerToken=token;
+      if (!active.accepted) this.acknowledge({preserveUnknown:true});
+      if (queue.records.length) queue.publish();
+      return;
+    }
+    if (!token || active.steerToken!==token) return;
+    if (type==='cleanupFailed') {
+      this.emit('action-error','未能清理未读插话，请重新连接后核对会话。');
+      this.client.fail(new Error('DSH 未读插话清理失败'));
+      return;
+    }
+    if (type==='ended') return this.endSteering(active);
+    const record=queue.records.find(r=>r.steerId===id && r.steerToken===token);
+    if (!record) return;
+    if (type==='rejected') return this.holdSteer(record,'本步已结束，插话未送达');
+    // Submission is durable before the first assistant response. A later
+    // read receipt is idempotent because this record has left the queue.
+    if (type!=='recorded' && type!=='read') return;
+    const item={id:active.turnId+':steer:'+id,type:'userMessage',clientId:record.id,
+      steer:true,content:[{type:'text',text:record.text}],hubStartedAt:Date.now()};
+    this.items.set(item.id,item);
+    this.history.get(active.turnId).items=[...this.items.values()].filter(i=>!i.live);
+    queue.records=queue.records.filter(r=>r!==record);
+    this.receipts.set(record.id,{digest:record.digest,result:{ok:true,mode:'acp',
+      sendStatus:'ok',clientSubmissionId:record.id,turnId:active.turnId,threadId:this.threadId}});
+    this.contentRevision++;
+    this.persist({onlyTurn:active.turnId,appendedItem:item});
+    queue.publish();
+    this.emit('items');
+    // Confirm only this outbox entry. Do not replace the parent turn's owner.
+    super.lifecycle('prompt-submitted',{clientSubmissionId:record.id,text:record.text,submittedAt:record.createdAt});
+  }
+
+  endSteering(active) {
+    if (!active?.steerToken) return;
+    const token=active.steerToken;
+    delete active.steerToken;
+    for (const r of this.promptQueue.records) {
+      if (r.steerToken===token && r.status==='steering')
+        this.holdSteer(r,'未确认插话送达，原文已保留，请核对后再发送');
+    }
+    if (this.promptQueue.records.length) this.promptQueue.publish();
   }
 
   dropLive(kind) {
@@ -108,6 +195,7 @@ class DshCardSession extends AcpSession {
 
   // 写到单步输出上限（max_tokens）算完成；失败时把 DSH 原文换成一行人话（core/dsh-turn-outcome.js）。
   finish(active, status, error, nativeResult) {
+    this.endSteering(active);
     if (this.live) { for (const [id, item] of this.items) if (item.live) this.items.delete(id); this.live = null; }
     const stop = nativeResult && nativeResult.stopReason;
     if (stop) status = dshStopStatus(stop);

@@ -85,7 +85,7 @@ test('报告顶栏与更多可问，十佳顶栏不加按钮。Esc 清空输入�
     await f.click('menu'); await f.qa('open'); assert.equal(f.layer.hidden, false); await f.qa('close');
   }
   await f.click('clear');
-  assert.match(f.prompts.at(-1).description, /隐形战功、记忆问答、画像和年度报告。聊天记录与年度来信会保留。/);
+  assert.match(f.prompts.at(-1).description, /隐形战功、记忆问答、画像（含职场 MBTI）和年度报告。聊天记录与年度来信会保留。/);
 });
 
 test('输入法组字不误发，零命中和预检失败均不弹选择框、不提交', async t => {

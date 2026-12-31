@@ -99,7 +99,7 @@ function searchMaterial(samples, question, { people = [], accounts = [], indexes
   // 仅对实际命中片段的伙伴及提问中点名的伙伴启用简称与「姓+称谓」脱敏，避免 40+ 未命中伙伴膨胀误伤常见词。
   const activeIndices = new Set([...peers.keys(), ...named]);
   const mask = nameFilter(people, accounts, indexes, ignored, { shortIndices: activeIndices });
-  const refMonths = new Map(), peerNames = new Map(), usedPeers = new Set();
+  const sources = new Map(), refMonths = new Map(), peerNames = new Map(), usedPeers = new Set();
   const chunks = [], bodies = [];
   let left = 8000;
   for (const { i, month, ref, rows, anchor } of picked) {
@@ -125,11 +125,12 @@ function searchMaterial(samples, question, { people = [], accounts = [], indexes
     left -= chunk.length + 1;
     bodies.push(...lines.map(r => compact(r.body)));
     refMonths.set(ref, month);
+    sources.set(ref, lines.map(r => ({ mine:rows[r.j].mine, body:r.body })));
     peerNames.set(ref, people[i]?.name || '伙伴 ' + (i + 1));
     usedPeers.add(i);
   }
   const text = chunks.join('\n');
-  return { text, chars: text.length, hitSegs: chunks.length, hitPeers: usedPeers.size, refMonths, peerNames, mask, corpus: bodies.join('\n') };
+  return { text, chars: text.length, hitSegs: chunks.length, hitPeers: usedPeers.size, refMonths, sources, peerNames, mask, corpus: bodies.join('\n') };
 }
 
 const hard = { hard: true, reason: '回答含有指令、凭据或异常控制字符，已拦截，未保存。' };

@@ -1,4 +1,5 @@
 'use strict';
+const Local = require('./annual-badges-local');
 // 「年度徽章」页签的后台：任务在主进程里跑，页面关掉、切走都不影响；页面随时来取进展。
 // 两种任务：top（年度十佳 + 我的画像）、person（单独分析某个人）。一次跑一个，后来的排队。
 // 结果存在本机助理目录下、按登录账号分开，重开 Hub 还在；只存统计和模型写的文案，不存聊天原文。
@@ -20,7 +21,7 @@ function whichAccount(convs, job, namesOf, strict) {
 }
 const Identity = require('./identity');
 const h16 = s => createHash('sha256').update(String(s)).digest('hex').slice(0, 16);
-const UNAVAILABLE = 'WeLink 还没连上，或长期档案没开。到「助理」页登录 WeLink 后再来。';
+const UNAVAILABLE = '请先登录 WeLink 电脑版，再点「重新检测」。仍无法使用时，请到助理设置核对账号和长期档案开关。';
 // 这两种登录状态是明确离开，不是续期空档。
 const OUT = { 'signed-out': '你退出了 WeLink 登录，分析已停下', 'account-mismatch': 'WeLink 换了账号，这次分析已停下' };
 const PAUSED = '助理已关闭，打开助理后再来';
@@ -137,7 +138,8 @@ class BadgeStudio {
       this.cancelMerits(snap.owner);
       this.cancelQa(snap.owner);
       const before = { ...s };
-      s.top = null; s.people = []; s.stories = []; s.greetings = []; s.merits = null; s.qa = [];
+      s.top = null; s.people = []; s.stories = []; s.greetings = []; s.merits = null; s.qa = []; s.mbti = null;
+      if (this.historyTask?.kind === 'mbti') this.historyTask.abort();
       try { this.save(); } catch { Object.assign(s, before); throw fail('删除未成功，请稍后重试。'); }
       return this.emit();
     } else s.people = s.people.filter(p => p.id !== id);
@@ -319,12 +321,12 @@ class BadgeStudio {
     try { this.save(); } catch { s.stories = before; throw fail('删除未成功，请稍后重试。'); }
     this.emit();
   }
-  startStory({ who, account, name: requested, style = 'warm', choice, group }) {
+  startStory({ who, account, name: requested, style = 'warm', choice, group, readYear = false }) {
     const snap = this.importNeed(who);
     if (!who || this.shownBy()?.owner !== snap.owner) throw fail('请重新打开年度徽章，确认当前账号。');
     if (!Identity.safeAccount(account) || group) throw fail('请选择一位私聊伙伴。');
     if (typeof style !== 'string' || !Object.hasOwn(Story.styles, style)) throw fail('请选择一种写作风格。');
-    if (!choice?.model || !require('./annual-badges-agent').validChoice(choice)) throw fail('请先明确选择可用的模型。');
+    if (!Local.isLocal(choice) && (!choice?.model || !require('./annual-badges-agent').validChoice(choice))) throw fail('请先明确选择可用的模型。');
     const peer = this.storyIndex(snap)({ account });
     if (norm(account) !== norm(peer.account) && requested && norm(requested) !== norm(account) &&
       !peer.names.some(n => [n, Identity.cleanSeedName(n, peer.account)].some(v => plainName(v) === plainName(requested)))) {
@@ -335,11 +337,11 @@ class BadgeStudio {
     if (this.jobs.some(j => j.kind === 'story' && j.owner === snap.owner && j.style === style &&
       storyMatch(j, peer) && ['running', 'queued'].includes(j.state))) throw fail('正在写这篇故事，请等它写完或先取消。');
     if (this.jobs.filter(j => j.state === 'queued').length >= MAX_QUEUE) throw fail('排队的任务太多，请稍后再试。');
-    const job = { id: randomUUID(), kind: 'story', account: peer.account, aliases, name, style, title: '你与' + (name || '这位伙伴') + '的这一年',
+    const job = { id: randomUUID(), kind: 'story', readYear: readYear === true && !Local.isLocal(choice), account: peer.account, aliases, name, style, title: '你与' + (name || '这位伙伴') + '的这一年',
       owner: snap.owner, year: season(this.now(), this.env).year, fingerprint: snap.fingerprint, state: 'queued', step: 'queued',
       chars: 0, log: [], abort: new AbortController() };
     job.writer = this.writerFor(job, choice);
-    if (job.writer?.blocked || !job.writer?.chat) throw fail(job.writer?.blocked || '所选模型现在不可用，请重新选择。');
+    if (job.writer?.blocked || (!job.writer?.local && !job.writer?.chat)) throw fail(job.writer?.blocked || '所选模型现在不可用，请重新选择。');
     job.agent = job.writer.label;
     this.jobs = this.jobs.filter(j => j.kind !== 'story' || j.owner !== job.owner || j.style !== style || !storyMatch(j, peer));
     this.jobs.push(job); this.emit();
@@ -358,19 +360,20 @@ class BadgeStudio {
     };
     this.step(job, 'local');
     const { peer, settings } = check();
-    let sample, ids;
+    let sample, ids, book;
     const signal = job.abort.signal;
     const result = await this.analyze(this.service.archive, owner, settings, { only: account, now: this.now(), signal,
+      onTimeline: job.readYear ? lines => { book = require('./annual-badges-reading').index(lines); } : undefined,
       onSamples: rows => { sample = rows[0]; }, onAccounts: accounts => { ids = accounts; } });
     check();
     if (result.empty || !sample) throw Story.few();
     if (ids?.length !== 1 || ids[0] !== account) throw fail('无法确认私聊伙伴，请重新选择。');
-    const mat = Story.prepareMaterial(sample), scope = result.scope;
+    const mat = job.readYear ? await require('./annual-badges-reading').read(book, sample, { writer: job.writer, signal, check, year, style, progress: () => this.step(job, 'select') }) : Story.prepareMaterial(sample), scope = result.scope;
     const name = result.people[0]?.name || job.name;
     const safeName = name && !Story.unsafe(name) && !/[@\d]{5,}/.test(name) ? name : '这位伙伴';
     this.note(job, '本机读到 ' + scope.messages + ' 条私聊，选取 ' + mat.segMonths.size + ' 段。');
-    this.step(job, 'model');
-    const story = await Story.writeStory({ year, name: safeName, style, scope }, mat, {
+    if (!job.writer.local) this.step(job, 'model');
+    const story = job.writer.local ? Local.story(job, mat, result.people[0]) : await Story.writeStory({ year, name: safeName, style, scope }, mat, {
       writer: job.writer, signal, check,
       onText: t => { if (!signal.aborted) { job.chars += String(t || '').length; this.emit(); } },
       verify: attempt => { this.step(job, 'verify'); if (attempt) this.note(job, '已核对修正后的故事。'); },
@@ -381,6 +384,7 @@ class BadgeStudio {
     const md = day => Number(day.slice(5, 7)) + ' 月 ' + Number(day.slice(8)) + ' 日';
     const partial = !scope.whole || !/-01-/.test(scope.from) || !/-12-/.test(scope.to) || mat.chars < 500;
     const record = { id, account, aliases: job.aliases, name: safeName, style, at, agent,
+      ...(mat.chosen ? { selected: mat.chosen.length, monthsRead: mat.files, passages: mat.segMonths.size } : {}),
       scopeFrom: scope.from, scopeTo: scope.to, usedImports: !!scope.imported, msgCount: scope.messages,
       coverage: peer.coverage, ...story, partialNote: partial ? '基于 ' + md(scope.from) + '—' + md(scope.to) + ' 的对话写成' : '' };
     // 原子写成功后才替换内存稿，失败时旧的预览和缓存仍有效。
@@ -437,7 +441,7 @@ class BadgeStudio {
     if (!who || this.shownBy()?.owner !== snap.owner) throw fail('请重新打开年度徽章，确认当前账号。');
     if (typeof occasion !== 'string' || !Object.hasOwn(Greetings.occasions, occasion) ||
         typeof tone !== 'string' || !Object.hasOwn(Greetings.tones, tone)) throw fail('请选择有效的节日和口吻。');
-    if (!choice?.model || !require('./annual-badges-agent').validChoice(choice)) throw fail('请先明确选择可用的模型。');
+    if (!Local.isLocal(choice) && (!choice?.model || !require('./annual-badges-agent').validChoice(choice))) throw fail('请先明确选择可用的模型。');
     if (group || !Array.isArray(accounts)) throw fail('请选择私聊伙伴。');
     const inspect = this.storyIndex(snap), selected = new Map();
     for (const account of new Set(accounts)) {
@@ -460,7 +464,7 @@ class BadgeStudio {
       owner: snap.owner, year: season(this.now(), this.env).year, fingerprint: snap.fingerprint,
       state: 'queued', step: 'queued', done: 0, total: peers.length, current: '', error: '', failedAccounts: [], log: [], abort: new AbortController() };
     job.writer = this.writerFor(job, choice);
-    if (job.writer?.blocked || !job.writer?.chat) throw fail(job.writer?.blocked || '所选模型现在不可用，请重新选择。');
+    if (job.writer?.blocked || (!job.writer?.local && !job.writer?.chat)) throw fail(job.writer?.blocked || '所选模型现在不可用，请重新选择。');
     job.agent = job.writer.label;
     this.jobs = this.jobs.filter(j => !sameBatch(j) || ['running', 'queued'].includes(j.state));
     this.jobs.push(job); this.emit();
@@ -468,7 +472,8 @@ class BadgeStudio {
     void this.pump();
     return queued;
   }
-  async greetingMaterial(snap, peer, signal) {
+  async greetingMaterial(snap, peer, signal, archiveOnly = false) {
+    if (archiveOnly) return this.greetingFromArchive(snap, peer, signal);
     const matches = p => storyMatch(p, peer);
     const story = this.storyView(snap).stories.find(matches);
     if (story) {
@@ -483,6 +488,9 @@ class BadgeStudio {
       const memory = Greetings.fromMemory(null, card, entry.result.scope?.imported);
       if (memory) return memory;
     }
+    return this.greetingFromArchive(snap, peer, signal);
+  }
+  async greetingFromArchive(snap, peer, signal) {
     let samples, ids;
     const result = await this.analyze(this.service.archive, snap.owner, snap.settings, {
       only: peer.account, now: this.now(), signal,
@@ -522,10 +530,10 @@ class BadgeStudio {
         active.add(p); progress();
         try {
           const { snap, peer } = check();
-          const mat = await this.greetingMaterial(snap, peer, signal);
+          const mat = await this.greetingMaterial(snap, peer, signal, job.writer.local);
           check();
-          if (job.step !== 'model') this.step(job, 'model');
-          const greeting = await Greetings.writeGreeting(job, mat, { writer: job.writer, signal, check, avoid });
+          if (!job.writer.local && job.step !== 'model') this.step(job, 'model');
+          const greeting = job.writer.local ? Local.greeting(job, mat, job.peers.indexOf(p)) : await Greetings.writeGreeting(job, mat, { writer: job.writer, signal, check, avoid });
           const current = check().peer;
           this.saveGreeting(job, { ...current, name: p.name }, mat, greeting);
           const opening = Greetings.opening(greeting.text);
@@ -597,7 +605,7 @@ class BadgeStudio {
   startMerits({ who, choice }) {
     const snap = this.importNeed(who);
     if (!who || this.checking || this.shownBy()?.owner !== snap.owner) throw fail('请重新打开年度徽章，确认当前账号。');
-    if (!choice?.model || !require('./annual-badges-agent').validChoice(choice)) throw fail('请先明确选择可用的模型。');
+    if (!Local.isLocal(choice) && (!choice?.model || !require('./annual-badges-agent').validChoice(choice))) throw fail('请先明确选择可用的模型。');
     const same = j => j.kind === 'merits' && j.owner === snap.owner;
     if (this.jobs.some(j => same(j) && ['queued', 'running'].includes(j.state))) throw fail('正在整理隐形战功，请等它完成或先取消。');
     if (this.jobs.filter(j => j.state === 'queued').length >= MAX_QUEUE) throw fail('排队的任务太多，请稍后再试。');
@@ -605,7 +613,7 @@ class BadgeStudio {
     const job = { id: randomUUID(), kind: 'merits', title: year + ' 隐形战功', year, owner: snap.owner, fingerprint: snap.fingerprint,
       state: 'queued', step: 'queued', chars: 0, error: '', log: [], abort: new AbortController() };
     job.writer = this.writerFor(job, choice);
-    if (job.writer?.blocked || !job.writer?.chat) throw fail(job.writer?.blocked || '所选模型现在不可用，请重新选择。');
+    if (job.writer?.blocked || (!job.writer?.local && !job.writer?.chat)) throw fail(job.writer?.blocked || '所选模型现在不可用，请重新选择。');
     job.agent = job.writer.label;
     this.jobs = this.jobs.filter(j => !same(j));
     this.jobs.push(job); this.emit();
@@ -634,8 +642,8 @@ class BadgeStudio {
     const mat = Merits.prepareMaterial(samples, { people: result.people, accounts, indexes, ignored: snap.settings.ignoreConversations });
     const { scope } = result;
     this.note(job, '本机选取 ' + mat.peerCount + ' 位伙伴的 ' + mat.refMonths.size + ' 段工作私聊。');
-    this.step(job, 'model');
-    const draft = await Merits.writeMerits({ year }, mat, { writer: job.writer, signal, check,
+    if (!job.writer.local) this.step(job, 'model');
+    const draft = job.writer.local ? Local.merits(mat) : await Merits.writeMerits({ year }, mat, { writer: job.writer, signal, check,
       onText: t => { if (!signal.aborted) { job.chars += String(t || '').length; this.emit(); } },
       verify: () => this.step(job, 'verify') });
     check();
@@ -765,7 +773,7 @@ class BadgeStudio {
   }
   startQa({ who, question, choice }) {
     const { owner, fingerprint } = this.qaNeed(who), q = Qa.checkQuestion(question);
-    if (!choice?.model || !require('./annual-badges-agent').validChoice(choice)) throw fail('请先明确选择可用的模型。');
+    if (!Local.isLocal(choice) && (!choice?.model || !require('./annual-badges-agent').validChoice(choice))) throw fail('请先明确选择可用的模型。');
     const same = j => j.kind === 'qa' && j.owner === owner;
     if (this.jobs.some(j => same(j) && ['queued', 'running'].includes(j.state))) throw fail('正在回答上一个问题，请等它完成或先取消。');
     if (this.jobs.filter(j => j.state === 'queued').length >= MAX_QUEUE) throw fail('排队的任务太多，请稍后再试。');
@@ -773,7 +781,7 @@ class BadgeStudio {
       year: season(this.now(), this.env).year, state: 'queued', step: 'queued', chars: 0, error: '', log: [], abort: new AbortController() };
     if (this.qaPreview?.key === h16([owner, q])) job.digest = this.qaPreview.digest;
     job.writer = this.writerFor(job, choice);
-    if (job.writer?.blocked || !job.writer?.chat) throw fail(job.writer?.blocked || '所选模型现在不可用，请重新选择。');
+    if (job.writer?.blocked || (!job.writer?.local && !job.writer?.chat)) throw fail(job.writer?.blocked || '所选模型现在不可用，请重新选择。');
     job.agent = job.writer.label;
     this.jobs = this.jobs.filter(j => !same(j));
     this.jobs.push(job); this.emit();
@@ -792,8 +800,8 @@ class BadgeStudio {
     if (job.digest && job.digest !== h16([year, job.fingerprint, usedImports, mat.text]))
       throw fail('本机记录有变化，请重新确认发送范围。');
     this.note(job, '本机选取 ' + hitPeers + ' 位伙伴的 ' + hitSegs + ' 段私聊。');
-    this.step(job, 'model');
-    const draft = await Qa.writeQa({ year, question }, mat, { writer: job.writer, signal, check,
+    if (!job.writer.local) this.step(job, 'model');
+    const draft = job.writer.local ? Local.qa(mat) : await Qa.writeQa({ year, question }, mat, { writer: job.writer, signal, check,
       onText: t => { if (!signal.aborted) { job.chars += String(t || '').length; this.emit(); } },
       verify: () => this.step(job, 'verify') });
     check();
@@ -807,7 +815,9 @@ class BadgeStudio {
     this.emitRaw({ finished: { job: job.id, kind: 'qa', title, id, quiet: false } });
   }
 
-  start({ kind = 'top', account = '', name = '', group = false, model = true, choice, showDept = true, keep = false, full = false, quiet = false, who } = {}) {
+  start({ kind = 'top', account = '', name = '', group = false, model = true, choice, showDept = true, keep = false, full = false, quiet = false, localOnly = false, who } = {}) {
+    if (Local.isLocal(choice)) { localOnly = true; full = false; showDept = false; keep = false; }
+    else if (localOnly) { model = false; full = false; showDept = false; }
     if (kind === 'qa') throw fail('请从「问问这一年」提问。');
     if (kind === 'merits') throw fail('请从「我的画像」选择整理隐形战功。');
     if (kind === 'story' || kind === 'greetings') throw fail('请从伙伴详情选择写故事或祝福。');
@@ -823,7 +833,7 @@ class BadgeStudio {
       return this.view(live);
     }
     if (this.jobs.filter(j => j.state === 'queued').length >= MAX_QUEUE) throw fail('排队的已经有 ' + MAX_QUEUE + ' 位，等前面的做完再加');
-    const job = { id: randomUUID(), kind, account, name: clean(name), title, group: kind === 'person' && !!group, model: model && !group, // 群聊只在本机数，不发给模型
+    const job = { id: randomUUID(), kind, account, name: clean(name), title, localOnly, group: kind === 'person' && !!group, model: model && !group, // 群聊只在本机数，不发给模型
       showDept, keep, quiet, full: kind === 'person' && full && this.autoExportOn() && (!group || this.groupOn()), owner: snap.owner, fingerprint: snap.fingerprint, state: 'queued', step: 'queued',
       done: 0, total: 0, people: [], log: [], createdAt: this.now(), abort: new AbortController() };
     if (job.model && choice !== undefined) {
@@ -853,9 +863,10 @@ class BadgeStudio {
     this.jobs = this.jobs.filter(j => j !== job);
     this.emit();
   }
-  close() { this.closed = true; for (const j of this.jobs) j.abort.abort(); clearTimeout(this.timer); this.exporter?.close(); this.letter?.close(); }
+  close() { this.closed = true; this.historyTask?.abort(); for (const j of this.jobs) j.abort.abort(); clearTimeout(this.timer); this.exporter?.close(); this.letter?.close(); }
   note(job, text) { job.log.push({ at: this.now(), text }); if (job.log.length > 40) job.log.shift(); this.emit(); }
   writerFor(job, choice) {
+    if (Local.isLocal(choice)) return Local.local;
     return this.createAgent({ dataDir: this.dataDir, choice, onNotice: text => { job.notice = text; this.note(job, text); } });
   }
   // 换了账号、本人退出登录、改了忽略名单就停；WeLink 只是短暂掉线不算（长任务里登录续期很常见）。
@@ -889,7 +900,7 @@ class BadgeStudio {
       if (snapshot(this.service, job.owner)?.fingerprint !== job.fingerprint) { job.people = []; job.log = []; if (job.kind === 'person') Object.assign(job, { title: '这一位', name: '', account: '' }); } // 忽略名单变了：进展里不留名字
       if (job.state === 'running') {
         job.state = 'failed';
-        job.error = e.user ? e.message : e.code === 'ENOENT' ? '还没有本机长期档案。到「助理」页连上 WeLink，点「补齐记录」后再来。' : '没能读完本机档案，请稍后重试。';
+        job.error = e.user ? e.message : e.code === 'ENOENT' ? '本机还没有聊天记录。请点「一键获取全年记录」或「手动导入」。' : '没能读完本机档案，请稍后重试。';
         if (!e.user && !localWriting(job)) console.warn('[annual-badges]', e.code || e.name || '', String(e.message || '').slice(0, 160));
       }
     } finally { clearInterval(watch); job.endedAt = this.now(); this.running = null; if (job.kind === 'top' && job.state === 'done' && this.stale) this.freshen(this.stale); this.emit(); setTimeout(() => { void this.pump(); }, 0); }
@@ -909,7 +920,7 @@ class BadgeStudio {
       let why = '';
       if (job.full) { only = this.guardPerson(job); why = job.yearWhy = await this.exportPerson(job); this.alive(job); }
       if (!job.full || why || job.had) {
-        this.step(job, 'fetch');
+        if (!job.localOnly) this.step(job, 'fetch');
         try { only = await this.fetchPerson(job); } catch (e) { only = e.miss ? this.importedAs(job) : ''; if (!only && (!job.full || !e.miss)) throw e; }
         if (!only) throw fail(`没能从 WeLink 取到和 ${job.title} 的聊天${why ? '：' + why : ''}`);
       }
@@ -927,7 +938,7 @@ class BadgeStudio {
     this.alive(job);
     if (single && job.yearWhy) result.yearWhy = job.yearWhy;
     if (result.empty) throw fail(single ? (result.excluded?.ignored ? `${job.title} 在你的忽略名单里，去助理设置里取消忽略后再试`
-      : job.group ? `本机没有「${job.title}」今年的记录${job.yearWhy ? '，全年的也没取到：' + job.yearWhy : ''}` : job.yearWhy ? `近几个月和 ${job.title} 没有私聊，全年的也没取到：${job.yearWhy}` : `今年和 ${job.title} 还没有能统计的私聊`) : '今年还没有能统计的私聊。先点「补齐记录」，或检查助理的忽略设置。');
+      : job.group ? `本机没有「${job.title}」今年的记录${job.yearWhy ? '，全年的也没取到：' + job.yearWhy : ''}` : job.yearWhy ? `近几个月和 ${job.title} 没有私聊，全年的也没取到：${job.yearWhy}` : `今年和 ${job.title} 还没有能统计的私聊`) : '今年还没有能统计的私聊。请点「一键获取全年记录」或「手动导入」，也可以检查忽略名单。');
     this.note(job, single ? `读到 ${result.scope.messages.toLocaleString('en-US')} 条${job.group ? '群消息' : '私聊'}` : `读完 ${result.scope.convs} 个私聊、${result.scope.messages.toLocaleString('en-US')} 条消息，选出最常聊的 ${result.people.length} 位`);
     job.people = result.people.map((p, i) => ({ i, name: p.name || (single ? job.title : ''), n: p.n, tag: '', state: job.model ? 'queued' : 'local' }));
     if (job.group) { accounts = [only]; if (result.group.title) job.title = result.group.title.slice(0, 24); }
@@ -937,7 +948,10 @@ class BadgeStudio {
     // 本机统计几秒就好：不等 Agent 写完，先让人看到年度报告和徽章。只放内存、不落盘，任务取消、退出登录就跟着没了；已有结果时看原来的。
     if (job.model && !single) { job.draft = { at: this.now(), agent: '', accounts, scope: scopeOf(snapshot(this.service, job.owner)), result: structuredClone(result) }; this.emit(); }
     const agent = job.model ? job.writer || this.writerFor(job) : null;
-    if (agent?.blocked) { result.fallback = agent.blocked; this.note(job, agent.blocked); }
+    if (agent?.local) {
+      Local.cards(result, materials, !single);
+      job.people.forEach((row,i) => Object.assign(row,{ state:'done',tag:result.people[i].tag }));
+    } else if (agent?.blocked) { result.fallback = agent.blocked; this.note(job, agent.blocked); }
     else if (agent) {
       job.agent = agent.label;
       this.step(job, 'model');
@@ -1005,7 +1019,7 @@ class BadgeStudio {
   // 档案里有就用档案；没有（掉出最近 100 个会话的老同事）就向 WeLink 单独补这一个私聊。
   async fetchPerson(job) {
     const { archive } = this.service, target = this.guardPerson(job), idx = archive.loadIndex(job.owner), known = idx.convs[target] ? target : '';
-    if (job.group) return target; // 群不单独向 WeLink 补：本机每晚存过的先用，缺的靠导出
+    if (job.group || job.localOnly) return target; // 从目录浏览只读已合并的本机记录
     if (this.cliDown()) { // 取不了新的：用本机已有的，或从 WeLink 导出补进来的
       const im = known ? '' : this.importedAs(job);
       if (!known && !im) throw Object.assign(fail('WeLink 消息服务暂时没连上，本机也没有和 ' + job.title + ' 的记录'), { miss: true });
@@ -1039,7 +1053,7 @@ class BadgeStudio {
     if ((known?.oldestAt && known.oldestAt < start + 2 * 86400000 || Object.keys(im.convs || {}).some(k => (job.group ? k === id : (sameAccount(k, id) || (im.convs[k]?.alts || []).some(a => norm(a) === norm(id)))) && XI().reached(im, k, start))) && !(job.group && this.now() - Math.max(known?.checkedAt || 0, im.convs?.[id]?.at || 0) > 86400000)) { job.had = true; // 群不能单独取新消息：超过一天没更新过就重新导一次
       this.note(job, '本机已经有全年的记录'); return ''; }
     const batchLive = this.exporter?.job && require('./welink-export-view').LIVE.includes(this.exporter.job.state);
-    if (this.exporter?.running || batchLive || this.driving) return batchLive ? '正在批量获取全年消息，请先停止或等它做完再单独看' : '正在给别人获取消息，等它停下再试';
+    if (this.exporter?.running || batchLive || this.driving || this.historyTask) return batchLive || this.historyTask ? '正在批量获取全年消息，请先停止或等它做完再单独看' : '正在给别人获取消息，等它停下再试';
     this.driving = true; this.solo = { visible: true, single: true, id: job.id, state: 'running', current: job.title, step: '', why: '', done: 0, failed: 0, total: 1, startedAt: this.now(), at: null }; this.step(job, 'export');
     try {
       await this.recheck(job);
@@ -1143,28 +1157,20 @@ class BadgeStudio {
     if (this.checking || typeof auth?.check !== 'function') return;
     this.checking = Promise.resolve().then(() => auth.check({ force: true, refresh })).catch(() => {}).then(() => {
       this.checking = null; if (this.closed) return;
-      this.fill(); this.scanExports(); // 核对完登录才认领导出
+      this.scanExports(); // 核对账号后只认领已授权的 TXT，不用命令行拉消息。
       this.emit();
     });
     this.emit();
   }
-  // 打开页面就在后台补一次（离上次超过 6 小时才补，上次没成功的隔半小时）：WeLink 服务器只留最近约 4 个月，晚补一天就可能少一段。
+  // 打开页面只核对身份。同步近期记录必须由用户在导出指引里明确发起。
   opened() {
     this.agent = null; // 重新打开页面时按助理的最新选择显示
     if (this.service.paused) return false;
     // 离开期间可能换过号：上次核对超过 5 分钟就先核对，核对完才显示内容。没连上的顺便续期。
     const known = !!snapshot(this.service), auth = this.service.auth?.status?.();
-    if (!known || this.now() - (auth?.lastCheckAt || 0) > 5 * 60000) this.verify(!known);
+    if (!this.cliDown() && (!known || this.now() - (auth?.lastCheckAt || 0) > 5 * 60000)) this.verify(!known);
     this.scanExports();
-    return this.checking ? false : this.fill();
-  }
-  fill() {
-    if (this.service.paused || this.cliDown()) return false;
-    const snap = snapshot(this.service), { archive } = this.service;
-    if (!snap || archive.job) return false;
-    let last = null; try { last = archive.status(snap.owner).lastRun; } catch { return false; }
-    if (this.now() - (last?.at || 0) < (last?.ok === false ? 0.5 : 6) * 3600000) return false;
-    this.backfill(); return true;
+    return false;
   }
   // 「补齐记录」：立即补全部会话，进度从 state().cover.job 看。
   // 正在单独补某个人时，档案会等那一位补完再开始；返回 true 表示要等。
@@ -1187,7 +1193,10 @@ async function readExport(file, signal, diag) {
     if (delay) await new Promise(resolve => setTimeout(resolve, delay));
     if (signal?.aborted) return null;
     try {
+      if (file.dir && (fs.lstatSync(file.dir).isSymbolicLink() || !fs.lstatSync(file.path).isFile() ||
+          path.relative(path.join(file.realDir, file.name), fs.realpathSync.native(file.path)))) throw new Error('unreadable');
       const before = fs.statSync(file.path);
+      if (file.dir) { file.size = before.size; file.mtimeMs = before.mtimeMs; }
       diag.fileBytes = before.size;
       if (before.size > XI().MAX_BYTES) return null;
       const buf = fs.readFileSync(file.path), after = fs.statSync(file.path);
@@ -1222,9 +1231,16 @@ Object.assign(BadgeStudio.prototype, {
     const { start } = require('./annual-badges-season').yearRange(this.now());
     const run = this.importRun?.owner === owner ? this.importRun : null;
     // 条数和最早日期只算私聊：群导入不进年度徽章统计，算进来会和徽章墙的数字对不上
+    const skip = this.service.archive.ignored();
+    const groups = convs.filter(([id, c]) => c.group === true && !skip(id, c));
+    const covered = new Set(Object.values(idx?.files || {}).filter(f => f?.to >= start &&
+      (f.from < start + 2 * 86400000 || (f.since > 0 && f.since < start + 86400000))).map(f => f.conv));
     return { auth: !!this.importAuth(owner), has: broken || fs.existsSync(this.importDir(owner)), files: Object.keys(idx?.files || {}).length, convs: convs.length, privates: privates.length,
+      historyBusy: this.historyTask?.owner === owner ? this.historyTask.kind : '', groups: groups.length,
+      historyStep: this.historyTask?.owner === owner ? this.historyTask.step : '',
+      historyScope: h16(JSON.stringify([this.seen?.key, this.service.settings().collectGroups, season(this.now(), this.env).year, idx?.files && Object.keys(idx.files).length])),
       rows: privates.reduce((t, [, c]) => t + (c.rows || 0), 0), from: privates.reduce((m, [, c]) => (c.from && (!m || c.from < m) ? c.from : m), 0) || null,
-      reached: privates.filter(([id]) => XI().reached(idx, id, start)).length,
+      reached: privates.filter(([id]) => covered.has(h16(id))).length,
       run: run && { at: run.at, running: !!run.running, files: run.files, added: run.added, convs: typeof run.convs === 'number' ? run.convs : run.convs.size, done: run.done, total: run.total, failed: Array.isArray(run.failed) ? run.failed : [], skipped: run.skipped || 0, stopped: run.stopped || '' },
       todo: this.todo(owner, idx, broken), autoAvailable: this.autoExportOn(), autoGroup: this.groupOn(), auto: this.autoExportOn() && this.exporter?.job?.owner === owner ? this.exporter.state() : null };
   },
@@ -1288,10 +1304,76 @@ Object.assign(BadgeStudio.prototype, {
     if ((who !== undefined && who !== h16(snap.owner)) || !this.relayOwnerOk(snap.owner)) throw fail('WeLink 换了账号，请重新打开');
     return snap;
   },
+  async historyWork(who, kind, task) {
+    const snap = this.importNeed(who);
+    if (!who || this.driving || this.historyTask || this.importing || ['waiting', 'running', 'paused', 'stopping'].includes(this.exporter?.job?.state)) throw fail('有一批记录还在处理，请稍后再试');
+    const controller = this.historyTask = Object.assign(new AbortController(), { owner: snap.owner, kind });
+    const groups = this.service.settings().collectGroups !== false;
+    const check = () => {
+      if (controller.signal.aborted) throw fail('已停止');
+      if (this.importNeed(who).fingerprint !== snap.fingerprint || groups !== (this.service.settings().collectGroups !== false)) throw fail('设置已变化，请重新打开');
+    };
+    this.emit();
+    try { return await task(snap, controller.signal, check); }
+    catch (e) { if (controller.signal.aborted) throw fail('已停止'); if (e.user) throw e; throw fail('读不到记录，请检查文件夹和读取权限后重试'); }
+    finally { this.historyTask = null; this.emit(); }
+  },
+  importFolder(who, folder, automatic = false) {
+    return this.historyWork(who, automatic ? 'export' : 'folder', async (snap, signal, check) => {
+      let exported, desktop = '';
+      const current = () => String(this.deskAccount?.() || '').toLowerCase();
+      try {
+        if (automatic) {
+          if (!this.autoExportOn()) throw fail('请在 WeLink 电脑版导出后选择文件夹');
+          const { start } = require('./annual-badges-season').yearRange(this.now());
+          desktop = current();
+          if (desktop && !sameId(desktop, snap.owner)) throw fail('WeLink 账号与本机档案不一致');
+          const onStep = step => { if (this.historyTask?.signal === signal) { this.historyTask.step = step; this.emit(); } };
+          onStep('window');
+          const watch = setInterval(() => { try { check(); if (desktop && current() !== desktop) this.historyTask?.abort(); } catch { this.historyTask?.abort(); } }, 500);
+          try {
+            exported = await this.driveOne({ allChats: true }, { owner: snap.owner, signal, since: start, visible: true, raise: true, onStep });
+          } finally { clearInterval(watch); }
+          check();
+          if (!exported.ok || !exported.dir || exported.since !== start) {
+            const reason = exported.reason;
+            if (['no-window', 'not-running', 'other-window', 'no-nav', 'covered', 'blank'].includes(reason)) {
+              throw fail(require('./welink-export-driver').failureText(exported));
+            }
+            throw fail(reason === 'no-file' ? '没有确认导出完成，请等 WeLink 导完再选文件夹' :
+              reason === 'no-ocr' ? '这台电脑无法识别中文窗口，按图手动导出即可' : '没能自动导出，按下面三步操作即可');
+          }
+          folder = exported.dir;
+          onStep('scan');
+        }
+      const { files, unreadable, other } = await require('./welink-history').discover(folder, { signal });
+      check();
+      if (!files.length) throw fail(unreadable ? '文件夹无法读取，请选择本机的导出目录' : '没找到 TXT，请选择 HistoryRecord 或其中的联系人、固定群、讨论组文件夹');
+      if (desktop && desktop !== current()) throw fail('WeLink 账号有变化，请重新打开');
+      const verifiedDesk = automatic && exported?.by === 'history' && desktop && sameId(desktop, snap.owner);
+      const run = await this.importFiles(files, { expect: snap.owner, signal, historyDesk: verifiedDesk ? desktop : '', since: exported?.since || 0 });
+      return { ...run, unreadable, other };
+      } finally { exported?.cleanup?.(); }
+    });
+  },
+  stopHistory(who) {
+    if (this.historyTask?.owner === this.importNeed(who).owner) this.historyTask.abort();
+  },
+  browseHistory(who, groupsOnly = false) {
+    return this.historyWork(who, 'browse', async (snap, signal, check) => {
+      const { archive } = this.service;
+      const index = archive.loadIndex(snap.owner), imported = archive.imports().loadIndex(snap.owner);
+      if (groupsOnly && this.service.settings().collectGroups === false) throw fail('助理设置里已关闭群聊收集。');
+      const people = groupsOnly ? new Map() : indexedPeople(index, imported);
+      const result = await require('./welink-history').browse({ ...this.importCtx(snap), signal, check, people, archive, index, imported, now: this.now() });
+      check();
+      return { ok: true, who, ...result };
+    });
+  },
   // 一批文件逐个导入（串行，一次只跑一批）；files: [{ path, name, size, mtimeMs }]。
   // 每份开始前都重新核对：账号、忽略名单和归档设置没变；自动认领的还要授权仍在。变了就停在这里，剩下的不处理。
   // 返回本批汇总，原因只给人话，不带文件名。
-  async importFiles(files, { auto = false, target = null, digits = '', expect = '', since = 0, own = false, verified = false, signal } = {}) {
+  async importFiles(files, { auto = false, target = null, digits = '', expect = '', since = 0, own = false, verified = false, historyDesk = '', signal } = {}) {
     const snap = this.need(), { archive } = this.service;
     if (expect && expect !== snap.owner) { noteFailure(this.service.dir, 'account', {}); throw fail('WeLink 换了账号，这次没有导入'); }
     while (this.importing) await this.importing.catch(() => {});
@@ -1304,27 +1386,27 @@ Object.assign(BadgeStudio.prototype, {
         const diag = { hasAlt: !!(target?.alt || target?.alts?.length) };
         const stopped = () => {
           const now = snapshot(this.service, snap.owner);
-          const why = signal?.aborted ? '已停止' : this.closed || this.service.paused ? '助理已关闭' : archive.owner() !== snap.owner || this.gone() || !this.relayOwnerOk(snap.owner) ? 'WeLink 换了账号' : !now || now.fingerprint !== snap.fingerprint ? '忽略名单或归档设置刚改过' : auto && !this.importAuth(snap.owner) ? '已停止自动认领' : '';
+          const why = signal?.aborted ? '已停止' : this.closed || this.service.paused ? '助理已关闭' : archive.owner() !== snap.owner || this.gone() || !this.relayOwnerOk(snap.owner) || (historyDesk && String(this.deskAccount?.() || '').toLowerCase() !== historyDesk) ? 'WeLink 换了账号' : !now || now.fingerprint !== snap.fingerprint ? '忽略名单或归档设置刚改过' : auto && !this.importAuth(snap.owner) ? '已停止自动认领' : '';
           if (!why) return false;
           const code = why === 'WeLink 换了账号' ? 'account' : 'scope';
           run.stopped = why; run.codes.add(code); noteFailure(this.service.dir, code, diag); return true;
         };
         if (stopped()) break;
-        const key = h16(f.path) + ':' + f.size + ':' + Math.round(f.mtimeMs || 0);
-        if (auto && seen[key]) { run.done += 1; run.skipped += 1; continue; }
+        const key = () => h16(f.path) + ':' + f.size + ':' + Math.round(f.mtimeMs || 0);
+        if (auto && seen[key()]) { run.done += 1; run.skipped += 1; continue; }
         let r;
         try {
           const buf = await readExport(f, signal, diag);
           const ctx = this.importCtx(snap);
           if (stopped()) break;
           delete diag.subReason;
-          r = XI().importOne({ archive, buf, fileName: f.name, target, ...ctx, now: this.now(), since, peer: digits, self: this.selfAs(snap.owner), own, verified, diag });
+          r = XI().importOne({ archive, buf, fileName: f.name, category: target ? '' : f.category, target, ...ctx, now: this.now(), since, peer: digits, self: this.selfAs(snap.owner), own, verified, historyOwner: !!historyDesk, diag });
         } catch (e) { diag.subReason = String(e?.code || e?.name || 'error').slice(0, 32); r = { ok: false, reason: 'unreadable' }; }
         if (!r.ok) noteFailure(this.service.dir, r.reason, diag);
         // 用别的办法补好了的，不再列进「没导的」
         if (r.ok) { run.added += r.dup ? 0 : r.stats.added; run.convs.add(r.conv); if (this.exporter?.reached?.(snap.owner, String(r.conv))) this.exporter.open.delete(String(r.conv).toLowerCase()); } else { run.failed[r.reason] = (run.failed[r.reason] || 0) + 1; run.codes.add(r.reason); }
         // 只记下不会变的结论；忽略名单、认不出会话、对不上目标、读不出来这些以后可能变，下次还要再试
-        if (r.ok || ['not-export', 'no-self', 'too-big'].includes(r.reason)) { seen[key] = r.ok ? 1 : r.reason; changed = true; }
+        if (r.ok || ['not-export', 'no-self', 'too-big'].includes(r.reason)) { seen[key()] = r.ok ? 1 : r.reason; changed = true; }
         run.done += 1; this.emit();
         await new Promise(res => setImmediate(res));
       }
@@ -1343,7 +1425,7 @@ Object.assign(BadgeStudio.prototype, {
   scanExports() {
     if (this.checking) return false; // 登录还没核对完，先不动
     const snap = snapshot(this.service);
-    if (!snap || this.service.paused || this.importing) return false;
+    if (!snap || this.service.paused || this.importing || this.historyTask) return false;
     const auth = this.importAuth(snap.owner); if (!auth) return false;
     let seen = {}; try { seen = JSON.parse(fs.readFileSync(path.join(this.importDir(snap.owner), 'seen.json'), 'utf8')); } catch { seen = {}; }
     // 处理过的不再起一批（免得每次回到窗口都闪「正在导入」、把上次的结果盖成「没有新增」）
@@ -1372,7 +1454,7 @@ Object.assign(BadgeStudio.prototype, {
   exportStart(who, opts = {}) {
     if (!this.autoExportOn()) throw fail('自动导出还没开放');
     this.importNeed(who);
-    if (this.driving) throw fail('正在单独获取全年消息，等它结束后再开始批量导出');
+    if (this.driving || this.historyTask) throw fail('正在获取记录，等它结束后再开始批量导出');
     const { ExportRunner } = require('./welink-export-runner');
     this.exporter ||= new ExportRunner({ studio: this, idle: () => this.idleInfo(), drive: (conv, o) => this.driveOne(conv, o), now: this.now });
     return this.exporter.start(typeof opts === 'number' ? { limit: opts } : opts);
@@ -1398,22 +1480,32 @@ Object.assign(BadgeStudio.prototype, {
   // 撤销：删掉这个账号全部导入的记录和授权；原档案不动。
   importUndo(who) {
     const snap = this.importNeed(who);
-    if (this.importing) throw fail('正在导入，等这一批做完再撤销');
+    if (this.importing || this.historyTask) throw fail('正在导入，等这一批做完再撤销');
     this.exporter?.stop('已撤销'); this.sweepExports();
-    try { this.service.archive.imports().clear(snap.owner); } catch (e) { console.warn('[annual-badges] import-undo', e.code || ''); throw fail('没能删干净，可能有文件被占用，请稍后再点一次'); }
+    if (this.letter?.job?.scope?.who === h16(snap.owner)) this.letter.cancel();
+    if (this.letter) this.letter.linked = null;
+    try { require('./annual-letter-welink').source(this).undo(snap.owner); }
+    catch { throw fail('没能移除使用了导入记录的来信，请检查文件权限后再撤销。'); }
     // 正在做的那份读的是撤销前的记录：停掉，不给看也不落盘
     for (const j of this.jobs) if (j.state === 'running' && j.owner === snap.owner) { j.draft = null; j.stopped = fail('刚撤销了导入的记录，请重新生成'); j.abort.abort(); }
     // 数字里算进了这些记录的结果一起收走，重新统计只要几秒
     const s = this.load(snap.owner), used = x => !!x?.result?.scope?.imported;
-    if (used(s.top) || s.people.some(used) || s.stories.some(p => p.usedImports) || s.greetings.some(p => p.usedImports) || s.merits?.usedImports || s.qa.some(p => p.usedImports)) {
+    if (s.mbti?.usedImports || used(s.top) || s.people.some(used) || s.stories.some(p => p.usedImports) || s.greetings.some(p => p.usedImports) || s.merits?.usedImports || s.qa.some(p => p.usedImports)) {
+      const before = { ...s };
+      if (s.mbti?.usedImports) s.mbti = null;
       s.qa = s.qa.filter(p => !p.usedImports);
       if (s.merits?.usedImports) s.merits = null;
       if (used(s.top)) s.top = null;
       s.people = s.people.filter(p => !used(p));
       s.stories = s.stories.filter(p => !p.usedImports);
       s.greetings = s.greetings.filter(p => !p.usedImports);
-      this.save();
+      try { this.save(); }
+      catch { Object.assign(s, before); throw fail('未能清除使用过导入记录的结果，请检查磁盘后重试。'); }
     }
+    try {
+      require('./annual-badges-mbti').forgetPast(this, snap.owner, s.year);
+      this.service.archive.imports().clear(snap.owner);
+    } catch (e) { console.warn('[annual-badges] import-undo', e.code || ''); throw fail('没能删干净，可能有文件被占用，请稍后再点一次'); }
     this.importRun = null; this.seen = null; this.todoCache = null; this.emit();
   },
 });

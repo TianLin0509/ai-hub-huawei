@@ -36,7 +36,10 @@ function createCardHistoryViews({document, getTurns, setTurns, clearSignatures,
     const element = container();
     if (active?.hydrated && element) {
       const turns = new Map(getTurns() || []);
-      const nodes = [...element.children].filter(node => !node.matches('.streaming-indicator,.card-history-status'));
+      // Queue buttons close over the current composer. Rebuild them from
+      // runtime.queued on return, never restore a detached draft handler.
+      const nodes = [...element.children].filter(node => !node.matches('.streaming-indicator,.card-history-status')
+        && !(node.dataset?.optimistic === 'true' && node.dataset.dshQueue === 'true'));
       const bytes = 2 * JSON.stringify([...turns]).length;
       const nodeCount = nodes.reduce((n, node) => n + 1 + node.querySelectorAll('*').length, 0);
       entries.delete(active.id);

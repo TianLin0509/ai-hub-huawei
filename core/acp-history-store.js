@@ -226,7 +226,7 @@ class AcpHistoryStore {
       for (const item of items) this.putItem(turnId, item);
     });
   }
-  sync(snapshot) {
+  sync(snapshot, append) {
     const { turns, ...metadata } = snapshot;
     const meta = JSON.stringify(metadata);
     const changed = [];
@@ -236,7 +236,7 @@ class AcpHistoryStore {
       const old = this.turns.get(turn.id);
       if (old?.signature !== signature) changed.push({turn,signature,old});
     }
-    if (meta === this.meta && !changed.length) return this.flush();
+    if (!append && meta === this.meta && !changed.length) return this.flush();
     this.transaction(() => {
       if (this.meta == null) this.db.prepare('INSERT OR IGNORE INTO migration VALUES(1,?)').run(this.sourceStamp ?? this.legacyStamp());
       if (meta !== this.meta) this.setMeta.run(meta);
@@ -246,6 +246,9 @@ class AcpHistoryStore {
         this.turns.set(turn.id, {ordinal,signature});
         if (!old) for (const item of turn.items || []) this.putItem(turn.id, item);
       }
+      // A steering message belongs to an existing turn. Its item, receipt
+      // and removal from pendingPrompts must survive or roll back together.
+      if (append) this.putItem(append.turnId,append.item);
     });
     this.meta = meta;
   }

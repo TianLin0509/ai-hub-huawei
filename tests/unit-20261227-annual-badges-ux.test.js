@@ -22,11 +22,12 @@ test('少于十位时，末页按钮按实际徽章数显示', () => {
 test('切换账号时立即清空补档名单和分享预览，即使两个账号的结果时间相同', async () => {
   const old = { visible: true, share: true };
   const load = new Function('old',
+    'let history={who:"one"},rank={who:"one"},pairInfo={who:"one"},outline={who:"one"};'+
     'let who="one",st,loading,again,lastDay,lastRaw,expiry,wantDraft=0,found,finding,query,error,personId,focus,picked,filling,pick,importOpen=true,importNote,im,shown,done,seen,scanAt,slide,drawn,auto;'+
     'let share={id:"top",at:12};const call=async()=>({ok:true,who:"two",ready:true,top:{at:12}}), fresh=()=>({}),page={querySelector:()=>null},modal={close(){}},render=()=>{},autoReport=()=>{},entryOf=()=>st.top;'+
     'function closeShare(){share=null;old.share=false}function renderImport(){old.visible=importOpen}function closeImport(){importOpen=false;renderImport()}'+
-    part('  async function load(', '  async function autoReport(') + '\nreturn load;')(old);
-  await load();
+    part('  async function load(', '  async function autoReport(') + '\nreturn async()=>{await load(); return [history,rank,pairInfo,outline]};')(old);
+  assert.deepEqual(await load(), [null,null,null,null]);
   assert.deepEqual(old, { visible: false, share: false });
 });
 

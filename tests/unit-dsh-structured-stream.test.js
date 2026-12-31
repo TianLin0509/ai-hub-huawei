@@ -341,3 +341,202 @@ test('旁路插件只转发根智能体的文本与思考增量，不转发用�
   const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(rows.map(r => [r.sessionId, r.frame.type]), [['sid-1', 'start'], ['sid-1', 'chunk']]);
 });
+
+test('DSH 首帧放开提交链，排队消息可撤回，未读插话停止后不重发', async t => {
+  const {host,session,prompt,fake}=setup();
+  t.after(()=>{prompt.resolve({stopReason:'cancelled'});session.kill();host.stop();});
+  await session.start();
+  const send=(text)=>session.send(text,{clientSubmissionId:text});
+  const ack=send('A'); ack.catch(()=>{});
+  await wait(15);
+  const start=frame(session.threadId,{type:'start',attemptId:'new'});
+  session.client.emit('stream',{...start,at:session.active.at-1});
+  assert.ok(!session.active.accepted);
+  session.client.emit('stream',start);
+  assert.equal(session.active.accepted,true);
+  await ack;
+  const q=session.promptQueue, epoch=session.runtime.epoch;
+  for(const id of ['B','C','D']) assert.equal((await send(id)).sendStatus,'queued');
+  assert.deepEqual(session.runtime.queued.map(r=>r.id),['B','C','D']);
+  assert.ok(!q.snapshot()[0].canSteer);
+  await q.action('C','remove',epoch);
+  const submitted=[];
+  host.plan={send:async m=>submitted.push(m),cancel(){},close(){}};
+  session.client.emit('dsh-steer',{type:'running',token:'turn-one'});
+  assert.equal(q.snapshot()[0].canSteer,true);
+  await q.action('B','steer',epoch);
+  assert.equal(submitted.length,1);
+  assert.equal(submitted[0].text,'B');
+  assert.equal(q.snapshot()[0].status,'steering');
+  assert.throws(()=>q.action('B','resume',epoch));
+  session.client.emit('dsh-steer',{type:'read',id:submitted[0].id,token:'other'});
+  assert.equal(q.records.length,2);
+  session.client.emit('dsh-steer',{type:'read',id:submitted[0].id,token:'turn-one'});
+  assert.deepEqual(q.records.map(r=>r.id),['D']);
+  assert.ok([...session.items.values()].some(i=>i.clientId==='B' && i.steer));
+  await q.action('D','steer',epoch);
+  prompt.resolve({stopReason:'cancelled'});
+  await wait(20);
+  assert.deepEqual(q.records.map(r=>[r.text,r.status]),[['D','held']]);
+  assert.equal(fake.calls.filter(([m])=>m==='session/prompt').length,1);
+});
+
+test('DSH 原生插话只进入当前会话当前轮，写入前停止会收回，不唤醒空闲会话',async()=>{
+  const {install}=await import('../core/dsh-plan-plugin.mjs');
+  const ctx=new EventEmitter(), channel=new EventEmitter(), sent=[],got=[];
+  const inbox={nextTurn:[],nextStep:[],remove(id){this.nextStep=this.nextStep.filter(x=>x.id!==id);}};
+  const session={id:'one',header:{}};
+  const agent={session,status:'running',inbox,steer(m){got.push(m);inbox.nextStep.push(m);}};
+  ctx.agents=new Map([['one',agent]]);
+  ctx.effect=()=>{};
+  channel.connected=true;
+  channel.send=m=>sent.push(m);
+  install(ctx,channel);
+  const event=(type,data={})=>ctx.emit('session/event',session,{type,data});
+  event('turn/start');
+  const token=sent[0].token;
+  const steer=(id,opts={})=>channel.emit('message',{hub:'dsh-plan',type:'steer',sessionId:'one',token,id,text:id,...opts});
+  steer('foreign',{sessionId:'two'});
+  steer('old',{token:'other'});
+  steer('B');
+  assert.deepEqual(got.map(x=>x.content[0].text),['B']);
+  assert.ok(!sent.some(m=>m.type==='read'));
+  event('step/start',{turn:1,step:2});
+  event('user/message',inbox.nextStep.shift());
+  assert.deepEqual([sent.at(-1).type,sent.at(-1).id],['recorded','B']);
+  assert.ok(!sent.some(m=>m.type==='read'),'写入时模型尚未看到');
+  event('assistant/message',{turn:1,step:1});
+  event('assistant/message',{turn:1,step:2,interrupted:true});
+  assert.ok(!sent.some(m=>m.type==='read'),'旧步骤和中断不能确认');
+  event('assistant/message',{turn:1,step:2});
+  assert.equal(sent.at(-1).type,'read');
+  steer('C');
+  event('turn/end');
+  await Promise.resolve();
+  assert.equal(inbox.nextStep.length,0);
+  steer('D');
+  assert.equal(got.length,2);
+  assert.equal(sent.at(-1).type,'rejected');
+});
+
+test('DSH 首帧前只放开排队入口，首条提交仍需引擎回执',async t=>{
+  const {host,session,prompt}=setup();
+  await session.start();
+  const ipc=require('../main/ipc/prompt-submit-handlers');
+  const manager={getNativeSession:()=>session,getSession:()=>({id:'hub-1',kind:'deepseek-acp',runtimeBackend:'acp'}),on(){}};
+  const p=ipc.registerPromptSubmitIpc({handle(){}},{sessionManager:manager});
+  t.mock.method(require('../core/group-chat-watcher'),'sendToPty',(_,text,kind,opts)=>session.send(text,opts));
+  t.after(async()=>{prompt.resolve({stopReason:'cancelled'});await wait(10);session.kill();host.stop();p.dispose();});
+  const send=text=>p.submitPrompt(null,{sessionId:'hub-1',text,clientSubmissionId:text});
+  let settled=false;
+  const first=send('first').then(r=>{settled=true;return r;});
+  await wait(15);
+  assert.equal(session.active?.id,'first');
+  const second=send('second'),third=send('third');
+  await wait(30);
+  assert.equal(settled,false);
+  assert.deepEqual(session.promptQueue.records.map(r=>r.id),['second','third']);
+  assert.equal((await second).sendStatus,'queued');
+  assert.equal((await third).sendStatus,'queued');
+  session.client.emit('stream',frame(session.threadId,{type:'start',attemptId:'first'}));
+  assert.equal((await first).ok,true);
+});
+
+test('原生会话写日志时禁止重入，失败后不残留，崩溃恢复也只移除 Hub 插话',async()=>{
+  const {install}=await import('../core/dsh-plan-plugin.mjs');
+  const ctx=new EventEmitter(),channel=new EventEmitter(),sent=[];
+  let writing=false;
+  const inbox={nextTurn:[],nextStep:[],remove(id){
+    if(writing) throw Error('session append cannot reenter');
+    for(const name of ['nextTurn','nextStep']) this[name]=this[name].filter(m=>m.id!==id);
+  }};
+  const session={id:'a',header:{}};
+  const agent={session,status:'running',inbox,steer(m){inbox.nextStep.push(m);}};
+  ctx.agents=new Map([['a',agent]]);ctx.effect=()=>{};
+  channel.connected=true;channel.send=m=>sent.push(m);
+  install(ctx,channel);
+  ctx.emit('session/event',session,{type:'turn/start'});
+  const steer=id=>channel.emit('message',{hub:'dsh-plan',type:'steer',id,sessionId:'a',token:sent.at(-1).token,text:'B'});
+  steer('hub-steer:one');
+  const saved=inbox.nextStep[0];
+  assert.equal(saved.content[0].text,'B');
+  writing=true;
+  try {ctx.emit('session/event',session,{type:'turn/end',data:{reason:{kind:'error'}}});}
+  finally {writing=false;}
+  await Promise.resolve();
+  assert.equal(sent.at(-1).type,'ended');
+  assert.deepEqual([...inbox.nextStep,{text:'B'}].map(m=>m.text||m.content[0].text),['B']);
+  inbox.nextStep.push(saved,{id:'unrelated'});
+  inbox.nextTurn.push({...saved,id:'hub-steer:two'},{id:'native'});
+  ctx.emit('agent/created',{agent});
+  assert.deepEqual([...inbox.nextStep,...inbox.nextTurn].map(m=>m.id),['unrelated','native']);
+  // A cancellation may divert the message to nextTurn. Failure to journal
+  // its removal must not escape the shared host's IPC listener.
+  ctx.emit('session/event',session,{type:'turn/start'});
+  agent.steer=m=>inbox.nextTurn.push(m);
+  inbox.remove=()=>{throw Error('store unavailable');};
+  assert.doesNotThrow(()=>steer('hub-steer:late'));
+  assert.equal(sent.at(-1).type,'cleanupFailed');
+  assert.equal(sent.at(-1).sessionId,'a');
+});
+
+test('插话已写入原生历史但回复前停止时不能再提示重发，未写入的仍待确认', async t=>{
+  const {session,prompt,host}=setup();
+  t.after(()=>{session.kill();host.stop();});
+  await session.start();
+  const first=session.send('A',{clientSubmissionId:'a'});
+  await wait(10);
+  const sent=[];
+  host.plan={send:async m=>sent.push(m),cancel(){},close(){}};
+  session.client.emit('dsh-steer',{type:'running',token:'turn',at:Date.now()});
+  await first;
+  for (const id of ['b','c']) {
+    await session.send(id,{clientSubmissionId:id});
+    await session.promptQueue.action(id,'steer',session.runtime.epoch);
+  }
+  const recorded={type:'recorded',id:sent[0].id,token:'turn'};
+  session.client.emit('dsh-steer',{...recorded,token:'other'});
+  assert.equal(session.promptQueue.records.length,2);
+  session.client.emit('dsh-steer',recorded);
+  session.client.emit('dsh-steer',recorded);
+  prompt.resolve({stopReason:'cancelled'});
+  await wait(20);
+  assert.deepEqual(session.promptQueue.records.map(r=>[r.id,r.status]),[['c','held']]);
+  assert.equal([...session.items.values()].filter(i=>i.clientId==='b'&&i.steer).length,1);
+});
+
+test('已读插话和队列出队一起落盘，关闭数据库后重新读取仍有且仅有一条',async t=>{
+  const {session,prompt,host}=setup();
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'dsh-steer-db-'));
+  session.storePath=path.join(dir,'session.json');
+  async function closeSession(){
+    if (session.closed) return;
+    const exit=new Promise(resolve=>session.once('exit',resolve));
+    session.kill();
+    await exit;
+  }
+  t.after(async()=>{await closeSession();host.stop();fs.rmSync(dir,{recursive:true,force:true});});
+  await session.start();
+  const first=session.send('A',{clientSubmissionId:'a'});
+  await wait(10);
+  const turn=session.active.turnId;
+  let request;
+  host.plan={send:async m=>{request=m;},cancel(){},close(){}};
+  session.client.emit('dsh-steer',{type:'running',token:'turn',at:Date.now()});
+  await first;
+  await session.send('B',{clientSubmissionId:'b'});
+  await session.promptQueue.action('b','steer',session.runtime.epoch);
+  session.client.emit('dsh-steer',{type:'read',id:request.id,token:'turn'});
+  prompt.resolve({stopReason:'end_turn'});
+  await wait(15);
+  await closeSession();
+  const {AcpHistoryStore}=require('../core/acp-history-store');
+  const db=new AcpHistoryStore(session.storePath);
+  try {
+    assert.equal(db.read().pendingPrompts.length,0);
+    const messages=db.readTurn(turn).items.filter(i=>i.type==='userMessage');
+    assert.deepEqual(messages.map(i=>i.clientId),['a','b']);
+    assert.equal(messages[1].steer,true);
+    assert.equal(messages[1].content[0].text,'B');
+  } finally {db.close();}
+});

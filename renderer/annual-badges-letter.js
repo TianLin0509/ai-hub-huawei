@@ -9,27 +9,40 @@ const took = ms => { const s = Math.max(0, Math.floor(ms / 1000)); return s < 60
 const day = t => { const d = new Date(t); return `${d.getFullYear()} 年 ${d.getMonth() + 1} 月 ${d.getDate()} 日`; };
 const paras = text => String(text).split(/\n+/).map(x => x.trim()).filter(Boolean);
 const seal = year => `<i class="ab-letter-seal" aria-hidden="true">${year}<br>年末<br>来信</i>`;
-const footnote = l => `这封信由 ${l.agent} 写成。它不记得这一年，是从你说过的 ${num(l.count)} 句话里抽了 ${num(l.used)} 句，读过之后写的，判断不一定对。`;
+const footnote = l => l.agent === '古法撰写' ? '非 Agent 模式 · 由本机 CPU 按日期和表达整理。取材于' + (l.sources ? (l.sources.agent ? '你对 Agent 说的 ' + num(l.sources.agent) + ' 句和' : '') + '你在 WeLink 私聊里说的 ' + num(l.sources.welink) + ' 句。' + (l.sources.partial ? '部分月份记录可能不完整。' : '') : '你对 Agent 说的 ' + num(l.used) + ' 句。') : l.sources ? '由 ' + l.agent + ' 写成。取材于' + (l.sources.agent ? '你对 Agent 说的 ' + num(l.sources.agent) + ' 句，以及' : '') + '你在 WeLink 私聊里说的 ' + num(l.sources.welink) + ' 句。' + (l.sources.partial ? '部分月份记录可能不完整。' : '') + '判断不一定对。' : `这封信由 ${l.agent} 写成。它不记得这一年，是从你说过的 ${num(l.count)} 句话里抽了 ${num(l.used)} 句，读过之后写的，判断不一定对。`;
+function outline(info, token) {
+  if (!token) return '';
+  const action = '<button type="button" class="ab-link" data-ab="letter-outline">看看 WeLink 取材范围</button>';
+  if (!info) return action;
+  if (info.busy) return '<p class="ab-note" role="status"><i class="ab-spin"></i>正在统计本人的私聊发言，可能要几十秒 <button class="ab-link" type="button" data-ab="outline-stop">停止</button></p>';
+  if (info.error) return '<p class="ab-note" role="status">' + esc(info.error) + ' ' + action + '</p>';
+  return `<div class="ab-voice" role="status"><div>在 ${info.days} 天里说了 <b>${num(info.count)}</b> 句 · 按月抽取 ${num(info.used)} 句</div>
+    ${require('./annual-badges-ranks').bars(info.months)}<small>1 月至 12 月的本人发言 · ${info.partial ? '按本机已有记录统计' : '仅在本机统计'}</small></div>`;
+}
 
 function tools(st) {
   const m = st.letter; if (!m?.letter || m.job?.state === 'running') return '';
-  return `<button type="button" class="ab-btn pine" data-ab="letter-share">分享图片</button><button type="button" class="ab-btn" data-ab="menu" aria-haspopup="true">更多</button><div class="ab-menu" data-ab-menu hidden><button type="button" data-ab="letter-copy">复制全文</button>${m.available ? '<button type="button" data-ab="letter-start">请 AI 重写一封</button>' : ''}<button type="button" data-ab="letter-remove">删除这封信</button></div>`;
+  return `<button type="button" class="ab-btn pine" data-ab="letter-share">分享图片</button><button type="button" class="ab-btn" data-ab="menu" aria-haspopup="true">更多</button><div class="ab-menu" data-ab-menu hidden><button type="button" data-ab="letter-copy">复制全文</button>${m.welink ? '<button type="button" data-ab="letter-combined">结合 WeLink 重写</button>' : ''}${m.available ? '<button type="button" data-ab="letter-start">只用 Agent 对话重写</button>' : ''}<button type="button" data-ab="letter-remove">删除这封信</button></div>`;
 }
-function view(st) {
+function view(st, info) {
   const m = st.letter || {}, year = st.season.year, j = m.job;
   if (j?.state === 'running') return writing(j, st);
-  const again = j?.state === 'failed' ? `<div class="ab-bar">${esc(j.error)}<button type="button" class="ab-link" data-ab="letter-start">再试一次</button></div>` : '';
-  if (m.letter) return `${again}<section class="ab-letter"><div class="ab-letter-scroll" tabindex="0" aria-label="年度来信"><article class="ab-letter-sheet">${seal(m.letter.year || year)}${paras(m.letter.text).map((p, i) => `<p${i ? '' : ' class="hi"'}>${esc(p)}</p>`).join('')}<p class="sign">${esc(m.letter.agent)}<br>${day(m.letter.at)}</p></article><p class="ab-letter-note">${esc(footnote(m.letter))}</p></div></section>`;
-  if (again) return `<section class="ab-failed"><h2>这封信没写成</h2><p>${esc(j.error)}</p><div class="ab-cta">${m.available ? '<button type="button" class="ab-btn pine" data-ab="letter-start">重新选模型写信</button>' : ''}<button type="button" class="ab-btn" data-ab="letter-cancel">关闭</button></div></section>`;
-  return `<section class="ab-cover ab-letter-cover">${Art.confettiSvg(1200, 640, 30)}<div class="ab-cover-text"><p class="ab-kicker">来自 Agent 的信</p><h2>这一年，<br>它想对你说什么？</h2>
-    <p class="ab-lead">让 AI 从你对 Agent 说过的话里，写一封年末来信。<br>不读取 WeLink 聊天。</p>
-    ${m.available ? '<div class="ab-cta"><button type="button" class="ab-btn gold" data-ab="letter-start">请 AI 写年度来信</button></div><p class="ab-note">先选模型，确认后再发送约 2 万字你说过的话。</p>'
-    : Guide.noLetter()}
-    <details class="ab-privacy"><summary>会用到哪些内容</summary><p>只读这台电脑上你对 Agent 说过的话，按月抽样。团队消息和自动任务先去掉。密码、口令打码后才交给所选模型。抽出来的内容不保存，信存在本机，随时可以重写或删除。</p></details></div>
+  const retry = j?.combined && m.welink ? 'letter-combined' : 'letter-start';
+  const again = j?.state === 'failed' ? `<div class="ab-bar">${esc(j.error)}<button type="button" class="ab-link" data-ab="${retry}">再试一次</button></div>` : '';
+  if (m.letter) return `${again}<section class="ab-letter"><div class="ab-letter-scroll" tabindex="0" aria-label="年度来信"><article class="ab-letter-sheet">${seal(m.letter.year || year)}${paras(m.letter.text).map((p, i) => `<p${i ? '' : ' class="hi"'}>${esc(p)}</p>`).join('')}<p class="sign">${esc(m.letter.agent)}<br>${day(m.letter.at)}</p></article>${outline(info, m.welink)}<p class="ab-letter-note">${esc(footnote(m.letter))}${m.letter.agent === '古法撰写' ? ' <button type="button" class="ab-link" data-ab="configure-models">去 Token 页配置 Agent</button>' : ''}</p></div></section>`;
+  if (again) return `<section class="ab-failed"><h2>这封信没写成</h2><p>${esc(j.error)}</p><div class="ab-cta">${m.available || m.welink ? `<button type="button" class="ab-btn pine" data-ab="${retry}">重新选择写法</button>` : ''}<button type="button" class="ab-btn" data-ab="letter-cancel">关闭</button></div></section>`;
+  return `<section class="ab-cover ab-letter-cover">${Art.confettiSvg(1200, 640, 30)}<div class="ab-cover-text"><p class="ab-kicker">年度来信</p><h2>这一年，<br>写给自己一封信</h2>
+    ${m.welink ? `<p class="ab-lead">${m.available ? '你向 AI 追问的，和你对同事说的，<br>藏着哪些相似和不同？' : '从你在 WeLink 私聊里说过的话，<br>看看这一年的自己。'}</p>
+    <div class="ab-cta"><button type="button" class="ab-btn gold" data-ab="letter-combined">${m.available ? '结合 WeLink 写信' : '用 WeLink 写信'}</button>${m.available ? '<button type="button" class="ab-btn ghost" data-ab="letter-start">只用 Agent 对话</button>' : ''}</div>
+    <p class="ab-note">只选你自己说过的话，不取对方原话和群聊。无需 Agent，选「古法撰写」即可。</p>${outline(info,m.welink)}` :
+    `<p class="ab-lead">导入 WeLink 私聊，就能用本机 CPU 写信。<br>只用 Agent 对话写信时，不读取 WeLink 聊天。</p>
+    ${m.available ? '<div class="ab-cta"><button type="button" class="ab-btn gold" data-ab="letter-start">写年度来信</button></div><p class="ab-note">可选「古法撰写」。用 Agent 时先选模型，确认后再发送。</p>' : Guide.noLetter()}
+    ${st.ready ? '<button type="button" class="ab-link" data-ab="import-manual">导入 WeLink 私聊</button>' : ''}`}
+    <details class="ab-privacy"><summary>会用到哪些内容</summary><p>按月取样，过滤团队转发、自动任务和忽略名单，密码和口令先打码。结合 WeLink 时只读你本人发出的私聊文字，抽样不另存。信保存在本机，可以重写或删除。</p></details></div>
     ${Guide.location('letter')}<div class="ab-letter-art" aria-hidden="true"><div class="back"></div><div class="front">${seal(year)}<b>你好：</b>${'<u></u>'.repeat(7)}</div></div></section>`;
 }
 function writing(j, st) {
-  const text = { read: j.first ? '正在整理本机的会话记录，记录多时要等几分钟' : '正在翻你这一年说过的话', write: j.chars ? `正在写，已写 ${num(j.chars)} 字` : '正在读，读完就动笔', check: '正在核对信里引用的原话' }[j.step] || '';
+  const text = { welink: '正在按月整理你在 WeLink 私聊里的发言', read: j.first ? '正在整理本机的会话记录，记录多时要等几分钟' : '正在翻你这一年说过的话', write: j.chars ? `正在写，已写 ${num(j.chars)} 字` : '正在读，读完就动笔', check: '正在核对信里引用的原话' }[j.step] || '';
   return `<section class="ab-cover ab-letter-run">${Art.confettiSvg(1200, 640, 30)}<div class="ab-letter-art writing" aria-hidden="true"><div class="front">${seal(st.season.year)}<b>你好：</b>${'<u></u>'.repeat(7)}</div></div>
     <h2>${esc(j.agent || st.agent)} 正在给你写信</h2><p class="ab-run-now" role="status">${text}</p><p class="ab-run-time"><span data-ab-elapsed="${j.startedAt}">已用 ${took(j.now - j.startedAt)}</span></p>
     <div class="ab-cta"><button type="button" class="ab-btn ghost" data-ab="letter-cancel">取消</button></div></section>`;

@@ -241,7 +241,7 @@ function exclusion(settings) {
 }
 
 // only：只分析这一个会话编号（「单独看看某个人」）；onProgress(已读会话数, 总数, 已读条数)。
-async function analyze(archive, owner, settings, { now = Date.now(), signal, onSamples, onAccounts, only = '', onProgress } = {}) {
+async function analyze(archive, owner, settings, { now = Date.now(), signal, onSamples, onTimeline, onMine, onAccounts, only = '', onProgress } = {}) {
   if (!owner || archive.owner() !== owner || settings.archive === false) throw Error('unavailable');
   const exclude = exclusion(settings);
   const isMine = account => sameAccount(account, owner) || settings.extraIds?.some(x => sameStrict(account, x)) === true;
@@ -306,7 +306,7 @@ async function analyze(archive, owner, settings, { now = Date.now(), signal, onS
     // 导入校验已核实的备用工号一并算作这位伙伴，避免双工号导入成功却在统计里被丢掉
     const peerAlts = keys.flatMap(k => imported.convs[k]?.alts || []).filter(a => a && valid(a) && !isMine(a));
     const isPeer = a => sameAccount(a, id) || peerAlts.some(x => sameAccount(a, x));
-    const take = row => {
+    const take = (row, fromImport = false) => {
           if (!Number.isSafeInteger(row?.at) || row.at <= 0) { skipped++; return; }
           if (row.at < start || row.at > end) return;
           const key = String(row.id ?? '');
@@ -320,7 +320,11 @@ async function analyze(archive, owner, settings, { now = Date.now(), signal, onS
           const item = indicators(row, mine);
           const isText = (!row.ct || /^(?:TEXT|TEXT_MSG|TEXT_MESSAGE)$/i.test(row.ct)) && typeof row.t === 'string';
           if (isText && mine && name && row.t.includes(name)) mentions++;
-          if (onSamples && typeof row.t === 'string') {
+          // TXT 入库时 tnorm 把换行压成空格。原档案和导出记录都按引用标记排除整条。
+          if (onMine && mine && isText && !/(?:^|\n)\s*(?:>|引用|转发|[「“『"])|(?:^|\s)[-—_]{3,}(?:\s|$)|[\[【](?:引用|转发)|回复\s*[^：\n]{1,30}[:：]/.test(row.t) && !holdReason(row.t)) {
+            onMine(row.at, row.t, fromImport);
+          }
+          if ((onSamples || onTimeline) && typeof row.t === 'string') {
             const t = row.t.trim();
             // 原文只留在主进程内存里。指令类单条既不送模型，也不参与称呼计数；凭据串在 bodyOf 里打码。
             if (t && !holdReason(t)) {
@@ -366,7 +370,7 @@ async function analyze(archive, owner, settings, { now = Date.now(), signal, onS
         extra = XI.dedupe(kept.map(toConv), got.flatMap(g => g.rows).map(toConv));
       } catch { extra = []; importReadFailed = true; }
       const before = items.length;
-      let fed = 0; for (const row of extra) { if (++fed % 512 === 0) { await yieldLoop(); signal?.throwIfAborted(); } take(row); }
+      let fed = 0; for (const row of extra) { if (++fed % 512 === 0) { await yieldLoop(); signal?.throwIfAborted(); } take(row, true); }
       if (items.length > before) { importedConvs++; importedRows += items.length - before; for (let i = before; i < items.length; i++) if (items[i].at < importedFrom) importedFrom = items[i].at; }
     }
     if (missing && !items.length) { partial = true; continue; }
@@ -377,6 +381,7 @@ async function analyze(archive, owner, settings, { now = Date.now(), signal, onS
     if (short) partial = true;
     if (!items.length) continue;
     items.sort((a, b) => a.at - b.at);
+    if (only && onTimeline) onTimeline(items.filter(x => x.line).map(x => x.line));
     const p = summarize(items);
     first = Math.min(first, p.first); last = Math.max(last, p.last); eligible++; total += p.n;
     p.name = name;

@@ -208,3 +208,20 @@ for (const receipt of ['', 'send-1']) {
     assert.deepEqual(retried.shown(), ALL);
   });
 }
+
+test('切走会话不缓存 DSH 临时排队按钮，保留其他气泡',()=>{
+  const overlay=new Node(),session={id:'a',kind:'deepseek-acp',runtimeBackend:'acp'};
+  const views=createCardHistoryViews({document:{getElementById:()=>overlay,
+    createDocumentFragment:()=>Object.assign(new Node(),{fragment:true})},getTurns:()=>[],setTurns(){},clearSignatures(){}});
+  views.activate(session);views.markHydrated(session);
+  const queued=new Node(),normal=new Node();
+  queued.dataset.optimistic=normal.dataset.optimistic='true';
+  queued.dataset.dshQueue='true';
+  queued.querySelector=s=>s==='[data-dsh-queue]'?{}:null;
+  normal.querySelector=()=>null;
+  overlay.append(queued,normal);
+  views.activate({id:'b'});
+  views.activate(session);
+  assert.equal(overlay.children.includes(normal),true);
+  assert.equal(overlay.children.includes(queued),false);
+});

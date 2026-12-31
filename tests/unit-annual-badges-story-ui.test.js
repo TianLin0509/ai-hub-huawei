@@ -47,14 +47,14 @@ async function pageTest(t) {
   return f;
 }
 
-test('四页状态条常驻升级提醒，来信隐藏，封面和获取全年消息的首条须知同时提醒', async t => {
+test('四个页签以整年导出为主，失败给图解，手动路径不自动同步', async t => {
   const f = await pageTest(t);
-  const tip = '先将 WeLink 电脑版和 welink-cli 升级到最新版';
+  const tip = '一键获取全年记录';
   const checkStrip = () => {
     assert.equal(f.strip.hidden, false);
-    assert.match(f.strip.innerHTML, /建议先将 WeLink 与 welink-cli 升级到最新版/);
+    assert.ok(f.strip.innerHTML.includes(tip)); assert.doesNotMatch(f.strip.innerHTML, /升级到最新版|data-ab="backfill"/);
   };
-  f.st.top = null; f.st.imports = { autoAvailable: true }; f.refresh(); await tick();
+  f.st.top = null; f.st.cover = {}; f.st.imports = { autoAvailable: true }; f.refresh(); await tick();
   checkStrip(); assert.ok(f.html().includes(tip));
   for (const tab of ['top', 'self', 'person', 'report']) {
     await f.click('tab', { tab }); checkStrip();
@@ -62,12 +62,46 @@ test('四页状态条常驻升级提醒，来信隐藏，封面和获取全年�
   for (const state of [{ cliDown: true }, { cliDown: false, cover: { job: { phase: '存消息', added: 6 } } }, { cover: { messages: 0 } }]) {
     Object.assign(f.st, state); f.refresh(); await tick(); checkStrip();
   }
+  const invoke = f.ipcRenderer.invoke.bind(f.ipcRenderer);
+  let exports = 0;
+  f.ipcRenderer.invoke = (key, req) => {
+    if (req?.action === 'history-export') { exports++; return Promise.resolve({ ok: false, error: '请打开 WeLink 主窗口' }); }
+    return invoke(key, req);
+  };
   await f.click('import');
-  assert.equal(f.importLayer.innerHTML.match(/<ul class="ab-im-know">\s*<li>([^<]+)/)?.[1], tip);
+  assert.equal(exports,1);
+  assert.match(f.importLayer.innerHTML, /请打开 WeLink 主窗口/);
+  assert.equal((f.importLayer.innerHTML.match(/class="ab-wl-shot/g) || []).length,3);
+  assert.match(f.importLayer.innerHTML, /history-folder[\s\S]*ab-cli-fallback[\s\S]*backfill/);
+  assert.equal(f.calls.some(c=>c.action==='backfill'),false);
+  await f.click('import-close'); await f.click('import-manual'); assert.equal(exports,1);
+  await f.click('backfill'); assert.equal(f.calls.filter(c=>c.action==='backfill').length,1);
   await f.click('import-close'); await f.click('tab', { tab: 'letter' });
   assert.equal(f.strip.hidden, true);
   f.st.ready = false; f.refresh(); await tick(); await f.click('tab', { tab: 'report' });
-  checkStrip(); assert.ok(f.html().includes(tip));
+  assert.equal(f.strip.hidden, true); assert.doesNotMatch(f.html(), /welink-cli/);
+});
+
+test('进度窗关闭后导出失败，通知本人并在图解中保留原因，换账号清空', async t => {
+  const f = await pageTest(t);
+  f.st.imports = { autoAvailable: true }; f.refresh(); await tick();
+  const invoke = f.ipcRenderer.invoke.bind(f.ipcRenderer);
+  let finish;
+  f.ipcRenderer.invoke = (k, r) => r?.action === 'history-export' ? new Promise(resolve => { finish = resolve; }) : invoke(k, r);
+  await f.click('import');
+  assert.match(f.importLayer.innerHTML, /正在操作 WeLink/);
+  await f.click('import-close');
+  finish({ ok: false, error: '未识别桌面窗口' }); await tick();
+  assert.match(f.messages.at(-1), /未识别桌面窗口.*手动导入/);
+  await f.click('import-manual');
+  assert.match(f.importLayer.innerHTML, /未识别桌面窗口[\s\S]*ab-walk/);
+  await f.click('import-close'); await f.click('import'); await f.click('import-close');
+  const count = f.messages.length;
+  f.st.who = 'other'; f.refresh(); await tick();
+  finish({ ok: false, error: '上一位的失败原因' }); await tick();
+  assert.equal(f.messages.length, count);
+  await f.click('import-manual'); assert.doesNotMatch(f.importLayer.innerHTML, /上一位的失败原因/);
+  assert.equal(f.calls.some(c => c.action === 'backfill'), false);
 });
 
 test('匹配只接受明确的账号或别名，不猜工号前缀，不混用同名伙伴', () => {
@@ -84,9 +118,10 @@ test('从单独看切到十佳第二位，弹窗取消零请求、确认只发�
   assert.match(f.html(), /data-story="1"/); await f.open();
   assert.equal(f.st.jobs[0].account, 'demo-2'); await f.click('cancel', { id: 'writing' });
   await f.top(); f.calls.length = 0; f.choice = null; await f.open();
-  assert.equal(f.calls.length, 0); assert.match(f.prompts.at(-1).description, /1 万字.*密码、口令.*15–25 秒/);
+  assert.equal(f.calls.length, 0); assert.match(f.prompts.at(-1).description, /最多 12 处.*3,600 字目录.*2 万字.*打码/);
+  assert.match(f.prompts.at(-1).reading.quick, /1 万字/);
   f.choice = { model: 'offline' }; await f.open();
-  assert.deepEqual(f.calls.find(r => r.action === 'story-start'), { action: 'story-start', who: 'viewer', account: 'demo-1', name: '云朵卷', style: 'warm', choice: f.choice, png: false });
+  assert.deepEqual(f.calls.find(r => r.action === 'story-start'), { action: 'story-start', who: 'viewer', account: 'demo-1', name: '云朵卷', style: 'warm', choice: f.choice, readYear: true, png: false });
   assert.match(f.html(), /已写 156 字/); await f.click('next'); assert.doesNotMatch(f.html(), /已写|云朵卷/);
   await f.click('prev'); assert.match(f.html(), /data-ab="cancel" data-id="writing"/);
   await f.click('cancel', { id: 'writing' }); assert.equal(f.calls.find(r => r.action === 'cancel').id, 'writing');

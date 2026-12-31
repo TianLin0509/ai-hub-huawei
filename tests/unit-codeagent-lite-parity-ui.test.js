@@ -405,3 +405,35 @@ test('待发送细条：队列预览剥掉 Hub 附带的规则块，长首行不
   assert.match(b.preview, /正文第一句/);
   assert.equal(require('../renderer/queued-prompt-summary').queuedPromptSummary(b.preview).summary, '正文第一句');
 });
+
+test('DSH 按钮移到气泡后，操作中两键互斥，失败还原，切换和重载按队列重建',async t=>{
+  let card,buttons,visible=true,calls=0,reject;
+  const controls=createCodexNativeControls({sessionId:'s1',document:doc,restoreDraft(){},
+    invoke:()=>new Promise((_,fail)=>{calls++;reject=fail;}),
+    queueVisible:()=>visible,
+    queueBubble:(entry,row)=>{
+      buttons=row.querySelectorAll('button').filter(b=>b.dataset.queueAction);
+      for(const b of buttons)b.remove();
+      card={isConnected:true,dataset:{optimistic:'true'},remove(){this.isConnected=false;}};
+      return card;
+    }});
+  t.after(()=>controls.dispose());
+  const session={id:'s1',runtimeBackend:'acp',nativeRuntime:{epoch:1,connection:'connected',state:'running',
+    queued:[{id:'q1',preview:'再查一项',status:'queued',canSteer:true,dshQueue:true}]}};
+  controls.update(session);
+  const before=card;
+  const pending=buttons[0].handlers.click();
+  assert.ok(buttons.every(b=>b.disabled));
+  await buttons[1].handlers.click();
+  assert.equal(calls,1);
+  reject(new Error('暂时失败'));await pending;
+  assert.ok(buttons.every(b=>!b.disabled));
+  visible=false;controls.update(session);
+  assert.equal(before.isConnected,false);
+  visible=true;controls.update(session);
+  assert.notEqual(card,before);
+  const prior=card;prior.isConnected=false;controls.update(session);
+  assert.notEqual(card,prior);
+  controls.dispose();
+  assert.equal(card.isConnected,false);
+});
