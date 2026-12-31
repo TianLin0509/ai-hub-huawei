@@ -69,6 +69,25 @@ function createUnifiedPanel({esc,ipcRenderer,render,active,openMarket,openSkill}
     }catch(e){if(id===generation)error=e.message;}
     finally{busy=false;if(active())render();}
   }
+  async function fill(row,field){
+    if(busy||!field)return;
+    const selected=field.closest?.('.ut-repair')?.querySelector('[data-ut-credential]')?.value||row?.missing?.id||row?.credentials?.[0]?.id;
+    if(!selected)return;
+    if(!field.value.trim()){field.focus();return;}
+    const request={source:row.source,name:row.name,id:selected,value:field.value};
+    field.value='';
+    busy=true;error='';
+    const id=++generation;
+    render();
+    try{
+      const result=await ipcRenderer.invoke('capabilities:unified-mcp-credential',request);
+      if(id!==generation)return;
+      if(!result?.ok){error='保存失败，请刷新并检查系统密钥存储';return;}
+      preview=result.data;
+      if(!preview.rows.some(r=>r.source===row.source&&r.name===row.name&&r.missing))repair=null;
+    }catch{if(id===generation)error='保存失败，请刷新后重试';}
+    finally{request.value='';busy=false;if(active())render();}
+  }
   function view(catalog,height,loading,embedded=false){
     const refresh=embedded?'<button class="cp-button" data-cp-action="refresh" '+(busy||loading?'disabled':'')+'>刷新</button>':'';
     const switchButton='<button class="cp-button" data-ut-toggle role="switch" aria-checked="'+enabled+
@@ -105,16 +124,22 @@ function createUnifiedPanel({esc,ipcRenderer,render,active,openMarket,openSkill}
           '" data-ut-agent="'+id+'" data-ut-row="'+i+'" '+(!supported||locked||!!row.reason?'disabled':'')+'>'+label+'</button>';
       }).join('');
       const hint=row.reason==='原配置已停用'?'请在 '+labels[row.source]+' 中启用此工具，再点刷新。':
-        row.reason==='需要原生服务凭据'?'请在 '+labels[row.source]+' 中补齐凭据，再点刷新。':
-        '请检查 '+labels[row.source]+' 中的连接方式和工具限制。当前仅支持本地命令。';
+        '请检查 '+labels[row.source]+' 中的连接方式和工具限制。支持本地命令和 Streamable HTTP。';
+      const fields=row.credentials||(row.missing?[row.missing]:[]);
+      const fieldLabel=fields.length>1?'<select data-ut-credential aria-label="选择凭据">'+fields.map(f=>
+        '<option value="'+esc(f.id)+'" '+(f.id===row.missing?.id?'selected':'')+'>'+esc(f.label)+'</option>').join('')+'</select>':esc(fields[0]?.label||'');
+      const repairBody=fields.length?
+        '<label>'+fieldLabel+' <input type="password" data-ut-secret maxlength="8192" autocomplete="off" spellcheck="false" placeholder="仅加密保存在本机"></label>'+
+        '<button class="cp-button" data-ut-fill="'+i+'" '+(locked||row.conflict?'disabled':'')+'>保存凭据</button>':
+        esc(hint)+'<button class="cp-button" data-cp-action="refresh">刷新</button>';
       const detail=row.reason?'<small class="ut-warning" title="'+esc(row.reason)+'">'+esc(row.reason)+'</small>':
         '<small>'+source+'</small>';
       return '<div class="ut-row"><div><b title="'+esc(row.name)+'">'+esc(row.name)+'</b>'+detail+'</div><span>'+row.type+
         '</span><div class="ut-agents">'+buttons+'</div><span class="ut-end">'+(row.reason?
           '<button class="cp-button selected" data-ut-repair="'+i+'" aria-expanded="'+(repair===row.name)+'">'+(repair===row.name?'收起':'修复')+'</button>':
+          fields.length?'<button class="cp-button" data-ut-repair="'+i+'" aria-expanded="'+(repair===row.name)+'">'+(repair===row.name?'收起':'更换凭据')+'</button>':
           row.id?'<button class="cp-button" data-ut-detail="'+i+'">详情</button>':'')+'</span></div>'+
-        (row.reason&&repair===row.name?'<div class="ut-repair">'+(options.length>1?source:'')+esc(hint)+
-          '<button class="cp-button" data-cp-action="refresh">刷新</button></div>':'');
+        ((row.reason||fields.length)&&repair===row.name?'<div class="ut-repair">'+(options.length>1?source:'')+repairBody+'</div>':'');
     }).join('');
     return '<section class="ut-panel"><div class="ut-head"><h2>我装的</h2><input type="search" id="ut-search" placeholder="搜名称、用途" value="'+esc(query)+'">'+
       '<span role="status">'+esc(error||(busy?'正在保存…':loading?'正在读取…':preview?.issues?.length?'部分配置无法读取，请检查原配置':''))+'</span>'+
@@ -134,7 +159,8 @@ function createUnifiedPanel({esc,ipcRenderer,render,active,openMarket,openSkill}
   }
   function click(b){
     const d=b.dataset;
-    if(d.utToggle!==undefined)void toggle();
+    if(d.utFill!==undefined)void fill(rows[d.utFill],b.closest('.ut-repair')?.querySelector('[data-ut-secret]'));
+    else if(d.utToggle!==undefined)void toggle();
     else if(d.utKind){category=d.utKind;page=0;render();}
     else if(d.utStep){page+=Number(d.utStep);render();}
     else if(d.utImport!==undefined){pendingImport=!pendingImport;render();}
@@ -155,6 +181,10 @@ function createUnifiedPanel({esc,ipcRenderer,render,active,openMarket,openSkill}
     return true;
   }
   function input(el){
+    if(el.dataset?.utCredential!==undefined){
+      const field=el.closest('.ut-repair')?.querySelector('[data-ut-secret]');
+      if(field)field.value='';
+    }
     if(el.id==='ut-search'){
       const pos=el.selectionStart;
       query=el.value;page=0;render();

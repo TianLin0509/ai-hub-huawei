@@ -314,6 +314,10 @@ test('启动参数：只有显式传 dshStreamTap 的结构化宿主才加载旁
   const insert = tapped.patch.flatMap(p => p.insert || []).find(p => p.id === 'hub-acp-stream-tap');
   assert.ok(insert && /dsh-acp-stream-tap\.mjs$/.test(insert.name));
   const plain = build({});
+  const hasPlan = profile => profile.patch.flatMap(p => p.insert || []).some(p => p.id === 'hub-dsh-plan');
+  assert.ok(hasPlan(tapped));
+  assert.ok(hasPlan(plain), '旧卡片没有增量日志也需要计划确认');
+  assert.equal(hasPlan(build({dshCardScope: undefined})), false, '一次性任务不挂计划确认');
   assert.equal(plain.env.AI_HUB_DSH_STREAM_LOG, undefined);
   assert.equal(plain.patch.flatMap(p => p.insert || []).some(p => p.id === 'hub-acp-stream-tap'), false, '旧卡片宿主的补丁不变');
 });

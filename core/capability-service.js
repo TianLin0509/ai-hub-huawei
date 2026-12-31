@@ -139,6 +139,9 @@ class CapabilityService {
   unifiedMcpPreview() {
     return require('./unified-mcp').preview(this.unifiedMcpContext());
   }
+  fillMcpCredential(request) {
+    return require('./unified-mcp').fillCredential(this.unifiedMcpContext(),request);
+  }
   assignDshMcp({changes,agent='dsh'}={}) {
     return require('./unified-mcp').assignTools(this.unifiedMcpContext(),changes,agent);
   }

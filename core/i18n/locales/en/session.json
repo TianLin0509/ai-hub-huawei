@@ -925,5 +925,10 @@
   "后台终端已关闭，里面的 WeLink 连接（如果连着）也随之断开；要继续用，请重新发 /welink。": "The background terminal closed, which also ended its WeLink connection if there was one. Send /welink again to reconnect.",
   "打开终端": "Open terminal",
   "没确认执行，请到终端看一眼": "Not confirmed. Check the terminal",
-  " · 没确认执行": " · Not confirmed"
+  " · 没确认执行": " · Not confirmed",
+  "确认计划": "Review plan",
+  "想调整哪些地方？": "What would you like to change?",
+  "计划修改意见": "Plan feedback",
+  "批准执行": "Approve and run",
+  "继续讨论": "Keep discussing"
 }

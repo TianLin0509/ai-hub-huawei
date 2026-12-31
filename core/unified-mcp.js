@@ -8,6 +8,8 @@ const os = require('node:os');
 const {randomUUID} = require('node:crypto');
 const {scanTomlStatements} = require('./toml-statements');
 const {readNativeMcp} = require('./dsh-native-mcp');
+const {validHttp}=require('./mcp-http-client');
+const {resolveCredentials,store}=require('./mcp-credentials');
 const sources = new Set(['dsh','claude','codex']);
 const agents = new Set(['dsh','claude','codex','codeagent']);
 const keyOf = name => name.trim().toLowerCase();
@@ -22,7 +24,7 @@ function sourceRoots(homeDir=process.env.CLAUDE_HUB_HOME_DIR || os.homedir()){
     CODEX_HOME:process.env.CODEX_HOME,CLAUDE_CONFIG_DIR:process.env.CLAUDE_CONFIG_DIR
   }:{})};
   const home=(!isolated && process.env.DSH_HOME)||path.join(homeDir,'.dsh');
-  return {env,home};
+  return {env,home,inheritUserEnv:!isolated};
 }
 
 function read(file) {
@@ -74,6 +76,25 @@ function setAssignments(dataDir,changes) {
 
 // The existing scanner handles quoted table keys and ignores commented-out
 // definitions. Reject unsupported values instead of guessing shell arguments.
+// Accept only a flat TOML string map. A quoted comma or equals sign belongs
+// to the value. Reject partial parses, nested tables and duplicate keys.
+function inlineHeaders(raw){
+  if(!raw.startsWith('{')||!raw.endsWith('}'))throw Error();
+  const table=Object.create(null);
+  const text=raw.slice(1,-1).trim();
+  const pair=/\s*("(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*'|[A-Za-z0-9_-]+)\s*=\s*("(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*')\s*/y;
+  const decode=s=>s.startsWith('"')?JSON.parse(s):s.startsWith("'")?s.slice(1,-1):s;
+  while(pair.lastIndex<text.length){
+    const parts=pair.exec(text);
+    if(!parts)throw Error();
+    const name=decode(parts[1]);
+    if(Object.hasOwn(table,name))throw Error();
+    table[name]=decode(parts[2]);
+    if(pair.lastIndex===text.length)break;
+    if(text[pair.lastIndex++]!==','||pair.lastIndex===text.length)throw Error();
+  }
+  return table;
+}
 function codexServers(raw){
   const servers=Object.create(null);
   for(const row of scanTomlStatements(raw).statements){
@@ -82,9 +103,14 @@ function codexServers(raw){
     const cfg=servers[name]??=Object.create(null);
     try{
       const value=row.valueText.trim();
+      if(['http_headers','env_http_headers'].includes(key)&&row.path.length===3){
+        if(cfg[key])throw Error();
+        cfg[key]=inlineHeaders(value);
+        continue;
+      }
       const parsed=/^'[^'\n]*'$/.test(value)?value.slice(1,-1):JSON.parse(value);
-      if(key==='env' && sub && row.path.length===4)(cfg.env??=Object.create(null))[sub]=parsed;
-      else if(row.path.length===3 && ['command','args','cwd','enabled'].includes(key))cfg[key]=parsed;
+      if(['env','http_headers','env_http_headers'].includes(key) && sub && row.path.length===4)(cfg[key]??=Object.create(null))[sub]=parsed;
+      else if(row.path.length===3 && ['command','args','cwd','enabled','url','bearer_token_env_var'].includes(key))cfg[key]=parsed;
       else cfg.unsupported=true;
     } catch {cfg.unsupported=true;}
   }
@@ -102,19 +128,25 @@ function readSource(source,env,issues){
     const items=source==='codex'?codexServers(raw):JSON.parse(raw)?.mcpServers;
     for(const [name,cfg] of Object.entries(items||{})){
       if(!validName(name)||!cfg||typeof cfg!=='object')continue;
-      const unsupported=cfg.unsupported || !cfg.command || cfg.url || (cfg.type && cfg.type!=='stdio') ||
+      const remote=cfg.url!=null;
+      const options=remote?{transport:'streamable-http',url:cfg.url,headers:cfg.headers??cfg.http_headers,
+        bearer:cfg.bearer_token_env_var,envHeaders:cfg.env_http_headers,oauth:cfg.oauth}:
+        {transport:'stdio',command:cfg.command,args:cfg.args,env:cfg.env,cwd:cfg.cwd};
+      const unsupported=cfg.unsupported || (remote?cfg.command!=null||!validHttp(options)||!!(cfg.type&&!['http','streamable-http'].includes(cfg.type)):
+        !cfg.command || (cfg.type && cfg.type!=='stdio')) ||
         cfg.enabledTools || cfg.disabledTools || cfg.allowedTools || cfg.deniedTools;
       const enabled=!unsupported && (cfg.enabled===undefined||cfg.enabled===true) &&
         (cfg.disabled===undefined||cfg.disabled===false);
       const item={name,source,enabled:!!enabled,unsupported:!!unsupported};
-      Object.defineProperty(item,'options',{value:{transport:'stdio',command:cfg.command,args:cfg.args,env:cfg.env,cwd:cfg.cwd}});
+      Object.defineProperty(item,'options',{value:options});
       rows.set(keyOf(name),item);
     }
   }catch{issues.push({source,reason:'read'});}
   return rows;
 }
 
-function resolveTools({agent,env,home,dataDir}){
+function resolveTools(context){
+  const {agent,env,home,dataDir}=context;
   const issues=[],servers=new Map(),loaded=new Map();
   let selected;
   try{selected=selection(dataDir);}
@@ -139,9 +171,19 @@ function resolveTools({agent,env,home,dataDir}){
     if(!item||item.unsupported){issues.push({source:row.source,reason:'unavailable'});continue;}
     servers.set(key,item);
   }
+  for(const [key,item] of servers){
+    if(!item.enabled)continue;
+    try{
+      const {row,missing}=resolveCredentials(item,context);
+      if(!missing&&(row.options.transport!=='streamable-http'||validHttp(row.options))){servers.set(key,row);continue;}
+    }catch{ /* Invalid references must not reach the transport. */ }
+    servers.delete(key);
+    issues.push({source:item.source,reason:'credential'});
+  }
   return {servers,issues};
 }
-function preview({env,home,dataDir}){
+function preview(context){
+  const {env,home,dataDir}=context;
   const selected=selection(dataDir);
   const {servers,issues}=readNativeMcp(home);
   const rows=[];
@@ -150,14 +192,23 @@ function preview({env,home,dataDir}){
     for(const [key,item] of entries){
       const row=selected.get(key);
       const cfg=item.options;
-      const unsupported=item.unsupported || cfg.transport!=='stdio' || typeof cfg.command!=='string' ||
+      const remote=validHttp(cfg);
+      const unsupported=item.unsupported || !remote && (cfg.transport!=='stdio' || typeof cfg.command!=='string' ||
         !cfg.command.trim() || (cfg.args!=null && (!Array.isArray(cfg.args)||cfg.args.some(s=>typeof s!=='string'))) ||
-        (cfg.env!=null && (typeof cfg.env!=='object'||Array.isArray(cfg.env)||Object.values(cfg.env).some(v=>typeof v!=='string')));
-      const credential=!unsupported && [cfg.command,...(cfg.args||[]),...Object.values(cfg.env||{})]
-        .some(v=>v.includes('${credential:'));
+        (cfg.env!=null && (typeof cfg.env!=='object'||Array.isArray(cfg.env)||Object.values(cfg.env).some(v=>typeof v!=='string'))));
+      let missing,credentials,invalid=false;
+      if(!unsupported&&item.enabled){
+        try{
+          const resolved=resolveCredentials(item,context);
+          ({missing,credentials}=resolved);
+          invalid=remote&&!validHttp(resolved.row.options);
+        }catch{invalid=true;}
+      }
       rows.push({source,name:item.name,enabled:item.enabled,
-        reason:unsupported?'此配置包含暂不支持的连接方式或工具限制':!item.enabled?'原配置已停用':
-          credential?'需要原生服务凭据':'',
+        ...(missing?{missing}:{}),
+        ...(credentials?.length?{credentials}:{}),
+        reason:unsupported||invalid?'此配置包含暂不支持的连接方式或工具限制':!item.enabled?'原配置已停用':
+          missing?'缺少凭据':'',
         agents:row?(row.source===source?row.agents:[]):source==='dsh'?['dsh']:[],
         assigned:!!row,conflict:!!row?.agents.length && row.source!==source});
     }
@@ -203,4 +254,18 @@ function codexEligible(opts,approvalPolicy,sandbox){
   if(opts.permissionMode==='plan'||opts.meetingId||opts.autonomous||opts.purpose)return false;
   return sandbox!=='read-only'||(opts.permissionMode==='default'&&approvalPolicy==='on-request');
 }
-module.exports={resolveTools,setAssignments,selection,preview,assignTools,sourceRoots,claudeContext,codexEligible};
+function fillCredential(context,{source,name,id,value}={}){
+  const item=preview(context).rows.find(r=>r.source===source&&r.name===name&&!r.conflict);
+  if(!id||!item?.credentials?.some(field=>field.id===id))throw Error('工具配置已变化，请刷新后重试');
+  try{
+    const raw=(source==='dsh'?readNativeMcp(context.home).servers:readSource(source,context.env,[])).get(keyOf(name));
+    const resolved=resolveCredentials(raw,context,{id,value});
+    if(!resolved.credentials.some(field=>field.id===id))throw Error();
+    const cfg=resolved.row.options;
+    if(cfg.transport==='streamable-http'&&!validHttp(cfg))throw Error();
+    store(context,id,value);
+  }
+  catch{throw Error('无法加密保存，请检查输入和系统密钥存储');}
+  return preview(context);
+}
+module.exports={resolveTools,setAssignments,selection,preview,assignTools,sourceRoots,claudeContext,codexEligible,fillCredential};

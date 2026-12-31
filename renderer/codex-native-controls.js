@@ -179,6 +179,17 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
       for (const option of p.options || []) button(optionLabel(option),
         () => reply({outcome:{outcome:'selected',optionId:option.optionId}}), option.optionId === primaryId ? 'primary' : '', option.kind || '');
       button('取消', () => reply({outcome:{outcome:'cancelled'}}), 'quiet');
+    } else if (request.method === 'elicitation/create' && p.dshPlanReview && String(request.id).startsWith('dsh-plan:')) {
+      const plan = node('p',p.message);
+      Object.assign(plan.style, { whiteSpace:'pre-wrap', overflowWrap:'anywhere', maxHeight:'24vh', overflowY:'auto' });
+      form.append(node('strong','确认计划'),plan);
+      const feedback=node('textarea');
+      feedback.placeholder='想调整哪些地方？';
+      feedback.setAttribute('aria-label','计划修改意见');
+      form.append(feedback);
+      form.addEventListener('submit',event=>event.preventDefault());
+      button('批准执行',()=>reply({action:'accept',content:{decision:'approve'}}),'primary','plan-approve');
+      button('继续讨论',()=>reply({action:'accept',content:{decision:'discuss',feedback:feedback.value}}),'','plan-discuss');
     } else if (request.method === 'elicitation/create') {
       form.append(node('strong','需要你的回答'),node('p',p.message || ''));
       const schema = p.requestedSchema || {};

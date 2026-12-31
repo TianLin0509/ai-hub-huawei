@@ -13,7 +13,8 @@ function startConsent(dataDir){
   return (key,row)=>{
     const cfg=row.options;
     const id=digest([key]);
-    const signature=digest([cfg.command,cfg.args??[],cfg.cwd??'',Object.entries(cfg.env??{}).sort(([a],[b])=>a<b?-1:a>b?1:0)]);
+    const signature=cfg.transport==='streamable-http'?digest([cfg.transport,cfg.url,Object.entries(cfg.headers??{}).sort()]):
+      digest([cfg.command,cfg.args??[],cfg.cwd??'',Object.entries(cfg.env??{}).sort(([a],[b])=>a<b?-1:a>b?1:0)]);
     const file=dataDir && path.join(dataDir,'runtime','mcp-starts',id);
     if(!seen.has(id))seen.set(id,signature);
     return {

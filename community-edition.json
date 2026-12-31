@@ -42,12 +42,10 @@
     "sources": []
   },
   "releaseNotes": [
-    "【公司模型】Claude Code 切换思考档后立即生效，重启后保持",
-    "【公司模型】Qwen Code、ZCode 长输出上限提升，不易被截断",
-    "【公司模型】OpenCode、Claude Code 默认按低档思考，首字响应更快",
-    "【工具】打开“资源 → 我装的”，导入已有 MCP 并点亮给要用的 AI。DSH 卡片输入 / 可选个人技能，也能直接输入技能名调用。"
+    "【工具】DSH 卡片输入 /plan 和任务可审阅计划；计划模式靠提示约束模型，已授权的 MCP 工具仍可能被调用。",
+    "【工具】支持网址型 MCP，可在资源页补填凭据并在本机加密保存；需登录授权或经代理访问的暂不支持。"
   ],
-  "version": "5.6.424",
+  "version": "5.6.425",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

@@ -1,0 +1,130 @@
+'use strict';
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const {EventEmitter}=require('node:events');
+const {HostedAcpClient}=require('../core/dsh-card-host');
+
+function setup(){
+  const sent=[],calls=[];
+  const proc=Object.assign(new EventEmitter(),{connected:true,send(m,cb){sent.push(m); cb();}});
+  const host={members:new Map(),client:{
+    request:async(method,p)=>{calls.push(p);return {stopReason:'end_turn'};},
+    notify:async()=>{},respond:async()=>{throw Error('unexpected ACP reply');}
+  }};
+  const {PlanBridge}=require('../core/dsh-plan-bridge');
+  host.plan=new PlanBridge(host,proc);
+  const add=id=>{const member=new HostedAcpClient(host);member.sessionId=id;host.members.set(id,member);return member;};
+  const receive=m=>proc.emit('message',{hub:'dsh-plan',sessionId:'a',...m});
+  const a=add('a'),b=add('b');
+  const prompt=text=>a.request('session/prompt',{sessionId:'a',prompt:[{type:'text',text}]});
+  return {sent,calls,receive,a,b,host,prompt};
+}
+test('计划模式只在收到本会话回执后发送任务正文，开关不发模型请求',async()=>{
+  const {prompt,receive,calls,sent,a}=setup();
+  const messages=[];
+  a.on('notification',m=>messages.push(m.params.update.content.text));
+  for(const text of ['/plan','/plan 分析代码','/plan off']){
+    const pending=prompt(text);
+    const req=sent.at(-1);
+    assert.equal(calls.length,text==='/plan off'?1:0,'计划指令不能直接作为普通提示发给模型');
+    assert.equal(req?.type,'set','必须先请求原生 DSH 切换计划模式');
+    assert.equal(req.active,text!=='/plan off');
+    receive({type:'receipt',id:req.id,ok:true,sessionId:'b'});
+    await Promise.resolve();
+    assert.equal(calls.length,text==='/plan off'?1:0);
+    receive({type:'receipt',id:req.id,ok:true});
+    await pending;
+  }
+  assert.equal(messages.length,2);
+  assert.equal(calls[0].prompt[0].text,'分析代码');
+  await prompt('/planet');
+  assert.equal(calls[1].prompt[0].text,'/planet');
+});
+test('无增量日志的旧卡片也建立计划确认通道',async()=>{
+  const {DshCardHost}=require('../core/dsh-card-host');
+  const proc=new EventEmitter();
+  let stdio;
+  const host=new DshCardHost({createClient:options=>Object.assign(new EventEmitter(),{
+    async start(){options.spawn('node',[],{stdio:['pipe','pipe','pipe']});}
+  })});
+  host.setLaunch({spawn(_cmd,_args,opts){stdio=opts.stdio;return proc;}});
+  await host.ensure();
+  assert.deepEqual(stdio,['pipe','pipe','pipe','ipc']);
+  assert.equal(host.plan.proc,proc);
+  proc.emit('disconnect');
+  assert.equal(host.plan.proc,null);
+});
+test('命令前的空格或换行不影响计划模式，普通文本原样发送',async()=>{
+  const {prompt,receive,calls,sent}=setup();
+  const enter=prompt('  /plan 只分析');
+  assert.equal(calls.length,0);
+  assert.equal(sent[0].active,true);
+  receive({type:'receipt',id:sent[0].id,ok:true});
+  await enter;
+  assert.equal(calls[0].prompt[0].text,'只分析');
+  const leave=prompt('\r\n  /plan off');
+  assert.equal(calls.length,1);
+  assert.equal(sent[1].active,false);
+  receive({type:'receipt',id:sent[1].id,ok:true});
+  await leave;
+  await prompt('  /planet');
+  assert.equal(calls[1].prompt[0].text,'  /planet');
+});
+test('模式切换失败或停止后不把规划任务当普通任务发送',async()=>{
+  const {prompt,receive,calls,sent,a}=setup();
+  const p=prompt('/plan inspect');
+  receive({type:'receipt',id:sent[0].id,ok:false});
+  await assert.rejects(p,{message:/未确认/,notSent:true});
+  const stopped=prompt('/plan test');
+  await a.notify('session/cancel',{sessionId:'a'});
+  receive({type:'receipt',id:sent[1].id,ok:true});
+  await assert.rejects(stopped,/未确认/);
+  assert.equal(calls.length,0);
+});
+test('退出命令不分大小写，混合任务或附件不切换、不发送、退回草稿',async()=>{
+  const {a,sent,calls,receive,prompt}=setup();
+  const p=prompt('/plan OFF');
+  assert.equal(sent[0].active,false);
+  receive({type:'receipt',id:sent[0].id,ok:true});
+  await p;
+  await assert.rejects(prompt('/plan off 继续执行'),{notSent:true});
+  await assert.rejects(a.request('session/prompt',{sessionId:'a',prompt:[
+    {type:'text',text:'/plan off'},{type:'image',data:'AA=='}
+  ]}),{notSent:true});
+  assert.equal(sent.length,1);
+  assert.equal(calls.length,0);
+});
+test('原生取消只撤销本会话的计划，迟到的批准失效',async()=>{
+  const {a,b,receive}=setup();
+  const withdrawn=[];
+  a.on('dsh-plan-cancelled',id=>withdrawn.push(id));
+  b.on('dsh-plan-cancelled',()=>assert.fail('跨会话撤销'));
+  receive({type:'review',id:'r',plan:'检查配置'});
+  receive({type:'cancelled',id:'r',sessionId:'b'});
+  assert.deepEqual(withdrawn,[]);
+  receive({type:'cancelled',id:'r'});
+  receive({type:'cancelled',id:'r'});
+  assert.deepEqual(withdrawn,['dsh-plan:r']);
+  await assert.rejects(a.respond('dsh-plan:r',{action:'accept',content:{decision:'approve'}}),/失效/);
+});
+test('计划确认只能由原会话明确批准，讨论传回反馈，停止后迟到的批准无效',async()=>{
+  const {a,b,receive,sent}=setup();
+  let request;
+  a.on('request',r=>{request=r;});
+  const reply={action:'accept',content:{decision:'approve'}};
+  for(const id of ['discuss','approve','stop']){
+    receive({type:'review',id,plan:'检查配置'});
+    assert.equal(request.params.message,'检查配置');
+    assert.equal(request.method,'elicitation/create');
+    await assert.rejects(b.respond(request.id,reply),/失效/);
+    if(id==='stop'){
+      await a.notify('session/cancel',{sessionId:'a'});
+      await assert.rejects(a.respond(request.id,reply),/失效/);
+      assert.equal(sent.at(-1).decision,'cancel');
+    }else{
+      await a.respond(request.id,id==='approve'?reply:{action:'accept',content:{decision:id,feedback:'先看日志'}});
+      assert.equal(sent.at(-1).decision,id);
+      if(id==='discuss')assert.equal(sent.at(-1).feedback,'先看日志');
+    }
+  }
+});

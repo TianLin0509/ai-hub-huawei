@@ -2,7 +2,8 @@
 
 const path = require('node:path');
 const {isDeepStrictEqual} = require('node:util');
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
+const {HttpClient,validHttp}=require('./mcp-http-client');
 const { McpGateway } = require('./codeagent-mcp-gateway');
 const { resolveTools } = require('./unified-mcp');
 const { envGet } = require('./harness-locator/specs');
@@ -93,6 +94,8 @@ class SessionTools extends McpGateway {
     this.exclude = exclude;
     this.targets = new Map();
     this.pendingApprovals = new Set();
+    this.httpClients=new Map();
+    this.httpRequests=new Map();
     this.authorize = () => false;
     this.front = {name:'hubtools',key:randomUUID()};
     this.entries.set(this.front.key,this.front);
@@ -114,6 +117,20 @@ class SessionTools extends McpGateway {
     for (const [key,row] of servers) {
       if (!row.enabled || this.exclude.has(key)) continue;
       const cfg=row.options;
+      if(validHttp(cfg)){
+        if(cfg.bearer!=null||cfg.envHeaders!=null){
+          issues.push({source:row.source,reason:'credential'});continue;
+        }
+        const identity=JSON.stringify([this.front.key,key,row.source,cfg.url,Object.entries(cfg.headers||{}).sort()]);
+        const id=createHash('sha256').update(identity).digest('hex');
+        if(!this.entries.has(id)){
+          const entry={name:row.name,key:id,startConsent:this.consent(key,row)};
+          Object.defineProperty(entry,'remote',{value:cfg});
+          this.entries.set(id,entry);
+        }
+        available.set(key,{name:row.name,key:id});
+        continue;
+      }
       const strings=[cfg.command,...(Array.isArray(cfg.args)?cfg.args:[]),...Object.values(cfg.env||{})];
       if (cfg.transport!=='stdio' || !cfg.command || (cfg.args!=null && !Array.isArray(cfg.args)) ||
         (cfg.env!=null && (typeof cfg.env!=='object'||Array.isArray(cfg.env))) ||
@@ -131,6 +148,9 @@ class SessionTools extends McpGateway {
     for (const [key,entry] of this.entries) {
       if (entry===this.front || keep.has(key)) continue;
       for(const pending of this.pendingApprovals) if(pending.entry===entry)pending.controller.abort();
+      for(const [id,client] of this.httpClients)if(client.entry===entry){
+        client.stop();this.httpClients.delete(id);
+      }
       for(const [id,up] of this.upstreams) if(up.entry===entry) {
         up.closed=true; up.stop('disabled'); this.upstreams.delete(id);
       }
@@ -210,6 +230,7 @@ class SessionTools extends McpGateway {
       if (this.entries.get(target.key)!==upstream || this.targets.get(target.name.toLowerCase())?.key!==target.key)
         return content(id,'服务配置已变化，请重新查找。',true);
       if (connect) upstream.startConsent.accept();
+      if(upstream.remote)return await this.requestHttp(upstream,sid,reply,id,intent,decision,args);
       const up=this._upstream(upstream,sid);
       await up.ensure();
       if(connect || !up.checkedCatalog || up.checkedCatalog!==upstream.catalog){
@@ -253,13 +274,79 @@ class SessionTools extends McpGateway {
       return content(id,'无法连接工具，请检查启动命令和所需的环境变量。',true);
     }
   }
+  async requestHttp(entry,sid,reply,id,intent,decision,args){
+    const key=JSON.stringify([sid,entry.key]);
+    let client=this.httpClients.get(key);
+    if(!client||client.closed){
+      client=new HttpClient(entry.remote,()=>{
+        entry.catalogRevision=(entry.catalogRevision||0)+1;
+        entry.catalog=null;
+        entry.allowed?.clear();
+      });
+      client.entry=entry;client.sid=sid;
+      this.httpClients.set(key,client);
+    }
+    clearTimeout(client.idle);
+    client.active++;
+    const request=JSON.stringify([sid,id]);
+    let aborted=false,dispatched=false;
+    const cancel=()=>{aborted=true;client.cancel(request);};
+    this.httpRequests.set(request,cancel);
+    reply.onAbort(cancel);
+    const valid=()=>!aborted&&!reply.done&&!this.closed&&!client.closed&&!this.blocked?.()&&
+      this.sessions.has(sid)&&this.entries.get(entry.key)===entry;
+    try{
+      await client.ensure();
+      if(!valid())return invalid(id);
+      if(intent.connect||!client.checkedCatalog||client.checkedCatalog!==entry.catalog){
+        const revision=entry.catalogRevision;
+        const list=[],seen=new Set();
+        let cursor;
+        do{
+          if(!valid()||seen.has(cursor)||seen.size>=100)throw Error('invalid list');
+          seen.add(cursor);
+          const page=await client.send('tools/list',cursor?{cursor}:{},10000,request);
+          if(!Array.isArray(page.tools))throw Error('invalid list');
+          list.push(...page.tools);cursor=page.nextCursor;
+        }while(cursor);
+        if(list.some(t=>typeof t?.name!=='string'||!t.name||/[\x00-\x1f\x7f]/.test(t.name))||
+          new Set(list.map(t=>t.name)).size!==list.length)throw Error('invalid tool names');
+        this.refresh();
+        if(!valid()||entry.catalogRevision!==revision)return invalid(id);
+        if(!isDeepStrictEqual(entry.catalog,list)){
+          entry.catalog=list;entry.allowed=new Set();
+        }
+        client.checkedCatalog=entry.catalog;
+        if(intent.connect)return content(id,list);
+      }
+      this.refresh();
+      if(!valid()||!entry.catalog?.includes(intent.definition))return content(id,'工具已变化，请重新查找。',true);
+      if(decision==='always')entry.allowed.add(intent.definition);
+      dispatched=true;
+      const value=await client.send('tools/call',{name:intent.definition.name,arguments:args},this.callTimeoutMs,request);
+      return valid()?result(id,value):invalid(id);
+    }catch{
+      return content(id,dispatched?'远程工具结果未知，可能已经执行。请先核对结果，不要直接重试。':
+        '未能连接远程工具，请在资源页检查地址和凭据。',true);
+    }finally{
+      this.httpRequests.delete(request);
+      if(!--client.active&&!client.closed){
+        client.idle=setTimeout(()=>{client.stop();this.httpClients.delete(key);},60000);
+        client.idle.unref?.();
+      }
+    }
+  }
   _onNotification(entry,sid,message) {
     if(message.method==='notifications/cancelled') {
+      this.httpRequests.get(JSON.stringify([sid,message.params?.requestId]))?.();
       for(const p of this.pendingApprovals) if(p.sid===sid && p.id===message.params?.requestId)p.controller.abort();
-      for(const target of this.entries.values()) if(target!==this.front)super._onNotification(target,sid,message);
+      for(const target of this.entries.values()) if(target!==this.front&&!target.remote)super._onNotification(target,sid,message);
     }
   }
   _closeSession(sid) {
+    for(const [key,client] of this.httpClients)if(client.sid===sid){
+      client.stop();this.httpClients.delete(key);
+    }
     for(const p of this.pendingApprovals) if(p.sid===sid)p.controller.abort();
     super._closeSession(sid);
   }
@@ -281,6 +368,9 @@ class SessionTools extends McpGateway {
     if(this.closed)return;
     this.closed=true;
     for(const sid of this.sessions.keys())this._closeSession(sid);
+    for(const client of this.httpClients.values())client.stop();
+    this.httpClients.clear();
+    this.httpRequests.clear();
     for(const up of this.upstreams.values()){up.closed=true;up.stop('session-closed');}
     this.server?.close();
     this.server?.closeAllConnections?.();
@@ -295,7 +385,7 @@ function sessionFactory(env,cwd,existing,dataDir,notice=()=>{},agent='dsh',Gatew
   if(!home || !path.isAbsolute(home) || !cwd || exclude.has('hubtools'))return null;
   const roots=sourceRoots?.env || {USERPROFILE:profile,CODEX_HOME:envGet(env,'CODEX_HOME'),CLAUDE_CONFIG_DIR:envGet(env,'CLAUDE_CONFIG_DIR')};
   const load=()=>{
-    const result=resolveTools({agent,env:roots,home,dataDir});
+    const result=resolveTools({agent,env:roots,home,dataDir,inheritUserEnv:sourceRoots?.inheritUserEnv===true});
     const files=result.issues.filter(issue=>issue.reason==='read' &&
       ['shared','web','desktop'].includes(issue.source)).map(({source})=>
       path.join(home,source==='shared'?'':path.join('profiles',source),'cordis.patch.yml'));

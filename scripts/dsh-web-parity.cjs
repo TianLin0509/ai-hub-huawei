@@ -23,7 +23,7 @@ const model=http.createServer(async(req,res)=>{
  }else{write({role:'assistant',content:'PARITY_OK_'+requests.length});write({},'stop')}
  res.end('data: [DONE]\n\n');
 });
-let proc, browser,raw='';
+let proc, browser,raw='',page,stage='launch';
 (async()=>{
  await new Promise(r=>model.listen(0,'127.0.0.1',r));
  const baseURL='http://127.0.0.1:'+model.address().port+'/v1';
@@ -40,11 +40,11 @@ let proc, browser,raw='';
  const url=raw.match(re)?.[0];
  if(!url) throw Error('no web url');
  browser=await chromium.launch({channel:'msedge',headless:true,env,args:['--disable-background-networking','--disable-sync','--no-first-run']});
- const page=await browser.newPage({viewport:{width:1440,height:900},locale:'en-US'});
+ page=await browser.newPage({viewport:{width:1440,height:900},locale:'en-US'});
  await page.route('**/*',r=>new URL(r.request().url()).origin===new URL(url).origin?r.continue():r.abort());
  await page.goto(url);await sleep(2700);
- page.setDefaultTimeout(4000);
- const click=async text=>{await page.getByText(text,{exact:true}).last().click();await sleep(700)};
+ page.setDefaultTimeout(15000);
+ const click=async text=>{stage=text;await page.getByText(text,{exact:true}).last().click();await sleep(700)};
  await click('Continue');
  await click('Default workspace');
  await page.keyboard.press('Escape');
@@ -58,19 +58,24 @@ let proc, browser,raw='';
  await send('check one');
  const optional=async name=>{if(await page.getByText(name,{exact:true}).count()){await click(name);return true}return false};
 
+ stage='plugins';
  await page.getByRole('button',{name:'Plugins',exact:true}).click();
- await page.getByRole('button',{name:'Connectors',exact:true}).waitFor({timeout:15000});
  await optional('Installed');
  await optional('Experimental plugins');
+ stage='connectors';
+ await page.getByText('Connectors',{exact:true}).last().waitFor();
  await click('Connectors');
  const sw=page.locator('button[role=switch]:visible,[role=switch]:visible');
  if(await sw.count()===1)await sw.click();else await optional('Enable');
  await sleep(2700);
  const byName=name=>page.getByRole('button',{name,exact:true});
- await byName('Add MCP server').click();await sleep(400);await click('Add MCP server');
+ stage='add';
+ await byName('Add MCP server').click();await sleep(400);
+ if(!await page.locator('input:visible:not([type=checkbox]):not([placeholder^="Search"])').count())await click('Add MCP server');
  await optional('Local command');
  const fields=page.locator('input:visible:not([type=checkbox]):not([placeholder^="Search"])');
 
+ stage='fields';
  await fields.nth(0).fill('webtest');await fields.nth(1).fill(process.execPath);
  for(const arg of [path.join(__dirname,'dsh-parity.cjs'),'--fixture',path.join(home,'audit'),'webtest']){
    await click('Add argument');await fields.nth(-2).fill(arg);
@@ -100,7 +105,14 @@ let proc, browser,raw='';
  if(requests.length!==4||requests[0].tool||!requests[1].tool||!requests[2].returned||requests[3].tool||events.filter(x=>x==='webtest:call').length!==1)throw Error('unexpected tool lifecycle');
  await page.getByText('PARITY_OK_4',{exact:true}).waitFor();
  console.log('PASS web lifecycle');
-})().catch(e=>{process.exitCode=1;console.log('Web parity failed',e.name,'after',requests.length,'model requests')}).finally(async()=>{
+})().catch(async e=>{
+ process.exitCode=1;
+ console.log('Web parity failed',e.name,'after',requests.length,'model requests');
+ // Only report counts for known controls. Do not record arbitrary DOM text.
+ const controls=page?await page.evaluate(()=>['Plugins','Connectors','Installed','Experimental plugins','Add MCP server','Local command','Save','Save and run','MCP','插件','连接器','添加 MCP 服务器'].map(label=>
+   [...document.querySelectorAll('button,[role=button],[role=tab],label')].filter(n=>n.offsetWidth&&[n.innerText?.trim(),n.getAttribute('aria-label')].includes(label)).length)).catch(()=>[]):[];
+ console.log('web-stage',JSON.stringify({stage,controls}));
+}).finally(async()=>{
  await browser?.close();if(proc&&proc.exitCode===null)cp.spawnSync('taskkill.exe',['/pid',String(proc.pid),'/t','/f'],{windowsHide:true});
  model.close();model.closeAllConnections();await sleep(700);
  if(path.dirname(home)===temp&&fs.realpathSync(home)===home&&path.basename(home).startsWith('dsh-web-check-'))fs.rmSync(home,{recursive:true,maxRetries:5,retryDelay:500});

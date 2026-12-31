@@ -6,6 +6,7 @@ const { EventEmitter } = require('node:events');
 const { randomUUID } = require('node:crypto');
 const { AcpClient } = require('../main/acp-client');
 const { withDshSessionOp } = require('./dsh-session-ops');
+const { PlanBridge, prefix:planPrefix } = require('./dsh-plan-bridge');
 
 const CAPACITY = 4;
 const IDLE_CLOSE_MS = 60_000;
@@ -51,6 +52,7 @@ class HostedAcpClient extends EventEmitter {
     return initialized;
   }
   dropTools() {
+    this.host.plan?.cancel(this);
     this.cancelToolApprovals();
     const tools = this.tools;
     this.tools = this.endpoint = null;
@@ -101,6 +103,8 @@ class HostedAcpClient extends EventEmitter {
       params = {...params,mcpServers:[...(params.mcpServers || []),this.endpoint]};
     }
     if (method==='session/prompt' && this.tools) this.tools.refresh();
+    if (method==='session/prompt' && this.host.plan)
+      return this.host.plan.prompt(this,client,params,timeoutMs);
     if (method === 'session/new') {
       return client.request(method, params, timeoutMs).then(result => { this.bind(result.sessionId); return result; });
     }
@@ -119,11 +123,18 @@ class HostedAcpClient extends EventEmitter {
     return client.request(method, params, timeoutMs);
   }
   notify(method, params) {
-    if(method==='session/cancel')this.cancelToolApprovals();
+    if(method==='session/cancel'){
+      this.cancelToolApprovals();
+      this.host.plan?.cancel(this);
+    }
     if (!this.host.client) return Promise.reject(new Error('DSH 共享进程未就绪'));
     return this.host.client.notify(method, params);
   }
   respond(id, result, error, beforeWrite) {
+    if (String(id).startsWith(planPrefix)) {
+      if (!this.host.plan) return Promise.reject(new Error('计划确认通道已关闭'));
+      return this.host.plan.respond(this,id,!error && (beforeWrite ? beforeWrite(result) : result));
+    }
     const pending = this.toolApprovals.get(id);
     // A cancelled local request has no matching RPC on the shared host.
     if (!pending && this.toolApprovalPrefix && String(id).startsWith(this.toolApprovalPrefix))
@@ -220,7 +231,14 @@ class DshCardHost extends EventEmitter {
     if (!this.launch) return Promise.reject(new Error('DSH 共享进程缺少启动参数'));
     // 和 DSH 真实终端用同一个启动等待时间：电脑很忙时冷启动可能超过 30 秒。
     const timeoutMs = Number(process.env.AI_HUB_DSH_START_TIMEOUT_MS) > 0 ? Number(process.env.AI_HUB_DSH_START_TIMEOUT_MS) : START_TIMEOUT_MS;
-    const client = (this.createClient || (options => new AcpClient(options)))({ ...this.launch, timeoutMs, capabilities: { elicitation: { form: {} } } });
+    const options = { ...this.launch, timeoutMs, capabilities: { elicitation: { form: {} } } };
+    options.spawn = (command,args,opts) => {
+      const proc=(this.launch.spawn || require('node:child_process').spawn)(command,args,
+        {...opts,stdio:[...opts.stdio,'ipc']});
+      this.plan = new PlanBridge(this,proc);
+      return proc;
+    };
+    const client = (this.createClient || (opts => new AcpClient(opts)))(options);
     this.client = client;
     if (this.streamLog) this.startStreamTap(client);
     client.on('notification', message => this.route(client, 'notification', message));
@@ -336,6 +354,8 @@ class DshCardHost extends EventEmitter {
   }
   lost(client, error) {
     if (client !== this.client) return;
+    this.plan?.close();
+    this.plan=null;
     this.streamTail?.close();
     this.streamTail = null;
     this.client = null;
@@ -351,6 +371,8 @@ class DshCardHost extends EventEmitter {
     this.stopped = true;
     clearTimeout(this.idleTimer);
     for (const member of new Set(this.members.values())) member.dropTools?.();
+    this.plan?.close();
+    this.plan=null;
     this.members.clear();
     this.onStopped?.(this);
     const client = this.client;

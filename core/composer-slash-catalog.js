@@ -194,6 +194,8 @@ function catalogFor(session, { homeDir = os.homedir(), dataDir = '', env = proce
       addCommands(DSH_HUB_COMMANDS);
       for (const c of Array.isArray(acpCommands) ? acpCommands : []) add('command', { name: c?.name, description: c?.description,
         argumentHint: c?.input?.hint }, '/' + c?.name, '运行时上报');
+      // 卡片宿主直接处理 /plan。先保留引擎上报的说明，未上报时再补。
+      addCommands([cmd('plan', '审阅计划后再执行', { argumentHint: '[任务] | off' })]);
       sourceNote = acpCommands ? 'DSH 运行时上报' : 'DSH 尚未上报命令';
     } else {
       addCommands(DSH_TUI_COMMANDS);

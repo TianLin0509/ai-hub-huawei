@@ -169,6 +169,11 @@ test('DSH: terminal sessions list documented commands plus project and isolated-
   assert.deepEqual(inserts(acp, 'command'), ['/model', '/quota', '/status', '/help', '/plan']);
   assert.equal(acp.items.find(i => i.insert === '/plan').argumentHint, '任务');
   assert.equal(acp.sourceNote, 'DSH 运行时上报');
+  const fallback = catalogFor({ kind: 'deepseek-acp', id: 'sess-1', cwd, runtimeBackend: 'acp' },
+    { dataDir, acpCommands: [] });
+  const ranked = picker.rankItems(fallback.items, '').slice(0, picker.RENDER_LIMIT);
+  assert.equal(ranked.filter(i => i.insert === '/plan' && i.group === 'command').length, 1);
+  assert.equal(picker.insertInto('/pla', '/', '/plan'), '/plan ');
 });
 
 test('pi: skills as /skill:name from agent dir, project .pi and .agents up to the repo root; prompt templates as /name', t => {

@@ -8457,6 +8457,9 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     const text = !slashBypass && structuredSlash?.send && structuredSlash.send !== userText.trim() ? structuredSlash.send : userText;
     // Every native backend answers slash commands on its own command channel.
     const nativeCommand = !slashBypass && isNativeAgent(sessions.get(sessionId)) && text.trimStart().startsWith('/');
+    // DSH 在卡片里直接显示计划与确认按钮，通用命令浮层会挡住按钮。
+    const dshPlanCommand = nativeCommand && /^deepseek-acp(?:-resume)?$/.test(sessions.get(sessionId)?.kind)
+      && /^\/plan(?:\s|$)/.test(text.trimStart());
     const feedbackSequence = ++commandFeedbackSequence;
     commandFeedback.clear();
     // 只撤下与这段原文相同的那条待重发；别的没发出的消息还挂着（同会话可能有好几条）。
@@ -8468,7 +8471,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     // 命令执行中每秒刷新已用时间（/compact 可能要几十秒），结果回来或换了下一条命令就停；最多 10 分钟。
     let commandTicker = null;
     let stopCommandTicker = () => { if (commandTicker != null && typeof clearInterval === 'function') clearInterval(commandTicker); commandTicker = null; };
-    if (nativeCommand) {
+    if (nativeCommand && !dshPlanCommand) {
       const tickStartedAt = Date.now();
       const compacting = text.trim().split(/\s/)[0] === '/compact';
       // /compact：进度只写在状态行（「正在压缩上下文 · 已用 N 秒」），不再另弹浮层；结果和失败原因照旧在浮层给出。
@@ -8758,6 +8761,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
         // CodeAgent-Lite 终端专用命令已在后台终端代输入：切到「后台」看结果。
         if (!failed && result?.openBackstage && activeSessionId === sessionId && currentView !== 'pty') applyViewMode('pty');
         requestCardIncrementalRefresh(sessionId, { reason: 'command-result' });
+        if (dshPlanCommand && !failed && !result?.unconfirmed && !result?.commandOutput) return;
         commandFeedback.show(text.trim(), failed ? (result?.message || result?.error || '命令未执行，请重试')
           : (result.commandOutput || (['native-command','acp-command'].includes(result.mode) ? '命令已执行。' : '已提交给引擎，执行进度见卡片。')), failed, !!result?.unconfirmed, terminalAction(result));
         return;

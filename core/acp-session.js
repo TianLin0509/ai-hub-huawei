@@ -261,6 +261,11 @@ class AcpSession extends EventEmitter {
         if (!current()) return;
         this.request(message).catch(error => client.fail(error));
       });
+      client.on('dsh-plan-cancelled', requestId => {
+        if (!current() || !this.active || !this.runtime.requests.some(r => r.id === requestId
+          && r.params?.dshPlanReview && r.params.turnId === this.active.turnId)) return;
+        this.apply({ type:'resolved', threadId:this.threadId, requestId });
+      });
       client.on('diagnostic', text => {
         if (!current()) return;
         this.backstage.note(this.label+' stderr',text);
@@ -587,8 +592,10 @@ class AcpSession extends EventEmitter {
         this.active!==active || active.cancelling || this.client!==client || this.runtime.epoch!==epoch || this.closed
           ? this.cancelResponse(message) : response);
     }
+    const planReview = message.method === 'elicitation/create' && p.dshPlanReview && String(message.id).startsWith('dsh-plan:');
     this.apply({ type: 'request', threadId: this.threadId, request: { ...message,
-      params: { ...p, threadId: this.threadId, turnId: this.active.turnId, reason: p.toolCall?.title || '原生工具请求权限' } } });
+      params: { ...p, threadId: this.threadId, turnId: this.active.turnId,
+        reason: planReview ? '请确认计划' : p.toolCall?.title || '原生工具请求权限' } } });
   }
   // 按哪个模型判断能不能看图：默认是会话当前模型；CodeAgent 卡片自己把图交给看图模型，见 codeagent-serve-session.js。
   get imageModel() { return this.currentModel; }

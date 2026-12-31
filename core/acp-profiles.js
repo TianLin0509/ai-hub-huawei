@@ -337,6 +337,8 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
         env.AI_HUB_DSH_STREAM_LOG = opts.dshStreamTap;
         routePatches.push({ insert: [{ id: 'hub-acp-stream-tap', name: dshRuntimeFile('dsh-acp-stream-tap.mjs') }] });
       }
+      if (opts.dshCardScope || opts.dshStreamTap)
+        routePatches.push({ insert: [{ id: 'hub-dsh-plan', name: dshRuntimeFile('dsh-plan-plugin.mjs') }] });
     } else if (entry.bridgePath) {
       if (!path.isAbsolute(entry.bridgePath) || !fs.existsSync(path.join(entry.bridgePath, 'package.json'))) throw new Error('DeepSeek ACP 扩展包路径无效');
       const scope = path.join(env.DSH_HOME, 'profiles/acp/node_modules/@openma');

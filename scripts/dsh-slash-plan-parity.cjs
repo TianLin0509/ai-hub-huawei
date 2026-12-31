@@ -46,9 +46,11 @@ async function fakeModel(log) {
     const results = at >= 0 ? messages.slice(at + 1).filter(m => m.role === 'tool').map(m => textOf(m.content).slice(0, 300)) : [];
     const child = !/SUBTASK_/.test(all) && /CHILDWORK/.test(all);
     const row = { n: log.length + 1, tools: tools.length, child, lastUser: textOf(messages.filter(m => m.role === 'user').at(-1)?.content).slice(0, 300),
-      ask: ask.slice(0, 200), results, skillBodies: [...Object.values(SKILLS),...Object.values(TYPED)].filter(s => all.includes(s.body)).map(s => s.body),
+      ask: ask.slice(-200), results, skillBodies: [...Object.values(SKILLS),...Object.values(TYPED)].filter(s => all.includes(s.body)).map(s => s.body),
       planTool: tools.includes('exit_plan_mode'), planPolicy: /plan mode/i.test(all), subagentTool: tools.includes('subagent'),
       literalSlashPlan: /\/plan PLANTASK/.test(all), sawChildAnswer: /CHILD_ANSWER/.test(all) };
+    row.planState = [...JSON.stringify(messages.filter(m => !['assistant','tool'].includes(m.role)))
+      .matchAll(/Plan mode is (active|inactive)/g)].at(-1)?.[1] || null;
     log.push(row);
     let call, content = 'PLAIN_OK_' + row.n;
     if (child) content = 'CHILD_ANSWER';
@@ -170,6 +172,23 @@ async function web(round, report) {
       const screen = await body();
       rec.childShownInUi = /parity child probe|agent-1/.test(screen);
       await shot('subagent');
+    });
+    await item(report, 'slash-menu', async rec => {
+      await fresh(); await page.keyboard.type('/'); await sleep(1200);
+      const snapshot = () => page.evaluate(() => {
+        const options = [...document.querySelectorAll('[role=option], [role=menuitem]')].filter(e => e.getClientRects().length);
+        const labels = options.map(e => e.innerText || '');
+        const match = t => /^\/?plan(?:\s|$)/i.test(t.trim());
+        const exact = [...document.querySelectorAll('body *')].filter(e => !e.childElementCount &&
+          !e.closest('[contenteditable=true]') && e.getClientRects().length && /^\/?plan$/i.test(e.textContent.trim()));
+        return { count: options.length, listed: labels.some(match) || exact.length > 0,
+          trailing: exact.some(e => /\s$/.test(e.textContent)) };
+      });
+      rec.initial = await snapshot();
+      await page.keyboard.type('pla', { delay: 60 }); await sleep(800);
+      rec.filtered = await snapshot();
+      await shot('plan-menu');
+      await page.keyboard.press('Escape');
     });
     await item(report, 'plan', async rec => {
       await fresh(); await page.keyboard.type(`/plan PLANTASK_R${round} design it`, { delay: 15 });
@@ -316,6 +335,12 @@ async function hubWindow(round, report) {
       await until(async () => (await rows()).length, 10000);
       await sleep(1000);
       rec.rows = await rows();
+      rec.count = rec.rows.length;
+      rec.exact = rec.rows.filter(s => s === '/plan').length;
+      rec.trailing = rec.rows.some(s => s.trim() === '/plan' && s !== '/plan');
+      rec.visible = await ev(`[...document.querySelectorAll('.hub-slash-pop:not([hidden]) .hub-slash-row')].filter(e=>{
+        const r=e.getBoundingClientRect();return e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+      }).map(e=>e.dataset.insert)`);
       await shot('slash-menu');
     });
     for (const [key, skill] of Object.entries(SKILLS)) await item(report, 'skill-' + key, async rec => {
@@ -354,7 +379,14 @@ async function hubWindow(round, report) {
       await idle(60000);
     });
     await item(report, 'plan', async rec => {
-      await clear(); await type(`/plan PLANTASK_R${round} design it`);
+      await clear(); await type('/'); await type('pla');
+      const option = sel('.hub-slash-pop:not([hidden]) .hub-slash-row[data-insert="/plan"]');
+      await wait(`!!${option}?.offsetParent`, 'plan-option', 10000);
+      await checkHit(option);
+      await click(option); await sleep(300);
+      rec.picked = await ev(`${composer}.textContent.replace(/\u00a0/g,' ') === '/plan '`);
+      if (!rec.picked) throw Error('plan-completion');
+      await type(`PLANTASK_R${round} design it`);
       const from = report.modelRequests.length;
       await send();
       rec.reachedModel = await until(() => report.modelRequests.length > from, 40000);
@@ -365,14 +397,51 @@ async function hubWindow(round, report) {
       rec.screenTail = (await panel()).slice(-700);
       rec.buttons = await ev(`[...document.querySelectorAll('#terminal-panel button')].filter(b=>b.offsetParent).map(b=>b.innerText.trim()).filter(Boolean).slice(-15)`);
       await shot('plan-review');
-      const approve = `[...document.querySelectorAll('#terminal-panel button, [role=dialog] button')].filter(b=>b.offsetParent&&/批准|同意|允许|开始执行|approve|implement/i.test(b.innerText)).at(-1)`;
+      const approve = sel('button[data-kind="plan-approve"]');
       rec.approveButton = await ev(`(${approve})?.innerText?.trim()||null`);
       if (rec.approveButton) {
+        await checkHit(approve);
         await click(approve);
         rec.continuedAfterApprove = await until(() => report.modelRequests.slice(from).some(r => r.results.length), 30000);
       }
       rec.toolResult = report.modelRequests.slice(from).find(r => r.results.length)?.results[0];
       await sleep(1500); await shot('plan-after');
+      if (!rec.continuedAfterApprove) throw Error('approval-not-received');
+      await idle(60000);
+      rec.afterApprove = await probe('approve');
+      await clear(); await type(`/plan PLANTASK_R${round}_discuss design it`);
+      const second = report.modelRequests.length;
+      await send();
+      const feedback = sel('textarea[aria-label="计划修改意见"]');
+      const discuss = sel('button[data-kind="plan-discuss"]');
+      await wait(`!!${discuss}?.offsetParent`, 'discuss', 30000);
+      await checkHit(feedback); await click(feedback); await type('FEEDBACK_KEEP_' + round);
+      await shot('plan-discuss');
+      await checkHit(discuss); await click(discuss);
+      rec.feedback = await until(() => report.modelRequests.slice(second)
+        .some(r => r.results.some(t => t.includes('FEEDBACK_KEEP_' + round))), 30000);
+      await idle(60000);
+      rec.afterDiscuss = await probe('discuss');
+      await clear(); await type('/plan off');
+      const beforeOff = report.modelRequests.length;
+      await send(); await idle(60000);
+      rec.offRequests = report.modelRequests.length - beforeOff;
+      rec.afterOff = await probe('off');
+      async function checkHit(target) {
+        const hit = await ev(`(()=>{const e=${target};e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();
+          return e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))})()`);
+        if (!hit) throw Error('plan-control-covered');
+      }
+      async function probe(stage) {
+        const ask = 'SKILLASK_state_' + round + '_' + stage;
+        await clear(); await type(ask);
+        const start = report.modelRequests.length;
+        await send();
+        const got = () => report.modelRequests.slice(start).find(r => r.ask.includes(ask));
+        await must(got, 'state-' + stage, 30000);
+        await idle(60000);
+        return got().planState;
+      }
     });
   } finally {
     if (registration) {
@@ -398,7 +467,11 @@ async function hubWindow(round, report) {
       const pick = report.items['skill-' + key], typed = report.items['manual-' + key];
       return pick?.completed && pick.listed && pick.bodyInRequest && typed?.completed && typed.bodyInRequest;
     });
-    if (!skillsPassed || report.cleanupError || Object.values(report.items).some(x => !x.completed)) process.exitCode = 1;
+    const plan = report.items.plan;
+    report.planPassed = !!(plan?.completed && plan.reviewShown && plan.continuedAfterApprove && plan.exitToolOffered
+      && (side === 'web' || (!plan.sentAsLiteralText && plan.afterApprove === 'inactive' && plan.feedback
+        && plan.afterDiscuss === 'active' && plan.offRequests === 0 && plan.afterOff === 'inactive')));
+    if (!report.planPassed || !skillsPassed || report.cleanupError || Object.values(report.items).some(x => !x.completed)) process.exitCode = 1;
     fs.writeFileSync(path.join(out, `${side}-r${round}.json`), JSON.stringify(report, null, 1));
     console.log(side, round, report.fatal ? 'FATAL ' + report.fatal.split('\n')[0] : '', JSON.stringify(report.items,
       (k, v) => ['screenTail', 'requests'].includes(k) ? undefined : v));

@@ -12,6 +12,7 @@ function registerCapabilityIpc(ipcMain,service) {
   handle('update-note',r=>service.updateNote(r));
   handle('market-mcp-toggle',r=>service.setMarketMcpEnabled(r));
   handle('unified-mcp-preview',()=>service.unifiedMcpPreview());
+  handle('unified-mcp-credential',r=>service.fillMcpCredential(r));
   handle('unified-status',()=>({enabled:service.unifiedToolsEnabled()}));
   handle('unified-toggle',r=>service.setUnifiedToolsEnabled(r.enabled));
   handle('unified-mcp-dsh',r=>service.assignDshMcp(r));
