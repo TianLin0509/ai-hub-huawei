@@ -159,7 +159,10 @@ function writeZcodeFiles(root, route, modelId, { node } = {}) {
     providerOrder: [PROVIDER_ID],
     defaultModelSelection: { providerId: PROVIDER_ID, modelId, options: {} } } }, null, 2));
   writeAtomic(path.join(zhome, 'v2', 'config.json'), JSON.stringify({ provider: { [PROVIDER_ID]: { name: routeLabel(route), kind: 'openai', enabled: true,
-    options: { baseURL: route.baseURL, apiKey: route.key }, models: Object.fromEntries(models.map(id => [id, { name: id }])) } } }, null, 2));
+    options: { baseURL: route.baseURL, apiKey: route.key },
+    models: Object.fromEntries(models.map(id => [id, route.id === 'company' && !route.gateway
+      ? { name: id, contextWindow: Math.max(8192, Number(route.contextOf?.(id)) || 128000), maxTokens: 32768 }
+      : { name: id }])) } } }, null, 2));
   const settingFile = path.join(zhome, 'cli', 'setting.json');
   const saved = readJson(settingFile) || {};
   const kept = saved.ui && typeof saved.ui === 'object' ? { ui: saved.ui } : {};

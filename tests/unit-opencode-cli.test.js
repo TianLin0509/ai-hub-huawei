@@ -285,8 +285,9 @@ test('复审二：用 opencode 自己配置时不删用户自己的模型 Key', 
 });
 
 // 2026-11-28 用户反馈「opencode 好像不支持 DeepSeek，GLM 可以」：opencode 对自定义模型默认不发任何思考参数，
-// 反代转公司上游时只有请求带思考开关才开思考，opencode 的 DeepSeek 因此一直在不思考档跑。公司线路与自有接口要像 DSH 一样默认开到 high。
-test('公司线路、自有接口的模型带思考档（reasoningEffort high），反代据此给上游开思考；DeepSeek 与 GLM 一视同仁', () => {
+// 反代转公司上游时只有请求带思考开关才开思考，opencode 的 DeepSeek 因此一直在不思考档跑。
+// 2026-12-30 与 DSH / Codex / Claude Code 公司反代默认档（12-07 R1 提速）拉齐：默认开启思考且档位为 low，显式传 high 时按所选档位。
+test('公司线路、自有接口的模型带思考档（默认 reasoningEffort low，显式可调 high），反代据此给上游开思考；DeepSeek 与 GLM 一视同仁', () => {
   const proxy = require('../core/company-model-proxy');
   const dir = tmp(); proxy.ensureEndpoint(dir);
   const env = { AI_HUB_OPENCODE_PATH: fakeBin(dir), PATH: '' };
@@ -297,13 +298,16 @@ test('公司线路、自有接口的模型带思考档（reasoningEffort high）
   for (const id of proxy.MODEL_IDS) {
     assert.ok(models[id], id + ' 在 opencode 的模型表里');
     assert.equal(models[id].reasoning, true, id);
-    assert.equal(models[id].options?.reasoningEffort, 'high', id);
+    assert.equal(models[id].options?.reasoningEffort, 'low', id);
   }
+  const companyHigh = profile.buildOpencodeCliOptions('opencode', { id: 'hub-th1b', cwd: dir, effort: 'high' }, { companyCli: true }, dir, env);
+  const highModels = JSON.parse(fs.readFileSync(companyHigh.launch.env.OPENCODE_CONFIG, 'utf8')).provider['hub-company'].models;
+  for (const id of proxy.MODEL_IDS) assert.equal(highModels[id].options?.reasoningEffort, 'high', id);
   const ownConfig = { companyCli: true, dshBackend: 'api', dshApiBaseUrl: 'http://127.0.0.1:9/v1', dshApiKey: 'sk-own', dshApiModel: 'deepseek-v4.1-flash' };
   const own = profile.buildOpencodeCliOptions('opencode', { id: 'hub-th2', cwd: dir }, ownConfig, dir, env);
   assert.equal(own.route, 'own');
   const ownModel = JSON.parse(fs.readFileSync(own.launch.env.OPENCODE_CONFIG, 'utf8')).provider['hub-own'].models['deepseek-v4.1-flash'];
-  assert.equal(ownModel.options?.reasoningEffort, 'high');
+  assert.equal(ownModel.options?.reasoningEffort, 'high', '自有接口保持原有默认 high 不变');
   // DeepSeek 官方 API 默认就是思考模式，不额外加参数（和改动前一致）。
   const ds = profile.buildOpencodeCliOptions('opencode', { id: 'hub-th3', cwd: dir }, {}, dir, { ...env, DEEPSEEK_API_KEY: 'sk-x' });
   const dsModels = JSON.parse(fs.readFileSync(ds.launch.env.OPENCODE_CONFIG, 'utf8')).provider['hub-deepseek'].models;

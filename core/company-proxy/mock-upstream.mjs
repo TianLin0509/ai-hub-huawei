@@ -48,6 +48,8 @@ export async function startMockUpstream({controlFile}={}){
     stats.chat++;stats.byModel[body.model]=(stats.byModel[body.model]||0)+1;stats.toolNames=[...new Set([...(stats.toolNames||[]),...(body.tools||[]).map(t=>t.function?.name).filter(Boolean)])].slice(0,200);stats.byToken[token]=(stats.byToken[token]||0)+1;
     const ctl=control(controlFile),dsNoThinking=ctl.deepseekNoThinking===true;
     const thinking=body.thinking?.type==='enabled';if(thinking)stats.thinkingRequests++;
+    stats.lastReasoningEffort=typeof body.reasoning_effort==='string'?body.reasoning_effort:null;
+    stats.efforts=[...(stats.efforts||[]).slice(-19),stats.lastReasoningEffort];
     const msgs=body.messages||[];
     // Chat history rule real upstreams enforce: each tool message answers a call of the assistant message before it.
     {let open=new Set();for(const m of msgs){if(m.role==='assistant'){open=new Set((m.tool_calls||[]).map(c=>c.id));}

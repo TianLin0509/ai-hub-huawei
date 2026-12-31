@@ -49,7 +49,7 @@ function createHubWorkspaces({ document, window, memory, capabilities, memo, sea
     root.setAttribute('aria-label', title);
     // R2-2 方案 A（2026-12-25）：资源页拍平为单层页签（本机已装能力 / AI 覆盖对比 / 记忆 / 当前会话回执），消除多层横排嵌套。
     const options = resource
-      ? [['tools', '本机已装能力'], ['coverage', 'AI 覆盖对比'], ['memory', '记忆'], ['context', '当前会话回执']]
+      ? [['tools', '本机已装能力'], ...(capabilities.hasUnifiedTools ? [['unified','我装的']] : []), ['coverage', 'AI 覆盖对比'], ['memory', '记忆'], ['context', '当前会话回执']]
       : history ? [] : [['memo', '备忘']];
     root.querySelector('.hw-tabs').hidden = options.length < 2;
     root.querySelector('.hw-tabs').innerHTML = options.map(([key, name]) => `<button type="button" data-hw-tab="${key}" aria-pressed="${section === key}">${name}</button>`).join('');
@@ -74,7 +74,7 @@ function createHubWorkspaces({ document, window, memory, capabilities, memo, sea
       return;
     }
     const name = nextArea === 'review' ? (nextSection === 'memo' ? 'memo' : 'search')
-      : (nextSection === 'tools' || nextSection === 'coverage') ? 'capabilities'
+      : (nextSection === 'tools' || nextSection === 'coverage' || (capabilities.hasUnifiedTools && nextSection === 'unified')) ? 'capabilities'
       : nextSection === 'context' && options.runtime !== false ? 'capabilities' : 'memory';
     // Do not tear down a page just because its selected rail entry is clicked.
     if (!root.hidden && area === nextArea && section === nextSection && current === name && !options.query && !options.scope) return;
@@ -93,7 +93,7 @@ function createHubWorkspaces({ document, window, memory, capabilities, memo, sea
       paint(options.scope);
       let pending;
       if (name === 'memory') pending = memory.open({ tab: section === 'context' ? 'context' : undefined, preserve: true });
-      else if (name === 'capabilities') pending = capabilities.open({ tab: section === 'context' ? 'runtime' : section === 'coverage' ? 'coverage' : 'catalog' });
+      else if (name === 'capabilities') pending = capabilities.open({ tab: section === 'context' ? 'runtime' : section === 'tools' ? 'catalog' : section });
       else if (name === 'search') search.open({ ...options, embedded: true });
       else memo.open();
       mount(name);

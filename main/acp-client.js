@@ -154,7 +154,7 @@ class AcpClient extends EventEmitter {
     const promise = new Promise((resolve, reject) => {
       const timer = timeoutMs > 0 ? setTimeout(() => {
         this.pending.delete(id);
-        reject(Object.assign(new Error(`ACP 请求超时：${method}；结果待核对`), { uncertain: true }));
+        reject(Object.assign(new Error(`ACP 请求超时：${method}；结果待核对`), { uncertain: true, timeoutMs }));
       }, timeoutMs) : null;
       this.pending.set(id, { resolve, reject, timer });
       this.send({ id, method, params }).catch(error => {

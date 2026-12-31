@@ -11,6 +11,19 @@ const registry = require('../core/channel/registry');
 const { AcpSession } = require('../core/acp-session');
 const sw = require('../core/session-permission-switch');
 
+test('共享宿主初始化超时显示实际请求时限，不误报为卡片默认的 30 秒', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { AcpClient } = require('../main/acp-client');
+  const client = new AcpClient({ timeoutMs: 300000 });
+  client.send = async () => {};
+  const result = client.request('initialize', {}).catch(error => error);
+  t.mock.timers.tick(300000);
+  const error = await result;
+  const session = { label: 'DSH', options: { launch: {} } };
+  assert.equal(error.uncertain, true);
+  assert.match(AcpSession.prototype.startFailureReason.call(session, error), /^DSH 启动超时：300 秒没有响应/);
+});
+
 // 假 ACP 后端：会话模式用 configOptions（category=mode，opencode 的 build / plan），权限请求由测试按需发起。
 class FakeClient extends EventEmitter {
   constructor({ sessionId = 'ses_abc', loadSession = true } = {}) {

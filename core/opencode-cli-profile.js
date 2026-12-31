@@ -150,11 +150,16 @@ function savedRouteProblem(model, routes) {
   return { route: routeId, model: String(model), message: `这个 opencode 会话用的是「${ROUTE_LABELS[routeId]}」线路的 ${id}，但 Hub 里没有${need}。补上后再打开这个会话即可；Hub 没有改用别的线路或模型。` };
 }
 
-// 思考开关（2026-11-28 用户反馈「opencode 好像不支持 DeepSeek，GLM 可以」）：opencode 对自定义模型默认什么思考参数都不发，
-// 反代转公司上游时按「请求带了思考开关才开思考」处理（DSH / pi / Claude Code / Codex 都带），于是 opencode 经公司上游一直在不思考档跑，
-// DeepSeek 掉得最明显（黄区测评同题 11 题：opencode 配 DeepSeek 过 7、配 GLM 过 10）。公司线路和自有接口与 DSH 一样默认开到 high：
-// reasoning_effort 由 opencode 内置的 openai-compatible 发出，反代据此给上游开思考；走 API 网关时反代会去掉它，网关的推理模型本来就想。
-const thinkingFields = route => (route.thinking ? { reasoning: true, options: { reasoningEffort: 'high' } } : {});
+// 思考开关（2026-11-28 开启思考；2026-12-30 仅将公司模型 CodeAgent 反代线路默认档对齐为 low）：
+// 自有接口（own）与 API 网关线路保持原有默认 high 不变，不波及非公司账号线路用户。
+const OPENCODE_EFFORTS = new Set(['low', 'medium', 'high']);
+const thinkingFields = (route, effort) => {
+  if (!route?.thinking) return {};
+  const normalized = String(effort || '').trim().toLowerCase();
+  const defaultLevel = route.id === 'company' && !route.gateway ? 'low' : 'high';
+  const level = OPENCODE_EFFORTS.has(normalized) ? normalized : defaultLevel;
+  return { reasoning: true, options: { reasoningEffort: level } };
+};
 
 // 权限模式 → opencode 的 permission 配置（启动中心选的档）。plan 用 opencode 自带的 plan 智能体（只读、出方案）。
 // 卡片模式（中途可切档）：opencode 一律每步都问、由 Hub 按档代答；plan 智能体显式禁止改文件（顶层的 edit:'ask' 不能盖掉它）。
@@ -213,7 +218,7 @@ function prepareOpencodeLaunch(kind, opts, config, dataDir, baseEnv, { card = fa
     // 单步输出上限：公司线路（公司上游 / API 网关）放到 32768，和 DSH、pi 一致（11-28 黄区实测 16384 会截断长输出；opencode 自己再按 32000 封顶）；
     // 其他线路（自有接口、DeepSeek 官方、Token Plan）的上限各家不同，保持 16384。
     providers[route.provider] = { npm: '@ai-sdk/openai-compatible', name: routeLabel(route), options: { baseURL: route.baseURL, apiKey: `{env:${route.keyEnv}}` },
-      models: Object.fromEntries(route.models.map(m => [m, { name: m, ...(route.imageModels?.includes(m) ? { attachment: true, modalities: { input: ['text', 'image'], output: ['text'] } } : {}), limit: { context: route.contextOf(m), output: route.id === 'company' ? 32768 : 16384 }, ...thinkingFields(route) }])) };
+      models: Object.fromEntries(route.models.map(m => [m, { name: m, ...(route.imageModels?.includes(m) ? { attachment: true, modalities: { input: ['text', 'image'], output: ['text'] } } : {}), limit: { context: route.contextOf(m), output: route.id === 'company' ? 32768 : 16384 }, ...thinkingFields(route, opts?.effort) }])) };
     // 公司反代在本机，绕开代理；自有接口沿用系统代理设置（和 DSH 自有接口一致）。
     if (route.id === 'company') { try { require('./company-model-proxy').applyEndpointNoProxy(env, { origin: route.baseURL }); } catch (_) {} }
   }
@@ -278,5 +283,5 @@ function buildOpencodeAcpOptions(kind, opts, config = {}, dataDir, baseEnv = pro
 }
 
 module.exports = { OPENCODE_PACKAGE, OPENCODE_VERSION, OPENCODE_INSTALL_HINT, ROUTE_LABELS, ROUTE_PROVIDERS, routeLabel,
-  resolveOpencodeRuntime, diagnoseOpencode, availableRoutes, opencodeModelOptions, defaultOpencodeModel, savedRouteProblem,
+  resolveOpencodeRuntime, diagnoseOpencode, availableRoutes, opencodeModelOptions, defaultOpencodeModel, savedRouteProblem, thinkingFields,
   permissionConfig, cardPermissionConfig, splitModel, prepareOpencodeLaunch, buildOpencodeCliOptions, buildOpencodeAcpOptions };

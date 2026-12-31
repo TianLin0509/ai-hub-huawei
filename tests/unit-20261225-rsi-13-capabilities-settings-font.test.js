@@ -93,11 +93,12 @@ test('R2-2a：能力 › 资源页拍平为单层 4 页签，主导航有「技�
     addEventListener() {},
   };
   let lastCapTab = '';
+  const capabilities = { open: (opts = {}) => { lastCapTab = opts.tab || ''; return Promise.resolve(); }, close() {} };
   const hw = createHubWorkspaces({
     document: doc,
     window: { localStorage: { getItem: () => null }, addEventListener() {} },
     memory: { open: () => Promise.resolve(), close() {} },
-    capabilities: { open: (opts = {}) => { lastCapTab = opts.tab || ''; return Promise.resolve(); }, close() {} },
+    capabilities,
     memo: { open() {}, close() {} },
     search: { open() {}, close() {} },
   });
@@ -112,6 +113,11 @@ test('R2-2a：能力 › 资源页拍平为单层 4 页签，主导航有「技�
   assert.match(tabsHtml, /当前会话回执/);
   assert.equal(root.querySelector('.hw-context-tabs').hidden, true, '不再叠第二行当前会话子标签栏');
   assert.equal(lastCapTab, 'catalog');
+  assert.doesNotMatch(tabsHtml,/我装的/);
+  capabilities.hasUnifiedTools=true;
+  hw.open('resources','unified');
+  assert.match(root.querySelector('.hw-tabs').innerHTML,/data-hw-tab="unified"[^>]*>我装的/);
+  assert.equal(lastCapTab,'unified');
 
   hw.open('resources', 'coverage');
   assert.equal(lastCapTab, 'coverage', '点「AI 覆盖对比」直接切换内层覆盖矩阵视图');

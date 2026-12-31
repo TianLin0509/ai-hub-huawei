@@ -127,6 +127,33 @@ test('Codex: terminal sessions mention skills as $name, Hub native sessions use 
   assert.equal(native.items.find(i => i.insert === '/proj-skill').source, '项目');
 });
 
+test('DSH: shared skills use the two user roots and respect the isolated profile and off switch', t => {
+  const homeDir = temp(t), dataDir = path.join(homeDir, 'data');
+  const env = { USERPROFILE: homeDir, DSH_HOME: path.join(homeDir, 'custom'), CLAUDE_HUB_HOME_DIR: homeDir };
+  const session = { kind: 'deepseek-acp', id: 'personal', runtimeBackend: 'acp' };
+  const { personalSkillRoots } = require('../core/skill-plaza/dsh-target');
+  const list = (enabled, vars = env) => inserts(catalogFor(session, {
+    homeDir, dataDir, env: vars, dshSkillRoots: enabled ? personalSkillRoots(vars) : null
+  }), 'skill').sort();
+  skill(path.join(env.DSH_HOME, 'skills'), 'dshproof', 'native priority');
+  skill(path.join(homeDir, '.agents', 'skills'), 'slashproof');
+  skill(path.join(homeDir, '.agents', 'skills'), 'dshproof');
+  skill(path.join(homeDir, '.dsh', 'skills'), 'default-only');
+  for (const name of ['Upper','bad_name','中文','two--dashes']) skill(path.join(env.DSH_HOME, 'skills'), name);
+  assert.deepEqual(list(true), ['/dshproof', '/slashproof']);
+  assert.deepEqual(list(false), []);
+  const oldHome = path.join(dataDir, 'acp', createHash('sha256').update(session.id).digest('hex'), 'home');
+  skill(path.join(oldHome, '.dsh', 'skills'), 'stale');
+  assert.deepEqual(list(true), ['/dshproof', '/slashproof']);
+  assert.deepEqual(list(false), ['/stale']);
+  const selected = catalogFor(session, { homeDir, dataDir, env, dshSkillRoots:personalSkillRoots(env) }).items;
+  assert.equal(selected.find(x=>x.insert==='/dshproof').description, 'native priority');
+  const isolated = path.join(homeDir, 'isolated');
+  skill(path.join(isolated, '.dsh', 'skills'), 'isolated-only');
+  assert.deepEqual(list(true, { USERPROFILE: isolated, CLAUDE_HUB_HOME_DIR: isolated }), ['/isolated-only']);
+  assert.deepEqual(list(true, { ...env, DSH_HOME: path.join(isolated, '.dsh') }), ['/dshproof', '/isolated-only', '/slashproof']);
+});
+
 test('DSH: terminal sessions list documented commands plus project and isolated-home skills; ACP lists runtime commands', t => {
   const dir = temp(t), dataDir = path.join(dir, 'data'), repo = path.join(dir, 'repo'), cwd = path.join(repo, 'sub');
   fs.mkdirSync(path.join(repo, '.git'), { recursive: true }); fs.mkdirSync(cwd, { recursive: true });

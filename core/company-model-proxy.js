@@ -107,17 +107,66 @@ function sessionTag(sessionId) {
 // 其他值（'auto'、空、格式不对）都是自动分配。
 const PIN_ID = /^(?:[a-z0-9]{6,16}|personal)$/;
 function normalizePin(account) { const value = String(account || '').trim(); return PIN_ID.test(value) ? value : ''; }
+function normalizeCompanyEffort(effort) {
+  const value = String(effort || '').trim().toLowerCase();
+  if (value === 'low' || value === 'medium') return value;
+  if (value === 'high' || value === 'xhigh' || value === 'max' || value === 'ultracode') return 'high';
+  return '';
+}
 // 固定了号的会话，Key 的会话标识后面带「__pin_<号>」，反代只用这个号（core/company-proxy/server.mjs parseTag）；
 // 粘号和卡片上的号仍按不带后缀的会话标识记。走团队共享主机时号由主机分配，不带后缀。
+// 本机反代会话可另带「__eff_<low|medium|high>」传递思考档：Claude Code 对非官方模型名不发 output_config.effort，反代据此拿到会话选定的思考档。
 // API 网关会话（部门 API key，2026-11-19）：会话标识后面带「__gw」，反代把它转给网关、不经 CodeAgent 账号，也不固定号。
 // 多源（R2）：默认源仍是「__gw」（老会话不变），其他源是「__gw_<源 id>」，反代按它挑对应的源。
-function sessionKey(endpoint, sessionId, account = '', { gateway = false, gatewayId = '' } = {}) {
+function sessionKey(endpoint, sessionId, account = '', { gateway = false, gatewayId = '', effort = '' } = {}) {
   if (gateway) {
     const id = gatewayIdOf(gatewayId);
     return `${endpoint.key}.${sessionTag(sessionId)}${GATEWAY_SUFFIX}${id === 'default' ? '' : '_' + id}`;
   }
   const pin = endpoint.origin ? '' : normalizePin(account);
-  return `${endpoint.key}.${sessionTag(sessionId)}${pin ? '__pin_' + pin : ''}`;
+  const eff = endpoint.origin ? '' : normalizeCompanyEffort(effort);
+  return `${endpoint.key}.${sessionTag(sessionId)}${eff ? '__eff_' + eff : ''}${pin ? '__pin_' + pin : ''}`;
+}
+// 会话中途切换思考档时通知本机反代即时更新，无需重启 CLI 进程；
+// - 远端共享主机不支持中途推送，返回 ok:false, reason:'shared-host'；
+// - 本机反代尚未启动（如懒加载会话发首条消息前）返回 ok:true, deferred:true，由元数据落盘并在反代启动时 replayActiveSessionEfforts 补推；
+// - 本机反代已登记在跑（liveEndpoints 或 proxy-state.json 存在）但请求失败时返回 ok:false，阻止界面假成功。
+async function syncSessionEffort(dataDir, sessionId, effort, { fetchImpl = globalThis.fetch } = {}) {
+  try {
+    if (dataDir && require('./lan-pool').read(dataDir).client?.enabled) {
+      return { ok: false, skipped: true, reason: 'shared-host' };
+    }
+  } catch { /* ignore lan-pool read errors */ }
+  const live = dataDir ? liveEndpoints.get(liveKey(dataDir)) : null;
+  let statePort = 0;
+  if (!live && dataDir) {
+    try {
+      const st = JSON.parse(fs.readFileSync(path.join(proxyDir(dataDir), 'proxy-state.json'), 'utf8'));
+      if (Number.isSafeInteger(st?.port) && st.port > 0) statePort = st.port;
+    } catch { /* proxy not running */ }
+  }
+  if (!live && !statePort) {
+    return { ok: true, deferred: true, reason: 'not-running' };
+  }
+  const endpoint = readEndpoint(dataDir);
+  const port = live?.port || statePort || endpoint?.port || 0;
+  const key = live?.key || endpoint?.key || '';
+  if (!port || !key || typeof fetchImpl !== 'function') {
+    return { ok: false, reason: 'endpoint-missing' };
+  }
+  const normalized = normalizeCompanyEffort(effort);
+  try {
+    const res = await fetchImpl(`http://127.0.0.1:${port}/admin/session-effort`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(3000),
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+      body: JSON.stringify({ sessionTag: sessionTag(sessionId), effort: normalized }),
+    });
+    if (!res.ok) return { ok: false, status: res.status, reason: 'http-error' };
+    return await res.json();
+  } catch (err) {
+    return { ok: false, error: err?.message || 'sync failed', reason: 'network-error' };
+  }
 }
 function origin(endpoint) { return endpoint.origin || `http://127.0.0.1:${endpoint.port}`; }
 function requireEndpoint(dataDir, { gateway = false } = {}) {
@@ -262,13 +311,13 @@ function claudeContextOf(dataDir, model, gateway, gatewayId = '') {
   return Number.isInteger(value) && value >= 32000 ? value : 0;
 }
 
-function applyClaudeEnv(env, { dataDir, sessionId, model, account, gateway = false, gatewayId = '', contextWindowOverride }) {
+function applyClaudeEnv(env, { dataDir, sessionId, model, account, gateway = false, gatewayId = '', effort = '', contextWindowOverride }) {
   const endpoint = requireEndpoint(dataDir, { gateway });
   const chosen = launchModel(model, { gateway, dataDir, gatewayId });
   for (const key of ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR', 'CLAUDE_CODE_SESSION_ACCESS_TOKEN', 'ANTHROPIC_API_BASE_URL']) delete env[key];
   Object.assign(env, {
     ANTHROPIC_BASE_URL: origin(endpoint),
-    ANTHROPIC_AUTH_TOKEN: sessionKey(endpoint, sessionId, account, { gateway, gatewayId }),
+    ANTHROPIC_AUTH_TOKEN: sessionKey(endpoint, sessionId, account, { gateway, gatewayId, effort }),
     ANTHROPIC_MODEL: chosen,
     ANTHROPIC_DEFAULT_OPUS_MODEL: chosen, ANTHROPIC_DEFAULT_SONNET_MODEL: chosen, ANTHROPIC_DEFAULT_HAIKU_MODEL: chosen,
     ANTHROPIC_SMALL_FAST_MODEL: chosen, CLAUDE_CODE_SUBAGENT_MODEL: chosen,
@@ -286,14 +335,41 @@ function applyClaudeEnv(env, { dataDir, sessionId, model, account, gateway = fal
   return chosen;
 }
 
+const CLAUDE_COMPANY_PROMPT_LABEL = '公司模型执行适配';
+const CLAUDE_COMPANY_PROMPT = [
+  '## 本机反代模型执行约定 / Local Proxy Execution Guidelines',
+  '- 首版先落盘、禁止连续临时脚本空转：读完目标文件并最多运行 1 次基线验证命令后，必须立即用 `Write` 或 `Edit` 将第一版完整可运行的实现直接写入目标交付文件并运行正式评测/测试；严禁在目标文件尚未落盘可运行版本前连续执行 2 次及以上 `python -c` 或临时探查命令，后续调优一律在已落盘的目标文件上增量修改并复测，确保磁盘始终保有最新有效成果。',
+  '- 控制单轮思考篇幅、以实测代空想：上游流式吞吐有限，每轮内部思考请控制在 15 句以内、只决定下一步具体读写或验证动作，不要在单轮思考里展开冗长推导或穷举全部分支，用快速改码与运行测试验证数值假设。',
+  '- 避免同号并发子代理争抢限流：本会话经本机反代共享上游单账号流式配额，同时启动多个并行 `Task` / `Agent` 子代理会触发上游单号并发降速。优先在主会话直接用 `Grep`、`Glob`、`Read`、`Edit`、`Write`、`Bash` 完成闭环；确需子代理隔离超长输出时请串行调用单个子代理。',
+  '- Windows 命令有界非交互：运行 `Bash` 命令时保持非交互、控制单次输出体量并设置合理超时，避免进程挂起。',
+].join('\n');
+const CLAUDE_COMPANY_PROMPT_VERSION = crypto.createHash('sha256').update(CLAUDE_COMPANY_PROMPT, 'utf8').digest('hex').slice(0, 12);
+function claudeCompanyPromptSection(session = {}) {
+  if (!/^claude(?:-resume)?$/.test(String(session?.kind || ''))) return null;
+  if (session?.companyRoute !== 'proxy') return null;
+  // 仅针对经本机反代走 CodeAgent 账号的编程会话；API 网关（默认或命名源）及只读/计划会话不注入该段提示。
+  if (session?.companyUpstream === 'gateway' || session?.companyGatewayId || session?.apiGatewayRoute) return null;
+  if (session?.memberReadOnly || session?.readOnly || session?.permissionMode === 'plan'
+      || session?.visitorAccess === 'read' || session?.visitorAccess === 'readonly') return null;
+  return { label: CLAUDE_COMPANY_PROMPT_LABEL, text: CLAUDE_COMPANY_PROMPT, version: CLAUDE_COMPANY_PROMPT_VERSION };
+}
+
 const CODEX_INSTRUCTIONS = `You are a coding agent running in the Codex CLI on the user's Windows computer. Work inside the current workspace.
 - Use the provided tools to inspect files and run commands; prefer reading code before changing it.
 - Make code changes with the apply_patch tool. Keep changes focused and consistent with the existing style.
 - Shell commands run in PowerShell. Verify your work (build, tests) when practical.
 - Reply to the user in the language they use (usually Chinese). Be concise and state what you changed and how you verified it.`;
+
+const COMPANY_DIRECT_CODEX_INSTRUCTIONS = `You are a coding agent running in the Codex CLI on the user's Windows computer. Work inside the current workspace.
+- Use the provided tools to inspect files and run commands; prefer reading relevant code before changing it, then land working edits early with apply_patch and iterate based on verification results.
+- Make code changes with the apply_patch tool in focused, incremental steps rather than oversized single-shot rewrites. Keep changes consistent with the existing style.
+- Avoid launching multiple heavy background sub-processes or parallel nested agents concurrently against the same workspace; keep PowerShell commands non-interactive and bounded.
+- Verify your work (build, tests) when practical. Reply to the user in the language they use (usually Chinese). Be concise and state what you changed and how you verified it.`;
 // Codex 不认识公司模型的名字时会按通用默认值跑；给它一份目录，说明收什么输入、不用联网搜索。
 // 允许 Codex 提交粘贴和工具读取的图片，能否识别由上游决定。
-function codexCatalog(ids = companyModelIds(), description = 'Company model via local proxy', known = companyModels(), { cap = 128000, contextWindowOverride } = {}) {
+// companyDirect 仅在经本机反代走 CodeAgent 账号线路时开启（放大 >=128K 模型输出截断至 40KB 并注入增量执行提示）；
+// 自有 API（codex-api-home.js）与 API 网关线路保持原有提示与 10000 字节截断不变。
+function codexCatalog(ids = companyModelIds(), description = 'Company model via local proxy', known = companyModels(), { cap = 128000, contextWindowOverride, companyDirect = false } = {}) {
   // 上下文按目录给的输入上限（公司模型与网关模型都一样，2026-11-27 放开原来的 128000 封顶：DeepSeek V4.1 输入上限 344064，
   // 封在 128K 会让 Codex 提前压缩、改写历史，前缀缓存随之作废；与 DSH 11-25 的做法一致）。读不到输入上限时仍用 128000。
   const windowOf = slug => {
@@ -301,15 +377,16 @@ function codexCatalog(ids = companyModelIds(), description = 'Company model via 
     const m = known.find(x => x.id === slug);
     return m && m.input ? Math.min(m.input, cap) : 128000;
   };
+  const instructions = companyDirect ? COMPANY_DIRECT_CODEX_INSTRUCTIONS : CODEX_INSTRUCTIONS;
   const entry = slug => ({ slug, display_name: slug, description,
     // 默认 low（2026-12-07，最快出字）；三档都列出来，用户在 Codex 里能调档（以前只有 medium 一档，调不了）。
     default_reasoning_level: 'low', supported_reasoning_levels: [
       { effort: 'low', description: 'Fastest: upstream thinking low' },
       { effort: 'medium', description: 'Balanced: upstream thinking medium' },
       { effort: 'high', description: 'Deepest: upstream thinking high' }],
-    shell_type: 'unified_exec', visibility: 'list', supported_in_api: true, priority: 1, base_instructions: CODEX_INSTRUCTIONS, model_messages: null,
+    shell_type: 'unified_exec', visibility: 'list', supported_in_api: true, priority: 1, base_instructions: instructions, model_messages: null,
     default_reasoning_summary: 'auto', support_verbosity: false, default_verbosity: null, apply_patch_tool_type: 'freeform', web_search_tool_type: 'text',
-    truncation_policy: { mode: 'bytes', limit: 10000 }, supports_image_detail_original: false, context_window: windowOf(slug), max_context_window: windowOf(slug), effective_context_window_percent: 90,
+    truncation_policy: { mode: 'bytes', limit: companyDirect && windowOf(slug) >= 128000 ? 40000 : 10000 }, supports_image_detail_original: false, context_window: windowOf(slug), max_context_window: windowOf(slug), effective_context_window_percent: 90,
     experimental_supported_tools: [], input_modalities: ['text', 'image'], supports_search_tool: false, supports_reasoning_effort_updates: true,
     node_repl_auto_review_required: false, node_repl_disabled: true, tool_mode: null, multi_agent_version: null, multi_agent_reasoning_effort: null });
   return { models: ids.map(entry) };
@@ -336,7 +413,7 @@ function ensureCodexHome(dataDir, { model, projectDir, gateway = false, gatewayI
   const home = codexHome(dataDir, { gateway, gatewayId });
   fs.mkdirSync(home, { recursive: true });
   const catalog = path.join(home, 'company-model-catalog.json');
-  const limits = { cap: Infinity, contextWindowOverride };
+  const limits = { cap: Infinity, contextWindowOverride, companyDirect: !gateway };
   const chosen = launchModel(model, { gateway, dataDir, gatewayId });
   fs.writeFileSync(catalog, JSON.stringify(gateway ? codexCatalog(withModel(gatewayModelIds(dataDir, gatewayId), chosen), 'API gateway model via local proxy', gatewayModels(dataDir, gatewayId), limits) : codexCatalog(withModel(companyModelIds(dataDir), chosen), undefined, companyModels(dataDir), limits), null, 2), 'utf8');
   const projectKey = path.resolve(projectDir || require('node:os').homedir());
@@ -527,7 +604,8 @@ function chosenZone(dataDir) {
 module.exports = {
   ZONE_CHOICES, upstreamFile, readUpstreamConfig, setUpstreamZone, chosenZone,
   companyModels, companyModelIds, companyDefaultModel, DEFAULT_PORT, KEY_ENV, PROVIDER_ID, LABEL, GATEWAY_LABEL, GATEWAY_SUFFIX, usesGateway, gatewayModelIds, gatewayShownIds, gatewayModels, gatewayIdOf, CODEX_WINDOWS_SANDBOX_DEFAULT, codexWindowsSandbox,
-  proxyDir, endpointFile, readEndpoint, noteLiveEndpoint, ensureEndpoint, setEndpointPort, rotateEndpointKey, sessionTag, sessionKey, normalizePin, normalizeModel, chooseLaunchModel, launchModel,
+  proxyDir, endpointFile, readEndpoint, noteLiveEndpoint, ensureEndpoint, setEndpointPort, rotateEndpointKey, sessionTag, sessionKey, normalizePin, normalizeCompanyEffort, syncSessionEffort, normalizeModel, chooseLaunchModel, launchModel,
+  CLAUDE_COMPANY_PROMPT, CLAUDE_COMPANY_PROMPT_LABEL, CLAUDE_COMPANY_PROMPT_VERSION, claudeCompanyPromptSection,
   applyNoProxy, applyEndpointNoProxy, applyOwnEndpointNoProxy, usesProxy, applyClaudeEnv, claudeContextOf, codexCatalog, codexHome, ensureCodexHome, applyCodexEnv, dshRoute, dshContextOf, dshOwnRoute, findNodeOnPath,
 };
 // 现取的清单（旧代码按常量读，名字保留）。

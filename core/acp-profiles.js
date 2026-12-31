@@ -145,6 +145,7 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
   if (companyRoute && !profile.nodePath) { try { const l = require('./harness-locator').launchSpec('dsh', { env: baseEnv }); locatorNode = l && !l.pending && l.node ? l.node.path : null; } catch (_) {} }
   // 用户自己装的内源 DSH（core/harness-locator/inner-dsh.js）：客户端用它自己的程序当 Node，压缩包 / 源码版用试跑时选中的那份 Node。
   const inner = kind === 'deepseek-acp' ? opts.dshCliRuntime?.inner : null;
+  let dshSkillRoots;
   const nodePath = inner?.command || profile.nodePath || (companyRoute ? locatorNode || hubNode || localNode.findNode({ env: baseEnv }) : '');
   if (companyRoute && !nodePath) throw new Error(`DSH 需要本机的 Node.js 22 或更新版本，在${localNode.SEARCHED_HINT}里都没找到：请安装 Node.js 22+（装好后不用重启 Hub）再新建会话`);
   if (!entry?.entryPath || !nodePath || (!entry.model && !companyRoute)) throw new Error('请配置原生 Harness 路径、Node 路径和套餐模型');
@@ -360,6 +361,10 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
       const market = require('./skill-plaza/dsh-target');
       const overlay = market.sessionSkillPatch({ ...opts.dshCliRuntime, entryPath: entry.entryPath },
         dataDir, baseEnv, config.companyCli && config.unifiedTools !== false);
+      // Capture the roots selected by personalSkillRoots for this exact launch.
+      // Older profiles may have a marketplace plugin but no personal mounts.
+      const { dshHome, agentsHome } = overlay?.config || {};
+      if (dshHome || agentsHome) dshSkillRoots = { dshHome, agentsHome };
       if (overlay) routePatches.push(overlay);
     }
     if (!opts.dshCardAcp) routePatches.push({ insert: [{ id: 'hub-card-reminder', name: dshRuntimeFile('dsh-card-reminder.mjs') }] });
@@ -395,7 +400,7 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
         return require('./dsh-session-tools').sessionFactory(baseEnv,opts.cwd,mcpServers,dataDir,message=>{
           probeSessionTools.warning = message;
           probeSessionTools.notify?.(message);
-        });
+        },'dsh',undefined,opts.toolSourceRoots);
       } catch {
         probeSessionTools.warning = 'DSH 工具入口暂不可用，发送下一条消息时自动重试。';
         probeSessionTools.notify?.(probeSessionTools.warning);
@@ -404,6 +409,7 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
     });
   const createSessionTools = probeSessionTools && probeSessionTools();
   return { id: opts.id, kind, cwd: opts.cwd, profileId, tokenPlanRoute: route.route,
+    ...(dshSkillRoots ? { dshSkillRoots } : {}),
     ...(createSessionTools ? {createSessionTools} : {}),
     ...(probeSessionTools ? {probeSessionTools} : {}),
     // 公司代理 / 网关 / 自有接口的模型名可带 / : ( )（与 dshModelNameOk 放宽口径一致），卡片里换模型时同样放行（审查 W2 P1-2）

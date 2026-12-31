@@ -128,13 +128,14 @@ function ancestorsToRoot(cwd, root) {
   for (;;) { out.push(dir); if (dir === root) return out; const parent = path.dirname(dir); if (parent === dir) return out; dir = parent; }
 }
 
-function catalogFor(session, { homeDir = os.homedir(), dataDir = '', env = process.env, fsModule = fs, acpCommands = null } = {}) {
+function catalogFor(session, { homeDir = os.homedir(), dataDir = '', env = process.env, fsModule = fs, acpCommands = null, dshSkillRoots = null } = {}) {
   const fam = family(session);
   if (!fam) return { ok: false, reason: 'unsupported' };
   const r = createReader(fsModule);
   const cwd = session.cwd || '';
   const items = [], seen = new Set();
   const add = (group, row, insert, source, extra = {}) => {
+    if (fam === 'dsh' && group === 'skill' && !require('./skill-plaza/dsh-target').dshNameFormat.test(row.name)) return;
     if (!row?.name || !NAME.test(row.name) || seen.has(insert.toLowerCase())) return;
     seen.add(insert.toLowerCase());
     items.push({ group, name: row.name, insert, description: String(row.description || '').slice(0, 300),
@@ -205,9 +206,12 @@ function catalogFor(session, { homeDir = os.homedir(), dataDir = '', env = proce
       const dsh = require('./skill-plaza/dsh-target');
       const marketDir = dsh.installedDshRoot(dataDir) && dsh.dshTarget(dataDir, homeDir).find(t => t.present)?.dir;
       if (marketDir) addSkills(marketDir, '技能市场', slash);
+      // Same root overrides as sessionSkillPatch. A mounted root replaces
+      // its isolated counterpart. Native DSH gives .dsh precedence over .agents.
+      const roots = dshSkillRoots || {};
       const home = path.join(dataDir, 'acp', createHash('sha256').update(session.id).digest('hex'), 'home');
-      addSkills(path.join(home, '.dsh', 'skills'), '个人', slash);
-      addSkills(path.join(home, '.agents', 'skills'), '个人', slash);
+      addSkills(path.join(roots.dshHome || path.join(home, '.dsh'), 'skills'), '个人', slash);
+      addSkills(path.join(roots.agentsHome || path.join(home, '.agents'), 'skills'), '个人', slash);
     }
   } else {
     label = 'pi';

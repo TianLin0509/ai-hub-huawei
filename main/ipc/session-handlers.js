@@ -1272,15 +1272,17 @@ function registerSessionIpc(ipcMain, deps) {
     try {
       const session = sessionManager.getSession(payload.sessionId);
       if (!session) return { ok: false, reason: 'no-session' };
-      const acpCommands = sessionManager.sessions?.get?.(payload.sessionId)?.pty?.commands || null;
+      const driver = sessionManager.sessions?.get?.(payload.sessionId)?.pty;
+      const acpCommands = driver?.commands || null;
+      const dshSkillRoots = driver?.options?.dshSkillRoots || null;
       // 同一会话 15 秒内重复打开直接用上次的清单（读目录约 20 ms，打开一次读一次没必要）；新装的技能最多晚 15 秒出现。
       const hit = slashCatalogCache.get(payload.sessionId);
-      if (hit && Date.now() - hit.at < 15000 && hit.acpCommands === acpCommands) return hit.result;
+      if (hit && hit.dshSkillRoots === dshSkillRoots && Date.now() - hit.at < 15000 && hit.acpCommands === acpCommands) return hit.result;
       const result = await new Promise((resolve, reject) => setImmediate(() => {
-        try { resolve(require('../../core/composer-slash-catalog').catalogFor(session, { dataDir: require('../../core/data-dir').getHubDataDir(), acpCommands })); }
+        try { resolve(require('../../core/composer-slash-catalog').catalogFor(session, { dataDir: require('../../core/data-dir').getHubDataDir(), acpCommands, dshSkillRoots })); }
         catch (error) { reject(error); }
       }));
-      if (result.ok) slashCatalogCache.set(payload.sessionId, { at: Date.now(), acpCommands, result });
+      if (result.ok) slashCatalogCache.set(payload.sessionId, { at: Date.now(), acpCommands, dshSkillRoots, result });
       if (slashCatalogCache.size > 50) slashCatalogCache.delete(slashCatalogCache.keys().next().value);
       return result;
     } catch (error) { return { ok: false, error: '读取命令与技能失败：' + require('../../core/capability-catalog').fsReason(error) }; }

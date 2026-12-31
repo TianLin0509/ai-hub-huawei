@@ -4,7 +4,7 @@ const path = require('node:path');
 const {isDeepStrictEqual} = require('node:util');
 const { randomUUID } = require('node:crypto');
 const { McpGateway } = require('./codeagent-mcp-gateway');
-const { readNativeMcp } = require('./dsh-native-mcp');
+const { resolveTools } = require('./unified-mcp');
 const { envGet } = require('./harness-locator/specs');
 
 const result = (id, value) => ({ jsonrpc:'2.0', id, result:value });
@@ -172,6 +172,7 @@ class SessionTools extends McpGateway {
     if (method==='ping') return result(id,{});
     if (method==='tools/list') return result(id,{tools});
     if (method!=='tools/call' || !this.sessions.has(sid)) return invalid(id);
+    if(this.blocked?.())return content(id,'当前会话状态不允许启动或调用外接工具。',true);
     try {
       const issues=this.refresh();
       const {server,tool,args}=params.arguments||{};
@@ -182,6 +183,7 @@ class SessionTools extends McpGateway {
       const target=this.targets.get(String(server).trim().toLowerCase());
       if (!target) return content(id,'服务未启用或已移除，请重新查找。',true);
       const upstream=this.entries.get(target.key);
+      if(this.validateRoute && !this.validateRoute(message,upstream))return invalid(id);
       upstream.isolate=true;
       if (params.name==='discover'){
         if(tool!==undefined||args!==undefined)return invalid(id);
@@ -199,9 +201,10 @@ class SessionTools extends McpGateway {
       let decision;
       try {
         // Third-party annotations are advisory. They cannot grant permission.
-        decision=intent.approved || await this.authorize({...card,signal:controller.signal});
+        decision=connect && intent.approved ? true : this.consumeApproval ? this.consumeApproval(intent) :
+          intent.approved || await this.authorize({...card,signal:controller.signal});
       } finally { this.pendingApprovals.delete(pending); }
-      if (!decision || controller.signal.aborted || reply.done) return content(id,'本次操作未获允许。',true);
+      if (!decision || controller.signal.aborted || reply.done || this.blocked?.()) return content(id,'本次操作未获允许。',true);
       if (this.closed || !this.sessions.has(sid))return content(id,'会话已关闭。',true);
       this.refresh();
       if (this.entries.get(target.key)!==upstream || this.targets.get(target.name.toLowerCase())?.key!==target.key)
@@ -240,9 +243,9 @@ class SessionTools extends McpGateway {
         up.checkedCatalog=upstream.catalog;
         if(connect)return content(id,list);
       }
-      if(!upstream.catalog?.includes(definition))return content(id,'工具已变化，请重新查找。',true);
+      if(this.blocked?.()||!upstream.catalog?.includes(definition))return content(id,'工具已变化，请重新查找。',true);
       if(decision==='always')upstream.allowed.add(definition);
-      const response=await super._request(upstream,sid,{...message,params:{name:tool,arguments:args}},reply);
+      const response=await super._request(upstream,sid,{jsonrpc:'2.0',id,method,params:{name:tool,arguments:args}},reply);
       if (response.error) return content(id,'工具调用失败，请检查服务后重试。',true);
       return response;
     } catch {
@@ -285,25 +288,29 @@ class SessionTools extends McpGateway {
   }
 }
 
-function sessionFactory(env,cwd,existing,dataDir,notice=()=>{}) {
+function sessionFactory(env,cwd,existing,dataDir,notice=()=>{},agent='dsh',Gateway=SessionTools,sourceRoots) {
   const profile=envGet(env,'USERPROFILE') || envGet(env,'HOME');
-  const home=envGet(env,'DSH_HOME') || (profile && path.join(profile,'.dsh'));
+  const home=sourceRoots?.home || envGet(env,'DSH_HOME') || (profile && path.join(profile,'.dsh'));
   const exclude=new Set(existing.map(s=>s.name.toLowerCase()));
   if(!home || !path.isAbsolute(home) || !cwd || exclude.has('hubtools'))return null;
+  const roots=sourceRoots?.env || {USERPROFILE:profile,CODEX_HOME:envGet(env,'CODEX_HOME'),CLAUDE_CONFIG_DIR:envGet(env,'CLAUDE_CONFIG_DIR')};
   const load=()=>{
-    const result=readNativeMcp(home);
-    const files=result.issues.filter(issue=>issue.reason==='read').map(({source})=>
+    const result=resolveTools({agent,env:roots,home,dataDir});
+    const files=result.issues.filter(issue=>issue.reason==='read' &&
+      ['shared','web','desktop'].includes(issue.source)).map(({source})=>
       path.join(home,source==='shared'?'':path.join('profiles',source),'cordis.patch.yml'));
     notice(files.length ? 'DSH 工具配置读取失败：'+files.join('、')+'。修正后发送消息自动重试。' : '');
     return result;
   };
   const {servers}=load();
-  if(![...servers].some(([name,row])=>row.enabled && !exclude.has(name)))return null;
+  // DSH can attach on the next prompt. Codex needs its explicitly assigned
+  // endpoint at launch to see a later enable without restarting the thread.
+  if(![...servers].some(([name,row])=>(row.enabled || agent==='codex' || agent==='claude') && !exclude.has(name)))return null;
   const consent=require('./mcp-start-consent').startConsent(dataDir);
   for(const [name,row] of servers)if(row.enabled){
     // YAML aliases may form cycles. Ignore invalid entries here, refresh reports them.
     try {consent(name,row);} catch(error){if(!(error instanceof TypeError || error instanceof RangeError))throw error;}
   }
-  return ()=>new SessionTools({load,cwd,env,exclude,consent});
+  return ()=>new Gateway({load,cwd,env,exclude,consent});
 }
-module.exports={sessionFactory};
+module.exports={sessionFactory,SessionTools};

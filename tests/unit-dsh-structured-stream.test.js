@@ -196,9 +196,12 @@ test('DSH 原生技能与市场共存，只改变技能发现，不改变凭据�
   const skill = x => x.patch.find(row => row.id === 'skill-filesystem').config;
   const enabled = run();
   assert.notEqual(enabled.env.DSH_HOME, runtime.env.DSH_HOME);
+  assert.deepEqual(enabled.built.dshSkillRoots, {dshHome:runtime.env.DSH_HOME,agentsHome:runtime.env.DSH_AGENTS_HOME});
+  assert.equal(build({dshCliRuntime:{inner:{version:'0.2.1-rc.2',nodeArgs:[],env:{}}}}).built.dshSkillRoots,undefined);
   assert.deepEqual(skill(enabled), {customSkillDirs:[market], dshHome:runtime.env.DSH_HOME,
     agentsHome:runtime.env.DSH_AGENTS_HOME});
   runtime.config.unifiedTools = false;
+  assert.equal(run().built.dshSkillRoots,undefined);
   assert.deepEqual(skill(run()), {customSkillDirs:[market]});
 });
 

@@ -138,9 +138,11 @@ async function sample(side, entryPath, root) {
         {id:'agent-default-model',config:model},{id:'acp',config:model}]));
       launch={command:process.execPath,args:[entryPath,'--profile','acp','--patch',patch],cwd,env:{...env,PARITY_TEST_KEY:'mock'}};
     } else {
-      const modules=path.resolve(path.dirname(entryPath),'../../..');
+      const checkout=require('../core/harness-locator/inner-dsh').checkoutRoot(entryPath);
+      const modules=checkout?path.join(checkout,'node_modules'):path.resolve(path.dirname(entryPath),'../../..');
+      const inner=checkout?{command:process.execPath,nodeArgs:[],env:{},version:require(path.join(checkout,'package.json')).version}:null;
       const options=require('../core/acp-profiles').buildAcpOptions('deepseek-acp',{
-        id:'parity',cwd,dshCardAcp:true,dshCardScope:'a'.repeat(24),dshCliRuntime:{entryPath,modules},
+        id:'parity',cwd,dshCardAcp:true,dshCardScope:'a'.repeat(24),dshCliRuntime:{entryPath,modules,...(inner?{inner}:{})},
         ...(deny||approve||cancel?{permissionMode:'default'}:{})
       },{companyCli:true,dshBackend:'api',dshApiBaseUrl:baseURL,dshApiKey:'mock',dshApiModel:model.model,
         acp:{nodePath:process.execPath,providers:{'deepseek-acp':{entryPath}}}},env.CLAUDE_HUB_DATA_DIR,env);

@@ -56,6 +56,19 @@ const LATE_LOCAL_ACK_MAX_MS = 10 * 60 * 1000;
 // 运行中排队都不变），引擎回报「Set effort level to <档>」后再把元数据和重连参数跟上，与思考档按钮落到同一结果。
 // 只同步 Hub 重启时能沿用的档位；auto、ultracode 照旧只交给引擎（session-manager 的 CLAUDE_EFFORT_LEVELS 不认，
 // 记进元数据重启后会变成 max）。
+function isEngineEffortUnsupportedText(text) {
+  const msg = String(text || '');
+  if (!msg.trim()) return false;
+  if (/超时|timeout|未连接|disconnected|closed|退出|exited|中断|aborted/i.test(msg)) return false;
+  return /not supported|unsupported|does not support|invalid effort|unrecognized|未知|不支持|未确认思考档/i.test(msg);
+}
+
+function proxyEffortSyncError(sync) {
+  return sync?.reason === 'shared-host'
+    ? '共享主机模式下暂不支持会话中途切换思考档，请新建会话选择档位'
+    : '公司模型反代尚未就绪，思考档未切换，请稍后重试';
+}
+
 function syncNativeEffortFromCommand({ session, text, result, sessionManager, sendToRenderer, logger = console }) {
   if (!session || !/^claude(?:-resume)?$/.test(session.kind || '')) return null;
   const native = sessionManager.getNativeClaude?.(session.id);
@@ -147,13 +160,30 @@ function registerPromptSubmitIpc(ipcMain, deps) {
   });
 
   // The thinking chip: the engine confirms the level, then Hub metadata follows.
+  // For company-proxy sessions, Claude Code does not emit output_config.effort for custom model slugs,
+  // so Hub also pushes the confirmed effort directly to company-model-proxy (/admin/session-effort).
   handleGated('claude-native:set-effort', async (_event, request = {}) => {
     const native = sessionManager.getNativeClaude?.(request.sessionId);
     if (!native) return { ok: false, error: 'Claude 原生连接不存在' };
     try {
-      const error = require('../../core/api-source-route').companyEffortError(sessionManager.getSession?.(request.sessionId), request.effort);
+      const session = sessionManager.getSession?.(request.sessionId);
+      const apiRoute = require('../../core/api-source-route');
+      const error = apiRoute.companyEffortError(session, request.effort);
       if (error) return { ok: false, error };
-      const result = await native.setEffort(request.effort);
+      const isCompanyProxy = Boolean(apiRoute.companyEffortLevels(session));
+      const normalized = String(request.effort || '').trim().toLowerCase();
+      let result;
+      try {
+        result = await native.setEffort(request.effort);
+      } catch (err) {
+        if (!isCompanyProxy || !['low', 'medium', 'high'].includes(normalized) || !isEngineEffortUnsupportedText(err?.message)) throw err;
+        result = { effort: normalized, output: '', proxyManaged: true };
+      }
+      if (isCompanyProxy) {
+        const sync = await require('../../core/company-model-proxy').syncSessionEffort(require('../../core/data-dir').getHubDataDir(), request.sessionId, result.effort);
+        if (!sync?.ok) return { ok: false, error: proxyEffortSyncError(sync) };
+        if (result.proxyManaged) native.noteEffort?.(result.effort);
+      }
       const updated = sessionManager.updateSessionMeta(request.sessionId, { effort: result.effort });
       if (!updated) throw new Error('思考档已切换，但 Hub 元数据保存失败');
       sendToRenderer('session-updated', { session: updated });
@@ -664,8 +694,25 @@ function registerPromptSubmitIpc(ipcMain, deps) {
         result = { ok: false, notSent: true, error: 'unsupported-effort', message: denied };
       } else {
         result = await sendPrompt(event, { ...request, clientSubmissionId: id });
-        // 引擎确认后才同步界面和重连参数。
-        syncNativeEffortFromCommand({ session, text: request.text, result, sessionManager, sendToRenderer, logger });
+        // 引擎确认后才同步界面和重连参数；公司模型会话同时校验本机反代已收到新档位，未成功不改界面元数据。
+        const isCompanyProxy = Boolean(require('../../core/api-source-route').companyEffortLevels(session));
+        if (isCompanyProxy && cmd?.name === 'effort' && cmd.args && result?.ok === true) {
+          const wanted = String(cmd.args).trim().toLowerCase();
+          const confirmed = require('../../core/claude-effort-confirm').effortConfirmed(result?.commandOutput, wanted);
+          const unsupported = !confirmed && isEngineEffortUnsupportedText(result?.commandOutput);
+          if ((confirmed || unsupported) && ['low', 'medium', 'high'].includes(wanted)) {
+            const sync = await require('../../core/company-model-proxy').syncSessionEffort(require('../../core/data-dir').getHubDataDir(), session.id, wanted);
+            if (!sync?.ok) {
+              result = { ok: false, error: 'proxy-effort-sync-failed', message: proxyEffortSyncError(sync) };
+            } else {
+              sessionManager.getNativeClaude?.(session.id)?.noteEffort?.(wanted);
+              const updated = sessionManager.updateSessionMeta(session.id, { effort: wanted });
+              if (updated) sendToRenderer('session-updated', { session: updated });
+            }
+          }
+        } else {
+          syncNativeEffortFromCommand({ session, text: request.text, result, sessionManager, sendToRenderer, logger });
+        }
       }
     }
     catch (error) { result = { ok: false, error: 'command-failed', message: error.message }; }
@@ -811,6 +858,10 @@ function registerPromptSubmitIpc(ipcMain, deps) {
         { requireReady: false, localCommandObserver: observer }),
     });
     if (!result.ok) return result;
+    if (Boolean(require('../../core/api-source-route').companyEffortLevels(session))) {
+      const sync = await require('../../core/company-model-proxy').syncSessionEffort(require('../../core/data-dir').getHubDataDir(), sessionId, result.effort);
+      if (!sync?.ok) return { ok: false, message: proxyEffortSyncError(sync) };
+    }
     const updated = sessionManager.updateSessionMeta(sessionId, { effort: result.effort });
     if (updated) sendToRenderer('session-updated', { session: updated });
     return { ok: true, result: { effort: result.effort } };

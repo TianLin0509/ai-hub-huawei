@@ -39,6 +39,49 @@ function codexSession(extra, reply) {
 const startReply = method => method === 'thread/start'
   ? { thread: { id: 'thread-r3', turns: [], cwd: os.tmpdir() }, model: 'own-model', reasoningEffort: 'medium' } : null;
 
+test('Codex 空会话首次点亮工具时只替换空进程，保留首条消息的发送资格', async t => {
+  const clients=[];
+  const {session}=codexSession({effortAdvisory:true,clientFactory:options=>{
+    const client=new FakeAppServer(method=>method==='thread/start'
+      ? {...startReply(method),thread:{id:'thread-'+clients.length,turns:[],status:{type:'idle'}}}
+      : method==='turn/start' ? {turn:{id:'first',status:'completed',items:[]}} : {});
+    clients.push({client,args:options.processArgs||[]});
+    return client;
+  }});
+  const home=session.options.cwd;
+  t.after(async()=>{
+    const exited=require('node:events').once(session,'exit');
+    session.kill();
+    await exited;
+    await fs.promises.rm(home,{recursive:true,force:true,maxRetries:4,retryDelay:100});
+  });
+  session.options.env.USERPROFILE=home;
+  delete session.options.env.CODEX_HOME;
+  fs.mkdirSync(path.join(home,'.codex'));
+  session.options.unifiedMcpContext={dataDir:home,existing:[]};
+  await session.start();
+  assert.ok(!session.unifiedTools);
+  assert.equal(session.runtime.state,'idle');
+  fs.writeFileSync(path.join(home,'.claude.json'),JSON.stringify({mcpServers:{demo:{command:'never-start'}}}));
+  require('../core/unified-mcp').setAssignments(home,[{source:'claude',name:'demo',agents:['codex']}]);
+  await session.send('首条消息');
+  assert.equal(clients.length,2);
+  assert.equal(clients[0].client.calls.some(c=>c.method==='turn/start'),false);
+  const sent=clients[1].client.calls.filter(c=>c.method==='turn/start');
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].params.input[0].text,'首条消息');
+  assert.equal(clients[0].client.closed,true);
+  assert.ok(clients[1].args.some(arg=>arg.startsWith('mcp_servers.hubtools.url=')));
+  assert.equal(session.unifiedTools.gateway.upstreams.size,0);
+  assert.equal(session.options.env.CODEX_HOME,path.join(home,'.codex'));
+  const idle=session.runtime;
+  session.runtime={...idle,state:'running',turnId:'test',collaborationMode:'plan'};
+  assert.equal(session.unifiedTools.gateway.blocked(),true);
+  session.runtime={...session.runtime,collaborationMode:'default'};
+  assert.equal(session.unifiedTools.gateway.blocked(),false);
+  session.runtime=idle;
+});
+
 test('自有 API / 网关（effortAdvisory）：生效思考档与请求不一致时不置配置错误，发送不被锁死', async () => {
   const { session } = codexSession({ effortAdvisory: true }, startReply);
   await session.start();

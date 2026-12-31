@@ -147,4 +147,4 @@ function adaptStagedName(dir, id, io = fs) {
   return alias;
 }
 
-module.exports = { dshSkillRoot, dshTarget, installedDshRoot, acceptsMarketSkills, marketSkillPatch, sessionSkillPatch, personalSkillRoots, adaptStagedName };
+module.exports = { dshSkillRoot, dshTarget, installedDshRoot, acceptsMarketSkills, marketSkillPatch, sessionSkillPatch, personalSkillRoots, adaptStagedName, dshNameFormat };

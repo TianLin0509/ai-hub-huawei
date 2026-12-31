@@ -9,6 +9,9 @@ const { claimThreadAsync: claimThread, releaseThread, assertNoOtherHubOwner } = 
 const { CodexTerminalPresentation } = require('./codex-terminal-presentation');
 const pool = new Map();
 const threadOwners = new Map();
+function codexHome(env){
+  return env?.CODEX_HOME||require('path').join(env?.USERPROFILE||env?.HOME||require('os').homedir(),'.codex');
+}
 function ownershipKey(options, threadId) {
   const path=require('path');
   const home=path.resolve(options.ownershipHome || options.env?.CODEX_HOME || path.join(require('os').homedir(),'.codex'));
@@ -157,7 +160,29 @@ class CodexNativeSession extends EventEmitter {
       }
     }
     if (isUnstartedRuntime(this.runtime)) this.apply({type:'connect',epoch:this.runtime.epoch});
-    this.entry = acquire(this.options);
+    let launch=this.options;
+    if(launch.unifiedMcpContext){
+      const ctx=launch.unifiedMcpContext;
+      let binding;
+      try{binding=await require('./codex-session-tools').openCodexTools({
+        ...ctx,env:launch.env,cwd:launch.cwd,
+        requestApproval:request=>this.apply({type:'request',threadId:this.threadId,request}),
+        resolveApproval:requestId=>this.apply({type:'resolved',threadId:this.threadId,requestId}),
+        fullAccess:()=>ctx.explicitFull && this.options.threadParams?.approvalPolicy==='never' &&
+          this.options.threadParams?.sandbox==='danger-full-access',
+        currentTurn:()=>this.closed || this.runtime.cancellation || this.runtime.collaborationMode==='plan' || TERMINAL.has(this.runtime.state)
+          ? null : this.runtime.turnId
+      });}catch{
+        this.emit('action-error','外接工具连接失败。对话仍可使用，下次发送时重试。');
+      }
+      if(this.closed){binding?.dispose();return;}
+      if(binding){
+        this.unifiedTools=binding;
+        launch={...launch,processArgs:[...(launch.processArgs||[]),...binding.args]};
+      }
+    }
+    try { this.entry = acquire(launch); }
+    catch(error){this.unifiedTools?.dispose();this.unifiedTools=null;throw error;}
     const client = this.entry.client;
     const epoch = this.runtime.epoch;
     this.onNotification = msg => {
@@ -183,6 +208,25 @@ class CodexNativeSession extends EventEmitter {
         return;
       }
       if (skillCall && require('./skill-plaza/codex-tools').dispatch(this, msg, client, epoch)) return;
+      const binding=this.unifiedTools;
+      const tool=binding?.inspect(msg);
+      if(tool){
+        const fail=()=>this.emit('action-error','工具审批未能送达，调用未获授权');
+        if(tool.reject)client.respond(msg.id,{action:'decline'}).catch(fail);
+        else if(tool.approved)binding.respond(msg.id,'allow',value=>client.respond(msg.id,value)).catch(fail);
+        else {
+          const pending=binding.waiting.get(msg.id);
+          this.apply({type:'request',threadId:this.threadId,request:tool.request});
+          const timer=setTimeout(()=>{
+            if(binding===this.unifiedTools && pending && binding.waiting.get(msg.id)===pending){
+              binding.respond(msg.id,'deny',value=>client.respond(msg.id,value)).catch(fail);
+              this.apply({type:'resolved',threadId:this.threadId,requestId:msg.id});
+            }
+          },binding.timeout);
+          timer.unref?.();
+        }
+        return;
+      }
       if (!INPUT_REQUESTS.has(msg.method)) {
         client.rejectRequest(msg.id,'AI Hub 尚未支持该交互：'+msg.method)
           .catch(error => this.apply({type:'disconnect',reason:error.message}));
@@ -195,6 +239,8 @@ class CodexNativeSession extends EventEmitter {
         params:{...msg.params,...(item ? {operation:item} : {})}}});
     };
     this.onDisconnect = error => {
+      this.unifiedTools?.dispose();
+      this.unifiedTools=null;
       this.backstage.note('连接中断', error.message, 'error');
       this.apply({type:'disconnect',reason:error.message,epoch});
       // A disconnected pipe alone is not proof of writer exit. Once the
@@ -486,6 +532,7 @@ class CodexNativeSession extends EventEmitter {
         throw new Error('turn/completed 携带非终态');
       }
       if (p.turn.id !== this.runtime.turnId && this.runtime.turnId) return;
+      this.unifiedTools?.clear();
       for (const item of p.turn.items || []) this.items.set(item.id,{...this.items.get(item.id),...item});
       this.history.set(p.turn.id,{...this.history.get(p.turn.id),...p.turn,items:[...this.items.values()],hubCompletedAt:Date.now()});
       if (!this.apply({type:'completed',threadId:this.threadId,turn:p.turn})) return;
@@ -508,6 +555,7 @@ class CodexNativeSession extends EventEmitter {
         this.reconcile().catch(error => this.emit('diagnostic',error.message));
       }
     } else if (type === 'serverRequest/resolved') {
+      this.unifiedTools?.waiting.delete(p.requestId);
       if(this.terminalAttached)this.apply({type:'terminal-approval',pending:false});
       this.requestReplies.delete(p.requestId);
       this.apply({type:'resolved',threadId:this.threadId,requestId:p.requestId});
@@ -741,7 +789,7 @@ class CodexNativeSession extends EventEmitter {
     if (this.options.resolveAccount && !['running','waiting'].includes(this.runtime.state)) {
       const target=this.options.resolveAccount();
       if (target.id !== this.options.accountId || require('path').toNamespacedPath(target.home).toLowerCase()
-          !== require('path').toNamespacedPath(this.options.env.CODEX_HOME).toLowerCase()) {
+          !== require('path').toNamespacedPath(codexHome(this.options.env)).toLowerCase()) {
         throw new Error('全局 Codex 账号已变化，当前消息未发送，请等待切换后重试');
       }
     }
@@ -755,6 +803,7 @@ class CodexNativeSession extends EventEmitter {
   }
   async _send(text, options, intent) {
     await this.followGlobalAccount(intent);
+    if(this.options.unifiedMcpContext && !this.unifiedTools)await this.attachFirstTool(intent);
     await this.start();
     this.checkSendIntent(intent);
     if (!this.threadId) throw new Error('请先选择要恢复的历史会话');
@@ -832,6 +881,7 @@ class CodexNativeSession extends EventEmitter {
     }
   }
   async interrupt() {
+    this.unifiedTools?.clear();
     if (this.runtime.cancellation) return {ok:true,pending:true};
     if (this.runtime.lazyStart && !this.runtime.turnId && !this.runtime.submission) {
       this.sendController.abort(new Error('已停止，未发送排队消息'));
@@ -939,6 +989,13 @@ class CodexNativeSession extends EventEmitter {
     if (epoch !== this.runtime.epoch) throw new Error('审批来自旧连接，请刷新');
     const request = this.runtime.requests.find(r=>r.id === requestId);
     if (!request || this.requestReplies.has(requestId)) throw new Error('该请求已处理或已经失效');
+    if(request.method==='session/request_permission' && this.unifiedTools){
+      const outcome=result?.outcome;
+      const choice=outcome?.outcome==='selected'?outcome.optionId:'deny';
+      const client=this.entry.client;
+      await this.unifiedTools.respond(requestId,choice,value=>client.respond(requestId,value));
+      return {ok:true};
+    }
     if (request.method === 'hub/skill/installApproval' && this.options.skillContext) {
       return require('./skill-plaza/codex-tools').replyToInstall(request, result);
     }
@@ -1193,13 +1250,28 @@ class CodexNativeSession extends EventEmitter {
     }
     return this.reconcile();
   }
-  async followGlobalAccount(intent, launchAccount) {
-    if (!this.options.resolveAccount) return false;
+  async attachFirstTool(intent) {
+    const {unifiedMcpContext:ctx,env,cwd,accountId}=this.options;
+    if(!ctx || !this.entry || this.unifiedTools || this.runtime.connection!=='connected'
+        || this.runtime.state==='unknown' || this.runtime.cancellation || !this.threadId)return;
+    try {
+      if(!require('./dsh-session-tools').sessionFactory(env,cwd,ctx.existing,ctx.dataDir,undefined,'codex',undefined,ctx.sourceRoots))return;
+    }catch{
+      this.emit('action-error','外接工具配置读取失败，请修正后重试。');
+      return;
+    }
+    // CLI overrides belong to the running app-server. Reuse the writer
+    // handoff so a first assignment never writes to the user's config.toml.
+    const home=codexHome(env);
+    await this.followGlobalAccount(intent,{id:accountId,home},true);
+  }
+  async followGlobalAccount(intent, launchAccount, refreshTools=false) {
+    if (!this.options.resolveAccount && !refreshTools) return false;
     if (this.accountSwitch) { await this.accountSwitch; return false; }
     const target = launchAccount || this.options.resolveAccount();
     const same = target.id === this.options.accountId && require('path').toNamespacedPath(target.home).toLowerCase()
-      === require('path').toNamespacedPath(this.options.env.CODEX_HOME).toLowerCase();
-    if (same) return false;
+      === require('path').toNamespacedPath(codexHome(this.options.env)).toLowerCase();
+    if (same && !refreshTools) return false;
     if (this.closed) throw new Error('会话正在关闭，不能切换账号');
     if (this.ready) {
       try { await this.ready; }
@@ -1216,18 +1288,19 @@ class CodexNativeSession extends EventEmitter {
     this.accountSwitch = (async () => {
       const old = this.entry?.client;
       let id = this.threadId || this.options.resumeId;
-      const empty = id && !this.options.resumePath && this.runtime.connection==='connected'
-        && this.hasNoTurnEvidence() && !this.receipts.size && !this.options.resumeId && !this.options.forkId;
+      const empty = id && this.runtime.connection==='connected' && !this.options.resumeId && !this.options.forkId &&
+        (refreshTools ? this.canStartFreshThread() :
+          !this.options.resumePath && this.hasNoTurnEvidence() && !this.receipts.size);
       if (id && !this.options.resumePath && !empty) throw new Error('Codex 原始历史路径未知，未切换账号或新建替代会话');
       if (this.entry && this.entry.refs !== 1) throw new Error('共享原生进程不能切换账号，请先关闭旧会话');
       const nextEnv={...this.options.env,CODEX_HOME:target.home};
-      const nextOptions=this.options.accountOptions ? this.options.accountOptions(target,nextEnv) : {};
+      const nextOptions=!refreshTools && this.options.accountOptions ? this.options.accountOptions(target,nextEnv) : {};
       if (intent) this.checkSendIntent(intent);
       if (old) { old.close(); await old.waitForExit(); }
       if (this.closed) throw new Error('会话已关闭，取消账号切换');
       this.detach();
       const options = this.options;
-      if (empty) { this.resetEmptyIdentity(id);id=null;options.ownershipHome=target.home; }
+      if (empty) { this.resetEmptyIdentity(id);id=null;options.resumePath=null;options.ownershipHome=target.home; }
       if (!id) {
         options.ownershipHome=target.home;
         options.historyStorageHome=target.home;
@@ -1243,7 +1316,7 @@ class CodexNativeSession extends EventEmitter {
       this.apply({type:'connect',epoch:this.runtime.epoch+1});
       this.ready=null;
       if (intent) { intent.epoch=this.runtime.epoch;intent.client=null;intent.threadId=id; }
-      this.emit('account-changed',target);
+      if(!refreshTools)this.emit('account-changed',target);
       if (old || id) {
         try { await this.start(); }
         catch(error) {
@@ -1258,6 +1331,8 @@ class CodexNativeSession extends EventEmitter {
     finally { this.accountSwitch=null; }
   }
   detach() {
+    this.unifiedTools?.dispose();
+    this.unifiedTools=null;
     if (!this.entry) return;
     for (const [key,owner] of threadOwners) if (owner===this) threadOwners.delete(key);
     const c = this.entry.client;

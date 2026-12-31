@@ -415,10 +415,11 @@ function claudeRouteFields(opts = {}, info = null) {
 // resolveClaudeLaunchEffort）：effort 是 --effort 的值（null 不带），record 是会话该记的实际档，
 // downgrade 是换算降档（ultracode、非法值、auto 被账号默认档盖过）——要用户知道，单独一条常驻可见提示；
 // cliNotice 是五档被本机 CLI 降档的原有提示（cli-capabilities.effortNotice）。
-function claudeLaunchEffortPlan(recorded, { env = process.env, cwd = '', settingSources } = {}) {
+function claudeLaunchEffortPlan(recorded, { env = process.env, cwd = '', settingSources, fallback = 'max' } = {}) {
   const launch = require('./claude-native-launch');
   const auto = typeof recorded === 'string' && recorded.trim().toLowerCase() === 'auto';
   const plan = launch.resolveClaudeLaunchEffort(recorded, {
+    fallback,
     supported: level => require('./cli-capabilities').claudeEffort(level),
     defaultEffort: auto ? launch.claudeDefaultEffort({ env, cwd, settingSources }) : null });
   const cliNotice = !plan.notice && plan.requested && plan.effort !== plan.requested
@@ -479,15 +480,20 @@ function createNativeClaudeDriver(id, kind, opts, cwd, env, legacy, resolvedCard
       ...(opts.claudeOutputStyle ? { outputStyle: String(opts.claudeOutputStyle) } : {}),
       ...(['hub-assistant','hub-photo-assistant'].includes(opts.purpose) && opts.autonomous === true ? {skipDangerousModePermissionPrompt:true} : {}) },
   });
+  const companyProxyClaude = Boolean(!legacy && cv.COMPANY_CLI && cv.CLAUDE_BACKEND === 'proxy'
+    && cv.CLAUDE_UPSTREAM !== 'gateway' && !opts.apiGatewayRoute && opts.companyUpstream !== 'gateway'
+    && !opts.companyGatewayId && !opts.systemPromptFile);
   const launchArgs = buildClaudeNativeArgs({ model: legacy ? normalizeLegacyDeepSeekClaudeModel(opts.model) : modelForWindow(opts.model, opts.contextWindowOverride),
     // 公司版本机配置线路没选模型：不带 --model，沿用 Claude Code 自己的默认模型（同 PTY 路径）。
     omitModel: !legacy && Boolean(cv.COMPANY_CLI && !opts.model),
     effort: legacy || process.env.CLAUDE_HUB_NO_EFFORT_MAX === '1' ? null
       // 记录里的 auto / ultracode / 非法值先换算成启动档（#2578：原来原样传进来，唤醒直接报 Unsupported Claude effort）。
-      : claudeLaunchEffortPlan(opts.effort, { env, cwd, settingSources: opts.settingSources }).effort,
+      : claudeLaunchEffortPlan(opts.effort, { env, cwd, settingSources: opts.settingSources, fallback: companyProxyClaude ? 'low' : 'max' }).effort,
     permissionMode: (opts.autonomous === true ? null : claudeSessionPermission(opts)) || 'bypassPermissions',
     appendSystemPromptFile: opts.appendSystemPromptFile, systemPromptFile: opts.systemPromptFile,
-    disableSlashCommands: opts.disableSlashCommands === true, noChrome: opts.claudeNoChrome === true, tools: opts.claudeTools, settingsFile,
+    disableSlashCommands: opts.disableSlashCommands === true,
+    noChrome: opts.claudeNoChrome !== undefined ? opts.claudeNoChrome === true : companyProxyClaude,
+    tools: opts.claudeTools, settingsFile,
     addDirs: claudeNativeAddDirs(opts.addDirs, { hubDirs: opts.purpose !== 'teammate-visitor' }), settingSources: opts.settingSources,
     mcpConfigPaths: mcp.configPaths || [], strictMcpConfig: mcp.profile !== 'full' });
   const journal = new NativeAgentJournal({ directory: path.join(hubDataDir, 'native-agent-submissions'), sessionId: id });
@@ -511,6 +517,8 @@ function createNativeClaudeDriver(id, kind, opts, cwd, env, legacy, resolvedCard
   // 其余钩子在外壳里直接退出（core/hook-runner.js），每轮省两个同步、每次工具省两个异步的 .cmd + Electron 进程。
   const driverEnv = { ...env, CLAUDE_HUB_NATIVE_PROTOCOL: '1' };
   const driver = new ClaudeNativeSession({ id, kind, cwd, env: driverEnv, launchArgs: compatibleArgs, settingsFile, hubDataDir, journalSessionId:id,
+    unifiedMcpContext:!legacy && getConfig().companyCli && getConfig().unifiedTools!==false &&
+      compatibleArgs.includes('--strict-mcp-config') ? require('./unified-mcp').claudeContext(opts,mcp) : null,
     hubPid:process.pid,hubVersion:require('../package.json').version,
     fastMode: !legacy && shouldUseClaudeFastSettings(cv, opts),
     ownership: true, exclusiveSession:true, nativeProvider: 'claude', lazyStart: opts.lazyStart === true,
@@ -784,13 +792,18 @@ function buildClaudePtyLaunch(id, kind, opts, cwd, env, cv, exe = claudePtyExecu
     overrides: { ...(guard || {}), fastMode: fast, skipDangerousModePermissionPrompt: true, ...(cliTheme ? { theme: cliTheme } : {}),
       ...((opts.claudeNetworkEnv || connection.env) ? { env: { ...(opts.claudeNetworkEnv || {}), ...(connection.env || {}) } } : {}) },
   });
+  const companyProxyClaude = Boolean(cv.COMPANY_CLI && cv.CLAUDE_BACKEND === 'proxy'
+    && cv.CLAUDE_UPSTREAM !== 'gateway' && !opts.apiGatewayRoute && opts.companyUpstream !== 'gateway'
+    && !opts.companyGatewayId && !opts.systemPromptFile);
   const args = buildClaudeNativeArgs({ model: modelForWindow(opts.model, opts.contextWindowOverride), omitModel: cv.COMPANY_CLI && !opts.model,
     effort: process.env.CLAUDE_HUB_NO_EFFORT_MAX === '1' ? null
-      : claudeLaunchEffortPlan(opts.effort, { env, cwd, settingSources: opts.settingSources }).effort,
+      : claudeLaunchEffortPlan(opts.effort, { env, cwd, settingSources: opts.settingSources, fallback: companyProxyClaude ? 'low' : 'max' }).effort,
     // 不认的值（如 Claude 不开放的 auto）落回缺省 bypass，不让建会话直接失败。
     permissionMode: claudeSessionPermission(opts) || 'bypassPermissions',
     appendSystemPromptFile: opts.appendSystemPromptFile, systemPromptFile: opts.systemPromptFile,
-    disableSlashCommands: opts.disableSlashCommands === true, noChrome: opts.claudeNoChrome === true, tools: opts.claudeTools, settingsFile,
+    disableSlashCommands: opts.disableSlashCommands === true,
+    noChrome: opts.claudeNoChrome !== undefined ? opts.claudeNoChrome === true : companyProxyClaude,
+    tools: opts.claudeTools, settingsFile,
     addDirs: claudeNativeAddDirs(opts.addDirs, { hubDirs: opts.purpose !== 'teammate-visitor' }), settingSources: opts.settingSources,
     mcpConfigPaths: mcp.configPaths || [], strictMcpConfig: mcp.profile !== 'full' });
   const { findNativeClaudeHistory } = require('./claude-native-history');
@@ -1463,10 +1476,10 @@ function applyCompanyOwnApiEnv(sessionEnv, cv, chosen) {
 
 function applyClaudeSessionEnv(sessionEnv, cv, launch = {}) {
   if (cv.COMPANY_CLI && cv.CLAUDE_BACKEND === 'proxy') {
-    // 公司模型：经本机反代用 CodeAgent 账号（core/company-model-proxy.js），会话 Key 带会话标识以便粘号。
+    // 公司模型：经本机反代用 CodeAgent 账号（core/company-model-proxy.js），会话 Key 带会话标识以便粘号，并同步本会话思考档。
     // 上游是 API 网关（部门 API key）时，会话 Key 带网关标记，反代转给网关（2026-11-19）。
     require('./company-model-proxy').applyClaudeEnv(sessionEnv, { dataDir: getHubDataDir(), sessionId: launch.sessionId, model: launch.model || cv.CLAUDE_API_MODEL, account: launch.companyProxyAccount,
-      gateway: cv.CLAUDE_UPSTREAM === 'gateway', gatewayId: launch.companyGatewayId || '', contextWindowOverride: launch.contextWindowOverride });
+      gateway: cv.CLAUDE_UPSTREAM === 'gateway', gatewayId: launch.companyGatewayId || '', effort: launch.effort || '', contextWindowOverride: launch.contextWindowOverride });
     return 'proxy';
   }
   Object.assign(sessionEnv, require('./claude-connection-settings').contextEnv(launch.contextWindowOverride));
@@ -2182,6 +2195,10 @@ function buildNativeCodexOptions(info, opts, env) {
   const modelId = info.currentModel?.id || undefined;
   return {
     mcpProfile:profile,
+    unifiedMcpContext:getConfig().companyCli && getConfig().unifiedTools!==false &&
+      require('./unified-mcp').codexEligible(opts,approvalPolicy,sandbox) && !configuredNames.includes('hubtools') ?
+      {dataDir:getHubDataDir(),existing:[...allowed].map(name=>({name})),sourceRoots:require('./unified-mcp').sourceRoots(),
+        explicitFull:opts.permissionMode==='bypassPermissions'} : null,
     processArgs:Object.entries(config).flatMap(([key,value]) => ['-c',key+'='+require('./agent-user-context').codexTomlValue(value)]),
     // 公司版本机配置线路没选模型时 currentModel 为空：不传 model，沿用 Codex 自己 config.toml 的默认模型，启动后由 bound 回填。
     threadParams:{cwd:info.cwd,...(modelId ? {model:modelId} : {}),approvalPolicy,sandbox,config:threadConfig},
@@ -3305,7 +3322,12 @@ class SessionManager extends EventEmitter {
 
     if (isClaude) {
       const cv = getLaunchValues();
-      applyClaudeSessionEnv(sessionEnv, cv, { sessionId: id, model: opts.model, companyProxyAccount: opts.companyProxyAccount, companyGatewayId: apiSourceId, contextWindowOverride });
+      const effectiveEffort = opts.effort || require('./session-creation-defaults').COMPANY_API_DEFAULT_EFFORT;
+      applyClaudeSessionEnv(sessionEnv, cv, { sessionId: id, model: opts.model, companyProxyAccount: opts.companyProxyAccount, companyGatewayId: apiSourceId,
+        effort: effectiveEffort, contextWindowOverride });
+      if (cv.COMPANY_CLI && cv.CLAUDE_BACKEND === 'proxy' && cv.CLAUDE_UPSTREAM !== 'gateway' && !apiSourceId) {
+        void require('./company-model-proxy').syncSessionEffort(getHubDataDir(), id, effectiveEffort).catch(() => {});
+      }
       // 助理走部门 key：Claude Code 默认把 401 也重试 10 次（假网关实测约 4 分钟才报出来），key 错时助理一直转圈。
       // 只重试 2 次（同一实测 1 次重试 7 秒就报出），首字慢的重试仍由本机反代自己做。
       if (gatewayRoute && !sessionEnv.CLAUDE_CODE_MAX_RETRIES) sessionEnv.CLAUDE_CODE_MAX_RETRIES = '2';
@@ -3979,7 +4001,9 @@ class SessionManager extends EventEmitter {
         assistantSessionId: opts.assistantMcpServers ? id : '', commandSessionId: dshIdentity ? id : '',
         // 宿主按权限档分池（与旧卡片试点 createDshCardDriver 同口径；自动会话不按所选档）。
         permissionMode: opts.autonomous === true ? null : opts.permissionMode,
-        buildOptions: extra => require('./dsh-cli-profile').buildDshCliOptions(kind, { ...opts, id, cwd: spawnCwd, ...extra, hubTeamEnv: dshIdentity }, dshLaunchConfig(), getHubDataDir(), sessionEnv) })
+        buildOptions: extra => require('./dsh-cli-profile').buildDshCliOptions(kind, { ...opts, id, cwd: spawnCwd, ...extra, hubTeamEnv: dshIdentity,
+          toolSourceRoots:dshLaunchConfig().companyCli && dshLaunchConfig().unifiedTools!==false ? require('./unified-mcp').sourceRoots() : null
+        }, dshLaunchConfig(), getHubDataDir(), sessionEnv) })
       : structuredDsh
       ? new (require('./dsh-cli-session').DshCliSession)({ ...require('./dsh-cli-profile').buildDshCliOptions(kind,
         { ...opts, id, cwd: spawnCwd, dshCardScope: dshScopeLaunch.dshScope, hubTeamEnv: dshIdentity }, dshLaunchConfig(), getHubDataDir(), sessionEnv),
@@ -4177,7 +4201,8 @@ class SessionManager extends EventEmitter {
       : contextWindowOverride || launchWindow;
 
     // 思考档换算与启动参数同一份（卡片 / PTY 驱动里按同样的 env、cwd 算过一次 --effort）：记录、提示都从这里取（#2578）。
-    const claudeEffortPlan = isClaude ? claudeLaunchEffortPlan(opts.effort, { env: sessionEnv, cwd: spawnCwd, settingSources: opts.settingSources }) : null;
+    const companyProxyClaudeInfo = routeFields.companyRoute === 'proxy' && routeFields.companyUpstream !== 'gateway' && !routeFields.companyGatewayId;
+    const claudeEffortPlan = isClaude ? claudeLaunchEffortPlan(opts.effort, { env: sessionEnv, cwd: spawnCwd, settingSources: opts.settingSources, fallback: companyProxyClaudeInfo ? 'low' : 'max' }) : null;
     const now = Date.now();
     // 分支的 resumeTranscriptPath 是「源会话」的记录，只给原生 thread/fork 当参数用；终端里的
     // `codex fork` 会开新线程，不能预先挂上源路径（见下方 transcriptPath）。
@@ -4576,7 +4601,8 @@ class SessionManager extends EventEmitter {
         info.userContextWarning = context?.warning || null;
         ensureCodexCwdTrusted(info.cwd,env.CODEX_HOME);
         const next=buildNativeCodexOptions(info,opts,env);
-        return {processArgs:next.processArgs,threadParams:next.threadParams,turnParams:next.turnParams};
+        return {processArgs:next.processArgs,threadParams:next.threadParams,turnParams:next.turnParams,
+          unifiedMcpContext:next.unifiedMcpContext};
       };
       const publish = () => {
         if (this.sessions.get(id)?.pty !== ptyProcess) return;
@@ -6839,6 +6865,7 @@ ${treeKill}
       opts.skipTeamGuide ? null : require('./team-guide').teamGuideFor({ ...opts, kind, purpose }),
       require('./powerpoint-guard').promptSection(),
       require('./skill-plaza/guide').skillGuideFor({ ...opts, kind, purpose }),
+      require('./company-model-proxy').claudeCompanyPromptSection({ ...opts, kind }),
       // 没挂的 Hub 小工具：一行命令行用法（包2 第二版）。
       require('./hub-tools-mcp/selection').onDemandRule(opts.hubToolsOnDemand, { kind, runtimeBackend: opts.runtimeBackend, nativeCodex: opts.nativeCodex })]);
     let rules = null;
@@ -7068,8 +7095,9 @@ ${treeKill}
       //   会把用户显式关掉的开关又打开。
       // 与 createSession 同口径（#2578）：同一份换算定 --effort、会话记录与提示（关了 --effort 的环境不动记录、不提示）。
       const effortOn = process.env.CLAUDE_HUB_NO_EFFORT_MAX !== '1';
+      const relaunchCompanyDirect = Boolean(require('./api-source-route').companyEffortLevels(s.info || {}));
       const effortPlan = claudeLaunchEffortPlan(s.info && s.info.effort, { env: s.pty?.options?.env || process.env,
-        cwd: s.info && s.info.cwd, settingSources: s.info && s.info.settingSources });
+        cwd: s.info && s.info.cwd, settingSources: s.info && s.info.settingSources, fallback: relaunchCompanyDirect ? 'low' : 'max' });
       const effort = effortOn ? effortPlan.effort : null;
       relaunchEffortNotice = effortOn ? effortPlan.cliNotice : '';
       if (effortOn && s.info && s.info.effort && (effortPlan.record || null) !== s.info.effort) {
@@ -7109,7 +7137,12 @@ ${treeKill}
       // Some PTY implementations do not retain options.env. Rebuild the Hub
       // connection instead of emitting an empty token/endpoint on relaunch.
       if (require('./claude-connection-settings').connectionEnv(cv, relaunchEnv, modelId)) {
-        applyClaudeSessionEnv(relaunchEnv, cv, { sessionId, model: modelId, companyProxyAccount: s.info?.companyProxyAccount, companyGatewayId: relaunchSource?.gatewayId || '', contextWindowOverride: s.info?.contextWindowOverride });
+        const relaunchEffort = s.info?.effort || require('./session-creation-defaults').COMPANY_API_DEFAULT_EFFORT;
+        applyClaudeSessionEnv(relaunchEnv, cv, { sessionId, model: modelId, companyProxyAccount: s.info?.companyProxyAccount, companyGatewayId: relaunchSource?.gatewayId || '',
+          effort: relaunchEffort, contextWindowOverride: s.info?.contextWindowOverride });
+        if (cv.COMPANY_CLI && cv.CLAUDE_BACKEND === 'proxy' && cv.CLAUDE_UPSTREAM !== 'gateway' && !relaunchSource?.gatewayId) {
+          void require('./company-model-proxy').syncSessionEffort(getHubDataDir(), sessionId, relaunchEffort).catch(() => {});
+        }
       }
       const connection = require('./claude-connection-settings').connectionSettings({
         values: cv, env: relaunchEnv, model: modelId, cwd: s.info?.cwd, contextWindowOverride: s.info?.contextWindowOverride,

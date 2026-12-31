@@ -36,7 +36,17 @@ function createCapabilityPanel({document,ipcRenderer,escapeHtml:esc,getActiveSes
   const badge=(text,cls='')=>`<span class="cp-badge ${cls}">${esc(text)}</span>`;
   // R2-2 方案 A（2026-12-25）：主导航已有独立「技能」页（#btn-skill-plaza）时，资源页不再重复出「AI 市场」分身（hub.r2.keepDupSkillEntries='1' 可一键回退）。
   const hasTopSkillPlaza=()=>!!document.getElementById?.('btn-skill-plaza') && (typeof localStorage==='undefined' || localStorage?.getItem?.('hub.r2.keepDupSkillEntries')!=='1');
-  const tabs=()=>`<nav class="cp-tabs" aria-label="能力视图">${[['catalog','能力库'],['coverage','AI 覆盖对比'],['runtime','当前会话'],...(marketAvailable && !hasTopSkillPlaza()?[['market','AI 市场']]:[])].map(([id,name])=>button(name,`data-cp-tab="${id}" aria-pressed="${tab===id}"`,tab===id?'selected':'')).join('')}</nav>`;
+  const unified=distribution.target==='company' ? require('./unified-tools-panel').createUnifiedPanel({
+    esc,ipcRenderer,render,active:()=>tab==='unified'&&page&&!page.hidden,
+    openMarket:()=>{
+      const entry=document.getElementById('btn-skill-plaza');
+      if(entry){close();entry.click();}
+      else if(marketAvailable){tab='market';void refresh();}
+      else {error='当前市场不可用，请先检查市场连接';render();}
+    },
+    openSkill:id=>{tab='catalog';type='skill';scope='all';agent='all';query='';selected=id;revealSelected=true;render();}
+  }) : null;
+  const tabs=()=>`<nav class="cp-tabs" aria-label="能力视图">${[['catalog','能力库'],...(unified?[['unified','我装的']]:[]),['coverage','AI 覆盖对比'],['runtime','当前会话'],...(marketAvailable && !hasTopSkillPlaza()?[['market','AI 市场']]:[])].map(([id,name])=>button(name,`data-cp-tab="${id}" aria-pressed="${tab===id}"`,tab===id?'selected':'')).join('')}</nav>`;
   function marketView(){
     const rows=(market?.rows || []).filter(row=>(marketType==='all'||marketType===row.type)&&(!marketQuery||`${row.name} ${row.description} ${row.author}`.toLowerCase().includes(marketQuery.toLowerCase())));
     // 分页容量由渲染后的列表实际高度确定，不再估算整页要扣掉多少空间。
@@ -162,6 +172,14 @@ function createCapabilityPanel({document,ipcRenderer,escapeHtml:esc,getActiveSes
   function render(){
     if(!page)return;
     page.classList.toggle('cp-market-mode',tab==='market');
+    if(unified && tab==='unified'){
+      page.classList.remove('cp-fit-mode');
+      const embedded=page.classList.contains('hw-embedded');
+      const header=embedded?'':`<header class="cp-header">${tabs()}<div class="cp-actions">${button('刷新','data-cp-action="refresh" '+(busy?'disabled':''))}${button('返回','data-cp-action="close"')}</div></header>`;
+      page.innerHTML=header+(error?'<p role="alert">'+esc(error)+'</p>':'')+unified.view(catalog,page.clientHeight,busy,embedded);
+      position();
+      return;
+    }
     if(tab==='market'){
       page.innerHTML=`<header class="cp-header">${tabs()}<div class="cp-actions">${button(busy?'读取中…':'刷新','data-cp-action="refresh" '+(busy?'disabled':''))}${button('返回','data-cp-action="close"')}</div></header><div class="cp-scroll">${marketView()}</div>`;
       position();
@@ -335,6 +353,7 @@ function createCapabilityPanel({document,ipcRenderer,escapeHtml:esc,getActiveSes
       if(ticket!==epoch||page.hidden)return;
       if(!response?.ok)throw Error(response?.error || '能力目录读取失败');
       catalog=response.data;
+      if(tab==='unified'&&unified)await unified.load();
       if(tab==='runtime'&&sessionId){
         const r=await ipcRenderer.invoke('capabilities:runtime',{sessionId});
         if(ticket!==epoch||page.hidden)return;
@@ -375,17 +394,19 @@ function createCapabilityPanel({document,ipcRenderer,escapeHtml:esc,getActiveSes
   async function open(options = {}){
     marketAvailable=false;
     if(tab==='market')tab='catalog';
-    if (['runtime','catalog','coverage','market'].includes(options.tab)) {
+    if (['runtime','catalog','coverage','market'].includes(options.tab) || (unified && options.tab==='unified')) {
       tab = options.tab; runtime = null; sessionId = getActiveSessionId() || ''; selected = '';
     } else if (tab === 'runtime') { tab = 'catalog'; runtime = null; }
     if(!page){
       page=document.createElement('section');page.id='capability-page';page.className='cp-page';page.setAttribute('aria-label','技能与工具');document.body.appendChild(page);
       // 嵌入资源页和调整窗口都会改变列表高度，按真实容器重新分页。
-      if(window.ResizeObserver)new window.ResizeObserver(()=>{if(tab==='market'&&!page.hidden)render();else fitListSoon();}).observe(page);
+      if(window.ResizeObserver)new window.ResizeObserver(()=>{if((tab==='market'||tab==='unified')&&!page.hidden)render();else fitListSoon();}).observe(page);
+      if(unified)page.addEventListener('input',e=>{if(tab==='unified')unified.input(e.target);});
       // 展开筛选、说明等折叠条会挤占列表区，重算每页条数。
       page.addEventListener('toggle',()=>fitListSoon(),true);
       page.addEventListener('click',e=>{
         const b=e.target.closest('button');if(!b)return;
+        if(tab==='unified'&&unified?.click(b))return;
         if(b.dataset.cpInstall){void installMarket(b.dataset.cpInstall);return;}
         if(b.dataset.cpMcpToggle){void toggleMarketMcp(b.dataset.cpMcpToggle,b.getAttribute('aria-checked')!=='true');return;}
         if(b.dataset.cpAction==='market-by-id'){byIdOpen=!byIdOpen;render();if(byIdOpen)page.querySelector('#cp-market-id')?.focus();return;}
@@ -426,6 +447,6 @@ function createCapabilityPanel({document,ipcRenderer,escapeHtml:esc,getActiveSes
       runtime=null;epoch++;busy=false;error='会话连接已变化，请刷新以读取当前回执。';render();
     }
   });
-  return {open,close};
+  return {open,close,hasUnifiedTools:!!unified};
 }
 module.exports={createCapabilityPanel,marketSourceHint};

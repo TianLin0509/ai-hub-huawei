@@ -165,9 +165,9 @@ test('反代进程：按目录列模型、新模型直接可用、Qwen 去掉思
   try {
     const list = await (await fetch(base + '/v1/models', { headers: auth })).json();
     assert.deepEqual(list.data.map(m => m.id), ['maas-glm-5-3-260814', 'GLM-5.2-WX', 'deepseek-v4.1-flash-1017', 'Qwen3.6-27B-CodeAgent-VL']);
-    let r = await claude('glm-5.3', { thinking: { type: 'enabled', budget_tokens: 1024 } });
+    let r = await claude('glm-5.3', { max_tokens: 4096, thinking: { type: 'enabled', budget_tokens: 1024 } });
     assert.equal(r.status, 200, log()); await r.text();
-    r = await claude('Qwen3.6-27B-CodeAgent-VL', { thinking: { type: 'enabled', budget_tokens: 1024 } });
+    r = await claude('Qwen3.6-27B-CodeAgent-VL', { max_tokens: 4096, thinking: { type: 'enabled', budget_tokens: 1024 } });
     assert.equal(r.status, 200, log()); await r.text();
     r = await claude('glm-5.9');
     assert.equal(r.status, 422);

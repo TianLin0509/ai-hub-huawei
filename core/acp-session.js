@@ -417,7 +417,7 @@ class AcpSession extends EventEmitter {
     if (this.startCancelRequested) return `已取消启动 ${name}；点「重新启动」可再试`;
     const timeout = /^ACP 请求超时：(initialize|session\/(?:new|load|resume))/.exec(String(error?.message || ''));
     if (timeout) {
-      const sec = Math.round((Number(this.options.launch?.timeoutMs) || 30000) / 1000);
+      const sec = Math.round((Number(error.timeoutMs) || Number(this.options.launch?.timeoutMs) || 30000) / 1000);
       return `${name} 启动超时：${sec} 秒没有响应（电脑很忙或程序卡住了）；点「重新启动」再试`;
     }
     return String(error?.message || error || name + ' 没能启动');

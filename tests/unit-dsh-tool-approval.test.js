@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const {sessionFactory} = require('../core/dsh-session-tools');
 const {HostedAcpClient} = require('../core/dsh-card-host');
 
-test('列出服务零启动，首次读取清单免审批，拒绝、超时、停用均不执行', async t=>{
+async function openClient(t){
   const cwd=fs.mkdtempSync(path.join(os.tmpdir(),'dsh-tool-approval-'));
   const log=path.join(cwd,'calls');
   const read=()=>fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\n'):[];
@@ -41,8 +41,17 @@ test('列出服务零启动，首次读取清单免审批，拒绝、超时、�
     fs.rmSync(cwd,{recursive:true,maxRetries:4,retryDelay:150});
   });
   await client.start();
+  return {client,read,cwd,configure};
+}
+
+test('会话工具的未知路径返回 404 且不会导致宿主退出', async t=>{
+  const {client}=await openClient(t);
   const missing=await fetch(new URL('/missing',client.endpoint.url));
   assert.equal(missing.status,404);
+});
+
+test('闲置重启保留相同工具授权，列出服务零启动，拒绝、超时、停用均不执行', async t=>{
+  const {client,read,cwd,configure}=await openClient(t);
   client.sessionId='test';
   let answer='deny',seq=0,sid,expired=0;
   const prompts=[];

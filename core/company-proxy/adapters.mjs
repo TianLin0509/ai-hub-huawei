@@ -100,7 +100,13 @@ function normalizeClaudeMessages(messages,images=false){
 // 客户端选的思考档位照传给上游（2026-11-27 黄区实测：CodeAgent --effort low 比 high 输出少约 30%、同任务通过；以前一律改成 high，
 // 用户在 Claude Code / DSH 里调低档位不生效）。上游认 low / medium / high，更高的档位都按 high。
 export function upstreamEffort(value){const v=String(value||'').toLowerCase();return v==='low'||v==='medium'?v:'high';}
-export function createClaudeAdapter({defaultModel,resolve=null,maxTokensCap=32768,onRequest=()=>{},companyImages=()=>false,onStreamFailure=null}){
+export function resolveClientEffort(explicit,fallback=''){
+  const exp=String(explicit||'').trim();
+  if(exp)return upstreamEffort(exp);
+  const fb=String(fallback||'').trim();
+  return fb?upstreamEffort(fb):'high';
+}
+export function createClaudeAdapter({defaultModel,resolve=null,maxTokensCap=32768,onRequest=()=>{},companyImages=()=>false,onStreamFailure=null,fallbackEffort=null}){
   return {
     convertRequest(body){
       body.model=resolve?resolve(body.model):resolveModel(body.model,defaultModel);
@@ -116,7 +122,8 @@ export function createClaudeAdapter({defaultModel,resolve=null,maxTokensCap=3276
       if(Number.isFinite(body.temperature))clean.temperature=body.temperature;
       if(Array.isArray(body.stop_sequences)&&body.stop_sequences.length)clean.stop_sequences=body.stop_sequences;
       if(thinkingOn)clean.thinking={type:'enabled'};
-      const effort=upstreamEffort(object(body.output_config)?body.output_config.effort:'');
+      const rawEffort=object(body.output_config)&&typeof body.output_config.effort==='string'?body.output_config.effort:'';
+      const effort=resolveClientEffort(rawEffort,typeof fallbackEffort==='function'?fallbackEffort():fallbackEffort);
       const converted=convertMessagesRequest(clean,{mapThinking:()=>({thinking:{type:'enabled'},reasoning_effort:effort}),...(images?{images:true}:{})});
       if(images)converted.messages=budgetChatImages(converted.messages);
       for(const m of converted.messages)if(m.content===null&&!m.tool_calls)m.content='';
@@ -250,7 +257,7 @@ function applyTitleFormat(format, messages) {
   else messages.unshift({ role: 'system', content: hint });
 }
 
-export function createCodexAdapter({defaultModel,resolve=null,maxTokensCap=32768,maxReasoningItems=4096,maxReasoningBytes=64*1024*1024,onRequest=()=>{},keepImages=false,companyImages=false,requireUpstreamModel=true,failureWho='',onModelAlias=null,onStreamFailure=null}){
+export function createCodexAdapter({defaultModel,resolve=null,maxTokensCap=32768,maxReasoningItems=4096,maxReasoningBytes=64*1024*1024,onRequest=()=>{},keepImages=false,companyImages=false,requireUpstreamModel=true,failureWho='',onModelAlias=null,onStreamFailure=null,fallbackEffort=null}){
   const store=new Map();let bytes=0;
   const toolArgs=new Map(); // call id -> original custom-tool argument text, newest maxReasoningItems kept
   const rememberToolArguments=(id,value)=>{toolArgs.delete(id);toolArgs.set(id,value);while(toolArgs.size>maxReasoningItems)toolArgs.delete(toolArgs.keys().next().value);};
@@ -279,8 +286,9 @@ export function createCodexAdapter({defaultModel,resolve=null,maxTokensCap=32768
         return item;
       });
       if(images&&companyImages)clean.input=budgetCompanyImages(clean.input);
-      // 思考档按 Codex 请求里的 reasoning.effort 走（以前硬写 high，用户在 Codex 里调低档不生效）；没给时仍是 high。
-      const effort=upstreamEffort(object(body.reasoning)?body.reasoning.effort:body.reasoning_effort);
+      // 思考档按 Codex 请求里的 reasoning.effort 走；没给时优先走会话思考档（如本机反代默认 low），独立无回调调用保持 high。
+      const rawEffort=object(body.reasoning)?body.reasoning.effort:body.reasoning_effort;
+      const effort=resolveClientEffort(rawEffort,typeof fallbackEffort==='function'?fallbackEffort():fallbackEffort);
       clean.reasoning={effort};
       // Reasoning replay: this process's store first; after a restart or eviction, the full thinking text
       // the client echoes back in the item's summary (Hub sends the whole thinking there). Tool history
@@ -328,7 +336,7 @@ function templateKwargs(value){
   const out={};for(const [k,v] of Object.entries(value))if(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(k)&&(typeof v==='boolean'||Number.isFinite(v)||(typeof v==='string'&&v.length<=64)))out[k]=v;
   return Object.keys(out).length?out:undefined;
 }
-export function createDshAdapter({defaultModel,resolve=null,maxTokensCap=32768,onRequest=()=>{},keepTemplateKwargs=()=>false,keepImages=()=>false,companyImages=()=>false}){
+export function createDshAdapter({defaultModel,resolve=null,maxTokensCap=32768,onRequest=()=>{},keepTemplateKwargs=()=>false,keepImages=()=>false,companyImages=()=>false,fallbackEffort=null}){
   return {
     convertRequest(body){
       body.model=resolve?resolve(body.model):resolveModel(body.model,defaultModel);
@@ -338,7 +346,7 @@ export function createDshAdapter({defaultModel,resolve=null,maxTokensCap=32768,o
       if(typeof clean.max_tokens!=='number'&&Number.isSafeInteger(body.max_completion_tokens))clean.max_tokens=body.max_completion_tokens;
       const maxTokens=capTokens(clean.max_tokens,maxTokensCap);if(maxTokens)clean.max_tokens=maxTokens;else delete clean.max_tokens;
       const thinkingOn=(object(body.thinking)&&body.thinking.type!=='disabled')||(typeof body.reasoning_effort==='string'&&!object(body.thinking));
-      if(thinkingOn){clean.thinking={type:'enabled'};clean.reasoning_effort=upstreamEffort(body.reasoning_effort);}
+      if(thinkingOn){clean.thinking={type:'enabled'};clean.reasoning_effort=resolveClientEffort(body.reasoning_effort,typeof fallbackEffort==='function'?fallbackEffort():fallbackEffort);}
       // keepImages：读图转述自己的请求，图片原样保留、不走预算。companyImages（Issue #191）：公司线路，
       // user 图照留，tool 消息里的图（Qwen / pi / OpenCode 等读图工具返回的）补成紧随的 user 消息，再按预算裁剪。
       const legacyImages=keepImages()===true,company=!legacyImages&&companyImages(clean.model)===true,images=legacyImages||company;

@@ -3435,6 +3435,7 @@ const usesGatewayRoute = () => { const c = getHubConfig();
     || (c.companyCli === true && (() => { try { return require('./core/api-sources').list(getHubDataDir()).some(s => s.keySet); } catch { return false; } })()); };
 const companyProxyService = new (require('./main/company-proxy-service').CompanyProxyService)({
   dataDir: getHubDataDir(), safeStorage: require('electron').safeStorage,
+  listSessions: () => sessionManager.listSessions(),
   // 助理用部门 API key 时（core/assistant-gateway-route.js）也要本机反代常驻：网关上游只在本机反代里。
   isEnabled: () => (getHubConfig().companyCli === true && (usesGatewayRoute() || (!require('./core/lan-pool').read(getHubDataDir()).client?.enabled
     && (getHubConfig().companyProxyEnabled === true || require('./core/lan-pool').read(getHubDataDir()).host?.enabled === true))))

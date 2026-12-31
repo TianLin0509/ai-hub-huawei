@@ -11,6 +11,10 @@ function registerCapabilityIpc(ipcMain,service) {
   handle('market-install-by-id',r=>service.market.installById(r));
   handle('update-note',r=>service.updateNote(r));
   handle('market-mcp-toggle',r=>service.setMarketMcpEnabled(r));
+  handle('unified-mcp-preview',()=>service.unifiedMcpPreview());
+  handle('unified-status',()=>({enabled:service.unifiedToolsEnabled()}));
+  handle('unified-toggle',r=>service.setUnifiedToolsEnabled(r.enabled));
+  handle('unified-mcp-dsh',r=>service.assignDshMcp(r));
   handle('sharing-plan',()=>service.sharingPlan());
   handle('share-skills',r=>{if(typeof r.token!=='string')throw Error('请先预览补齐计划');return service.shareSkills(r.token);});
   handle('runtime',r=>{if(typeof r.sessionId!=='string')throw Error('请选择会话');return service.runtime(r.sessionId);});

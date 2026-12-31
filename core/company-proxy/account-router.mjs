@@ -94,8 +94,28 @@ export function createAccountRouter({ listAccounts, makeProvider, now = Date.now
   const coolKey = (id, model) => id + '|' + modelKey(model);
   const sticky = new Map(); // sessionTag -> id
   const lastUsed = new Map(); // sessionTag -> time
+  const inFlight = new Map(); // id -> active in-flight stream/request count
   const counters = new Map(); // id -> { requests, ok, rateLimited, credentialFailures }
   const events = [];
+  const activeOf = id => inFlight.get(id) || 0;
+  const incActive = id => inFlight.set(id, activeOf(id) + 1);
+  const decActive = id => { const n = activeOf(id) - 1; if (n > 0) inFlight.set(id, n); else inFlight.delete(id); };
+  const wrapInFlightStream = (response, onDone) => {
+    const reader = response.body.getReader();
+    let ended = false;
+    const finish = () => { if (!ended) { ended = true; onDone(); } };
+    const body = new ReadableStream({
+      async pull(controller) {
+        try {
+          const { value, done } = await reader.read();
+          if (done) { controller.close(); finish(); return; }
+          controller.enqueue(value);
+        } catch (err) { finish(); controller.error(err); }
+      },
+      cancel(reason) { finish(); return reader.cancel(reason).catch(() => {}); },
+    });
+    return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+  };
   const count = (id, key) => {
     const entry = counters.get(id) || { requests: 0, ok: 0, rateLimited: 0, credentialFailures: 0 };
     entry[key]++; counters.set(id, entry);
@@ -171,8 +191,8 @@ export function createAccountRouter({ listAccounts, makeProvider, now = Date.now
     const noModel = !!model && list.some(a => a.kind !== 'personal') && !list.some(a => a.kind !== 'personal' && allowed(a));
     let chosen = null;
     if (pool.length) {
-      chosen = pool.map((a, index) => ({ a, index, load: load(a.id), fit: modelFit(a, model) }))
-        .sort((x, y) => x.fit - y.fit || x.load - y.load || x.index - y.index)[0].a;
+      chosen = pool.map((a, index) => ({ a, index, active: activeOf(a.id), load: load(a.id), fit: modelFit(a, model) }))
+        .sort((x, y) => x.fit - y.fit || x.active - y.active || x.load - y.load || x.index - y.index)[0].a;
     } else {
       const personal = list.find(a => a.id === PERSONAL);
       // 个人号的目录明确没有这个模型时，只在「号池里能用这个模型的号都没被放一边」时照旧交给它（上游自己会说模型未注册）；
@@ -197,7 +217,7 @@ export function createAccountRouter({ listAccounts, makeProvider, now = Date.now
     return chosen;
   }
 
-  async function complete(body, { signal, sessionTag = 'default', kind, pin = '' } = {}) {
+  async function complete(body, { signal, sessionTag = 'default', kind, pin = '', trackStream = false } = {}) {
     const tried = new Set();
     let lastRateLimited = null;
     const dropStashed = async () => { if (lastRateLimited) { const r = lastRateLimited; lastRateLimited = null; try { await r.body?.cancel(); } catch { /* cleanup only */ } } };
@@ -225,36 +245,47 @@ export function createAccountRouter({ listAccounts, makeProvider, now = Date.now
       }
       tried.add(account.id);
       count(account.id, 'requests');
+      incActive(account.id);
+      let streamHanded = false, released = false;
+      const releaseActive = () => { if (!released) { released = true; decActive(account.id); } };
       let credentialFailed = false, rejected = null;
-      const provider = makeProvider(account, { sessionTag, kind, onCredentialFailure: info => {
-        credentialFailed = true; if (info?.reason === 'rejected') rejected = info;
-      } });
       let response;
       try {
-        response = await provider.complete(body, { signal });
-      } catch (error) {
-        if (credentialFailed && !signal?.aborted) {
-          count(account.id, 'credentialFailures');
-          cooldowns.set(account.id, { until: now() + CREDENTIAL_COOLDOWN_MS, reason: 'credential', stamp: stampOf(account) });
-          if (rejected) loginFailed.set(account.id, { stamp: stampOf(account), fingerprint: String(rejected.fingerprint || ''), checking: false });
-          emit({ type: 'credential_failed', session: sessionTag, account: account.id });
+        const provider = makeProvider(account, { sessionTag, kind, onCredentialFailure: info => {
+          credentialFailed = true; if (info?.reason === 'rejected') rejected = info;
+        } });
+        try {
+          response = await provider.complete(body, { signal });
+        } catch (error) {
+          if (credentialFailed && !signal?.aborted) {
+            count(account.id, 'credentialFailures');
+            cooldowns.set(account.id, { until: now() + CREDENTIAL_COOLDOWN_MS, reason: 'credential', stamp: stampOf(account) });
+            if (rejected) loginFailed.set(account.id, { stamp: stampOf(account), fingerprint: String(rejected.fingerprint || ''), checking: false });
+            emit({ type: 'credential_failed', session: sessionTag, account: account.id });
+            continue;
+          }
+          await dropStashed();
+          throw error;
+        }
+        if (response?.status === 429) {
+          count(account.id, 'rateLimited');
+          const wait = retryAfterMs(response.headers?.get?.('retry-after'), now());
+          modelCooldowns.set(coolKey(account.id, model), { until: now() + wait, reason: 'rate_limit', model });
+          emit({ type: 'rate_limited', session: sessionTag, account: account.id, until: now() + wait, ...(model ? { model } : {}), ...(pin ? { pinned: true } : {}) });
+          if (lastRateLimited) { try { await lastRateLimited.body?.cancel(); } catch { /* cleanup only */ } }
+          lastRateLimited = response;
           continue;
         }
-        await dropStashed();
-        throw error;
-      }
-      if (response?.status === 429) {
-        count(account.id, 'rateLimited');
-        const wait = retryAfterMs(response.headers?.get?.('retry-after'), now());
-        modelCooldowns.set(coolKey(account.id, model), { until: now() + wait, reason: 'rate_limit', model });
-        emit({ type: 'rate_limited', session: sessionTag, account: account.id, until: now() + wait, ...(model ? { model } : {}), ...(pin ? { pinned: true } : {}) });
         if (lastRateLimited) { try { await lastRateLimited.body?.cancel(); } catch { /* cleanup only */ } }
-        lastRateLimited = response;
-        continue;
+        if (response?.ok) { count(account.id, 'ok'); loginFailed.delete(account.id); }
+        if (trackStream && response?.ok && response?.body) {
+          response = wrapInFlightStream(response, releaseActive);
+          streamHanded = true;
+        }
+        return response;
+      } finally {
+        if (!streamHanded) releaseActive();
       }
-      if (lastRateLimited) { try { await lastRateLimited.body?.cancel(); } catch { /* cleanup only */ } }
-      if (response?.ok) { count(account.id, 'ok'); loginFailed.delete(account.id); }
-      return response;
     }
   }
 
@@ -287,6 +318,7 @@ export function createAccountRouter({ listAccounts, makeProvider, now = Date.now
           limitedModels.push({ model: entry.model, until: entry.until });
         }
         return { id: a.id, kind: a.kind || 'pool', paused: !!a.paused, sessions: load(a.id),
+          ...(activeOf(a.id) ? { inFlight: activeOf(a.id) } : {}),
           ...(Array.isArray(a.models) ? { models: a.models.slice(), modelsAuthoritative: a.modelsAuthoritative === true } : {}),
           coolingUntil: c ? c.until : null, coolingReason: c ? c.reason : null, ...(loginFailed.has(a.id) ? { loginFailed: true } : {}),
           ...(limitedModels.length ? { rateLimitedModels: limitedModels } : {}), ...(counters.get(a.id) || {}) };

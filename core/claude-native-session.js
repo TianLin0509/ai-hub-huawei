@@ -332,6 +332,20 @@ class ClaudeNativeSession extends EventEmitter {
       this.backstage.note('连接 Claude', `${handshake.reason}；握手超时上限 ${Math.round(handshake.timeoutMs / 1000)} 秒（非预计耗时）`);
       console.log(`[claude-native] handshake budget ${Math.round(handshake.timeoutMs / 1000)}s for ${handshake.bytes} bytes of history (${this.sessionId})`);
     }
+    if(this.options.unifiedMcpContext){
+      this.claudeTools?.dispose();
+      this.claudeTools=null;
+      try{
+        this.claudeTools=await require('./claude-session-tools').attachClaudeTools(this,launchArgs);
+      }catch{
+        this.emit('action-error','外接工具连接失败。对话仍可使用，请重连后再试。');
+      }
+      if(this.closed){
+        this.claudeTools?.dispose();
+        if(this.lease){ownership.releaseThread(this.lease);this.lease=null;}
+        throw protocolError('Claude session closed during startup','CLAUDE_CLOSED');
+      }
+    }
     const clientOptions = {
       ...this.options,
       launchArgs,
@@ -344,10 +358,12 @@ class ClaudeNativeSession extends EventEmitter {
         ? this.options.clientFactory(clientOptions)
         : new ClaudeStreamClient(clientOptions);
     } catch (error) {
+      this.claudeTools?.dispose();
       if (this.lease) { ownership.releaseThread(this.lease); this.lease = null; }
       throw error;
     }
     const client = this.client;
+    const toolConnection=this.claudeTools;
     const current = () => this.client === client && !this.reconnecting;
     client.on('disconnect', error => { if (current()) this.disconnect(error); });
     client.on('diagnostic', event => {
@@ -386,6 +402,7 @@ class ClaudeNativeSession extends EventEmitter {
         console.log(`[claude-native] initialize completed in ${elapsedMs}ms (${this.sessionId})`);
       }
     } catch (error) {
+      toolConnection?.dispose();
       await client.close();
       // 已被 keepLaunchPermissionMode(abort) 摘掉的握手：租约已释放，新连接的租约不归它管。
       if (this.client === client && this.lease) { ownership.releaseThread(this.lease); this.lease = null; }
@@ -394,6 +411,7 @@ class ClaudeNativeSession extends EventEmitter {
     }
     // 握手期间被回滚摘掉（档位不对）：这个进程不许再发布「已连接」，直接结束丢弃。
     if (this.client !== client) {
+      toolConnection?.dispose();
       await client.close().catch(() => undefined);
       throw protocolError('Claude startup superseded', 'CLAUDE_SUPERSEDED');
     }
@@ -445,6 +463,8 @@ class ClaudeNativeSession extends EventEmitter {
     if (this.cancellation) throw Object.assign(protocolError('正在停止，请等待原生会话确认后发送', 'CLAUDE_CANCELLING'), this.cancellation.unresolved ? {} : { notSent: true });
     const content = contentBlocks(text, options.attachments);
     await this.start();
+    try{if(this.options.unifiedMcpContext)await require('./claude-session-tools').refreshClaudeTools(this);}
+    catch{this.emit('action-error','外接工具刷新失败，请检查工具配置。');}
     if (this.runtime.configurationChange?.status === 'unknown') {
       throw protocolError('Claude 设置结果待核对，请等待原生回执或重连后再发送', 'CLAUDE_CONFIGURATION_UNKNOWN');
     }
@@ -849,6 +869,7 @@ class ClaudeNativeSession extends EventEmitter {
 
   disconnect(error) {
     if (this.closed) return;
+    this.claudeTools?.dispose();
     if (this.cancellation) { clearTimeout(this.cancellation.timer); this.cancellation = null; }
     this.lateSteer?.clear(); // 旧连接上的待核对插话不再等这条流的回显，交给重连后的核对
     this.print('\n[连接中断] ' + (error && error.message || '') + '\n');
@@ -1259,12 +1280,47 @@ class ClaudeNativeSession extends EventEmitter {
       this.client.respond(message.request_id, null, reason).catch(error => this.disconnect(error));
       return;
     }
+    let displayName=r.tool_name,suggestions=r.permission_suggestions;
+    if(this.claudeTools && typeof r.tool_name==='string' && r.tool_name.startsWith('mcp__hubtools__')){
+      const alias=r.tool_name.slice('mcp__hubtools__'.length);
+      const gateway=this.claudeTools;
+      let route;
+      try{
+        // A tool can be disabled while Claude is still answering this turn.
+        if(!gateway.closed){
+          gateway.sync();
+          route=gateway.routes.get(alias)||gateway.connected.get(alias);
+        }
+      }catch{
+        this.client.respond(message.request_id,{behavior:'deny',message:'无法刷新工具清单，请检查配置后重试。'})
+          .catch(error=>this.disconnect(error));
+        return;
+      }
+      // Claude may retain an old schema after tools/list_changed.
+      if(!route){
+        this.client.respond(message.request_id,{behavior:'deny',message:'工具已停用或发生变化，请重新查找。'})
+          .catch(error=>this.disconnect(error));
+        return;
+      }
+      if(route.tool===null){
+        // Startup consent is separately enforced inside the gateway.
+        this.client.respond(message.request_id,{behavior:'allow',updatedInput:{}}).catch(error=>this.disconnect(error));
+        return;
+      }
+      displayName=route.server+' / '+route.tool;
+      // Never persist a server-wide grant for our multiplexed endpoint.
+      const offered=Array.isArray(suggestions)&&suggestions.some(s=>
+        s?.type==='addRules'&&s.behavior==='allow'&&Array.isArray(s.rules)&&
+        s.rules.some(rule=>!rule?.ruleContent&&[r.tool_name,'mcp__hubtools','mcp__hubtools__*'].includes(rule?.toolName)));
+      suggestions=offered?[{type:'addRules',behavior:'allow',destination:'session',
+        rules:[{toolName:r.tool_name}]}]:[];
+    }
     const owner = this.activities.toolOwners.get(r.tool_use_id) || this.activities.current || this.active;
     const request = { id: message.request_id, submissionId: owner?.submissionId || null,
       activityId: owner?.nativeActivity ? owner.userMessageId : null,
       epoch: this.runtime.epoch, method: r.tool_name === 'AskUserQuestion'
       ? 'claude/requestUserInput' : 'claude/requestApproval', params: { ...r.input,
-        toolName: r.tool_name, toolUseId: r.tool_use_id, suggestions: r.permission_suggestions }, raw: r };
+        toolName: displayName, toolUseId: r.tool_use_id, suggestions }, raw: r };
     this.update({ state: 'waiting', requests: [...this.runtime.requests, request], reason: null });
   }
 
@@ -1275,6 +1331,8 @@ class ClaudeNativeSession extends EventEmitter {
     if (identity && (identity.epoch !== request.epoch || identity.submissionId !== request.submissionId)) {
       throw protocolError('Claude request belongs to a different turn or connection', 'CLAUDE_STALE_REQUEST');
     }
+    const confirm=this.toolConfirmations?.get(requestId);
+    if(confirm){confirm(decision?.behavior==='allow');return;}
     let response, stale;
     if (request.method === 'claude/elicitation') {
       // 表单按 MCP 给的字段表校验后原样交回；登录（url）类只有「已完成 / 不登录」，没有字段。
@@ -1354,6 +1412,7 @@ class ClaudeNativeSession extends EventEmitter {
   }
 
   async interrupt({ userStop = false } = {}) {
+    for(const finish of this.toolConfirmations?.values()||[])finish(false);
     if (this.cancellation) return {requested:true};
     if (this.runtime.connection === 'connecting' && this.client) {
       await this.close();
@@ -1914,6 +1973,7 @@ class ClaudeNativeSession extends EventEmitter {
   }
 
   close() {
+    this.claudeTools?.dispose();
     if (this.closePromise) return this.closePromise;
     if (this.cancellation) { clearTimeout(this.cancellation.timer); this.cancellation=null; }
     this.lateSteer?.clear();

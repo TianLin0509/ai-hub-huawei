@@ -52,6 +52,7 @@ export const VERSION = 'company-model-proxy 1.0';
 const SAFE_CODE = /^[A-Za-z0-9_ .:\-]{1,120}$/;
 const TAG = /^[A-Za-z0-9_-]{1,64}$/;
 const PIN_SUFFIX = /^(.+?)__pin_([a-z0-9]{6,16}|personal)$/;
+const EFFORT_SUFFIX = /^(.+?)__eff_(low|medium|high)$/;
 // API 网关会话（部门 API key）：会话标识末尾带 "__gw"，请求转给网关，不经 CodeAgent 账号（gateway-provider.mjs）。
 // 多个命名 API 源（R2）：默认源仍是 "__gw"（老会话、老测试不变），其他源是 "__gw_<源 id>"（id 只含 [a-z0-9_]）。
 const GATEWAY_SUFFIX = '__gw';
@@ -71,18 +72,26 @@ export const VISION_MODEL = { test: name => VISION_NAME.test(String(name || ''))
 const GATEWAY_SOURCE_SUFFIX = /^(.+?)__gw_([a-z0-9_]{1,24})$/;
 export const DEFAULT_GATEWAY_ID = 'default';
 
-// "<session tag>[__pin_<id>|__gw|__gw_<source>]" -> { sessionTag, pin, gateway, gatewayId } (pin '' = automatic), or null when malformed.
+// "<session tag>[__eff_<low|medium|high>][__pin_<id>|__gw|__gw_<source>]" -> { sessionTag, pin, gateway?, gatewayId?, effort? } (pin '' = automatic), or null when malformed.
 // Sticky assignments and the session card alias stay keyed by the plain session tag.
 export function parseTag(raw) {
   let value = String(raw ?? '');
+  let gateway = false, gatewayId = '', pin = '';
   const source = GATEWAY_SOURCE_SUFFIX.exec(value);
-  if (source) return TAG.test(source[1]) ? { sessionTag: source[1], pin: '', gateway: true, gatewayId: source[2] } : null;
-  const gateway = value.endsWith(GATEWAY_SUFFIX) && value.length > GATEWAY_SUFFIX.length;
-  if (gateway) value = value.slice(0, -GATEWAY_SUFFIX.length);
-  const match = gateway ? null : PIN_SUFFIX.exec(value);
-  const sessionTag = match ? match[1] : value;
+  if (source) {
+    gateway = true; gatewayId = source[2]; value = source[1];
+  } else if (value.endsWith(GATEWAY_SUFFIX) && value.length > GATEWAY_SUFFIX.length) {
+    gateway = true; gatewayId = DEFAULT_GATEWAY_ID; value = value.slice(0, -GATEWAY_SUFFIX.length);
+  } else {
+    const match = PIN_SUFFIX.exec(value);
+    if (match) { pin = match[2]; value = match[1]; }
+  }
+  const effMatch = EFFORT_SUFFIX.exec(value);
+  const effort = effMatch ? effMatch[2] : '';
+  const sessionTag = effMatch ? effMatch[1] : value;
   if (!TAG.test(sessionTag)) return null;
-  return gateway ? { sessionTag, pin: '', gateway: true, gatewayId: DEFAULT_GATEWAY_ID } : { sessionTag, pin: match ? match[2] : '' };
+  const base = gateway ? { sessionTag, pin: '', gateway: true, gatewayId } : { sessionTag, pin };
+  return effort ? { ...base, effort } : base;
 }
 
 // 网关配置来自 Hub（main/company-proxy-service.js 启动反代时经环境变量给；Key 只在内存）。
@@ -158,6 +167,33 @@ export function fastRoute(config, body, { kind = 'claude', sessionTag = '' } = {
   try { size = JSON.stringify({ s: body.system, m: body.messages }).length; } catch { size = Infinity; }
   if (size >= FAST_MAX_CHARS) return null;
   return config.fastModel;
+}
+// 公司直连线路上的 Claude Code 后台无工具轻请求（起标题、判话题、Bash 命令前缀与安全预检）：
+// 1. 必须无 tools、无图片/文档、非会议字幕、无显式 output_config.effort、消息总长 < 32000 字符（排除 /compact）。
+// 2. 与 gateway-provider autoNoThinking 同口径：默认只匹配 max_tokens <= 1024（正常主对话即使带 --tools "" 也发 max_tokens=32000）；
+//    若调用方显式传了合法的思考预算（budget_tokens >= 1024 且 < max_tokens，例如外部客户端特意发起短思考问答），保留思考不剥离，
+//    除非系统提示明确命中 Claude Code 内置的后台辅助提示（起标题、判新话题、提取命令前缀/安全分类）。
+const CLAUDE_BG_HELPER_RE = /\b(?:generate a (?:short|concise|\d+-word) title|title for this (?:conversation|chat|coding session)|isNewTopic|extract.*command prefix|command prefix|bash.*(?:prefix|safety|permission)|classify.*command)\b/i;
+export const BG_NO_THINK_MAX_TOKENS = 1024;
+export function isClaudeBackgroundRequest(body, { sessionTag = '' } = {}) {
+  if (!body || typeof body !== 'object') return false;
+  if (Array.isArray(body.tools) && body.tools.length) return false;
+  if (sessionTag === 'meeting-caption' || hasMedia(body)) return false;
+  if (body.output_config && typeof body.output_config === 'object' && String(body.output_config.effort || '').trim()) return false;
+  const max = Number(body.max_tokens);
+  if (!(max > 0 && max <= FAST_MAX_TOKENS)) return false;
+  let serialized = '';
+  try { serialized = JSON.stringify({ s: body.system, m: body.messages }); } catch { return false; }
+  if (serialized.length >= FAST_MAX_CHARS) return false;
+  const sysText = typeof body.system === 'string' ? body.system
+    : Array.isArray(body.system) ? body.system.map(b => (typeof b?.text === 'string' ? b.text : '')).join('\n') : '';
+  const isKnownBgHelper = CLAUDE_BG_HELPER_RE.test(sysText) || (max <= 512 && CLAUDE_BG_HELPER_RE.test(serialized));
+  if (isKnownBgHelper && max <= 2048) return true;
+  if (max > BG_NO_THINK_MAX_TOKENS) return false;
+  const budget = body.thinking && typeof body.thinking === 'object' && body.thinking.type === 'enabled'
+    ? Number(body.thinking.budget_tokens) : 0;
+  if (Number.isFinite(budget) && budget >= 1024 && budget < max) return false;
+  return true;
 }
 // 请求里有没有图片 / 文档块（用户消息或工具结果里）：自动直通只接纯文字请求。
 export function hasMedia(body) {
@@ -969,7 +1005,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
         // 每次尝试用自己的 attemptSignal：首帧超时只中止这一次，用户取消照样传到底。
         // 若热切后的独立签名子进程（isWorker）在请求前或签名阶段意外退出，先自愈（自动重启一次，再不行退回上一版归档）再透明重签。
         const runWithWorkerHeal = request => attemptSignal => runWithSignerWorkerHeal(
-          sig => router.complete(request, { signal: sig, sessionTag, kind, pin }),
+          sig => router.complete(request, { signal: sig, sessionTag, kind, pin, trackStream: true }),
           {
             getSigner: () => upstream?.signer,
             healBrokenWorker,
@@ -1013,18 +1049,41 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
   };
 
   // ---------- HTTP ----------
+  // 会话思考档实时记忆：支持会话中途经 POST /admin/session-effort 更新，以及启动令牌中的 __eff_<档>；
+  // 公司直连线路（!gateway）未带显式思考档时按 HUB-H 约定的默认 low 跑，避免 Claude Code 因未知模型名丢弃 output_config.effort 后被回退锁死在 high。
+  const sessionEfforts = new Map();
+  const MAX_SESSION_EFFORTS = 512;
+  const setSessionEffort = (sTag, eff) => {
+    sessionEfforts.delete(sTag);
+    if (!eff) return;
+    sessionEfforts.set(sTag, eff);
+    while (sessionEfforts.size > MAX_SESSION_EFFORTS) sessionEfforts.delete(sessionEfforts.keys().next().value);
+  };
+  const sessionEffortNow = () => {
+    const s = als.getStore();
+    if (!s || s.gateway) return '';
+    return sessionEfforts.get(s.sessionTag) || s.effort || '';
+  };
   const common = { maxTokensCap: opts.maxTokensCap, defaultModel: modelCatalog.defaultModel(catalog.models).id,
     // 网关会话但源不在（已删、没配 key）：模型名原样放过去，到 gated.complete 再说人话，不当成公司模型名校验失败。
     resolve: name => { if (!als.getStore()?.gateway) return resolveCompanyModel(name); const g = gatewayConfigNow(); return g ? gatewayModel(g, name, strictGateway(g)) : (String(name || '').trim() || 'unknown'); } };
   const imagesFor = model => keepsImages(catalog.models, model, { gateway: !!als.getStore()?.gateway, baseURL: gatewayConfigNow()?.baseURL || '' });
-  const claude = createClaudeAdapter({ ...common, companyImages: imagesFor, onStreamFailure: line => log(`[claude] stream failed ${line}`) }), codex = createCodexAdapter({ ...common, companyImages: true,
-    keepImages: imagesFor, onStreamFailure: line => log(`[codex] stream failed ${line}`), onModelAlias: ({ requested, upstream }) => log(`[codex] upstream-model-alias requested=${requested} upstream=${upstream}`) }), dsh = createDshAdapter({ ...common, keepTemplateKwargs: () => !!gatewayConfigNow(), companyImages: imagesFor,
-    keepImages: () => VISION_TAG.test(als.getStore()?.sessionTag || '') && imagesFor() });
+  const claude = createClaudeAdapter({ ...common, companyImages: imagesFor, fallbackEffort: sessionEffortNow, onStreamFailure: line => log(`[claude] stream failed ${line}`) }), codex = createCodexAdapter({ ...common, companyImages: true,
+    keepImages: imagesFor, fallbackEffort: sessionEffortNow, onStreamFailure: line => log(`[codex] stream failed ${line}`), onModelAlias: ({ requested, upstream }) => log(`[codex] upstream-model-alias requested=${requested} upstream=${upstream}`) }), dsh = createDshAdapter({ ...common, keepTemplateKwargs: () => !!gatewayConfigNow(), companyImages: imagesFor,
+    keepImages: () => VISION_TAG.test(als.getStore()?.sessionTag || '') && imagesFor(), fallbackEffort: sessionEffortNow });
   // Claude 会话 + 网关目录声明支持 anthropic 的模型：请求体只改模型名和输出上限，原样直通网关 /v1/messages，回包也原样交回。
   const claudeRoute = adapter => ({
     convertRequest(body) {
       const gatewayConfig = gatewayConfigNow();
-      if (!gatewayConfig) return adapter.convertRequest(body);
+      if (!gatewayConfig) {
+        const converted = adapter.convertRequest(body);
+        if (isClaudeBackgroundRequest(body, { sessionTag: als.getStore()?.sessionTag || '' }) && ('thinking' in converted || 'reasoning_effort' in converted)) {
+          delete converted.thinking;
+          delete converted.reasoning_effort;
+          log(`claude background request ${converted.model} -> company no-thinking`);
+        }
+        return converted;
+      }
       // 后台轻任务改用源配的快模型（R2）：在转换之前改，后面的直通与思考判断都按快模型算。
       const fast = fastRoute(gatewayConfig, body, { kind: 'claude', sessionTag: als.getStore()?.sessionTag || '' });
       if (fast) { log(`claude background request ${body.model} -> fast model ${fast}`); body = { ...body, model: fast }; }
@@ -1133,6 +1192,15 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
       // The shared transport checks the plain key; the tag travels in async context.
       req.headers.authorization = `Bearer ${key}`; delete req.headers['x-api-key'];
       if (req.method === 'GET' && path === '/admin/status') return json(res, 200, status());
+      if (req.method === 'POST' && path === '/admin/session-effort') {
+        const b = await readJson(req);
+        const sTag = String(b?.sessionTag || '').trim();
+        if (!TAG.test(sTag)) return json(res, 400, { ok: false, error: 'Invalid sessionTag' });
+        const rawEff = String(b?.effort || '').trim().toLowerCase();
+        const eff = rawEff === 'low' || rawEff === 'medium' ? rawEff : (['high', 'xhigh', 'max', 'ultracode'].includes(rawEff) ? 'high' : '');
+        setSessionEffort(sTag, eff);
+        return json(res, 200, { ok: true, sessionTag: sTag, effort: eff || null });
+      }
       if (req.method === 'POST' && path === '/admin/gateway') {
         const b = await readJson(req);
         // 兼容原单源载荷（顶层 baseURL / apiKey = 默认源）；多源载荷 sources: [{ id, … }] 一次性整组更新。

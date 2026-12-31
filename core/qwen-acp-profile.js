@@ -174,7 +174,8 @@ function writeQwenFiles(root, route, modelId, { trustCwd = null, cwd = null, mod
     security: { auth: { selectedType: 'openai' }, folderTrust: { enabled: true } },
     model: { ...(kept.model || {}), name: modelId },
     modelProviders: { openai: route.models.map(id => ({ id, name: id, baseUrl: route.baseURL, envKey: KEY_ENV,
-      generationConfig: { contextWindowSize: Math.max(8192, Number(route.contextOf(id)) || 128000) } })) },
+      generationConfig: { contextWindowSize: Math.max(8192, Number(route.contextOf(id)) || 128000),
+        ...(route.id === 'company' && !route.gateway ? { maxTokens: 32768 } : {}) } })) },
     general: { ...(kept.general || {}), enableAutoUpdate: false, disableAutoUpdate: true } };
   writeAtomic(path.join(qwenHome, 'settings.json'), JSON.stringify(settings, null, 2));
   writeAtomic(path.join(root, 'system-settings.json'), JSON.stringify({ security: { folderTrust: { enabled: true } },

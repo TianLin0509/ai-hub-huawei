@@ -115,6 +115,33 @@ class CapabilityService {
     } catch { return null; }
   }
   // 只写 Hub 自己的设置；下次新开或重启 CodeAgent 会话时生效，不改 CodeAgent 的配置文件。
+  unifiedToolsEnabled() {
+    const config=this.sessionManager?.config || require('./hub-config').getConfig();
+    if(require('./distribution').target!=='company' && !config.companyCli)
+      throw Error('当前版本未启用统一工具入口');
+    return config.unifiedTools!==false;
+  }
+  setUnifiedToolsEnabled(enabled) {
+    this.unifiedToolsEnabled();
+    const config=require('./hub-config');
+    if(typeof enabled!=='boolean'||path.resolve(this.dataDir)!==path.dirname(config.getConfigPath()))
+      throw Error('无法保存设置，请刷新页面后重试');
+    try {config.saveConfig({...config.readConfigJsonForUpdate(),unifiedTools:enabled});}
+    catch {throw Error('保存失败，请检查设置目录的写入权限');}
+    return {enabled};
+  }
+  unifiedMcpContext() {
+    if(!this.unifiedToolsEnabled())throw Error('统一工具入口已关闭');
+    const roots=require('./unified-mcp').sourceRoots(this.homeDir);
+    if(!path.isAbsolute(roots.home))throw Error('DSH 配置目录无效');
+    return {...roots,dataDir:this.dataDir};
+  }
+  unifiedMcpPreview() {
+    return require('./unified-mcp').preview(this.unifiedMcpContext());
+  }
+  assignDshMcp({changes,agent='dsh'}={}) {
+    return require('./unified-mcp').assignTools(this.unifiedMcpContext(),changes,agent);
+  }
   async setMarketMcpEnabled({name,enabled}={}) {
     const catalog=await this.catalog();
     const row=catalog.rows.find(r=>r.type==='mcp'&&r.name===name&&r.market==='aimarket');

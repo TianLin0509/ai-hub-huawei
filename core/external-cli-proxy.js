@@ -42,6 +42,7 @@ const CODEX_MANAGED_ROOT_KEYS = Object.freeze([
   'model',
   'model_provider',
   'model_catalog_json',
+  'model_reasoning_effort',
   'web_search',
 ]);
 
@@ -431,23 +432,46 @@ function applyClaudeExternal(homeDir, { originUrl, token, chosenModel, contextTo
   writeAtomic(file, JSON.stringify(root, null, 2) + '\n');
 }
 
-function applyCodexExternal(homeDir, { dataDir, originUrl, token, chosenModel, contextWindowOverride }) {
+function backfillLegacyCodexRootLines(backup, providerId) {
+  if (!backup || backup.version !== 2 || !backup.codex || !backup.codex.rootLines) return false;
+  const missing = CODEX_MANAGED_ROOT_KEYS.filter(k => !Object.prototype.hasOwnProperty.call(backup.codex.rootLines, k));
+  if (!missing.length) return false;
+  if (!backup.codex.existed) {
+    for (const k of missing) backup.codex.rootLines[k] = null;
+    return true;
+  }
+  if (typeof backup.codex.origRawBase64 !== 'string') {
+    throw new Error('旧版外部配置备份缺少原始快照，无法安全迁移新增受管字段，已保留原配置');
+  }
+  const raw = Buffer.from(backup.codex.origRawBase64, 'base64').toString('utf8').replace(/^\uFEFF/, '');
+  const parsed = raw.trim()
+    ? { exists: true, raw, lines: raw.split(/\r?\n/), statements: scanTomlStatements(raw).statements }
+    : { exists: true, raw, lines: [], statements: [] };
+  const slices = extractCodexManagedSlices(parsed, providerId);
+  for (const k of missing) backup.codex.rootLines[k] = slices.rootLines[k] ?? null;
+  return true;
+}
+
+function applyCodexExternal(homeDir, { dataDir, originUrl, token, chosenModel, contextWindowOverride, preserveEffort = false }) {
   const pm = proxyModel();
   const codexDir = path.join(homeDir, '.codex');
   fs.mkdirSync(codexDir, { recursive: true });
   const codexFile = path.join(codexDir, 'config.toml');
   const currentToml = readTomlStrictIfPresent(codexFile, 'Codex config.toml');
+  const currentSlices = preserveEffort ? extractCodexManagedSlices(currentToml, pm.PROVIDER_ID) : null;
 
   const catalogFile = path.join(codexDir, CODEX_CATALOG_FILE);
-  const catalog = pm.codexCatalog(pm.companyModelIds(dataDir), 'Company model via AI HUB-H local proxy', pm.companyModels(dataDir), { cap: Infinity, contextWindowOverride });
+  const catalog = pm.codexCatalog(pm.companyModelIds(dataDir), 'Company model via AI HUB-H local proxy', pm.companyModels(dataDir), { cap: Infinity, contextWindowOverride, companyDirect: true });
   writeAtomic(catalogFile, JSON.stringify(catalog, null, 2) + '\n');
 
   const tomlString = v => JSON.stringify(String(v || ''));
+  const existingEffortLines = currentSlices?.rootLines?.model_reasoning_effort;
   const replacementRootLines = {
     disable_response_storage: ['disable_response_storage = true'],
     model: [`model = ${tomlString(chosenModel)}`],
     model_provider: [`model_provider = ${tomlString(pm.PROVIDER_ID)}`],
     model_catalog_json: [`model_catalog_json = ${tomlString(catalogFile.replace(/\\/g, '/'))}`],
+    model_reasoning_effort: Array.isArray(existingEffortLines) && existingEffortLines.length ? existingEffortLines : ['model_reasoning_effort = "low"'],
     web_search: ['web_search = "disabled"'],
   };
   // Never touch ~/.codex/auth.json: use provider-scoped experimental_bearer_token + requires_openai_auth = false
@@ -616,6 +640,7 @@ function planRestoreOperations(backup, resolvedHome, appliedHashes = {}, userMod
   const codexDir = path.join(resolvedHome, '.codex');
   const codexConfigFile = path.join(codexDir, 'config.toml');
   if (backup.version === 2 && backup.codex && backup.codex.rootLines) {
+    backfillLegacyCodexRootLines(backup, pm.PROVIDER_ID);
     const currentToml = readTomlStrictIfPresent(codexConfigFile, 'Codex config.toml');
     if (currentToml.exists) {
       const unchangedSinceApply = isByteUnchangedOrRestored(codexConfigFile, appliedHashes?.codex, backup.codex?.origRawBase64, userModified?.codex);
@@ -753,6 +778,9 @@ function applySyncInternal(dataDir, { env = process.env, homeDir = '', endpoint 
     if (!backup || !backup.homeDir || path.resolve(backup.homeDir).toLowerCase() !== path.resolve(resolvedHome).toLowerCase()) {
       throw new Error('外部配置备份文件缺失或目录不一致，为保护原有配置已停止自动同步');
     }
+    if (backfillLegacyCodexRootLines(backup, pm.PROVIDER_ID)) {
+      writeAtomic(backupPath(dataDir), JSON.stringify(backup, null, 2) + '\n');
+    }
     // Pre-validate all target files in memory BEFORE modifying any file on disk (P1-2 Case A).
     readJsonStrictIfPresent(claudeFile, 'Claude Code settings.json');
     readTomlStrictIfPresent(codexFile, 'Codex config.toml');
@@ -776,8 +804,8 @@ function applySyncInternal(dataDir, { env = process.env, homeDir = '', endpoint 
   // 这次点名了型号才严格核对；只是重新同步时，存着的旧型号下架了就换成可用的，外部终端不停在旧端口上。
   const chosenModel = model ? pm.launchModel(model, { dataDir, strict: true }) : pm.launchModel(prevState.model, { dataDir });
   const originUrl = `http://127.0.0.1:${ep.port}`;
-  const claudeToken = pm.sessionKey(ep, 'ext_claude', pin);
-  const codexToken = pm.sessionKey(ep, 'ext_codex', pin);
+  const claudeToken = pm.sessionKey(ep, 'ext_claude', pin, { effort: 'low' });
+  const codexToken = pm.sessionKey(ep, 'ext_codex', pin, { effort: 'low' });
   const dshToken = pm.sessionKey(ep, 'ext_dsh', pin);
   // 只读当前实例的偏好；临时目录不能借用另一个实例的配置。
   const windows = path.resolve(dataDir) === path.resolve(require('./data-dir').getHubDataDir())
@@ -789,7 +817,7 @@ function applySyncInternal(dataDir, { env = process.env, homeDir = '', endpoint 
   let next = null;
   try {
     applyClaudeExternal(resolvedHome, { originUrl, token: claudeToken, chosenModel, contextTokens, hostEnv: env });
-    applyCodexExternal(resolvedHome, { dataDir, originUrl, token: codexToken, chosenModel, contextWindowOverride: windows.codex });
+    applyCodexExternal(resolvedHome, { dataDir, originUrl, token: codexToken, chosenModel, contextWindowOverride: windows.codex, preserveEffort: !freshBackup && nextUserModified.codex });
     dshSynced = applyDshExternal(resolvedHome, backup, { dataDir, originUrl, token: dshToken, chosenModel, contextWindowOverride: windows.dsh });
     wrappers = writeWrappers(dataDir, { originUrl, claudeToken, codexToken, dshToken, chosenModel, windows });
     next = writeState(dataDir, {
@@ -897,7 +925,7 @@ function connectionSnippet(dataDir) {
   if (!ep || !(ep.port > 0) || !ep.key) throw new Error('公司模型反代尚未就绪');
   const pin = state.account === 'personal' ? 'personal' : '';
   const model = pm.launchModel(state.model, { dataDir });
-  const key = pm.sessionKey(ep, 'ext_cli', pin);
+  const key = pm.sessionKey(ep, 'ext_cli', pin, { effort: 'low' });
   const base = `http://127.0.0.1:${ep.port}`;
   const noProxy = mergeNoProxyValues(process.env.NO_PROXY, process.env.no_proxy);
   return [

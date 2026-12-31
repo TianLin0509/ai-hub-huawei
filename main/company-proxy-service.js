@@ -69,10 +69,11 @@ function noticeKindFor(event = {}) {
 }
 
 class CompanyProxyService {
-  constructor({ dataDir, isEnabled, onNotice = () => {}, onStatus = () => {}, logger = console, mock = process.env.AI_HUB_COMPANY_PROXY_MOCK === '1', safeStorage = null } = {}) {
+  constructor({ dataDir, isEnabled, listSessions = null, onNotice = () => {}, onStatus = () => {}, logger = console, mock = process.env.AI_HUB_COMPANY_PROXY_MOCK === '1', safeStorage = null } = {}) {
     this.dataDir = dataDir;
     this.safeStorage = safeStorage; // API 网关 Key 的解密（core/api-gateway.js）
     this.isEnabled = isEnabled;
+    this.listSessions = typeof listSessions === 'function' ? listSessions : null;
     this.onNotice = onNotice;
     this.onStatus = onStatus;
     this.logger = logger;
@@ -307,6 +308,7 @@ class CompanyProxyService {
     this.proxy().setEndpointPort(this.dataDir, ready.port);
     // 同一数据目录另一个 Hub 之后改写 endpoint.json，本进程新建的会话仍连自己的反代（反馈 38a58107）。
     this.proxy().noteLiveEndpoint(this.dataDir, { port: ready.port, key: endpoint.key });
+    await this.replayActiveSessionEfforts();
     try {
       const extCli = require('../core/external-cli-proxy');
       if (extCli.isEnabled(this.dataDir)) extCli.syncExternalCli(this.dataDir, { endpoint: { port: ready.port, key: endpoint.key } });
@@ -316,6 +318,36 @@ class CompanyProxyService {
     // 个人令牌临期静默续期（2026-12-09，core/company-proxy/token-keeper.js）：反代在跑才需要；测试桩模式不起。
     if (!this.mock) this.startTokenKeeper();
     return this.status();
+  }
+
+  // 反代首次拉起或意外重启后，把内存活跃会话与 state.json 已存档的 Claude 公司模型会话最新思考档重推回反代内存表，避免退回启动令牌里的旧档。
+  async replayActiveSessionEfforts() {
+    const byId = new Map();
+    try {
+      const raw = JSON.parse(fs.readFileSync(path.join(this.dataDir, 'state.json'), 'utf8'));
+      const diskList = Array.isArray(raw?.sessions) ? raw.sessions : Array.isArray(raw) ? raw : [];
+      for (const s of diskList) {
+        const sid = s?.hubId || s?.id;
+        if (sid) byId.set(sid, s);
+      }
+    } catch { /* no state.json yet */ }
+    if (this.listSessions) {
+      try {
+        for (const s of (this.listSessions() || [])) {
+          const sid = s?.id || s?.hubId;
+          if (sid) byId.set(sid, s);
+        }
+      } catch { /* ignore */ }
+    }
+    if (!byId.size) return;
+    const apiRoute = require('../core/api-source-route');
+    for (const [sid, s] of byId.entries()) {
+      if (!/^claude(?:-resume)?$/.test(String(s.kind || ''))) continue;
+      if (!apiRoute.companyEffortLevels(s)) continue;
+      const eff = String(s.effort || '').trim().toLowerCase();
+      if (!['low', 'medium', 'high'].includes(eff)) continue;
+      await this.proxy().syncSessionEffort(this.dataDir, sid, eff).catch(() => {});
+    }
   }
 
   startTokenKeeper() {
