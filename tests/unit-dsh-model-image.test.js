@@ -6,7 +6,7 @@ const proxy=require('../core/company-model-proxy');
 const catalog=require('../core/company-proxy/model-catalog.cjs');
 const {AcpSession}=require('../core/acp-session');
 
-test('DSH 只使用当前上游明确声明的图片能力，同名自有接口不继承',t=>{
+test('DSH 公司线路先交原图，目录纯文本和未知能力也由反代处理拒图',t=>{
   const dataDir=fs.mkdtempSync(path.join(os.tmpdir(),'dsh-image-'));
   t.after(()=>fs.rmSync(dataDir,{recursive:true,force:true}));
   proxy.ensureEndpoint(dataDir,{preferredPort:18998});
@@ -15,17 +15,20 @@ test('DSH 只使用当前上游明确声明的图片能力，同名自有接口�
   const route=proxy.dshRoute({dataDir,sessionId:'probe',model:'probe-vision'});
   const input=id=>route.providerConfig.models.find(m=>m.id===id).input;
   const {dshImageModels}=require('../core/acp-profiles');
-  assert.deepEqual(dshImageModels(route),['probe-vision']);
+  const options={dshImageModels:dshImageModels(route)};
+  const image={type:'image',url:'data:image/png;base64,aW1n'};
+  for(const {id} of models){
+    assert.deepEqual(input(id),['text','image'],id);
+    const session={options,imageModel:id,capabilities:{promptCapabilities:{image:true}}};
+    assert.deepEqual(AcpSession.prototype._planAttachments.call(session,'原文',{attachments:[image]}).attachments,[image],id);
+  }
   assert.deepEqual(dshImageModels({...route,own:true}),[]);
   assert.deepEqual(dshImageModels(route,'gateway'),[]);
-  assert.deepEqual(input('probe-vision'),['text','image']);
-  assert.deepEqual(input('probe-text'),['text']);
-  assert.equal(input('probe-legacy'),undefined);
   const own=proxy.dshOwnRoute({dataDir,baseURL:'http://127.0.0.1:1/v1',model:'probe-vision',modelList:['probe-vision']});
   assert.equal(own.providerConfig.models[0].input,undefined);
 });
 
-test('连接支持图片时仍按本轮模型判断，纯文本和未知模型只转发原文',()=>{
+test('连接支持图片时仍按本轮线路判断，未声明的模型只转发原文',()=>{
   const options={dshImageModels:['probe-vision']};
   const capabilities={promptCapabilities:{image:true}};
   const image={type:'image',url:'data:image/png;base64,aW1n'};

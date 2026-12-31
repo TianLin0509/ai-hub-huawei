@@ -215,6 +215,9 @@ test('external-cli-proxy preserves user additions across intermediate re-syncs, 
   fs.writeFileSync(codexFile, xMid + '\n[projects."D:\\\\Work"]\ntrust_level = "trusted"\n');
 
   const dMid = JSON.parse(fs.readFileSync(dshFile, 'utf8'));
+  const syncedModels = dMid['llm-pi-ai'].providers['company-proxy'].models;
+  assert.ok(syncedModels.length);
+  for (const model of syncedModels) assert.deepEqual(model.input, ['text', 'image']);
   dMid['llm-pi-ai'].providers.myOwn = { api: 'openai-completions', baseURL: 'https://own.example.test/v1' };
   fs.writeFileSync(dshFile, JSON.stringify(dMid, null, 2));
 
@@ -294,6 +297,9 @@ test('external-cli-proxy keeps untouched byte-exact contract and active proxy st
   assert.match(fs.readFileSync(path.join(wrapDir, 'hubh-dsh.cmd'), 'utf8'), /--patch "%~dp0hubh-dsh-patch\.yaml"/);
   const dshPatch = JSON.parse(fs.readFileSync(path.join(wrapDir, 'hubh-dsh-patch.yaml'), 'utf8'));
   assert.equal(dshPatch[0].id, 'llm-pi-ai');
+  const wrappedModels = dshPatch[0].config.providers['company-proxy'].models;
+  assert.ok(wrappedModels.length);
+  for (const model of wrappedModels) assert.deepEqual(model.input, ['text', 'image']);
   assert.equal(dshPatch[0].config.providers['company-proxy'].baseURL, 'http://127.0.0.1:18765/v1');
 
   // Case A (P1-2): Broken TOML in config.toml during syncExternalCli throws BEFORE touching untouched settings.json,

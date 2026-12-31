@@ -399,12 +399,14 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
     config.unifiedTools !== false && opts.dshCardAcp && opts.dshCliRuntime && !opts.assistantMcpServers &&
     (() => {
       try {
-        return require('./dsh-session-tools').sessionFactory(baseEnv,opts.cwd,mcpServers,dataDir,message=>{
+        return require('./dsh-session-tools').sessionFactory(baseEnv,opts.cwd,mcpServers,dataDir,(message,kind)=>{
           probeSessionTools.warning = message;
-          probeSessionTools.notify?.(message);
+          probeSessionTools.warningKind = kind;
+          probeSessionTools.notify?.(message,kind);
         },'dsh',undefined,opts.toolSourceRoots);
       } catch {
         probeSessionTools.warning = 'DSH 工具入口暂不可用，发送下一条消息时自动重试。';
+        probeSessionTools.warningKind = null;
         probeSessionTools.notify?.(probeSessionTools.warning);
         return null;
       }

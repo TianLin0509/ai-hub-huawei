@@ -102,8 +102,10 @@ class SessionTools extends McpGateway {
     if(commit)this.#calls.set(session,{definition,args,count:same?2:1});
     return false;
   }
-  constructor({load, cwd, env, exclude,consent,inheritUserEnv,agent}) {
+  constructor({load, cwd, env, exclude,consent,inheritUserEnv,agent,connectionNotice}) {
     super({log:()=>{}});
+    this.connectionNotice=connectionNotice;
+    this.failedServices=new Map();
     if(agent==='dsh')this.#calls=new WeakMap();
     this.load = load;
     this.consent=consent;
@@ -177,11 +179,26 @@ class SessionTools extends McpGateway {
       for(const [id,up] of this.upstreams) if(up.entry===entry) {
         up.closed=true; up.stop('disabled'); this.upstreams.delete(id);
       }
+      this.clearConnectionNotice(entry);
       this.entries.delete(key);
       this.cache?.delete(key);
     }
     this.targets=available;
     return issues;
+  }
+  clearConnectionNotice(entry) {
+    if(!this.failedServices.delete(entry))return;
+    this.connectionNotice?.([...this.failedServices.values()].at(-1)||'');
+  }
+  connectionError(entry,id,text,reply) {
+    if(!this.connectionNotice || !entry)return content(id,text,true);
+    const message='服务「'+entry.name+'」'+text;
+    if(!reply.done && !this.closed && this.entries.get(entry.key)===entry){
+      this.failedServices.delete(entry);
+      this.failedServices.set(entry,message);
+      this.connectionNotice(message);
+    }
+    return content(id,message,true);
   }
   describeInvocation(input) {
     const {server,tool,args}=input||{};
@@ -216,6 +233,7 @@ class SessionTools extends McpGateway {
     if (method==='tools/list') return result(id,{tools});
     if (method!=='tools/call' || !this.sessions.has(sid)) return invalid(id);
     if(this.blocked?.())return content(id,'当前会话状态不允许启动或调用外接工具。',true);
+    let connecting,up;
     try {
       const issues=this.refresh();
       const {server,tool,args}=params.arguments||{};
@@ -264,7 +282,8 @@ class SessionTools extends McpGateway {
         return content(id,'服务配置已变化，请重新查找。',true);
       if (connect) upstream.startConsent.accept();
       if(upstream.remote)return await this.requestHttp(upstream,sid,reply,id,intent,decision,args);
-      const up=this._upstream(upstream,sid);
+      connecting=upstream;
+      up=this._upstream(upstream,sid);
       await up.ensure();
       if(connect || !up.checkedCatalog || up.checkedCatalog!==upstream.catalog){
         const before=upstream.catalog;
@@ -295,16 +314,26 @@ class SessionTools extends McpGateway {
         if(!isDeepStrictEqual(upstream.catalog,list))
           return content(id,'工具已变化，请重新查找。',true);
         up.checkedCatalog=upstream.catalog;
+        this.clearConnectionNotice(upstream);
         if(connect)return content(id,list);
       }
       if(this.blocked?.()||!upstream.catalog?.includes(definition))return content(id,'工具已变化，请重新查找。',true);
       if(this.repeated(sid,definition,args,true))return repeatError(id);
       if(decision==='always')upstream.allowed.add(definition);
+      connecting=null;
       const response=await super._request(upstream,sid,{jsonrpc:'2.0',id,method,params:{name:tool,arguments:args}},reply);
       if (response.error) return content(id,'工具调用失败，请检查服务后重试。',true);
       return response;
     } catch {
       // The native command, its stderr and YAML errors can all contain secrets.
+      if(connecting && this.connectionNotice){
+        const wait=Math.ceil(((up?.coolUntil||0)-this.now())/1000);
+        const cause=up?.proc?'未能获取工具清单，请检查服务配置':'启动失败，请检查启动命令和环境变量';
+        // The notice can outlive the cooldown. Show the actual local deadline,
+        // rounded up so retrying at that second never hits the old cooldown.
+        const until=wait>0 ? new Date(Math.ceil(up.coolUntil/1000)*1000).toTimeString().slice(0,8) : '';
+        return this.connectionError(connecting,id,cause+(until?'。'+until+' 起可重试（本次还需等 '+wait+' 秒）。':'后重试。'),reply);
+      }
       return content(id,'无法连接工具，请检查启动命令和所需的环境变量。',true);
     }
   }
@@ -319,9 +348,9 @@ class SessionTools extends McpGateway {
           entry.allowed?.clear();
         },this.httpEnv);
       } catch(error) {
-        return content(id,error?.code==='MCP_UNSUPPORTED_PROXY'
+        return this.connectionError(entry,id,error?.code==='MCP_UNSUPPORTED_PROXY'
           ? '当前代理类型不支持，请使用 HTTP 或 HTTPS 代理。'
-          : '未能连接远程工具，请在资源页检查地址和凭据。',true);
+          : '未能连接远程工具，请在资源页检查地址和凭据。',reply);
       }
       client.entry=entry;client.sid=sid;
       this.httpClients.set(key,client);
@@ -357,6 +386,7 @@ class SessionTools extends McpGateway {
           entry.catalog=list;entry.allowed=new Set();
         }
         client.checkedCatalog=entry.catalog;
+        this.clearConnectionNotice(entry);
         if(intent.connect)return content(id,list);
       }
       this.refresh();
@@ -365,11 +395,17 @@ class SessionTools extends McpGateway {
       if(decision==='always')entry.allowed.add(intent.definition);
       dispatched=true;
       const value=await client.send('tools/call',{name:intent.definition.name,arguments:args},this.callTimeoutMs,request);
+      if(valid())this.clearConnectionNotice(entry);
       return valid()?result(id,value):invalid(id);
     }catch(error){
-      if(error?.code==='MCP_LOGIN_REQUIRED')return content(id,require('./mcp-http-client').loginNotice,true);
-      return content(id,dispatched?'远程工具结果未知，可能已经执行。请先核对结果，不要直接重试。':
-        '未能连接远程工具，请在资源页检查地址和凭据。',true);
+      if(error?.code==='MCP_LOGIN_REQUIRED')return this.connectionError(entry,id,
+        (this.connectionNotice?'连接失败，':'')+require('./mcp-http-client').loginNotice+(this.connectionNotice?'，请先完成登录。':''),reply);
+      if(dispatched){
+        const unknown='远程工具结果未知，可能已经执行。请先核对结果，不要直接重试。';
+        return aborted ? content(id,unknown,true) : this.connectionError(entry,id,unknown,reply);
+      }
+      if(aborted)return invalid(id);
+      return this.connectionError(entry,id,'未能连接远程工具，请在资源页检查地址和凭据。',reply);
     }finally{
       this.httpRequests.delete(request);
       if(!--client.active&&!client.closed){
@@ -426,12 +462,12 @@ function sessionFactory(env,cwd,existing,dataDir,notice=()=>{},agent='dsh',Gatew
   const exclude=new Set(existing.map(s=>s.name.toLowerCase()));
   if(!home || !path.isAbsolute(home) || !cwd || exclude.has('hubtools'))return null;
   const roots=sourceRoots?.env || {USERPROFILE:profile,CODEX_HOME:envGet(env,'CODEX_HOME'),CLAUDE_CONFIG_DIR:envGet(env,'CLAUDE_CONFIG_DIR')};
-  const load=()=>{
+  const load=(report=notice)=>{
     const result=resolveTools({agent,env:roots,home,dataDir,inheritUserEnv:sourceRoots?.inheritUserEnv===true});
     const files=result.issues.filter(issue=>issue.reason==='read' &&
       ['shared','web','desktop'].includes(issue.source)).map(({source})=>
       path.join(home,source==='shared'?'':path.join('profiles',source),'cordis.patch.yml'));
-    notice(files.length ? 'DSH 工具配置读取失败：'+files.join('、')+'。修正后发送消息自动重试。' : '');
+    report(files.length ? 'DSH 工具配置读取失败：'+files.join('、')+'。修正后发送消息自动重试。' : '');
     return result;
   };
   const {servers}=load();
@@ -443,6 +479,20 @@ function sessionFactory(env,cwd,existing,dataDir,notice=()=>{},agent='dsh',Gatew
     // YAML aliases may form cycles. Ignore invalid entries here, refresh reports them.
     try {consent(name,row);} catch(error){if(!(error instanceof TypeError || error instanceof RangeError))throw error;}
   }
-  return ()=>new Gateway({load,cwd,env,exclude,consent,agent,inheritUserEnv:sourceRoots?.inheritUserEnv===true});
+  return ()=>{
+    const options={load:()=>load(),cwd,env,exclude,consent,agent,inheritUserEnv:sourceRoots?.inheritUserEnv===true};
+    if(agent==='dsh'){
+      let configWarning='',connectionWarning='';
+      options.load=()=>load(message=>{
+        configWarning=message;
+        notice(connectionWarning||message,connectionWarning ? 'dsh-tool-connection' : null);
+      });
+      options.connectionNotice=message=>{
+        connectionWarning=message;
+        notice(message||configWarning,message ? 'dsh-tool-connection' : null);
+      };
+    }
+    return new Gateway(options);
+  };
 }
 module.exports={sessionFactory,SessionTools};

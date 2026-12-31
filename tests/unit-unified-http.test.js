@@ -30,6 +30,8 @@ async function setup(t){
     if(req.url==='/challenge')return res.writeHead(403,{'WWW-Authenticate':'Bearer realm="private-realm"'}).end();
     if(req.url==='/gate'&&method==='initialize')await gate;
     if(req.url==='/slow'&&method==='tools/call')return;
+    if(req.url==='/drop' && method==='tools/call' && events.filter(e=>e.method===method).length===1)
+      return res.destroy();
     if(req.url==='/redirect'){res.writeHead(307,{location:'/blocked'}).end();return;}
     if(!id){res.writeHead(202).end();return;}
     let result;
@@ -68,7 +70,7 @@ for(const route of ['/login','/challenge'])test('远程服务要求授权时工�
   const ctx=await setup(t);
   ctx.write(route);
   assignTools(ctx,[{name:'demo',source:'claude',enabled:true}],'dsh');
-  const gw=sessionFactory(ctx.env,ctx.root,[],ctx.dataDir)();
+  const notices=[]; const gw=sessionFactory(ctx.env,ctx.root,[],ctx.dataDir,m=>notices.push(m))();
   t.after(()=>gw.dispose());
   let sid;
   const reply={setHeader(k,v){sid=v;},onAbort(){}};
@@ -77,6 +79,8 @@ for(const route of ['/login','/challenge'])test('远程服务要求授权时工�
     params:{name:'discover',arguments:{server:'demo'}}},reply);
   const view=preview(ctx);
   assert.match(result.result.content[0].text,/这个服务需要登录授权/);
+  assert.match(notices.at(-1),/demo.*登录授权/);
+  assert.doesNotMatch(JSON.stringify(notices),/private-|demo-value|127\.0\.0/);
   assert.equal(view.rows.find(r=>r.name==='demo').notice,'这个服务需要登录授权');
   assert.doesNotMatch(JSON.stringify([result,view]),/private-|demo-value|127\.0\.0/);
   ctx.write('/mcp');
@@ -128,6 +132,28 @@ test('拒绝重定向、URL 用户密码和协议头覆盖',async t=>{
   await assert.rejects(new HttpClient(cfg,()=>{}).ensure());
   assert.deepEqual(events.map(e=>e.route),['/redirect']);
 });
+test('远程执行中断线，卡片提示先核对结果，不重试，后续成功清除',async t=>{
+  const ctx=await setup(t), notices=[];
+  ctx.write('/drop');
+  assignTools(ctx,[{name:'demo',source:'claude',enabled:true}],'dsh');
+  const gw=sessionFactory(ctx.env,ctx.root,[],ctx.dataDir,m=>notices.push(m))();
+  t.after(()=>gw.dispose());
+  gw.authorize=()=>true;
+  let sid;
+  const reply={setHeader(k,v){sid=v;},onAbort(){}};
+  await gw._request(gw.front,'',{id:1,method:'initialize',params:{}},reply);
+  const send=(id,name,args)=>gw._request(gw.front,sid,{id,method:'tools/call',params:{name,arguments:{server:'demo',...args}}},reply);
+  await send(2,'discover',{});
+  const failed=await send(3,'invoke',{tool:'save',args:{}});
+  assert.equal(ctx.events.filter(e=>e.method==='tools/call').length,1);
+  assert.match(notices.at(-1),/demo.*结果未知.*核对.*不要直接重试/);
+  assert.equal(failed.result.content[0].text,notices.at(-1));
+  assert.doesNotMatch(JSON.stringify(notices),/127\.0\.0|demo-value|socket|ECONN/);
+  const next=await send(4,'invoke',{tool:'save',args:{another:true}});
+  assert.equal(next.result.content[0].text,'ok');
+  assert.equal(notices.at(-1),'');
+});
+
 test('远程调用沿用网关超时，超时与主动停止都通知远端原请求编号，不重试',async t=>{
   const ctx=await setup(t);
   ctx.write('/slow');

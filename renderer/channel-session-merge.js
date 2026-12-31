@@ -6,7 +6,7 @@
 
 const CHANNEL_KEYS = ['channelPrimary', 'channel', 'channelFence', 'channelEpoch', 'channelReason', 'channelState'];
 // 属于「某一代引擎句柄」的原生元数据：换代时整体替换，不与上一代合并。
-const NATIVE_KEYS = ['runtimeBackend', 'nativeRuntime', 'nativeFeedback', 'nativeThreadChoices', 'nativeActionError',
+const NATIVE_KEYS = ['runtimeBackend', 'nativeRuntime', 'nativeFeedback', 'nativeThreadChoices', 'nativeActionError', 'nativeActionErrorKind',
   'nativeSharedControl', 'codexSharedControl'];
 
 function isStructured(session) { return session?.channelPrimary === 'structured'; }

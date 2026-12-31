@@ -137,6 +137,7 @@ test('会话环境：Claude 会话的 key 带 __gw、模型照网关表；Codex 
   assert.equal(dsh.model, 'qwen3.8-27b');
   assert.match(dsh.key, /__gw$/);
   assert.deepEqual(dsh.providerConfig.models.map(m => m.id), MODELS);
+  assert.ok(dsh.providerConfig.models.every(m => m.input === undefined));
   // 11-28 夜测：网关 GLM 常在 16384 处被截断、中途断流后 Codex 不重试——网关路线放宽，公司上游不动
   assert.ok(dsh.providerConfig.models.every(m => m.maxTokens === 32768), '网关路线 DSH 单步输出上限 32768');
   assert.match(fs.readFileSync(path.join(codexEnv.CODEX_HOME, 'config.toml'), 'utf8'), /stream_max_retries = 2/);

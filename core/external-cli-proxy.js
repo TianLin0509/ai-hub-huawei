@@ -507,6 +507,7 @@ function buildDshProviderPayload(dataDir, originUrl, token, chosenModel, context
     reasoning: 'low',
     models: ids.map(id => ({
       id,
+      input: ['text', 'image'],
       contextWindow: contextWindowOverride || pm.dshContextOf(known, id),
       maxTokens: 32768,
       reasoningEfforts: { low: 'low', medium: 'medium', high: 'high' },

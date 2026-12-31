@@ -8,6 +8,19 @@ const {
 } = require('../renderer/channel-status.js');
 
 const NOW = 10_000_000;
+
+test('外接服务连接提示不压住无响应提示，普通错误和等待审批仍优先', () => {
+  const { canCheckSilence } = require('../renderer/channel-status');
+  const s = { nativeRuntime: {state:'running', connection:'connected'}, nativeActionError:'服务「构建」启动失败' };
+  assert.equal(canCheckSilence(s), false, '不能凭文案放行');
+  s.nativeActionErrorKind = 'dsh-tool-connection';
+  assert.equal(canCheckSilence(s), true);
+  s.nativeRuntime.requests = [{id:'confirm'}];
+  assert.equal(canCheckSilence(s), false);
+  s.nativeRuntime.requests = [];
+  s.nativeRuntime.configurationError = 'bad config';
+  assert.equal(canCheckSilence(s), false);
+});
 const working = meta => ({ state: 'running', meta });
 const S = Object.freeze({ channelPrimary: 'structured' });
 

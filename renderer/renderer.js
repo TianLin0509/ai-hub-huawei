@@ -8157,7 +8157,8 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     const native = session.nativeRuntime;
     const key = nativeNotice?.tone === 'warn' ? JSON.stringify([native?.epoch, native?.turnId, native?.submission?.id, nativeNotice.text]) : '';
     if (!key) dismissedNotice = '';
-    if (key && (key === dismissedNotice || status.failure || native?.submission?.status === 'unknown' || session.nativeActionError)) nativeNotice = null;
+    const blockingError = session.nativeActionError && session.nativeActionErrorKind !== 'dsh-tool-connection';
+    if (key && (key === dismissedNotice || status.failure || native?.submission?.status === 'unknown' || blockingError)) nativeNotice = null;
     noticeClose.hidden = !nativeNotice || !key || !!wakeLine;
     if (noticeClose.dataset.key !== key) noticeClose.dataset.key = key;
     const nativeNoticeText = nativeNotice ? require('./channel-status').shortReason(nativeNotice.text) : '';
@@ -11193,6 +11194,7 @@ function requestCardIncrementalRefresh(sessionId, options = {}) {
   if (options.catchUp) state.catchUp = true;
 
   if (state.inProgress) {
+    if (options.dshFirstText) state.dshFirstText = true;
     state.queued = true;
     return true;
   }
@@ -11231,8 +11233,11 @@ function requestCardIncrementalRefresh(sessionId, options = {}) {
         state.inProgress = false;
         if (!state.queued) return;
         state.queued = false;
+        const first = state.dshFirstText;
+        state.dshFirstText = false;
         requestCardIncrementalRefresh(sessionId, {
           reason: 'queued-after-inflight',
+          force: first,
         });
       });
   }, delay);
@@ -11295,7 +11300,7 @@ ipcRenderer.on('codex-content-updated', (_e, event) => {
   const {sessionId} = event;
   markStructuredStreamEvent(sessionId);
   recordNativeContent(sessions.get(sessionId), event);
-  requestCardIncrementalRefresh(sessionId,{reason:'app-server-item'});
+  requestCardIncrementalRefresh(sessionId,{reason:'app-server-item',force:event.dshFirstText,dshFirstText:event.dshFirstText});
 });
 
 ipcRenderer.on('codex-backstage-updated', (_event, event) => {
@@ -14446,7 +14451,10 @@ ipcRenderer.on('session-updated', (_e, { session }) => {
   if (session.acpConfigOptions) local.acpConfigOptions = session.acpConfigOptions;
   if (Object.hasOwn(session,'cliRuntime')) local.cliRuntime = session.cliRuntime;
   // 终端型 ACP 会话（千问 / GLM CLI）的卡片提示也以主进程为准，重启后不留旧进程的退出提示。
-  if (Object.hasOwn(session,'nativeActionError')) local.nativeActionError = session.nativeActionError;
+  if (Object.hasOwn(session,'nativeActionError')) {
+    local.nativeActionError = session.nativeActionError;
+    local.nativeActionErrorKind = session.nativeActionErrorKind || null;
+  }
   if (Object.hasOwn(session,'claudeSwitchStatus')) local.claudeSwitchStatus = session.claudeSwitchStatus;
   if (session.codexSessionsRoot) local.codexSessionsRoot = session.codexSessionsRoot;
   if (session.codexAllowMtimeFallback) local.codexAllowMtimeFallback = true;

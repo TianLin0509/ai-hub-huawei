@@ -25,15 +25,15 @@ class DshCardSession extends AcpSession {
       const client = new HostedAcpClient(this.host, { strict: this.managedByChannel,
         createSessionTools: this.options.createSessionTools, permissionPolicy: this.options.permissionPolicy });
       const probe = this.options.probeSessionTools;
-      const notify = message => {
+      const notify = (message, kind) => {
         if (this.client !== client || this.toolWarning === message) return;
         if (this.toolWarning) this.emit('action-error-cleared',this.toolWarning);
         this.toolWarning = message;
-        if (message) this.emit('action-error',message);
+        if (message) this.emit('action-error',message,kind);
       };
       if (probe) {
         probe.notify = notify;
-        queueMicrotask(()=>notify(probe.warning || ''));
+        queueMicrotask(()=>notify(probe.warning || '',probe.warningKind));
       }
       client.on('dsh-steer', message => {
         if (this.client !== client || !this.active || this.closed) return;
@@ -91,7 +91,10 @@ class DshCardSession extends AcpSession {
     if (thinking) item.summary = [item.text];
     this.items.set(id, item);
     this.contentRevision++;
-    this.emit('items');
+    if (!thinking && chunk.text && !live.firstTextSent) {
+      live.firstTextSent = true;
+      this.emit('items', { dshFirstText: true });
+    } else this.emit('items');
   }
 
   queueControls(record) {

@@ -212,7 +212,8 @@ function hasOwnWatch(session) {
 function canCheckSilence(session) {
   const r = session?.nativeRuntime;
   const error = session?.nativeActionError;
-  return !hasOwnWatch(session) && (!error || require('../core/native-action-notice').noticeKind(error) === 'info') &&
+  return !hasOwnWatch(session) && (!error || session?.nativeActionErrorKind === 'dsh-tool-connection' ||
+    require('../core/native-action-notice').noticeKind(error) === 'info') &&
     !r?.configurationError && !r?.cancellation && !r?.requests?.length &&
     (r?.submission?.status !== 'unknown' || (r.progressAfterUnknown && r.progressAfterUnknown === r.submission.id)) &&
     (!r?.state || r.state === 'running') &&

@@ -45,6 +45,25 @@ const frame = (sessionId, f, at = Date.now()) => ({ type: 'stream', sessionId, a
 const delta = (attemptId, text, type = 'text-delta') => ({ type: 'chunk', attemptId, chunk: { type, text } });
 const liveItems = session => [...session.items.values()].filter(i => i.live);
 
+test('每轮首段正文立即通知，思考、空帧和同轮后续工具步骤不抢刷新', async t => {
+  const { session, host, prompt } = setup();
+  t.after(() => { prompt.resolve({ stopReason: 'end_turn' }); session.kill(); host.stop(); });
+  await session.start();
+  session._send('写三行').catch(() => {});
+  await wait(5);
+  const events = [];
+  session.on('items', info => events.push(info?.dshFirstText === true));
+  const send = f => session.client.emit('stream', frame(session.threadId, f));
+  for (const key of ['a', 'b']) {
+    send({ type: 'start', attemptId: key });
+    send(delta(key, '想想', 'reasoning-delta'));
+    send(delta(key, ''));
+    send(delta(key, '首'));
+    send(delta(key, '段'));
+  }
+  assert.deepEqual(events, [false, false, true, false, false, false, false, false]);
+});
+
 test('回合中按增量帧逐字显示；整段 chunk 到达后临时文本删掉、以整段为准', async () => {
   const { fake, host, session, prompt } = setup();
   await session.start();

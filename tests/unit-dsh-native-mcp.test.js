@@ -233,3 +233,53 @@ test('Windows 混合大小写的 DSH 目录仍读取其中的停用项和个人�
   assert.equal(require('../core/skill-plaza/dsh-target').personalSkillRoots(env,'').dshHome,custom.root);
   assert.equal(typeof require('../core/dsh-session-tools').sessionFactory({UserProfile:profile.root},custom.root,[]),'function');
 });
+
+test('两个服务连接失败，最新一个恢复后仍显示另一个，最后恢复才清空',async t=>{
+  const {root,write}=fixture(t), seen=[];
+  write('shared',server('first')+server('second'));
+  const gw=require('../core/dsh-session-tools').sessionFactory({DSH_HOME:root},root,[],null,(message,kind)=>seen.push({message,kind}))();
+  t.after(()=>gw.dispose());
+  gw.spawn=()=>{throw Error('failed');};
+  gw.authorize=()=>true;
+  gw.sessions.set('a',{key:gw.front.key,streams:new Set()});
+  for(const name of ['first','second']){
+    await gw._request(gw.front,'a',{id:1,method:'tools/call',params:{name:'invoke',arguments:{server:name}}},{onAbort(){}});
+    assert.match(seen.at(-1).message,new RegExp(name));
+  }
+  const entries=[...gw.entries.values()];
+  gw.clearConnectionNotice(entries.find(e=>e.name==='second'));
+  assert.match(seen.at(-1).message,/first/);
+  assert.equal(seen.at(-1).kind,'dsh-tool-connection');
+  gw.clearConnectionNotice(entries.find(e=>e.name==='first'));
+  assert.equal(seen.at(-1).message,'');
+  assert.ok(!seen.at(-1).kind);
+});
+
+test('服务启动失败直接提示名称和剩余秒数，不回显命令，停用即清除',async t=>{
+  const {root,write}=fixture(t), seen=[];
+  write('shared',server('build-check'));
+  const gw=require('../core/dsh-session-tools').sessionFactory({DSH_HOME:root},root,[],null,m=>seen.push(m))();
+  t.after(()=>gw.dispose());
+  let now=Date.now(), starts=0;
+  gw.now=()=>now;
+  gw.spawn=()=>{ starts++; throw Error('secret-test-token'); };
+  gw.authorize=()=>true;
+  gw.sessions.set('a',{key:gw.front.key,streams:new Set()});
+  const run=()=>gw._request(gw.front,'a',{id:1,method:'tools/call',
+    params:{name:'invoke',arguments:{server:'build-check'}}},{onAbort(){}});
+  const first=await run();
+  assert.match(seen.at(-1),/build-check.*启动.*检查.*20 秒/);
+  const deadline=new Date(Math.ceil((now+20000)/1000)*1000).toTimeString().slice(0,8);
+  assert.ok(seen.at(-1).includes(deadline+' 起可重试'));
+  assert.equal(first.result.content[0].text,seen.at(-1));
+  now+=6500;
+  const retry=await run();
+  assert.match(seen.at(-1),/build-check.*14 秒/);
+  assert.ok(seen.at(-1).includes(deadline+' 起可重试'));
+  assert.equal(retry.result.content[0].text,seen.at(-1));
+  assert.doesNotMatch(JSON.stringify([seen,first,retry]),/secret-test-token|fake-private-argument/);
+  assert.equal(starts,1);
+  write('shared','[]');
+  gw.refresh();
+  assert.equal(seen.at(-1),'');
+});

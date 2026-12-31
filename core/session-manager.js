@@ -4757,23 +4757,32 @@ class SessionManager extends EventEmitter {
         this.emit('codex-lifecycle',event);
       });
       let contentTimer=null;
-      ptyProcess.on('items',()=>{
+      const notifyContent = first => {
+        contentTimer=null;
+        if(this.sessions.get(id)?.pty===ptyProcess)this.emit('codex-content-updated',
+          {sessionId:id,threadId:ptyProcess.threadId,turnId:ptyProcess.runtime.turnId,
+            epoch:ptyProcess.runtime.epoch,revision:ptyProcess.contentRevision,
+            ...(first ? {dshFirstText:true} : {})});
+      };
+      ptyProcess.on('items',event=>{
+        if ((structuredDshCard || isDshCard) && event?.dshFirstText) {
+          if(contentTimer)clearTimeout(contentTimer);
+          notifyContent(true);
+          return;
+        }
         if(contentTimer)return;
-        contentTimer=setTimeout(()=>{
-          contentTimer=null;
-          if(this.sessions.get(id)?.pty===ptyProcess)this.emit('codex-content-updated',
-            {sessionId:id,threadId:ptyProcess.threadId,turnId:ptyProcess.runtime.turnId,
-              epoch:ptyProcess.runtime.epoch,revision:ptyProcess.contentRevision});
-        },80);
+        contentTimer=setTimeout(notifyContent,80);
         contentTimer.unref?.();
       });
       ptyProcess.once('exit',()=>{if(contentTimer)clearTimeout(contentTimer);contentTimer=null;});
-      ptyProcess.on('action-error', message => {
+      ptyProcess.on('action-error', (message, kind) => {
+        if (structuredDshCard || isDshCard) info.dshConnectionWarning = kind === 'dsh-tool-connection' ? message : null;
         info.nativeActionError = message; publish();
       });
       // 轮次结束后收起本轮的断线 / 结果不明提示（core/codeagent-serve-session.js clearTurnNotices）；换成别的提示了就不动。
       ptyProcess.on('action-error-cleared', message => {
         if (info.nativeActionError !== message) return;
+        if (structuredDshCard || isDshCard) info.dshConnectionWarning = null;
         info.nativeActionError = null; publish();
       });
       ptyProcess.on('diagnostic', message => console.warn('[codex-native]',id,message));
@@ -7337,6 +7346,7 @@ ${treeKill}
       ...(['none', 'all'].includes(info.codeagentTools) ? { codeagentTools: info.codeagentTools } : {}),
       // 千问 / GLM 走终端时没有 runtimeBackend，卡片提示（如 Token Plan 改道说明）也要随更新送到界面。
       ...(isAcpKind(info.kind) ? {cliRuntime:info.cliRuntime||null,nativeActionError:info.nativeActionError || null} : {}),
+      ...(info.dshConnectionWarning && info.dshConnectionWarning === info.nativeActionError ? {nativeActionErrorKind:'dsh-tool-connection'} : {}),
       ...(isCodeAgentKind(info.kind) ? { codeagentRunMode: info.codeagentRunMode === 'serve' ? 'serve' : 'pty',
         // 用户手动 /welink 连上了 WeLink 个人助手：卡片显示小标、免闲置休眠。显式给 false，断开后 renderer 合并才会清掉。
         welinkLinked: !!(this.welinkLinkedLookup && this.welinkLinkedLookup(info.id)) } : {}),
