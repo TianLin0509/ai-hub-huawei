@@ -6,6 +6,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { dshTurnStatus, dshStopStatus, dshFailureText, BLOCKED_TEXT, UNKNOWN_TEXT } = require('../core/dsh-turn-outcome');
+test('输入过长时说明怎么继续，不复述服务返回的附加信息',()=>{
+  const reason=dshFailureText('400: {"message":"Input too long ERRLIMIT71"}');
+  assert.match(reason,/过长.*缩短/);
+  assert.doesNotMatch(reason,/ERRLIMIT71/);
+  for (const text of ['prompt is too long','too many input tokens','input token is too long','Range of input length should be [1, 8192]'])
+    assert.match(dshFailureText(text),/上下文过长.*缩短/);
+});
 
 function runTurn(reason) {
   const { DshCliSession } = require('../core/dsh-cli-session');

@@ -5,6 +5,9 @@ const fs = require('node:fs'), os = require('node:os'), path = require('node:pat
 const { analyze } = require('../core/company-assistant/annual-badges');
 const { createBadgesHandler } = require('../main/ipc/annual-badges');
 const { fixture } = require('./fixtures/annual-badges');
+// 固定到 2026 年：样本和被测代码都按 Date.now() 取时间，年度徽章 1 月统计上一年、2 月起统计当年，用真实时钟会跨年失效。
+const realNow = Date.now, SHIFT = Date.UTC(2026, 10, 1) - realNow();
+Date.now = () => realNow() + SHIFT;
 const { workSummary } = require('../renderer/annual-badges');
 test('strength must match the denominator and the evidence', () => {
   const rare = { count:40, peers:10, action:2, goal:1, missing:2 };

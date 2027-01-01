@@ -1,14 +1,45 @@
 // Separate Node IPC keeps review responses out of the model's text and ACP stdio.
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 export const name = 'hub-dsh-plan';
 export const inject = ['agents'];
 
-export function apply(ctx) {
+// Keep module lookup out of the long-lived Hub process. The optional
+// question tool lives beside DSH, including inside the desktop archive.
+export async function loadQuestions(entry) {
+  if (!entry) return;
+  try {
+    const target=createRequire(entry).resolve('@deepseek-ai/dsh-tool-ask-user');
+    return await import(pathToFileURL(target).href);
+  } catch (error) {
+    if (!['MODULE_NOT_FOUND','ERR_MODULE_NOT_FOUND','ERR_PACKAGE_PATH_NOT_EXPORTED'].includes(error.code))
+      console.warn('DSH 提问工具不可用，将使用文字提问');
+  }
+}
+
+export async function apply(ctx, config = {}) {
   if (typeof process.send !== 'function') return;
-  ctx.inject(['planMode'], scope => install(scope, process));
+  const questions=await loadQuestions(config.dshEntry);
+  ctx.inject(['planMode'], scope => {
+    install(scope, process);
+    if (questions?.apply) scope.plugin(questions,{mode:'timed', timeout:-1});
+  });
 }
 
 export function install(ctx, channel) {
+  let questionService;
+  ctx.inject?.(['userQuestions'], scope => {
+    questionService=scope.userQuestions;
+    scope.effect(()=>()=>{questionService=undefined;});
+  });
+  const compactions = new Map();
+  // Older runtimes may have plan mode but no manual compaction service.
+  let compressor;
+  ctx.inject?.(['compaction'], scope => {
+    compressor=scope.compaction;
+    scope.effect(()=>()=>{compressor=undefined;});
+  });
   const pending = new Map();
   // Only an open root turn can receive steering. The token prevents a delayed
   // click from waking an idle agent or injecting into its next turn.
@@ -91,10 +122,31 @@ export function install(ctx, channel) {
     return next();
   }, {global:true});
   function disconnect() {
+    for (const {controller} of compactions.values()) controller.abort();
+    compactions.clear();
     for (const finish of pending.values()) finish(null);
   }
   function message(m) {
     if (m?.hub !== 'dsh-plan') return;
+    if (m.type === 'abortCompact') {
+      const task=compactions.get(m.id);
+      if (task && task.sessionId===m.sessionId) task.controller.abort();
+      return;
+    }
+    if (m.type === 'compact') {
+      const {id,sessionId}=m;
+      const controller=new AbortController();
+      compactions.set(id,{sessionId,controller});
+      Promise.resolve().then(async()=>{
+        const agent=ctx.agents.get(sessionId);
+        if (!agent || agent.session.header?.origin==='subagent' || !compressor?.compactNow) return -1;
+        const result=await compressor.compactNow(agent,controller.signal,id);
+        return result===null ? 0 : result.shadowedSeqs.length;
+      }).catch(()=>-1).then(count=>{
+        if (compactions.delete(id)) send({type:'compacted',sessionId,id,count});
+      });
+      return;
+    }
     if (m.type === 'steer') {
       const {id, sessionId, token, text} = m;
       const turn = turns.get(sessionId);
@@ -138,6 +190,40 @@ export function install(ctx, channel) {
   ctx.on('user-questions/request', (request, next) => {
     const q = request.questions?.length === 1 && request.questions[0];
     const session = request.agent?.session;
+    if (session && session.header?.origin !== 'subagent' && channel.connected &&
+        request.questions?.length && request.questions.every(item => !item.intent)) {
+      const id=randomUUID(), sessionId=String(session.id);
+      return new Promise((resolve,reject) => {
+        const abort=()=>finish(null);
+        // Keep the original turn while this UI owns the native timed wait.
+        // DSH suspends its countdown until the attached stream closes.
+        const hold=new AbortController();
+        function finish(m) {
+          if (!pending.has(id) || (m && m.sessionId !== sessionId)) return;
+          pending.delete(id);
+          hold.abort();
+          request.signal?.removeEventListener('abort',abort);
+          if (!m) send({type:'cancelled',id,sessionId});
+          if (!m?.answers || request.signal?.aborted)
+            return reject(new Error('用户提问已取消'));
+          resolve({answers:m.answers});
+        }
+        pending.set(id,finish);
+        if (request.signal?.aborted) return abort();
+        request.signal?.addEventListener('abort',abort,{once:true});
+        if (request.wait?.timed) {
+          const attach=async()=>{
+            for await (const frame of questionService.attachWait(request.agent,request.wait.callId,hold.signal)) {
+              if (hold.signal.aborted) return;
+              // Draining the stream keeps the claim alive until the answer.
+            }
+            if (!hold.signal.aborted) abort();
+          };
+          attach().catch(abort);
+        }
+        send({type:'question',id,sessionId,questions:request.questions});
+      });
+    }
     if (!session || session.header?.origin === 'subagent' || q?.intent?.kind !== 'plan-review'
         || !channel.connected || !q.intent.approve || !q.detail) return next();
     const id = randomUUID(), sessionId = String(session.id);

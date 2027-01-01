@@ -164,7 +164,10 @@
 /* 提问的候选项：小圆角选项，点了填进上面的输入框。 */
 :root body .codex-native-controls .codex-native-request button.native-choice {
   height: 24px; margin: 4px 4px 0 0; padding: 0 10px; border-radius: var(--radius-pill, 999px);
-  background: var(--surface-sunken, #f1f4f7); border-color: var(--border-subtle, #e5e9ee); font-weight: 400; line-height: 22px;
+  font-weight: 400; line-height: 22px;
+}
+:root body .codex-native-controls .codex-native-request button.native-choice:not([aria-pressed="true"]) {
+  background: var(--surface-sunken, #f1f4f7); border-color: var(--border-subtle, #e5e9ee);
 }
 /* 卡片右上角的「收起」（ESC 同效）：小字，收成一行「等你处理」，不替用户作答。 */
 :root body .codex-native-controls .codex-native-request > button.native-card-fold {

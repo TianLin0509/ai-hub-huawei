@@ -7,6 +7,15 @@ const { createNativeStrip, toggleClass, bindEscapeClose, createFoldButton, creat
 const { noticeKind } = require('../core/native-action-notice');
 const { clipTip } = require('./hub-tooltip.js');
 const { NO_REPLY, INTERRUPTED, warningText, isTurnNotice } = require('../core/session-warning');
+// Preserve only live question drafts when switching sessions. Never persist answers.
+const questionDrafts = new Map();
+function pruneQuestionDrafts(sessionId, runtime) {
+  for (const key of questionDrafts.keys()) {
+    const [owner, epoch, id]=JSON.parse(key);
+    if (owner===sessionId && (epoch!==runtime?.epoch || !runtime?.requests?.some(r=>r.id===id)))
+      questionDrafts.delete(key);
+  }
+}
 const NEVER_KEY = 'hub.nativeNotice.never';
 
 // Each form is bound to one server request and transport epoch. A state repaint
@@ -179,6 +188,73 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
       for (const option of p.options || []) button(optionLabel(option),
         () => reply({outcome:{outcome:'selected',optionId:option.optionId}}), option.optionId === primaryId ? 'primary' : '', option.kind || '');
       button('取消', () => reply({outcome:{outcome:'cancelled'}}), 'quiet');
+    } else if (request.method === 'elicitation/create' && p.dshQuestions && String(request.id).startsWith('dsh-plan:')) {
+      const t=require('../core/i18n').t; // label 内是问题原文，整页翻译会跳过，这里的界面文字自己取词
+      form.append(node('strong','DSH 需要你的回答'));
+      const key=JSON.stringify([sessionId,epoch,request.id]);
+      let draft=questionDrafts.get(key);
+      if (!draft) {
+        draft=p.dshQuestions.map(()=>({selected:new Set(),text:''}));
+        questionDrafts.set(key,draft);
+      }
+      const fields=p.dshQuestions.map((q,index)=>{
+        const label=node('label',q.question+(q.multiSelect?t('（可多选）'):''));
+        const input=node('textarea');
+        input.rows=2;
+        label.dataset.i18nSkip='';
+        input.placeholder=t('自己填写');
+        const field=draft[index];
+        input.value=field.text;
+        input.setAttribute('aria-label',q.question);
+        label.append(input);
+        form.append(label);
+        const selected=field.selected, buttons=[];
+        for (const option of q.options || []) {
+          const choice=node('button',option.label,'native-choice');
+          choice.type='button';
+          choice.title=option.description || '';
+          choice.setAttribute('aria-pressed','false');
+          choice.dataset.i18nSkip='';
+          buttons.push([choice,option.label]);
+          choice.addEventListener('click',()=>{
+            const add=!selected.has(option.label);
+            if (!q.multiSelect) { selected.clear(); field.text=input.value=''; }
+            if (add) selected.add(option.label);
+            else selected.delete(option.label);
+            update();
+          });
+          form.append(choice);
+        }
+        function update() {
+          for (const [b,value] of buttons) {
+            const on=selected.has(value);
+            b.setAttribute('aria-pressed',String(on));
+            b.classList.toggle('is-primary',on);
+          }
+        }
+        update();
+        input.addEventListener('input',()=>{field.text=input.value;if (!q.multiSelect) {selected.clear();update();}});
+        return {input,selected};
+      });
+      const submit=node('button','提交回答','is-primary');
+      submit.type='submit';
+      controls.append(submit);
+      button('取消',()=>reply({action:'cancel'}),'quiet');
+      form.addEventListener('submit',event=>{
+        event.preventDefault();
+        if (submit.disabled) return;
+        const content={};
+        for (const [i,{input,selected}] of fields.entries()) {
+          if (selected.size) content['s'+i]=[...selected];
+          if (input.value.trim()) content['t'+i]=input.value;
+          if (!selected.size && !input.value.trim()) {
+            error.textContent='请选择选项或自己填写回答';
+            input.focus();
+            return;
+          }
+        }
+        reply({action:'accept',content});
+      });
     } else if (request.method === 'elicitation/create' && p.dshPlanReview && String(request.id).startsWith('dsh-plan:')) {
       const plan = node('p',p.message);
       Object.assign(plan.style, { whiteSpace:'pre-wrap', overflowWrap:'anywhere', maxHeight:'24vh', overflowY:'auto' });
@@ -460,6 +536,7 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     signature = next;
     // Reuse the actual form nodes. Resolving another request must preserve
     // focus, secret answers, draft text and a reply already in flight.
+    if (runtime) pruneQuestionDrafts(sessionId,runtime);
     const keep = new Set(requests.map(r => JSON.stringify([runtime.epoch,r.id])));
     for (const key of [...forms.keys()]) if (!keep.has(key)) { forms.delete(key); folded.delete(key); foldedStrips.delete(key); }
     const children = [];
@@ -693,4 +770,4 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
   }
   return { element, update, dispose };
 }
-module.exports = { createCodexNativeControls };
+module.exports = { createCodexNativeControls, pruneQuestionDrafts };

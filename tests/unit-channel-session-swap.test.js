@@ -24,6 +24,7 @@ function globals(sessions, calls) {
   const noop = () => {};
   return {
     sessions, require: rendererRequire, queueMicrotask, console,
+    pruneQuestionDrafts: require('../renderer/codex-native-controls').pruneQuestionDrafts,
     turnCardRenderer: { refreshCardActions: noop }, nativeSessionBootstrap: { record: noop },
     sessionUpdateGate: gate.createSessionUpdateGate({ render: noop, persist: noop, telemetryPersist: noop }),
     sameSurface: gate.sameSurface, surfaceSignature: gate.surfaceSignature, persistSignature: gate.persistSignature, telemetrySignature: gate.telemetrySignature,

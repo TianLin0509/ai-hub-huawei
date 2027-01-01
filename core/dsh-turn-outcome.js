@@ -46,6 +46,8 @@ function dshFailureText(raw, { kind } = {}) {
   if (inner) text = inner.trim();
   else if (status) text = text.slice(status[0].length).trim() || text;
   text = text.replace(/\s*\[connection interrupted\]\s*/gi, ' ').trim();
+  if (/\b(?:(?:input(?: tokens?)?|prompt) (?:is )?too long|too many input tokens|range of input length should be|context_length_exceeded|maximum context length)\b/i.test(text))
+    return '上下文过长，请缩短消息或单独发送 /compact 压缩上下文后再试。';
   if (/[一-鿿]/.test(text)) return text.slice(0, 200);
   if (TRANSPORT.test(text)) return '和模型服务的连接中途断了，可以直接再发一次';
   if (TIMEOUT.test(text)) return '模型服务长时间没有回应，可以直接再发一次';

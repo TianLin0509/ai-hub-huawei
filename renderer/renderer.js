@@ -34,7 +34,7 @@ function primaryTerminalDormant() { return currentView !== 'pty' && !sessionSpli
 // 草稿写进 Main 的草稿库：原生会话和 PTY 的 Claude/Codex 会话都算（同一个 Hub 会话 id）。
 const hasDurableDraft = session => isNativeAgent(session) || isPtyAgentSession(session) || session?.channelPrimary === 'structured';
 const { recordNativeContent, promptReceipt } = require('../core/native-feedback.js');
-const { createCodexNativeControls } = require('./codex-native-controls.js');
+const { createCodexNativeControls, pruneQuestionDrafts } = require('./codex-native-controls.js');
 const pasteChips = require('./composer-paste-chips.js');
 const { createCodexBackstage } = require('./codex-backstage.js');
 const path = require('path');
@@ -8474,7 +8474,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     const nativeCommand = !slashBypass && isNativeAgent(sessions.get(sessionId)) && text.trimStart().startsWith('/');
     // DSH 在卡片里直接显示计划与确认按钮，通用命令浮层会挡住按钮。
     const dshPlanCommand = nativeCommand && /^deepseek-acp(?:-resume)?$/.test(sessions.get(sessionId)?.kind)
-      && /^\/plan(?:\s|$)/.test(text.trimStart());
+      && /^\/(?:plan|compact)(?:\s|$)/.test(text.trimStart());
     const feedbackSequence = ++commandFeedbackSequence;
     commandFeedback.clear();
     // 只撤下与这段原文相同的那条待重发；别的没发出的消息还挂着（同会话可能有好几条）。
@@ -14128,6 +14128,7 @@ ipcRenderer.on('session-suspended', (_e, { sessionId, session }) => {
     if (session?.suspendReason === 'serve-fallback') rememberComposerPickers(sessionId);
     disposeCachedTerminal(sessionId);
     nativeDraftControllers.delete(sessionId);
+    pruneQuestionDrafts(sessionId);
   }
   // CodeAgent-Lite 改回终端（suspendReason=serve-fallback）：用户正看着它时同样原地保持，新终端建好后由 session-created 挂回；
   // 已切去别处的不动画面（新会话后台接上）。
@@ -14283,6 +14284,7 @@ function finishClosedSession(sessionId) {
   }
   clearFloatingInputDraft(sessionId);
   nativeDraftControllers.delete(sessionId);
+  pruneQuestionDrafts(sessionId);
   if (_cardHistoryHydratedSid === sessionId) _cardHistoryHydratedSid = null;
   if (_turnCompleteBackfillTimers.has(sessionId)) {
     try { clearTimeout(_turnCompleteBackfillTimers.get(sessionId)); } catch {}
@@ -14414,6 +14416,7 @@ ipcRenderer.on('session-updated', (_e, { session }) => {
   if (isNativeSession(local) && session.nativeRuntime) {
     const cancellationStatus = local.nativeRuntime?.cancellation?.status;
     if (!acceptNativeSnapshot(local, session)) return;
+    pruneQuestionDrafts(local.id,local.nativeRuntime);
     if (cancellationStatus !== local.nativeRuntime?.cancellation?.status) {
       window.MeetingRoom?.refreshNativeCancellation?.(local.id);
     }

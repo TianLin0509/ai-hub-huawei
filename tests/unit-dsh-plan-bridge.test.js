@@ -19,6 +19,57 @@ function setup(){
   const prompt=text=>a.request('session/prompt',{sessionId:'a',prompt:[{type:'text',text}]});
   return {sent,calls,receive,a,b,host,prompt};
 }
+test('手动压缩使用当前会话的原生服务，不把命令当作提问',async()=>{
+  const {prompt,receive,calls,sent,a}=setup();
+  const output=[];
+  a.on('notification',m=>output.push(m.params.update.content.text));
+  const result=prompt(' /compact ');
+  assert.equal(calls.length,0,'/compact 被误发给模型');
+  const req=sent.at(-1);
+  assert.equal(req.type,'compact');
+  receive({sessionId:'b',type:'compacted',id:req.id,count:9});
+  assert.equal(output.length,0);
+  receive({type:'compacted',id:req.id,count:7});
+  assert.equal((await result).stopReason,'end_turn');
+  assert.match(output[0],/已压缩.*7/);
+  await assert.rejects(prompt('/compact 其他内容'),{notSent:true});
+  await prompt('/compactly');
+  assert.equal(calls.length,1);
+});
+test('压缩时只顺延本会话的确认，用户停止按中断收尾',async()=>{
+  const {a,b,host,prompt,sent}=setup();
+  const {DshCardSession}=require('../core/dsh-card-session');
+  const extend=client=>DshCardSession.prototype.ackStillAlive.call({host,client},null,5000);
+  const pending=prompt('/compact');
+  assert.equal(extend(a),5000);
+  assert.equal(extend(b),0);
+  host.plan.cancel(a);
+  assert.equal((await pending).stopReason,'cancelled');
+  assert.equal(sent.at(-1).type,'abortCompact');
+  assert.equal(extend(a),0);
+});
+test('压缩服务由插件按需注入，未加载时不影响原有会话',async()=>{
+  const {install}=await import('../core/dsh-plan-plugin.mjs');
+  const agent={session:{header:{}}};
+  let enable,remove;
+  const channel=Object.assign(new EventEmitter(),{connected:true,
+    send(m,cb){this.emit('result',m);cb();}});
+  install({on(){},effect(){},agents:new Map([['a',agent]]),
+    inject(keys,ready){if(keys.includes('compaction'))enable=ready;}},channel);
+  const request=sessionId=>new Promise(resolve=>{
+    channel.once('result',resolve);
+    channel.emit('message',{hub:'dsh-plan',type:'compact',sessionId,id:'test'});
+  });
+  assert.equal((await request('a')).count,-1);
+  enable({effect(fn){remove=fn();},compaction:{compactNow(current,signal){
+    assert.equal(current,agent);assert.equal(signal.aborted,false);
+    return {shadowedSeqs:[1,2]};
+  }}});
+  assert.equal((await request('a')).count,2);
+  assert.equal((await request('b')).count,-1);
+  remove();
+  assert.equal((await request('a')).count,-1);
+});
 test('计划模式只在收到本会话回执后发送任务正文，开关不发模型请求',async()=>{
   const {prompt,receive,calls,sent,a}=setup();
   const messages=[];

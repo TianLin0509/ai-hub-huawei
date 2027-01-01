@@ -115,6 +115,7 @@ function gateGlobals(counts, sessions) {
   const counts = { persist: 0, slow: 0, render: 0 };
   const native = require('../core/codex-native-runtime.js');
   const update = realListener('session-updated', { ...gateGlobals(counts, sessions), window: {}, document: { querySelectorAll: () => [] },
+    pruneQuestionDrafts: require('../renderer/codex-native-controls').pruneQuestionDrafts,
     nativeSessionBootstrap: { record() {} }, isNativeSession: native.isNativeSession, acceptNativeSnapshot: native.acceptNativeSnapshot,
     floatingInputDrafts: new Map(), clearRuntimeTruthExpiryTimer() {}, clearPtyRunningAnimationCandidate() {}, _updateStreamingIndicator() {},
     scheduleFloatingBarState() {}, codexAccountUi: require('../renderer/composer-codex-account'),

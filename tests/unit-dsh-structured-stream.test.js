@@ -45,6 +45,33 @@ const frame = (sessionId, f, at = Date.now()) => ({ type: 'stream', sessionId, a
 const delta = (attemptId, text, type = 'text-delta') => ({ type: 'chunk', attemptId, chunk: { type, text } });
 const liveItems = session => [...session.items.values()].filter(i => i.live);
 
+test('断流失败时保留最后一次有正文的尝试，不保留临时思考或重复回复',async t=>{
+  const {host,session,prompt}=setup();
+  t.after(()=>{session.kill();host.stop();});
+  await session.start();
+  const result=session._send('请给出步骤').catch(()=>{});
+  await wait(10);
+  const turnId=session.active.turnId;
+  const send=f=>session.client.emit('stream',frame(session.threadId,f));
+  for (const key of ['first','retry']) {
+    send({type:'start',attemptId:key});
+    send(delta(key,'想想','reasoning-delta'));
+    send(delta(key,'保留这一段 PART71 insufficient_quota'));
+  }
+  const saved=[];
+  const persist=session.persist.bind(session);
+  session.persist=options=>{ if(options?.appendedItem)saved.push(options.appendedItem);return persist(options); };
+  prompt.resolve({stopReason:'error'});
+  await result;
+  const turn=session.history.get(turnId);
+  assert.equal(turn.status,'failed');
+  assert.equal(turn.items.filter(i=>i.text?.includes('PART71')).length,1);
+  assert.equal(turn.items.some(i=>i.live||i.text?.includes('想想')),false);
+  assert.match(saved[0].text,/未完成/);
+  assert.doesNotMatch(session.completed.get(turnId).text,/insufficient_quota/);
+  assert.doesNotMatch(session.completed.get(turnId).answerText,/insufficient_quota/);
+});
+
 test('每轮首段正文立即通知，思考、空帧和同轮后续工具步骤不抢刷新', async t => {
   const { session, host, prompt } = setup();
   t.after(() => { prompt.resolve({ stopReason: 'end_turn' }); session.kill(); host.stop(); });
@@ -58,10 +85,11 @@ test('每轮首段正文立即通知，思考、空帧和同轮后续工具步�
     send({ type: 'start', attemptId: key });
     send(delta(key, '想想', 'reasoning-delta'));
     send(delta(key, ''));
+    send(delta(key, ' \t\n'));
     send(delta(key, '首'));
     send(delta(key, '段'));
   }
-  assert.deepEqual(events, [false, false, true, false, false, false, false, false]);
+  assert.deepEqual(events, [false, false, false, true, false, false, false, false, false, false]);
 });
 
 test('回合中按增量帧逐字显示；整段 chunk 到达后临时文本删掉、以整段为准', async () => {
@@ -597,4 +625,40 @@ test('DSH 只展示成功写入的文件差异，精简预览和历史一致', (
       if(toolPreviews) assert.equal(changes[1].input.rawInput,undefined);
     }
   } finally { host.stop(); }
+});
+
+test('DSH 普通提问在完全放行时仍等回答，超时只撤本轮指定表单',async t=>{
+  const {host,session,prompt}=setup();
+  t.after(()=>{prompt.resolve({stopReason:'cancelled'});session.kill();host.stop();});
+  await session.start();
+  const sent=session._send('选导出格式').catch(()=>{});
+  await wait(15);
+  const id='dsh-plan:ask';
+  await session.request({id,method:'elicitation/create',params:{
+    sessionId:session.threadId,dshQuestions:[{id:'format',question:'格式'}],message:'格式',
+    requestedSchema:{type:'object',properties:{t0:{type:'string'}}}
+  }});
+  assert.equal(session.runtime.requests.length,1);
+  session.client.emit('dsh-plan-cancelled','dsh-plan:old');
+  assert.equal(session.runtime.requests.length,1);
+  session.client.emit('dsh-plan-cancelled',id);
+  assert.equal(session.runtime.requests.length,0);
+  prompt.resolve({stopReason:'end_turn'});
+  await sent;
+});
+
+test('DSH 桌面版在主进程不解析提问插件，只把入口路径传到子进程', t=>{
+  const moduleApi=require('node:module');
+  const build=profileSandbox(t);
+  const resolve=moduleApi.createRequire;
+  let lookups=0;
+  t.mock.method(moduleApi,'createRequire',(...args)=>{
+    lookups++;
+    return resolve(...args);
+  });
+  const profile=build({dshCliRuntime:{inner:{desktop:true,version:'0.4.0-rc.1',nodeArgs:[],env:{}}}});
+  const plugins=profile.patch.flatMap(p=>p.insert||[]);
+  assert.equal(lookups,0);
+  assert.ok(plugins.find(p=>p.id==='hub-dsh-plan').config.dshEntry.endsWith('dsh.js'));
+  assert.ok(!plugins.some(p=>p.id==='tool-ask-user'));
 });

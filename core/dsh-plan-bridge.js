@@ -38,7 +38,30 @@ class PlanBridge {
     const {id,sessionId} = m;
     const member = this.host.members.get(sessionId);
     const entry = this.pending.get(id);
-    if (m.type === 'review') {
+    if (entry?.compact) {
+      if (m.type === 'compacted' && sessionId === entry.sessionId && member === entry.member)
+        entry.finish(m.count);
+      return;
+    }
+    if (m.type === 'question') {
+      if (entry) return;
+      const questions=m.questions;
+      if (!member || member.closed || !Array.isArray(questions) || !questions.length) {
+        this.send({type:'answer',id,sessionId,decision:'cancel'}).catch(()=>this.close());
+        return;
+      }
+      // Use indexes for form keys. Model-provided ids are opaque values.
+      const properties={};
+      questions.forEach((q,i)=>{
+        properties['t'+i]={type:'string'};
+        if (q.options?.length) properties['s'+i]={type:'array',uniqueItems:true,
+          maxItems:q.multiSelect?q.options.length:1,items:{type:'string',enum:q.options.map(o=>o.label)}};
+      });
+      this.pending.set(id,{member,sessionId,questions});
+      member.emit('request',{method:'elicitation/create',id:prefix+id,params:{
+        sessionId, message:questions[0].question, requestedSchema:{type:'object',properties},dshQuestions:questions
+      }});
+    } else if (m.type === 'review') {
       if (!member || member.closed || !m.plan || entry) {
         this.send({type:'answer',id,sessionId,decision:'cancel'}).catch(()=>this.close());
         return;
@@ -56,6 +79,31 @@ class PlanBridge {
     const {sessionId,prompt} = params;
     const text = prompt?.[0];
     const body = text?.type === 'text' ? text.text?.trimStart() : '';
+    if (!params.externalPrompt && /^\/compact(?:\s|$)/.test(body)) {
+      if (body.trim() !== '/compact' || prompt.length !== 1)
+        throw notSent('请单独发送 /compact，不要附加文字或文件。');
+      if (this.host.members.get(sessionId)!==member || member.closed) throw notSent('会话已关闭');
+      const id=randomUUID();
+      const count=await new Promise(resolve=>{
+        const finish=value=>{
+          if (!this.pending.delete(id)) return;
+          clearTimeout(timer);
+          if (value===false || value==='cancelled') this.send({type:'abortCompact',sessionId,id}).catch(()=>{});
+          resolve(value);
+        };
+        const timer=setTimeout(()=>finish(false),300000);
+        this.pending.set(id,{compact:true,member,sessionId,finish});
+        this.send({type:'compact',sessionId,id}).catch(()=>finish(false));
+      });
+      if (count==='cancelled') return {stopReason:'cancelled'};
+      if (member.closed || this.host.members.get(sessionId)!==member || this.host.client!==client)
+        throw notSent('会话已切换，未确认压缩结果。');
+      if (!Number.isSafeInteger(count) || count<0) throw notSent('未确认上下文压缩成功，请检查 DSH 版本和会话状态。');
+      member.emit('notification',{method:'session/update',params:{sessionId,update:{
+        sessionUpdate:'agent_message_chunk',content:{type:'text',text:count?'已压缩 '+count+' 条历史记录。':'暂时没有可压缩的历史记录。'}
+      }}});
+      return {stopReason:'end_turn'};
+    }
     if (params.externalPrompt || !/^\/plan(?:\s|$)/.test(body))
       return client.request('session/prompt',params,timeout);
     const task = body.slice(5).trim();
@@ -87,6 +135,13 @@ class PlanBridge {
       throw new Error('计划确认已失效');
     this.pending.delete(id);
     const content=value?.action==='accept' && value.content;
+    if (entry.questions && content) {
+      const answers=entry.questions.map((q,i)=>({
+        id:q.id,selected:content['s'+i] || [],
+        ...(content['t'+i]?.trim()?{custom:content['t'+i]}:{})
+      }));
+      return this.send({type:'answer',id,sessionId:entry.sessionId,answers});
+    }
     await this.send({type:'answer',id,sessionId:entry.sessionId,
       decision:content?.decision || 'cancel',feedback:content?.feedback});
   }
@@ -96,7 +151,7 @@ class PlanBridge {
   }
   cancel(member) {
     for (const [id,p] of this.pending) if (p.member === member) {
-      if (p.finish) p.finish(false);
+      if (p.finish) p.finish(p.compact?'cancelled':false);
       else {
         this.withdraw(id,p);
         this.send({type:'answer',id,sessionId:p.sessionId,decision:'cancel'}).catch(()=>this.close());

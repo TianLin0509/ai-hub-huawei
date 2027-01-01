@@ -91,7 +91,7 @@ class DshCardSession extends AcpSession {
     if (thinking) item.summary = [item.text];
     this.items.set(id, item);
     this.contentRevision++;
-    if (!thinking && chunk.text && !live.firstTextSent) {
+    if (!thinking && !live.firstTextSent && /\S/.test(chunk.text || '')) {
       live.firstTextSent = true;
       this.emit('items', { dshFirstText: true });
     } else this.emit('items');
@@ -196,12 +196,41 @@ class DshCardSession extends AcpSession {
     return super.notification(message);
   }
 
+  ackStillAlive(_active,ms) {
+    const pending=this.host?.plan?.pending;
+    if (pending) for (const request of pending.values())
+      if (request.compact && request.member===this.client) return ms;
+    return 0;
+  }
+
+  // Partial replies are display-only. A quota string in one must not trigger
+  // automatic rerouting and resubmission through the failure event.
+  finalText() {
+    return this.blocks().filter(b=>!b.id?.endsWith(':message:partial')).map(b=>b.text).join('\n\n');
+  }
+
   // 写到单步输出上限（max_tokens）算完成；失败时把 DSH 原文换成一行人话（core/dsh-turn-outcome.js）。
   finish(active, status, error, nativeResult) {
     this.endSteering(active);
-    if (this.live) { for (const [id, item] of this.items) if (item.live) this.items.delete(id); this.live = null; }
     const stop = nativeResult && nativeResult.stopReason;
     if (stop) status = dshStopStatus(stop);
+    if (this.live) {
+      // A transport retry may replay the same prefix. Keep only the most recent
+      // visible answer, never reasoning or a completed step (dropLive removed it).
+      let partial;
+      for (const [id,item] of this.items) if (item.live) {
+        if (item.type==='agentMessage' && item.text?.trim() && !partial?.text.startsWith(item.text)) partial=item;
+        this.items.delete(id);
+      }
+      this.live=null;
+      if (partial && status==='failed' && stop!=='refusal') {
+        const item={id:active.turnId+':message:partial',type:'agentMessage',
+          hubStartedAt:partial.hubStartedAt,hubFailureNotice:true,
+          text:'回复未完成，以下是中断前收到的部分内容。\n\n'+partial.text};
+        this.items.set(item.id,item);
+        this.persist({onlyTurn:active.turnId,appendedItem:item});
+      }
+    }
     if (status === 'failed') error = dshFailureText(stop === 'refusal' ? 'refusal' : error);
     else if (status === 'completed') error = null;
     return super.finish(active, status, error, nativeResult);
