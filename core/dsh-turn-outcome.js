@@ -55,4 +55,37 @@ function dshFailureText(raw, { kind } = {}) {
   return `DSH 调用模型失败${code}：${text.slice(0, 160)}`;
 }
 
-module.exports = { dshTurnStatus, dshStopStatus, dshFailureText, BLOCKED_TEXT, UNKNOWN_TEXT };
+// Stored errors may still contain provider diagnostics. Only fixed messages
+// may enter the reply body. Do not change the error used for runtime decisions.
+function cardFailure(error, partial, exited) {
+  // With no partial answer the existing exit notice is itself the reply.
+  if(exited) return partial ? 'DSH 后端已退出，这一轮没有完成。请先核对结果，再决定是否重发。' : '';
+  const text=String(error || '');
+  if (/上下文.{0,6}(?:太长|超|过长)|请求太大|HTTP 413\b|context_length_exceeded|maximum context length|input too long/i.test(text))
+    return '上下文过长，请缩短消息或单独发送 /compact 压缩上下文后再试。';
+  if (/内容审核|content_filter|content exists risk/i.test(text))
+    return '回复被内容审核拦下，请换个说法再试。';
+  if (/已暂停|被暂停|手动暂停/.test(text))
+    return '账号已暂停，请先恢复账号，或新建会话换一个账号。';
+  if (/本会话固定用的.{1,40}已不在号池里/.test(text))
+    return '这个会话固定用的账号已不在号池里，请新建会话重新选择账号。';
+  if (/没有 .{1,60} 的权限，本会话固定用它/.test(text))
+    return '当前账号没有此模型的权限，请新建会话选择有权限的账号。';
+  if (/HTTP 40[13]\b|登录.{0,8}(?:失效|过期)|没有.{0,8}权限/i.test(text))
+    return '模型服务拒绝了请求，请检查登录状态、模型权限和账号额度。';
+  if (/exceeded your current quota|in good standing|insufficient[_ ](?:quota|balance)|quota (?:exceeded|(?:has been )?exhausted)|额度(?:已)?(?:用尽|耗尽|用完|不足)|余额不足/i.test(text))
+    return '模型额度已用尽，请检查账号额度或更换模型后再试。';
+  if (text===BLOCKED_TEXT) return text;
+  if (partial){
+    if (TRANSPORT.test(text) || /中途(?:超时)?断开|连接中途断了|没有正常结束/.test(text))
+      return '和模型服务的连接中途断了，请先核对结果，再决定是否重发。';
+    return '请先核对结果，再决定是否重发。';
+  }
+  if (text===UNKNOWN_TEXT) return text;
+  if (text==='模型服务长时间没有回应，可以直接再发一次') return text;
+  if (TRANSPORT.test(text) || /连接中途断了|中途断开|连接失败|连不上|网络或代理不通/.test(text))
+    return '连接模型服务失败，请检查网络和服务地址后再试。';
+  return '模型请求失败，请稍后重试或查看输入框旁的详情。';
+}
+
+module.exports = { dshTurnStatus, dshStopStatus, dshFailureText, cardFailure, BLOCKED_TEXT, UNKNOWN_TEXT };

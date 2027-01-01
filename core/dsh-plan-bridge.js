@@ -75,7 +75,27 @@ class PlanBridge {
       if (m.type === 'cancelled' && !entry.finish) this.withdraw(id,entry);
     }
   }
+  publishServices(member,id,text) {
+    const sessionId=member.sessionId;
+    return new Promise(resolve=>{
+      const finish=ok=>{
+        clearTimeout(timer);
+        this.pending.delete(id);
+        resolve(ok);
+      };
+      // Older hosts may not load the plugin. Discovery still works there.
+      const timer=setTimeout(()=>finish(false),1000);
+      this.pending.set(id,{member,sessionId,finish});
+      this.send({type:'services',sessionId,id,text}).catch(()=>finish(false));
+    });
+  }
   async prompt(member,client,params,timeout) {
+    if(member.servicesReady){
+      const ready=member.servicesReady;
+      await ready;
+      if(member.closed || member.servicesReady!==ready || this.host.members.get(params.sessionId)!==member)
+        throw Object.assign(new Error('DSH 会话已切换'),{notSent:true});
+    }
     const {sessionId,prompt} = params;
     const text = prompt?.[0];
     const body = text?.type === 'text' ? text.text?.trimStart() : '';

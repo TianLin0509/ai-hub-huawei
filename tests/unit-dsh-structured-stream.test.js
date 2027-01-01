@@ -228,6 +228,24 @@ test('DSH 原生 MCP 只交给对应卡片，未配置、助手、计划模式�
   assert.equal(run().createSessionTools,undefined);
 });
 
+test('首次打开卡片时技能目录不存在，用户稍后新建的技能仍在同一挂载路径', t => {
+  const runtime={env:{}};
+  const build=profileSandbox(t, data=>{
+    runtime.env.DSH_HOME=path.join(data,'personal');
+    runtime.env.DSH_AGENTS_HOME=path.join(data,'shared');
+  },runtime);
+  const launch=build({dshCliRuntime:{inner:{version:'0.4.0-rc.2',nodeArgs:[],env:{}}}});
+  const roots=launch.patch.find(p=>p.id==='skill-filesystem')?.config;
+  assert.deepEqual(roots,{dshHome:runtime.env.DSH_HOME,agentsHome:runtime.env.DSH_AGENTS_HOME});
+  for(const home of Object.values(roots)){
+    assert.equal(fs.existsSync(home),false);
+    const dir=path.join(home,'skills','late');
+    fs.mkdirSync(dir,{recursive:true});
+    fs.writeFileSync(path.join(dir,'SKILL.md'),'---\nname: late\ndescription: late\n---\nbody');
+  }
+  assert.deepEqual(launch.built.dshSkillRoots,roots);
+});
+
 test('DSH 原生技能与市场共存，只改变技能发现，不改变凭据和历史目录', t => {
   const runtime = { env:{}, config:{} };
   let market;
@@ -269,7 +287,10 @@ test('技能市场仅为已配置的 DSH 会话追加专属根，保留默认目
   assert.deepEqual(check('unknown'), []);
   assert.deepEqual(build({}).patch.filter(p => p.id === 'skill-filesystem'), []);
   const market = check('0.3.0-rc.3');
-  assert.deepEqual(market, [{ id: 'skill-filesystem', config: { customSkillDirs: [dir] } }]);
+  const home = path.resolve(dir, '../../../..');
+  assert.deepEqual(market, [{ id: 'skill-filesystem', config: {
+    customSkillDirs: [dir], dshHome:path.join(home,'.dsh'), agentsHome:path.join(home,'.agents')
+  } }]);
   assert.equal(profileSandbox(t)({}).patch.some(p => p.id === 'skill-filesystem'), false);
 });
 

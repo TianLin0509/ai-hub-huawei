@@ -7,6 +7,39 @@ const fs = require('node:fs');
 const {sessionFactory} = require('../core/dsh-session-tools');
 const {HostedAcpClient} = require('../core/dsh-card-host');
 
+async function descriptions(t,names){
+  const {SessionTools}=require('../core/dsh-session-tools');
+  const gw=new SessionTools({agent:'dsh',cwd:os.tmpdir(),env:{},exclude:new Set(),consent:()=>({ask:false}),
+    load:()=>({issues:[],servers:new Map(names.map(name=>[name,{name,enabled:true,source:'shared',
+      options:{transport:'stdio',command:'PRIVATE',args:['PRIVATE'],env:{TOKEN:'PRIVATE'}}}]))})});
+  t.after(()=>gw.dispose());
+  await gw.connect();
+  const list=(await gw._request(gw.front,'s',{method:'tools/list'},{})).result.tools;
+  assert.doesNotMatch(JSON.stringify(list),/连接时已启用/);
+  return {list,hint:gw.serviceHint};
+}
+test('未启用服务时说明不变',async t=>{
+  const {list,hint}=await descriptions(t,[]);
+  assert.equal(hint,'');
+  assert.equal(list[1].description,'没有清单时只传 server 连接服务并返回工具清单。调用工具时传 server、tool 和 args。');
+});
+test('异常名称不伪装成可调用的其他服务，不泄露配置',async t=>{
+  const text=(await descriptions(t,['正常','危险\n名字\x00','foo\u202Ebar'])).hint;
+  assert.match(text,/"正常".*还有 2 个/);
+  assert.doesNotMatch(text,/PRIVATE|危险|foo|[\r\n\0]/);
+});
+test('超长服务名不截成错误的可调用名称',async t=>{
+  const text=(await descriptions(t,['x'.repeat(300),'ok'])).hint;
+  assert.match(text,/"ok".*还有 1 个/);
+  assert.doesNotMatch(text,/xxx/);
+});
+test('多于三十个服务时说明总长有界，遗漏数准确',async t=>{
+  const {hint}=await descriptions(t,Array.from({length:45},(_,i)=>'service-number-'+i));
+  const n=(hint.match(/"service-number-/g)||[]).length;
+  assert.ok(n>0 && n<=30 && hint.length<=512);
+  assert.ok(hint.includes('还有 '+(45-n)+' 个，用查找'));
+});
+
 async function openClient(t){
   const cwd=fs.mkdtempSync(path.join(os.tmpdir(),'dsh-tool-approval-'));
   const log=path.join(cwd,'calls');
@@ -43,6 +76,84 @@ async function openClient(t){
   await client.start();
   return {client,read,cwd,configure};
 }
+
+test('DSH 延迟工具索引只留名字时，服务名单仍只进入所属会话的系统提示',async t=>{
+  const {install}=await import('../core/dsh-plan-plugin.mjs');
+  const channel=new (require('node:events').EventEmitter)();
+  let section;
+  install({on(){},effect(){},inject(keys,ready){
+    if(keys.includes('systemPrompt'))ready({systemPrompt:{section(value){section=value;}}});
+  }},channel);
+  const {client,read,configure}=await openClient(t);
+  const proc=new (require('node:events').EventEmitter)();
+  proc.connected=channel.connected=true;
+  proc.send=(m,done)=>{channel.emit('message',m);done();};
+  channel.send=(m,done)=>{proc.emit('message',m);done();};
+  client.host.members=new Map();
+  client.host.bind=(id,member)=>client.host.members.set(id,member);
+  client.host.plan=new (require('../core/dsh-plan-bridge').PlanBridge)(client.host,proc);
+  client.bind('one-session');
+  const text=(id,origin)=>section.text({agent:{session:{id,header:{origin}}}});
+  assert.ok(section);
+  assert.equal(await client.servicesReady,true);
+  assert.equal(section.interpolate,false);
+  const first=text('one-session');
+  assert.match(first,/mcp__hubtools__invoke.*server.*tool.*args/);
+  assert.match(first,/"one".*"two"/);
+  assert.doesNotMatch(first,/server\.cjs|node\.exe/);
+  assert.equal(text('other-session'),'');
+  assert.equal(text('one-session','subagent'),'');
+  configure(true);client.tools.refresh();
+  assert.equal(text('one-session'),first);
+  assert.deepEqual(read(),[]);
+  client.dropTools();
+  assert.equal(text('one-session'),'');
+});
+
+test('DSH 首次调用按说明找服务，两个独立会话各两次模型请求，停用不改说明',async t=>{
+  const counts=[];
+  for(let round=0;round<2;round++){
+    const {client,read,configure}=await openClient(t);
+    client.sessionId='round'+round;
+    let sid,seq=0,asks=0;
+    client.on('request',m=>{asks++;client.respond(m.id,{outcome:{outcome:'selected',optionId:'allow'}})});
+    async function rpc(method,params={}){
+      const response=await fetch(client.endpoint.url,{method:'POST',headers:{'content-type':'application/json',
+        ...(sid?{'Mcp-Session-Id':sid}:{})},body:JSON.stringify({jsonrpc:'2.0',method,id:++seq,params})});
+      sid ||= response.headers.get('Mcp-Session-Id');
+      return (await response.json()).result;
+    }
+    await rpc('initialize',{protocolVersion:'2025-03-26'});
+    const list=await rpc('tools/list');
+    const description=list.tools.find(x=>x.name==='invoke').description;
+    assert.doesNotMatch(description,/server\.cjs|node\.exe/);
+    assert.deepEqual(read(),[]);
+    // 同一个确定性模型。只在上下文中看到目标服务、工具名后才生成相应调用。
+    let context=client.tools.serviceHint, requests=0;
+    function model(){
+      requests++;
+      if(!context.includes('"one"'))return {name:'discover',arguments:{}};
+      if(!context.includes('"A"'))return {name:'invoke',arguments:{server:'one'}};
+      return {name:'invoke',arguments:{server:'one',tool:'A',args:{}}};
+    }
+    let action;
+    do{
+      assert.ok(requests<3,context);
+      action=model();
+      const result=await rpc('tools/call',action);
+      assert.ok(!result.isError);
+      context+=' '+result.content[0].text;
+    }while(!action.arguments.tool);
+    assert.deepEqual(read(),['start','A']);
+    assert.equal(asks,1);
+    counts.push(requests);
+    configure(true);
+    assert.equal((await rpc('tools/call',action)).isError,true);
+    assert.deepEqual(await rpc('tools/list'),list);
+    assert.deepEqual(read(),['start','A']);
+  }
+  assert.deepEqual(counts,[2,2]);
+});
 
 test('会话工具的未知路径返回 404 且不会导致宿主退出', async t=>{
   const {client}=await openClient(t);

@@ -25,18 +25,18 @@ function globalRuleFiles(home) {
 // Only the explicit workspace ancestry is considered. Disk discovery is not
 // proof of native injection. A separate launch contract suppresses equivalent
 // native-covered bodies; unknown coverage keeps the existing supplementation.
-function sharedWorkspaceRules({ session, workspaceService, homeDir, nativeCoverage = [] }) {
+function sharedWorkspaceRules({ session, workspaceService, homeDir, nativeCoverage = [], onPersonalWarning }) {
   // 旧工作根（AI_HUB_LEGACY_WORKSPACE_ROOTS）里的存量会话按它自己所在的根收集规则。
   const cwd = session.cwd;
   const root = (typeof workspaceService.workspaceRootFor === 'function' && workspaceService.workspaceRootFor(cwd))
     || workspaceService.getWorkspaceRoot();
   const relative = path.relative(root,cwd);
-  if (!relative || relative === '..' || relative.startsWith('..'+path.sep) || path.isAbsolute(relative)) return [];
+  const inWorkspace = relative && relative !== '..' && !relative.startsWith('..'+path.sep) && !path.isAbsolute(relative);
   const read = file => { if(fs.statSync(file).size>65536) throw new Error('共享规则核对超过 64 KB，请先拆分：'+file); return fs.readFileSync(file,'utf8'); };
   const bodies = [];
   const result=[];
   let dir=root;
-  for (const part of ['', ...relative.split(path.sep).slice(0,-1)]) {
+  for (const part of inWorkspace ? ['', ...relative.split(path.sep).slice(0,-1)] : []) {
     if (part) dir=path.join(dir,part);
     const override=path.join(dir,'AGENTS.override.md');
     const codex=session.codexSid || /^codex(?:-resume)?$/.test(session.transcriptKind || session.kind);
@@ -53,6 +53,30 @@ function sharedWorkspaceRules({ session, workspaceService, homeDir, nativeCovera
     if (coverage.stillCovered(content,nativeCoverage)) continue;
     if (Buffer.byteLength(content)>65536) throw new Error('工作区共享规则超过 64 KB，请先拆分：'+file);
     result.push({path:file,content}); bodies.push(body);
+  }
+  // The card's isolated HOME hides both user instruction roots. Use the same
+  // delivery receipt as workspace rules without exposing the rest of HOME.
+  if (/^deepseek-acp(?:-resume)?$/.test(session.kind) && homeDir && path.isAbsolute(homeDir)) {
+    const coverage = require('./native-rule-coverage');
+    const personal = [];
+    for (const folder of ['.dsh', '.agents']) {
+      const file = path.join(homeDir, folder, 'AGENTS.md');
+      let content;
+      try {
+        const stat = fs.lstatSync(file);
+        if (!stat.isFile()) continue;
+        content = read(file);
+      } catch (error) {
+        if (!['ENOENT','ENOTDIR'].includes(error.code))
+          onPersonalWarning?.(`未加载 ${folder}/AGENTS.md，请检查读取权限和文件大小（上限 64 KB）。`);
+        continue;
+      }
+      const body = coverage.normalize(content);
+      if (!body || bodies.includes(body) || coverage.stillCovered(content,nativeCoverage)) continue;
+      personal.push({path:file,content});
+      bodies.push(body);
+    }
+    result.unshift(...personal);
   }
   return result;
 }

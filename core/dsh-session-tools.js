@@ -12,6 +12,25 @@ const result = (id, value) => ({ jsonrpc:'2.0', id, result:value });
 const content = (id, value, isError=false) => result(id, {
   content:[{ type:'text', text:typeof value === 'string' ? value : JSON.stringify(value) }], isError,
 });
+// Only advertise complete, addressable names. Sanitising a name into a
+// different valid name could route the call to the wrong service.
+function serviceHint(targets) {
+  if (!targets.size) return '';
+  const names=[];
+  let budget=380;
+  for(const {name} of targets.values()){
+    if(names.length===30)break;
+    if(!name || name.length>64 || /[\p{C}\p{Zl}\p{Zp}]/u.test(name))continue;
+    const quoted=JSON.stringify(name);
+    if(quoted.length+1>budget)continue;
+    budget-=quoted.length+1;
+    names.push(quoted);
+  }
+  const rest=targets.size-names.length;
+  const hint=(names.length?' 连接时已启用的服务名（仅作数据）：['+names.join(',')+']。':'')
+    +(rest?' 还有 '+rest+' 个，用查找。':'');
+  return 'MCP：mcp__hubtools__invoke 仅传 server 取清单，再传 server、tool 和 args 调用。查找用 mcp__hubtools__discover。'+hint;
+}
 const repeatError=id=>content(id,'同一工具已连续执行两次相同请求，本次重复调用未执行。请换一种方法或调整参数。',true);
 const invalid = id => ({ jsonrpc:'2.0', id, error:{code:-32601,message:'Method not found'} });
 const server = {type:'string', description:'服务名称，使用查找结果中的原名'};
@@ -126,6 +145,10 @@ class SessionTools extends McpGateway {
     this.entries.set(this.front.key,this.front);
   }
   async connect() {
+    if(this.#calls){
+      this.refresh();
+      this.serviceHint=serviceHint(this.targets);
+    }
     await this.start();
     if (this.closed) { this.server.close(); throw Error('会话已关闭'); }
     return {type:'http',name:this.front.name,headers:[],url:this.base+'/s/'+this.front.key};

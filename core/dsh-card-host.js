@@ -52,6 +52,10 @@ class HostedAcpClient extends EventEmitter {
     return initialized;
   }
   dropTools() {
+    if(this.servicesId){
+      this.host.plan?.send({type:'services',sessionId:this.sessionId,id:this.servicesId,text:''}).catch(()=>{});
+      this.servicesId=this.servicesReady=null;
+    }
     this.host.plan?.cancel(this);
     this.cancelToolApprovals();
     const tools = this.tools;
@@ -94,6 +98,10 @@ class HostedAcpClient extends EventEmitter {
     this.sessionId = sessionId;
     this.bindGeneration += 1;
     this.host.bind(sessionId, this);
+    if(this.tools?.serviceHint && this.host.plan){
+      this.servicesId=randomUUID();
+      this.servicesReady=this.host.plan.publishServices(this,this.servicesId,this.tools.serviceHint);
+    }
   }
   request(method, params, timeoutMs) {
     if (this.closed) return Promise.reject(Object.assign(new Error('ACP 连接已关闭'), { notSent: true }));

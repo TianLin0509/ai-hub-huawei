@@ -108,8 +108,13 @@ function setRuntimeModelOptions(kind, options, { keepEmpty = false } = {}) {
   for (const raw of Array.isArray(options) ? options : []) {
     const option = normalizeRuntimeModelOption(raw);
     const key = option ? `${option.id.toLowerCase()}\u0000${String(option.provider || '').toLowerCase()}` : '';
-    if (!option || seen.has(key)) continue;
-    seen.add(key);
+    if (!option) continue;
+    // DSH filters this shared catalog by session route after normalization.
+    const identity = base === 'deepseek-acp'
+      ? JSON.stringify([key, option.route, option.route === 'gateway' ? option.gatewayId || 'default' : null])
+      : key;
+    if (seen.has(identity)) continue;
+    seen.add(identity);
     normalized.push(option);
   }
   if (normalized.length || keepEmpty) RUNTIME_MODEL_OPTIONS_BY_KIND.set(base, normalized);

@@ -391,6 +391,12 @@ function createModelUiController({
   }
 
   function renderModelPicker(menu, badgeEl, sessionId, message = null) {
+    function routeMenuNote(menu, route) {
+      menuNote(menu, route === 'gateway' ? 'API 网关（部门 key）的模型 · 支持会话内切换；换线路请新建会话。'
+        : route === 'company' ? '公司模型 · 支持会话内切换；换线路请新建会话。'
+          : route === 'api' ? '自有 API 账号的模型 · 支持会话内切换；换线路请新建会话。'
+            : route === 'local' ? '本机 CLI 配置里的模型 · 支持会话内切换；换线路请新建会话。' : '自有接口的模型 · 支持会话内切换；换线路请新建会话。');
+    }
     if (!menu || menu._removed) return;
     const session = sessions.get(sessionId);
     const kind = session && session.kind ? session.kind : '';
@@ -469,6 +475,9 @@ function createModelUiController({
       menuNote(menu,'模型后面写着线路：DeepSeek API 按量计费，Token Plan 消耗套餐额度 · 选择后由 pi 确认，再更新显示。');
     } else if (strategy === 'acp-native' && /^opencode(?:-resume)?$/.test(String(kind || ''))) {
       menuNote(menu,'模型后面写着线路 · 选择后从下一条消息起生效；在 opencode 终端里 /models 换的也会跟着更新。');
+    } else if (strategy === 'acp-native' && /^deepseek-acp(?:-resume)?$/.test(kind)
+        && require('./launch-model-cards').sessionLine(session)) {
+      routeMenuNote(menu, require('./launch-model-cards').sessionLine(session));
     } else if (strategy === 'acp-native') {
       menuNote(menu,'阿里云套餐模型 · 选择后由原生 Harness 确认，再更新显示。');
     } else if (strategy === 'codeagent-picker') {
@@ -488,10 +497,7 @@ function createModelUiController({
       // 公司版自有 API 会话（R49）：清单来自部门 key 网关 / 公司模型 / 自有接口，不说「官方目录、按账号解析」。
       const route = require('./launch-model-cards').sessionLine(session);
       if (route && (route === 'api' || route === 'local' || options.some(option => option.route))) {
-        menuNote(menu, route === 'gateway' ? 'API 网关（部门 key）的模型 · 支持会话内切换；换线路请新建会话。'
-          : route === 'company' ? '公司模型 · 支持会话内切换；换线路请新建会话。'
-            : route === 'api' ? '自有 API 账号的模型 · 支持会话内切换；换线路请新建会话。'
-              : route === 'local' ? '本机 CLI 配置里的模型 · 支持会话内切换；换线路请新建会话。' : '自有接口的模型 · 支持会话内切换；换线路请新建会话。');
+        routeMenuNote(menu, route);
       } else menuNote(menu, `${sourceName} · `
         + '支持会话内切换；“最新可用版本”由 CLI 按当前账号解析。');
       // 这条提醒正是 Opus 5.5 那次缺失的东西：既说清有什么新模型，也说清怎么办。

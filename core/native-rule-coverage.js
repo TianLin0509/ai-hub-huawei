@@ -6,7 +6,7 @@ const {createHash}=require('node:crypto');
 const digest=x=>createHash('sha256').update(x).digest('hex');
 const normalize=x=>String(x).replace(/^\uFEFF/,'').replace(/<!--[\s\S]*?-->/g,'').replace(/\r\n?/g,'\n').trim();
 function parents(cwd){const dirs=[];for(let p=path.resolve(cwd);;p=path.dirname(p)){dirs.unshift(p);if(path.dirname(p)===p)break;}return dirs;}
-function read(file){try{const s=fs.statSync(file);if(!s.isFile()||s.size>32768)return null;const content=fs.readFileSync(file,'utf8');return content.trim()?{path:file,content,digest:digest(content)}:null;}catch{return null;}}
+function read(file,limit=32768){try{const s=fs.statSync(file);if(!s.isFile()||s.size>limit)return null;const content=fs.readFileSync(file,'utf8');return content.trim()?{path:file,content,digest:digest(content)}:null;}catch{return null;}}
 function json(file){try{return JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''));}catch(e){if(e.code==='ENOENT')return {};return null;}}
 function captureNativeRuleCoverage({kind,cwd,env={},claudeSettingsFile,settingSources,codeagentConfigDir}) {
   const dirs=parents(cwd);let chosen=[],rows=[];
@@ -42,6 +42,10 @@ function captureNativeRuleCoverage({kind,cwd,env={},claudeSettingsFile,settingSo
     for(let i=dirs.length-1;i>=0;i--)if(fs.existsSync(path.join(dirs[i],'.git'))){start=i;break;}
     for(const dir of dirs.slice(start))add(dir,kind==='qwen'?['QWEN.md','AGENTS.md']:['GEMINI.md']);
   } else if(kind==='deepseek-acp'||kind==='kimi'){
+    if(kind==='deepseek-acp' && env.DSH_HOME && path.isAbsolute(env.DSH_HOME)){
+      const user=read(path.join(env.DSH_HOME,'AGENTS.md'),65536);
+      if(user)rows.push({...user,limit:65536});
+    }
     let start=dirs.length-1;
     for(let i=dirs.length-1;i>=0;i--)if(fs.existsSync(path.join(dirs[i],'.git'))){start=i;break;}
     for(const dir of dirs.slice(start))add(dir,kind==='kimi'?['AGENTS.md']:['AGENTS.md','CLAUDE.md','AGENTS.local.md','CLAUDE.local.md']);
@@ -63,7 +67,7 @@ function captureNativeRuleCoverage({kind,cwd,env={},claudeSettingsFile,settingSo
 function stillCovered(content,snapshot=[]){
   const wanted=normalize(content);if(!wanted)return false;
   return snapshot.some(row=>{
-    const current=read(row.path);
+    const current=read(row.path,row.limit);
     if(!current||current.digest!==row.digest)return false;
     const native=normalize(row.content);
     return native===wanted||('\n'+native+'\n').includes('\n'+wanted+'\n');

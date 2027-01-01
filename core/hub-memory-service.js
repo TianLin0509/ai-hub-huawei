@@ -116,6 +116,8 @@ class HubMemoryService {
     this.root = path.join(deps.dataDir, "memory");
     this.homeDir =
       deps.homeDir || process.env.CLAUDE_HUB_HOME_DIR || os.homedir();
+    this.personalRuleHome = deps.homeDir || require('./agent-user-context').contextHome(process.env,deps.dataDir);
+    this.ruleWarnings = new WeakMap();
     this.sends = new Map();
     this.logger = deps.logger || console;
     const {NativeMemoryEvidence}=require('./memory-native-evidence');
@@ -489,8 +491,14 @@ class HubMemoryService {
     const id='workspace-'+(submissionId||randomUUID());
     const retry=submissionId && history.find(r=>r.id===id);
     if(retry){if(retry.identity!==contextIdentity(s))throw new Error('同一提交编号的原生会话已变化，请重新提交');if(retry.userFingerprint!==hash(prompt))throw new Error('同一提交编号的工作区规则消息已变化');return this.submitIndex(sid,withEnvelope(retry,prompt),options,retry,receiptFile,send);}
-    const nativeCoverage=this.sessionManager.sessions?.get(sid)?.nativeRuleCoverage || [];
-    const sources=require('./memory-rule-files').sharedWorkspaceRules({session:s,workspaceService:this.workspaceService,homeDir:this.homeDir,nativeCoverage});
+    const live=this.sessionManager.sessions?.get(sid) || s;
+    const warnings=new Set();
+    const sources=require('./memory-rule-files').sharedWorkspaceRules({session:s,workspaceService:this.workspaceService,
+      homeDir:this.personalRuleHome,nativeCoverage:live.nativeRuleCoverage,onPersonalWarning:message=>warnings.add(message)});
+    for(const message of warnings) if(!this.ruleWarnings.get(live)?.has(message))
+      this.sessionManager.emit?.('session-notice',{sessionId:sid,level:'warning',message});
+    if(warnings.size)this.ruleWarnings.set(live,warnings);
+    else this.ruleWarnings.delete(live);
     if(!sources.length)return send(prompt);
     const content=sources.map(f=>`来源：${f.path}\n${f.content}`).join('\n\n'),version=hash(content),identity=contextIdentity(s);
     const delivered=history.find(r=>r.status==='sent'&&r.identity===identity);

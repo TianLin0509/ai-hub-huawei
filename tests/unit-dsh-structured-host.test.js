@@ -12,7 +12,7 @@ const ops = require('../core/dsh-session-ops');
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-test('首次出现个人技能目录或关闭入口时，新卡片换宿主，旧会话保留',t=>{
+test('首次出现个人技能目录时沿用原宿主（启动配置已含该目录，由 DSH 热加载）；关闭入口才换宿主，旧会话保留',t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'dsh-skill-host-'));
   const env={USERPROFILE:root};
   const hosts=new Set();
@@ -25,7 +25,7 @@ test('首次出现个人技能目录或关闭入口时，新卡片换宿主，�
   const original=open(env);
   fs.mkdirSync(path.join(root,'.dsh','skills'),{recursive:true});
   const withSkills=open(env);
-  assert.notEqual(original,withSkills);
+  assert.equal(original,withSkills);
   assert.equal(open(env),withSkills);
   assert.notEqual(open(null),withSkills);
   assert.equal(original.stopped,false);

@@ -78,7 +78,10 @@ function personalSkillRoots(env,dir) {
     try {
       if (fs.statSync(skills).isDirectory()) roots[key] = parent;
     } catch (error) {
-      if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code)) throw error;
+      // The native provider watches the nearest existing ancestor. Keep a
+      // missing root in the launch config without creating user directories.
+      if (error.code === 'ENOENT') roots[key] = parent;
+      else if (!['ENOTDIR', 'EACCES', 'EPERM'].includes(error.code)) throw error;
     }
   }
   return roots;

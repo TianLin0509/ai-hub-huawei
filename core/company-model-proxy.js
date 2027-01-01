@@ -525,7 +525,7 @@ const OWN_PROVIDER_ID = 'hub-own-api';
 const OWN_KEY_ENV = 'AI_HUB_DSH_OWN_KEY';
 // 2026-12-07：同一接口的其他模型（modelList，设置里测试连接时拿到的列表）也一起给 DSH，会话里能切换；
 // 思考档 low / medium / high 都可选，默认 low；上下文窗口有目录探测值就按探测值，未知模型保持保守默认 128000（防 128K 模型不及时压缩导致 400）。
-function dshOwnRoute({ dataDir = '', baseURL, apiKey, model, modelList = [], contextWindowOverride }) {
+function dshOwnRoute({ dataDir = '', baseURL, apiKey, model, modelList = [], contextWindowOverride, interactiveCard = false }) {
   const base = String(baseURL || '').trim().replace(/\/+$/, '');
   if (!/^https?:\/\//i.test(base)) throw new Error('DSH 自有接口还没填接口地址：请到 Token 页「部门 API」点 DSH 的「设置」，选「自有接口」填写 OpenAI 兼容地址（通常以 /v1 结尾），或改选「API 网关」。');
   const id = String(model || '').trim();
@@ -540,7 +540,10 @@ function dshOwnRoute({ dataDir = '', baseURL, apiKey, model, modelList = [], con
   };
   return {
     providerId: OWN_PROVIDER_ID, keyEnv: OWN_KEY_ENV, key: String(apiKey || '').trim() || 'none', baseURL: base, model: id, own: true,
-    providerConfig: { api: 'openai-completions', baseURL: base, apiKeyEnv: OWN_KEY_ENV, retryPolicy: { mode: 'normal', maxRetries: 1 }, reasoning: 'low',
+    providerConfig: { api: 'openai-completions', baseURL: base, apiKeyEnv: OWN_KEY_ENV, reasoning: 'low',
+      // Native retries may consume the failure before the card sees it.
+      // For interactive cards only the stream-aware plugin decides to retry.
+      retryPolicy: { mode:'normal', maxRetries:interactiveCard ? 0 : 1 },
       models: ids.map(mid => ({ id: mid, contextWindow: contextOf(mid), maxTokens: 32768, reasoningEfforts: { low: 'low', medium: 'medium', high: 'high' },
         compat: { supportsDeveloperRole: false, thinkingFormat: 'deepseek', supportsStore: false, maxTokensField: 'max_tokens' } })) },
     disabledPatches: DSH_DISABLED.map(name => ({ id: name, disabled: true })),

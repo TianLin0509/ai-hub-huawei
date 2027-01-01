@@ -894,9 +894,19 @@ class AcpSession extends EventEmitter {
       .map(card => ({ ...card, source: BACKEND, kind: this.options.kind,
         ...(card.role==='assistant' ? (()=>{
           const turn=turnById.get(card.providerTurnId),context=turn?.contextUsage;
+          let failureView;
+          if(this.options.kind==='deepseek-acp' && turn?.status==='failed'){
+            const partial=turn.items?.some(i=>i.hubFailureNotice && i.id?.endsWith(':message:partial'));
+            const exit=turn.items?.find(i=>i.hubFailureNotice && i.id?.endsWith(':message:hub-exit'));
+            const dshFailure=require('./dsh-turn-outcome').cardFailure(turn.error,partial,!!exit);
+            if(dshFailure)failureView={dshFailure};
+            // The partial reply already carries the exit warning. Don't also
+            // render the same exit as a progress item. Keep history intact.
+            if(partial && exit)failureView.displayMessages=card.displayMessages.filter(m=>m.itemId!==exit.id);
+          }
           // 已结束的轮带上只含最终回答的 answerText（调工具前后的独白不算），后台功能读终态时优先用它（core/feature-agent-finals.js）。
           const answer=turn && TERMINAL.has(turn.status) ? (typeof turn.answerText==='string' ? turn.answerText : answerFromItems(turn.items || [])) : null;
-          return {...(turn?.model ? {model:turn.model}:{}),...(context ? {usage:{...card.usage,context_tokens:context.used,context_window:context.size}}:{}),
+          return {...failureView,...(turn?.model ? {model:turn.model}:{}),...(context ? {usage:{...card.usage,context_tokens:context.used,context_window:context.size}}:{}),
             ...(typeof answer==='string' && answer.trim() ? {answerText:answer}:{})};
         })():{}),
         ...(card.toolCalls ? {toolCalls:card.toolCalls.map(tool=>{

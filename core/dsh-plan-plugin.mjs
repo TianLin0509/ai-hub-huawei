@@ -2,6 +2,7 @@
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 export const name = 'hub-dsh-plan';
 export const inject = ['agents'];
 
@@ -20,6 +21,7 @@ export async function loadQuestions(entry) {
 
 export async function apply(ctx, config = {}) {
   if (typeof process.send !== 'function') return;
+  if (config.retryProvider) guardTransportRetry(ctx, config.retryProvider);
   const questions=await loadQuestions(config.dshEntry);
   ctx.inject(['planMode'], scope => {
     install(scope, process);
@@ -27,7 +29,54 @@ export async function apply(ctx, config = {}) {
   });
 }
 
+export function guardTransportRetry(ctx, provider, sleep = delay) {
+  const started = new WeakSet();
+  const retries = new WeakMap();
+  ctx.on('agent/assistant-stream', ({agent, frame}) => {
+    if (frame.type === 'start') started.delete(agent);
+    if (frame.chunk?.type === 'text-delta' && frame.chunk.text) started.add(agent);
+  }, {global:true});
+  async function check({agent, turn, step, config, provider: source, reason, failure = reason?.failure, signal}, next) {
+    if ((source ?? config?.provider) !== provider || !['TRANSPORT','TIMEOUT'].includes(failure?.code)) return next();
+    // A generic timeout can also mean the server is already processing the request.
+    if (failure.code === 'TIMEOUT' && !/\b(?:UND_ERR_CONNECT_TIMEOUT|connect(?:ion)? (?:timeout|timed out|ETIMEDOUT))\b/i.test(failure.message)) return;
+    // Some OpenAI-compatible servers report a 4xx using transport wording.
+    if (started.has(agent) || signal?.aborted || (failure.status >= 400 && failure.status < 500)
+        || /^\s*(?:HTTP\s+)?4\d\d\b/i.test(failure.message)) return;
+    if (reason?.kind === 'aborted') return;
+    const last = retries.get(agent);
+    const count = last && last.turn === turn && last.step === step ? last.count : 0;
+    if (count >= 3) return;
+    retries.set(agent,{turn,step,count:count+1});
+    // Match DSH's 500/1000/2000 ms backoff with 10% jitter. DSH reissues
+    // the same model step; never submit the user prompt a second time.
+    try {
+      await sleep(500 * 2 ** count * (0.9 + 0.2 * Math.random()), undefined, {signal});
+    } catch (error) {
+      if (signal?.aborted) return;
+      throw error;
+    }
+    if (!signal?.aborted && !started.has(agent)) return {kind:'retry'};
+  }
+  // DSH 0.2 reports errors only; 0.4 reports every completed attempt.
+  for (const event of ['agent/request-error','agent/request-finish'])
+    ctx.on(event, check, {global:true, prepend:true});
+}
+
 export function install(ctx, channel) {
+  // Deferred MCP indexes may omit descriptions. Keep one snapshot per root
+  // session, never a host-wide prompt or a live view of the configuration.
+  const hints=new Map();
+  ctx.inject?.(['systemPrompt'], scope => {
+    scope.systemPrompt.section({
+      name:'hub:mcp-services',order:500,interpolate:false,
+      text:({agent})=>{
+        const session=agent?.session;
+        if(!session || session.header?.origin==='subagent')return '';
+        return hints.get(String(session.id))?.text || '';
+      }
+    });
+  });
   let questionService;
   ctx.inject?.(['userQuestions'], scope => {
     questionService=scope.userQuestions;
@@ -122,12 +171,23 @@ export function install(ctx, channel) {
     return next();
   }, {global:true});
   function disconnect() {
+    hints.clear();
     for (const {controller} of compactions.values()) controller.abort();
     compactions.clear();
     for (const finish of pending.values()) finish(null);
   }
   function message(m) {
     if (m?.hub !== 'dsh-plan') return;
+    if(m.type==='services'){
+      const {sessionId,id,text}=m;
+      if(!text){
+        if(hints.get(sessionId)?.id===id)hints.delete(sessionId);
+      }else{
+        hints.set(sessionId,{id,text});
+        send({type:'receipt',id,sessionId,ok:true});
+      }
+      return;
+    }
     if (m.type === 'abortCompact') {
       const task=compactions.get(m.id);
       if (task && task.sessionId===m.sessionId) task.controller.abort();

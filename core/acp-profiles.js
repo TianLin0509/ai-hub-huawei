@@ -122,7 +122,8 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
     ? require('./company-model-proxy').dshRoute({ dataDir, sessionId: opts.dshCardKeyTag || opts.id, model: opts.model || config.dshApiModel, account: opts.companyProxyAccount,
       gateway: config.dshUpstream === 'gateway', gatewayId: apiSource ? apiSource.gatewayId : '', midStreamRetry: !!(opts.dshCliRuntime && !opts.dshCardAcp), contextWindowOverride })
     : kind === 'deepseek-acp' && config.companyCli && config.dshBackend === 'api'
-      ? require('./company-model-proxy').dshOwnRoute({ dataDir, baseURL: config.dshApiBaseUrl, apiKey: config.dshApiKey, model: opts.model || config.dshApiModel, modelList: dshOwnModelList(config), contextWindowOverride }) : null;
+      ? require('./company-model-proxy').dshOwnRoute({ dataDir, baseURL: config.dshApiBaseUrl, apiKey: config.dshApiKey, model: opts.model || config.dshApiModel, modelList: dshOwnModelList(config), contextWindowOverride,
+        interactiveCard: !!(opts.dshCardAcp && (opts.dshCardScope || opts.dshStreamTap)) }) : null;
   // 套餐额度用完且配了 DeepSeek Key 时，DeepSeek 旧 Harness 整条会话改走 DeepSeek 官方 API；千问 / GLM 等重置（core/token-plan-fallback.js）。
   const fallback = require('./token-plan-fallback');
   const requestedRoute = kind === 'deepseek-acp' ? opts.deepseekRoute : undefined;
@@ -340,7 +341,7 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
       if (opts.dshCardScope || opts.dshStreamTap) {
         // Only the DSH child may resolve optional plugins inside a desktop app.asar.
         routePatches.push({ insert: [{ id: 'hub-dsh-plan', name: dshRuntimeFile('dsh-plan-plugin.mjs'),
-          config: { dshEntry: entry.entryPath } }] });
+          config: { dshEntry: entry.entryPath, ...(companyRoute?.own ? { retryProvider: providerId } : {}) } }] });
       }
     } else if (entry.bridgePath) {
       if (!path.isAbsolute(entry.bridgePath) || !fs.existsSync(path.join(entry.bridgePath, 'package.json'))) throw new Error('DeepSeek ACP 扩展包路径无效');
