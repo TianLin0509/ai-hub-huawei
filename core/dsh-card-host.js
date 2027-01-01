@@ -120,24 +120,31 @@ class HostedAcpClient extends EventEmitter {
     if (method === 'session/new') {
       return client.request(method, params, timeoutMs).then(result => { this.bind(result.sessionId); return result; });
     }
+    const restored=result=>{
+      if (this.host.plan?.goalReady && !this.closed) {
+        this.goalSnapshot=require('node:crypto').randomUUID();
+        this.host.plan.send({type:'goalSnapshot',sessionId:params.sessionId,id:this.goalSnapshot}).catch(()=>{});
+      }
+      return result;
+    };
     if (this.strict && (method === 'session/resume' || method === 'session/load')) {
       // 同一会话的释放还没落定（含超时后结果未知）时不重新绑定，立即拒绝，由控制器决定等还是回滚。
       return withDshSessionOp(params.sessionId, 'load', () => {
         this.bind(params.sessionId);
-        return client.request(method, params, timeoutMs);
+        return client.request(method, params, timeoutMs).then(restored);
       });
     }
     if (method === 'session/resume' || method === 'session/load') {
       this.bind(params.sessionId);
       // 同一会话刚释放时，等写入锁放开再恢复。
-      return this.host.settled(params.sessionId).then(() => client.request(method, params, timeoutMs));
+      return this.host.settled(params.sessionId).then(() => client.request(method, params, timeoutMs)).then(restored);
     }
     return client.request(method, params, timeoutMs);
   }
   notify(method, params) {
     if(method==='session/cancel'){
       this.cancelToolApprovals();
-      this.host.plan?.cancel(this);
+      this.host.plan?.cancel(this,true);
     }
     if (!this.host.client) return Promise.reject(new Error('DSH 共享进程未就绪'));
     return this.host.client.notify(method, params);

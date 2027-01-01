@@ -621,6 +621,7 @@ function registerConfigIpc(ipcMain, deps) {
       let dshCliReady = false;
       try { require('../../core/dsh-cli-profile').resolveDshCliRuntime(raw.acp?.providers?.['deepseek-acp'], process.env, { card: true }); dshCliReady = true; } catch { dshCliReady = false; }
       return { ok: true, providers: companyApi.settings(raw), dshRuntimeInstalled, dshCliReady,
+        dshImportAvailable: require('../../core/dsh-import-route').available(raw) && !companyApi.gatewayView().keySet,
         proxy: proxyStatus(), gateway: companyApi.gatewayView(), externalCli };
     });
     ipcMain.handle('company-proxy:status', () => ({ ok: true, proxy: proxyStatus() }));
@@ -738,6 +739,26 @@ function registerConfigIpc(ipcMain, deps) {
         return { ok: false, error: error.message };
       }
     });
+    ipcMain.handle('company-api:dsh-import', (_event, approved) => {
+      try {
+        const kind = 'deepseek-acp';
+        require('../../core/company-ai-policy').assertKind(kind);
+        const route = require('../../core/dsh-import-route');
+        const raw = readConfigJsonForUpdate();
+        const status = proxyStatus();
+        const dsh = companyApi.settings(raw)[kind];
+        if (!route.available(raw) || status?.shared || ['running','starting'].includes(status?.state)
+            || companyApi.gatewayView().keySet || dsh.apiSources?.length || dsh.gatewayModels?.length) return { ok: false };
+        if (!approved) return { ok: true, preview: route.preview() };
+        const next = route.importSettings(raw, approved);
+        saveConfig(next);
+        clearSessionManagerConfigCache();
+        backendsChanged({ kind });
+        if (companyProxyService) void companyProxyService.syncWithConfig();
+        return { ok: true };
+      } catch { return { ok: false }; } // Do not echo YAML errors, which may contain credentials.
+    });
+
     ipcMain.handle('company-api:save', (_event, request = {}) => {
       try {
         require('../../core/company-ai-policy').assertKind(request.kind);

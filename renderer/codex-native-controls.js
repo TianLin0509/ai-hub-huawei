@@ -531,6 +531,7 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
       runtime?.receiptTurn,
       runtime?.liteSubtasks,
       runtime?.liteParity,
+      runtime?.dshGoal,
     ]);
     if (signature === next && ![...bubbles.values()].some(b=>!b.card.isConnected)) return;
     signature = next;
@@ -540,6 +541,28 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     const keep = new Set(requests.map(r => JSON.stringify([runtime.epoch,r.id])));
     for (const key of [...forms.keys()]) if (!keep.has(key)) { forms.delete(key); folded.delete(key); foldedStrips.delete(key); }
     const children = [];
+    const goal=runtime?.dshGoal;
+    if (goal && runtime.connection==='connected' && !cancelling) {
+      const active=goal.phase==='active';
+      const control=(command,label)=>({label,data:{goalAction:command},disabled:!!requests.length || (!active && ['running','waiting'].includes(runtime.state)),
+        onClick:async(_event,button)=>{
+          if(button.disabled)return;
+          button.disabled=true;
+          try {
+            const result=await invoke('session:send-prompt',{sessionId,text:'/goal '+command,
+              clientSubmissionId:require('node:crypto').randomUUID()});
+            if(result?.ok===false || result?.error)throw Error();
+          } catch { bar.error.textContent='目标操作失败，请发送 /goal 查看。'; }
+          finally {button.disabled=false;}
+        }});
+      const bar=strip({kind:'goal',tone:active?'busy':'info',
+        tag:active?'目标进行中':goal.phase==='complete'?'目标已完成':goal.phase==='blocked'?'目标遇到阻碍':'目标已暂停',
+        text:goal.objective,actions:[
+          active?control('pause','暂停目标'):goal.phase!=='complete'&&control('resume','恢复目标'),
+          control('clear','清除目标')
+        ]});
+      children.push(bar.element);
+    }
     if (session.codeagentRunMode === 'serve' && runtime?.receiptProgress) {
       const key = 'receipt:' + runtime.turnId + ':' + runtime.receiptProgress;
       if (!isClosed(key)) {

@@ -28,7 +28,7 @@ function usesCompanyLine(kind, opts = {}, config = {}) {
   const base = baseKind(kind);
   if (zcodeCompany(kind)) return true; // 公司版 ZCode 没有别的线路，模型名也不带前缀。
   const model = String(opts.model || '').trim();
-  if (!model) return !(base !== 'pi' && config?.dshBackend === 'api' && String(config?.dshApiBaseUrl || '').trim());
+  if (!model) return !(base !== 'pi' && !config?.dshImportedOnly && config?.dshBackend === 'api' && String(config?.dshApiBaseUrl || '').trim());
   if (model.startsWith(COMPANY_PREFIX[base] || '\0')) return true;
   const profiles = [opts.piProfileId, opts.acpProfileId, opts.profileId].map(id => String(id || '')).filter(Boolean);
   if (profiles.includes(`${base}:company`)) return true;
@@ -45,7 +45,7 @@ const withTimeout = (promise, ms) => Promise.race([promise, new Promise(resolve 
 // 未登录、没装 CodeAgent、区域未知等 not-ready 是终态，直接说原因。
 const preparing = status => status?.state === 'starting' || (status?.state === 'not-ready' && (!status.code || status.code === 'INITIALIZING'));
 function skipBackgroundPull(config = {}, { installed = true } = {}) {
-  return !installed || config.dshBackend === 'api' || config.companyProxyEnabled === false;
+  return !installed || (!config.dshImportedOnly && config.dshBackend === 'api') || config.companyProxyEnabled === false;
 }
 async function prepareForStatus(kind, config, service, { dataDir, timeoutMs = STATUS_WAIT_MS, background = false, installed = true } = {}) {
   if (!needsProxy(kind, config, { dataDir }) || !service) return { ok: true };

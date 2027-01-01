@@ -22,6 +22,7 @@ class DshCardSession extends AcpSession {
     this.managedByChannel = options.managedByChannel === true;
     this.liveTap = this.managedByChannel || options.liveTap === true;
     this.options.clientFactory = () => {
+      if (this.runtime?.dshGoal) this.runtime={...this.runtime,dshGoal:null};
       const client = new HostedAcpClient(this.host, { strict: this.managedByChannel,
         createSessionTools: this.options.createSessionTools, permissionPolicy: this.options.permissionPolicy });
       const probe = this.options.probeSessionTools;
@@ -35,6 +36,12 @@ class DshCardSession extends AcpSession {
         probe.notify = notify;
         queueMicrotask(()=>notify(probe.warning || '',probe.warningKind));
       }
+      client.on('dsh-goal', goal=>{
+        if (this.client!==client || this.closed) return;
+        if (goal) this.acknowledge({preserveUnknown:true});
+        this.runtime={...this.runtime,dshGoal:goal,revision:this.runtime.revision+1};
+        this.emit('state',this.runtime);
+      });
       client.on('dsh-steer', message => {
         if (this.client !== client || !this.active || this.closed) return;
         try { this.steerEvent(message); }
@@ -410,6 +417,16 @@ class DshCardSession extends AcpSession {
   // 由发送方等终端建好后重发。
   async send(text, options = {}) {
     if (this.fellBack) throw handoverError();
+    if(this.active && this.runtime.dshGoal?.phase==='active' && /^\s*\/goal\s+(pause|clear)\s*$/.test(text)
+        && !options.attachments?.length && !options.externalPrompt) {
+      if (this.closed || this.active.cancelling || this.runtime.connection!=='connected' || this.runtime.requests?.length)
+        throw Object.assign(new Error('目标状态已变化，请发送 /goal 查看。'),{notSent:true});
+      await this.host.plan.controlGoal(this.client,text.trim().endsWith('clear'));
+      return {ok:true,mode:'acp-command',sendStatus:'ok'};
+    }
+    if (this.active && /^\s*\/goal(?:\s|$)/.test(text) &&
+        (!options.clientSubmissionId || (this.active.id!==options.clientSubmissionId && !this.receipts.has(options.clientSubmissionId))))
+      throw Object.assign(new Error('请等当前回复结束后再发送目标命令。'),{notSent:true});
     try { return await super.send(text, options); }
     // 用户取消启动的那条（startCancelled）不改写成「交接中」：交接会让发送方等终端建好后重发，取消了的消息照样发出去（复核 d97355388 P1-2）。
     catch (error) { if (this.fellBack && error?.notSent && !error.startCancelled) throw handoverError(); throw error; }

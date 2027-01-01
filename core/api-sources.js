@@ -125,6 +125,7 @@ function configCandidates(config = {}) {
   const take = (entry, { label, kind, baseField = 'base_url', keyField = 'api_key', cipherField = 'encrypted_api_key', from }) => {
     if (!entry || typeof entry !== 'object') return;
     const baseURL = normBase(entry[baseField]);
+    if (kind === 'dsh' && baseURL === normBase(config.acp?.dshImportedEndpoint)) return;
     if (!/^https?:\/\//i.test(baseURL)) return;
     const key = typeof entry[keyField] === 'string' ? entry[keyField].trim() : '';
     const cipher = typeof entry[cipherField] === 'string' ? entry[cipherField] : '';

@@ -1,4 +1,10 @@
 {
+  "可检查 DSH 是否已配置接口，确认后再导入。": "Check for a DSH endpoint and confirm before importing.",
+  "接口已保存，请重新打开启动中心。": "Endpoint saved. Reopen the launch center.",
+  "导入接口和密钥": "Import endpoint and key",
+  "查看 DSH 接口": "Review DSH endpoint",
+  "无法导入 DSH 接口，请在连接管理中手动配置。": "Could not import the DSH endpoint. Set it up manually in Connections.",
+  "已导入 DSH 接口。": "DSH endpoint imported.",
   "小队协作": "Team collaboration",
   "独立复核": "Independent review",
   "两名成员分工，左栏可看各自进度": "Split work between two members and track both in the sidebar",

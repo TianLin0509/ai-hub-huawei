@@ -78,3 +78,22 @@ test('等待重试期间点停止：不再发出新请求',async()=>{
   abort.abort();
   assert.equal(await pending,undefined);
 });
+
+test('提问模块初始化异常时，自有接口仍能重试首次连接失败',async t=>{
+  const {apply}=await import('../core/dsh-plan-plugin.mjs');
+  const fs=require('node:fs'),path=require('node:path');
+  const root=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'dsh-broken-ask-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const mod=path.join(root,'node_modules','@deepseek-ai','dsh-tool-ask-user');
+  fs.mkdirSync(mod,{recursive:true});
+  fs.writeFileSync(path.join(mod,'index.js'),'throw null;');
+  if (!process.send) {
+    process.send=()=>{};
+    t.after(()=>{delete process.send;});
+  }
+  const hooks={};
+  await apply({on(name,fn){hooks[name]=fn;},inject(){}},
+    {retryProvider:'direct',dshEntry:path.join(root,'bin.js')});
+  assert.deepEqual(await hooks['agent/request-error']({agent:{},provider:'direct',
+    failure:{code:'TRANSPORT',message:'connection closed'}}),{kind:'retry'});
+});

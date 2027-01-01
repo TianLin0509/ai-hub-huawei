@@ -61,14 +61,17 @@ function sharedWorkspaceRules({ session, workspaceService, homeDir, nativeCovera
     const personal = [];
     for (const folder of ['.dsh', '.agents']) {
       const file = path.join(homeDir, folder, 'AGENTS.md');
-      let content;
+      let content, linked = false;
       try {
         const stat = fs.lstatSync(file);
-        if (!stat.isFile()) continue;
+        linked = stat.isSymbolicLink();
+        if (linked) {
+          if (!fs.statSync(file).isFile()) throw new Error('Invalid rule target');
+        } else if (!stat.isFile()) continue;
         content = read(file);
       } catch (error) {
-        if (!['ENOENT','ENOTDIR'].includes(error.code))
-          onPersonalWarning?.(`未加载 ${folder}/AGENTS.md，请检查读取权限和文件大小（上限 64 KB）。`);
+        if (linked || !['ENOENT','ENOTDIR'].includes(error.code))
+          onPersonalWarning?.(`未加载 ${folder}/AGENTS.md，可能没有读取权限、文件超过 64 KB 或链接目标不存在。`);
         continue;
       }
       const body = coverage.normalize(content);

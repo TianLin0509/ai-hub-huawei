@@ -530,6 +530,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     if (title.dataset.html !== html) { title.innerHTML = html; title.dataset.html = html; }
   }
   function paintStatus(snap) {
+    if (!snap.dshImportAvailable) state.dshPreview = null;
     const button = selectedButton();
     const installState = button ? kindInstallState(button) : '';
     const missing = installState === 'missing', repair = installState === 'repair';
@@ -561,10 +562,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
       tone = 'ok'; text = '系统终端：无需模型与权限配置，直接打开 PowerShell 窗口。';
     } else if (claim?.phase === 'run') {
       tone = 'run'; text = `正在配置免费模型（${claim.text || '处理中'}，已用 ${claim.seconds || 0} 秒）${state.queued ? ' · 已加入队列，就绪后自动启动' : '，期间可填写初始指令'}`;
-    } else if (snap.modelCards && snap.modelState === 'suggest') {
-      tone = ''; text = '暂无可用模型。可一键获取免费模型（W3 身份认证），或在连接管理中添加部门 Key / 自建服务。';
-      actions = '<button type="button" class="lc-f1-btn primary" data-f1-act="claim">一键获取免费模型</button><button type="button" class="lc-f1-btn" data-f1-act="conn">连接管理</button>';
-    } else if (snap.modelNeedsZone) {
+    } else if (snap.modelNeedsZone && !snap.dshNeedsConnection) {
       // 选的就是公司模型、缺的是所在区域（选别的来源时 modelNeedsZone 为假，不拿区域当原因）。新用户的免费模型自动领取往往同时失败：先说区域和下一步，领取失败接在后面。
       const claimBad = claim?.phase === 'bad';
       tone = 'bad'; text = claimBad
@@ -572,9 +570,22 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
         : '还没识别出你所在的区域，公司模型暂时用不了。选好区域会自动重新连接；也可以在连接管理里改用部门 Key 或免费模型。';
       actions = '<button type="button" class="lc-f1-btn primary" data-f1-act="zone">去选所在区域</button>'
         + `${claimBad ? '<button type="button" class="lc-f1-btn" data-f1-act="claim">重试领取</button>' : ''}<button type="button" class="lc-f1-btn" data-f1-act="conn">连接管理</button>`;
-    } else if (claim?.phase === 'bad' && snap.modelCards && snap.modelState !== 'ready') {
+    } else if (claim?.phase === 'bad' && snap.modelCards && snap.modelState !== 'ready' && (!snap.dshImportAvailable || state.dshImportFailed)) {
       tone = 'bad'; text = `免费模型配置失败：${claim.error || '原因未知'}`;
       actions = '<button type="button" class="lc-f1-btn primary" data-f1-act="claim">重试</button><button type="button" class="lc-f1-btn" data-f1-act="conn">连接管理</button>';
+    } else if (snap.dshImportAvailable && !state.dshImportFailed) {
+      const route = state.dshPreview;
+      text = route ? [route.baseURL, route.model, route.ref].join(' · ') : t('可检查 DSH 是否已配置接口，确认后再导入。');
+      if (!route && claim?.phase === 'bad') {
+        tone = 'bad'; text = `免费模型配置失败：${claim.error || '原因未知'}`;
+      }
+      actions = '<button type="button" class="lc-f1-btn primary" data-f1-act="dsh-import">'
+        + esc(route ? t('导入接口和密钥') : t('查看 DSH 接口')) + '</button>'
+        + (route ? '' : '<button type="button" class="lc-f1-btn" data-f1-act="claim">一键获取免费模型</button>')
+        + '<button type="button" class="lc-f1-btn" data-f1-act="conn">连接管理</button>';
+    } else if (snap.dshNeedsConnection || (snap.modelCards && snap.modelState === 'suggest')) {
+      tone = ''; text = '暂无可用模型。可一键获取免费模型（W3 身份认证），或在连接管理中添加部门 Key / 自建服务。';
+      actions = '<button type="button" class="lc-f1-btn primary" data-f1-act="claim">一键获取免费模型</button><button type="button" class="lc-f1-btn" data-f1-act="conn">连接管理</button>';
     } else if (snap.modelCards && ['needs', 'error'].includes(snap.modelState)) {
       tone = 'bad'; text = `${snap.modelLabel || '所选模型'}当前不可用：${snap.modelTip || '请检查连接'}`;
       actions = '<button type="button" class="lc-f1-btn" data-f1-act="conn">连接管理</button>';
@@ -843,7 +854,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   }
   // 每次打开启动中心重新记一次各 Agent 的运行方式（只用于「已改」摘要的比较）。
   state.runBase = {};
-  window.addEventListener('launch-center:session-opened', () => { state.runBase = {}; });
+  window.addEventListener('launch-center:session-opened', () => { state.runBase = {}; state.dshPreview = null; state.dshImportFailed = false; });
   function runBase(snap) {
     if (!snap.runMode) return '';
     if (!(snap.kind in state.runBase)) state.runBase[snap.kind] = snap.runMode;
@@ -909,7 +920,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     if (state.view === 'conn' || snap.taskMode === 'native') return;
     // 已主动领过时保留结果（包括失败提示），让用户决定是否重试。
     if ((state.connStatus?.claim?.phase || 'idle') !== 'idle') return;
-    if (state.claimTried || !snap.modelCards || snap.modelState !== 'suggest' || history.list(storage).length) return;
+    if ((snap.dshImportAvailable && !state.dshImportFailed) || state.claimTried || !snap.modelCards || snap.modelState !== 'suggest' || history.list(storage).length) return;
     const conn = connView();
     if (!conn || typeof conn.claim !== 'function') return;
     state.claimTried = true;
@@ -1091,6 +1102,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
       schedulePaint();
       return;
     }
+    if (snap.dshNeedsConnection && connView()) { unqueue(); showView('conn'); return; }
     if (snap.modelCards && snap.modelState === 'suggest') {
       const conn = connView();
       if (conn && typeof conn.claim === 'function') {
@@ -1290,6 +1302,23 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     const act = t.closest('[data-f1-act]');
     if (act) {
       const a = act.dataset.f1Act;
+      if (a === 'dsh-import') {
+        if (state.dshImportBusy || event.detail > 1 || (state.dshPreview && Date.now() < state.dshConfirmAt)) return;
+        state.dshImportBusy = true;
+        state.claimTried = true;
+        const approved = state.dshPreview;
+        void wc().importDshRoute(approved).catch(() => null).then(result => {
+          state.dshImportBusy = false;
+          state.dshPreview = result?.preview;
+          state.dshConfirmAt = Date.now() + 600;
+          state.dshImportFailed = !result?.ok;
+          if (!result?.ok) setNotice('无法导入 DSH 接口，请在连接管理中手动配置。', 'error');
+          else if (result.refreshFailed) setNotice('接口已保存，请重新打开启动中心。', 'warn');
+          else if (approved) setNotice('已导入 DSH 接口。');
+          schedulePaint();
+        });
+        return;
+      }
       if (a === 'conn') { closePops(); showView('conn'); return; }
       if (a === 'zone') { closePops(); void openZone(); return; }
       if (a === 'token') {
@@ -1338,6 +1367,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     if (state.passThrough) { lockLaunch(); return; }
     const claim = state.connStatus?.claim;
     const snap = wc().launchSnapshot?.();
+    if (snap?.dshNeedsConnection && connView()) { event.stopImmediatePropagation(); void launch(); return; }
     if (snap && snap.modelCards && snap.modelState !== 'ready' && (claim?.phase === 'run' || (snap.modelState === 'suggest' && connView()?.claim))) {
       event.stopImmediatePropagation();
       void launch();

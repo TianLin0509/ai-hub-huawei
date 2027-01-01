@@ -113,7 +113,7 @@ function availableRoutes(config = {}, env = process.env, { dataDir, sessionId, a
       gateway: !!r.gateway, baseURL, models: r.models.slice(), imageModels: (r.imageModels || []).slice(), defaultModel: r.defaultModel, contextOf, thinking: r.id === 'company' });
   }
   // 公司版 DSH 选了「自有接口」：同一组地址、Key、模型也给 opencode 用（反代不在时它也能用）。
-  if (config.companyCli && config.dshBackend === 'api') {
+  if (config.companyCli && !config.dshImportedOnly && config.dshBackend === 'api') {
     try {
       const own = require('./company-model-proxy').dshOwnRoute({ baseURL: config.dshApiBaseUrl, apiKey: config.dshApiKey, model: config.dshApiModel });
       routes.unshift({ id: 'own', provider: ROUTE_PROVIDERS.own, keyEnv: 'AI_HUB_OPENCODE_OWN_KEY', key: own.key, baseURL: own.baseURL,

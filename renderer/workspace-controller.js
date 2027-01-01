@@ -11,6 +11,7 @@
   const modelCards = require('./launch-model-cards');
   const createOutcome = require('./session-create-outcome');
   const companyProvider = Object.create(null);
+  let dshImportAvailable = false;
   const companyPick = Object.create(null);
   let companyProxyStatus = null;
   const companyPickModel = kind => pickModelOf(kind, companyPick[kind]);
@@ -2695,6 +2696,8 @@
       || (workspaceMode === 'existing' && !existingWorkspace && !codeagentRemoteSelected());
     if (submit && !submitting && !preparing && selectedKind === 'codeagent' && codeagentSetup.current?.installed === false && !codeagentRemoteSelected()) {
       submit.textContent = '查看安装说明'; submit.disabled = false; submit.dataset.idle = '';
+    } else if (submit && !submitting && !preparing && dshNeedsConnection()) {
+      submit.textContent = '连接管理'; submit.disabled = false; submit.dataset.idle = '';
     } else if (submit && !submitting && !preparing) { submit.textContent = '创建会话'; submit.dataset.idle = '1'; }
     // 免费模型推荐外壳（renderer/launch-free-shell-hint.js FREE_LINE_PREFERRED；2026-12-11 起先推荐 Claude Code）：DSH、Claude Code 都没装时就地一键安装。
     try { (freeShellHint ||= require('./launch-free-shell-hint').createLaunchFreeShellHint({ document, ipcRenderer, esc: escapeHtml })).render(selectedKind)?.catch?.(() => {}); } catch { /* 提示挂不上不影响建会话 */ }
@@ -2730,6 +2733,10 @@
       ? provider?.apiSources?.find(item => item.id === pick.gatewayId) : provider;
     return !source || !!source.companySourceUnsupported;
   }
+  function dshNeedsConnection() {
+    return selectedKind === 'deepseek-acp' && companyApiKind(selectedKind) && currentTaskMode() !== 'native'
+      && modelCards.needsDshConnection(companyProvider[selectedKind], companyProxyStatus, require('./codeagent-preference').detectedInstalled());
+  }
   function launchSnapshot() {
     const runSelect = document.getElementById('new-session-run-mode');
     const runField = document.getElementById('new-session-run-mode-field');
@@ -2742,6 +2749,8 @@
       model: selectedModel,
       modelLabel: model.label,
       modelSource: model.source,
+      dshNeedsConnection: dshNeedsConnection(),
+      dshImportAvailable: dshImportAvailable && dshNeedsConnection(),
       modelState: model.state,
       modelTip: model.tip,
       modelNeedsZone: model.text === modelCards.ZONE_NEEDED,
@@ -3334,6 +3343,7 @@
     const provider = result.providers?.[kind] || {};
     companyApiBackend[kind] = provider.backend || 'local';
     companyProvider[kind] = provider;
+    if (kind === 'deepseek-acp') dshImportAvailable = result.dshImportAvailable === true;
     // 会话卡片、标题栏上的 API 源名字（R2）跟着最新设置走。
     try {
       require('./company-route-view').setSourceLabels(Object.fromEntries([['default', provider?.gatewayLabel || 'API 网关'],
@@ -3735,6 +3745,7 @@
   async function submitNewSession() {
     if (submitting || checkingCodeagent || accountSaving || (selectedKind === 'codex' && accountReadError)) return null;
     const native = currentTaskMode() === 'native';
+    if (dshNeedsConnection()) { pickModelCardById('gw-setup'); return null; }
     if (native && (document.getElementById('lc-f1-prompt')?.value?.trim() || handoffDraft)) {
       if (handoffDraft) setError('已带入其他会话的草稿。请选择精简或标准，或从启动中心单独新建原生终端。');
       else document.getElementById('lc-f1-prompt')?.focus();
@@ -3994,9 +4005,11 @@
       ipcRenderer.on('company-proxy:status', (_event, status) => {
         const shown = () => { const { state, text, tip } = selectedModelView(); return [state, text, tip].join('\n'); };
         const open = menuEl && menuEl.style.display !== 'none' && companyApiKind(selectedKind), before = open ? shown() : '';
+        const needed = open && dshNeedsConnection();
         companyProxyStatus = status || null;
         appliedCompanyRevision = ++companyReadRevision; // 推送比在途的读取新，晚到的旧状态不再盖回来
         if (!open) return;
+        if (needed !== dshNeedsConnection()) { paint(); return; }
         paintModelCards(); paintCompanyAccount();
         // 选中模型的可用状态变了（例如刚选好所在区域）：启动窗口的状态行跟着刷新。
         if (shown() !== before) { try { window.dispatchEvent(new CustomEvent('launch-center:painted')); } catch { /* 仅影响 F1 同步 */ } }
@@ -4615,6 +4628,18 @@
     submitNewSession,
     // F1 布局（renderer/launch-f1.js）用：读当前配置、套回一条记录、出厂默认、设为默认、选模型卡。
     launchSnapshot,
+    async importDshRoute(approved) {
+      if (!dshNeedsConnection() || !dshImportAvailable) return { ok: false };
+      const result = await ipcRenderer.invoke('company-api:dsh-import', approved);
+      if (approved && result?.ok) {
+        const kind = 'deepseek-acp';
+        companyPick[kind] = { source: 'own', model: approved.model };
+        dshImportAvailable = false;
+        try { await loadModelCatalog(kind); paint(); }
+        catch { return { ok: true, refreshFailed: true }; }
+      }
+      return result;
+    },
     selectTaskMode,
     selectCodeagentTools,
     applyLaunchRecord,

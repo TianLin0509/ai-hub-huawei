@@ -8474,7 +8474,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     const nativeCommand = !slashBypass && isNativeAgent(sessions.get(sessionId)) && text.trimStart().startsWith('/');
     // DSH 在卡片里直接显示计划与确认按钮，通用命令浮层会挡住按钮。
     const dshPlanCommand = nativeCommand && /^deepseek-acp(?:-resume)?$/.test(sessions.get(sessionId)?.kind)
-      && /^\/(?:plan|compact)(?:\s|$)/.test(text.trimStart());
+      && /^\/(?:plan|compact|goal)(?:\s|$)/.test(text.trimStart());
     const feedbackSequence = ++commandFeedbackSequence;
     commandFeedback.clear();
     // 只撤下与这段原文相同的那条待重发；别的没发出的消息还挂着（同会话可能有好几条）。

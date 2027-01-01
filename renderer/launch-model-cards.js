@@ -80,6 +80,12 @@ function proxyBadge(status, model = '') {
 }
 
 // API 网关（部门 API key，2026-11-19）的模型：网关配好了才有。R2 起只含用户勾选展示的模型。
+function needsDshConnection(provider, status, installed) {
+  return !!provider && installed === false && !status?.shared && !['running', 'starting'].includes(status?.state)
+    && provider.backend !== 'api' && provider.own?.backend !== 'api' && !provider.apiKeySet && !provider.hasKey
+    && !gatewayModels(provider).length && !apiSources(provider).length;
+}
+
 function gatewayModels(provider) {
   return (Array.isArray(provider?.gatewayModels) ? provider.gatewayModels : []).filter(m => m && typeof m.id === 'string' && m.id)
     .map(m => ({ id: m.id, label: m.label || m.id, note: m.note || '', ...(m.ok === false ? { ok: false } : {}),
@@ -473,5 +479,5 @@ function renderCards(cards, escapeHtml) {
     + '</button>').join('');
 }
 
-module.exports = { COMPANY_KINDS, ZONE_NEEDED, unavailableNote, proxyReason, proxyBadge, companyModels, gatewayModels, preferredModel, apiSources, gatewayCardId, parseGatewayCardId, sourceLaunchOpts, sourceProblem, ownModelList, profileModels, parseCardId, defaultPick, saveRequest, launchPickRequest, memberSaveRequests, cardsFor, renderCards, codeagentGatewayHint, codeagentCatalogFailure, createCatalogRetry, gatewayLaunchTarget, foldCards,
+module.exports = { needsDshConnection, COMPANY_KINDS, ZONE_NEEDED, unavailableNote, proxyReason, proxyBadge, companyModels, gatewayModels, preferredModel, apiSources, gatewayCardId, parseGatewayCardId, sourceLaunchOpts, sourceProblem, ownModelList, profileModels, parseCardId, defaultPick, saveRequest, launchPickRequest, memberSaveRequests, cardsFor, renderCards, codeagentGatewayHint, codeagentCatalogFailure, createCatalogRetry, gatewayLaunchTarget, foldCards,
   modelOptions, sessionRoute, sessionLine, optionsForSession, refreshedSharedPick };

@@ -22,7 +22,10 @@ export async function loadQuestions(entry) {
 export async function apply(ctx, config = {}) {
   if (typeof process.send !== 'function') return;
   if (config.retryProvider) guardTransportRetry(ctx, config.retryProvider);
-  const questions=await loadQuestions(config.dshEntry);
+  // Never let an optional module's rejection dispose the retry hooks above.
+  const questions=await loadQuestions(config.dshEntry).catch(() => {
+    console.warn('DSH 提问工具不可用，将使用文字提问');
+  });
   ctx.inject(['planMode'], scope => {
     install(scope, process);
     if (questions?.apply) scope.plugin(questions,{mode:'timed', timeout:-1});
@@ -110,6 +113,16 @@ export function install(ctx, channel) {
   ctx.on('session/event', (session, event) => {
     const sessionId = String(session.id);
     if (session.header?.origin === 'subagent') return;
+    // ACP stdout and Node IPC are independent. Carry only the identity of
+    // the last ordered update, never the assistant's text, into the receipt.
+    const run=runs.get(sessionId);
+    if (run?.agent.session===session) {
+      const message=event.data?.message;
+      if (event.type==='assistant/message' && message?.id) {
+        const count=message.content.filter(b=>b.type==='text' && b.text).length;
+        if (count) run.tail={messageId:message.id,count};
+      } else if (event.type==='tool/result' && message?.toolCallId) run.tail={toolCallId:message.toolCallId};
+    }
     if (event.type === 'turn/start') {
       const agent = ctx.agents.get(sessionId);
       if (typeof agent?.steer !== 'function' || typeof agent.inbox?.remove !== 'function' || !Array.isArray(agent.inbox.nextTurn) || !Array.isArray(agent.inbox.nextStep)) return;
@@ -170,7 +183,117 @@ export function install(ctx, channel) {
     }
     return next();
   }, {global:true});
+  // The native driver owns continuation. Keep the card open until its last
+  // round is idle, including the final answer after update_goal.
+  const runs=new Map();
+  let domain;
+  ctx.inject?.(['commands','goals'], scope=>{
+    domain=scope;
+    send({type:'goalReady'});
+    scope.effect(()=>()=>{domain=undefined;for (const run of runs.values()) goalError(run);});
+  });
+  function goalState(run,settled=false) {
+    if (runs.get(run.sessionId)!==run || run.starting) return;
+    const {agent,id,sessionId}=run;
+    if (!domain || ctx.agents.get(sessionId)!==agent) return goalError(run);
+    const goal=domain.goals.get(agent);
+    const phase=goal?.phase==='active' && goal.activation!=='armed'?'paused':goal?.phase || 'none';
+    if (phase!=='active' && agent.status!=='idle') return;
+    if (phase==='active') run.armed=true;
+    const children=run.armed && phase!=='active' && !settled && !run.stopping && !run.failed
+      ? ctx.get?.('subagents') : null;
+    // Both versions return true after joining work: recheck the parent.
+    const wait=children?.waitForTreeWork ?? children?.waitForChildren;
+    if (wait) {
+      if (run.draining) return;
+      run.draining=true;
+      const seq=agent.session.seq;
+      Promise.resolve().then(()=>wait.call(children,agent)).then(joined=>{
+        run.draining=false;
+        goalState(run,!joined && agent.session.seq===seq);
+      }).catch(()=>goalError(run));
+      return;
+    }
+    if (phase!=='active') runs.delete(sessionId);
+    send({type:'goalState',sessionId,id,phase,reason:goal?.blockedReason?.code,tail:run.tail,failed:!!run.failed,objective:goal?.objective || ''});
+  }
+  function goalError(run) {
+    if (runs.get(run.sessionId)!==run) return;
+    runs.delete(run.sessionId);
+    send({type:'goalState',sessionId:run.sessionId,id:run.id,phase:'error'});
+  }
+  function goalChanged({agent}) {
+    const run=runs.get(String(agent.session.id));
+    if (run?.agent===agent) setImmediate(()=>{try{goalState(run);}catch{goalError(run);}});
+  }
+  ctx.on('goal/changed',goalChanged,{global:true});
+  ctx.on('goal/activation-changed',goalChanged,{global:true});
+  ctx.on('agent/disposed',({agent})=>{
+    const run=runs.get(String(agent.session.id));
+    if (run?.agent===agent) goalError(run);
+  },{global:true});
+  ctx.on('agent/status',goalChanged,{global:true});
+  ctx.on('agent/error',({agent})=>{
+    const run=runs.get(String(agent.session.id));
+    if (run?.agent!==agent || run.stopping) return;
+    run.failed=true;
+    setImmediate(()=>{if (runs.get(run.sessionId)===run) stopGoal(run);});
+  },{global:true});
+  function stopGoal(run,clear=false) {
+    const {agent,sessionId}=run;
+    run.stopping=true;
+    run.clear ||= clear;
+    run.controller.abort();
+    if (!domain || ctx.agents.get(sessionId)!==agent) return goalError(run);
+    try {
+      const g=domain.goals.get(agent);
+      if (g && g.phase==='active') domain.goals.pause(agent,{id:g.id,revision:g.revision});
+      const paused=domain.goals.get(agent);
+      if (run.clear && paused) domain.goals.clear(agent,{id:paused.id,revision:paused.revision});
+      if (agent.status==='running') agent.cancel({kind:'user'});
+      goalState(run);
+    } catch { goalError(run); }
+  }
+  function inspectGoal({sessionId,id,cancelled}) {
+    const agent=ctx.agents.get(sessionId);
+    const run={sessionId,id,agent,controller:new AbortController()};
+    try {
+      const goal=domain && agent && agent.session.header?.origin!=='subagent' && domain.goals.get(agent);
+      if (goal?.phase!=='active' || goal.activation!=='armed' || runs.has(sessionId)) {
+        send({type:'goalState',sessionId,id,phase:'unchanged'});
+        return;
+      }
+      runs.set(sessionId,run);
+      if (cancelled) stopGoal(run);
+      else goalState(run);
+    } catch {
+      if (runs.get(sessionId)===run) goalError(run);
+      else send({type:'goalState',sessionId,id,phase:'error'});
+    }
+  }
+  async function startGoal({sessionId,id,line}) {
+    const agent=ctx.agents.get(sessionId);
+    if (!domain || !agent || agent.session.header?.origin==='subagent' || runs.has(sessionId)
+        || !/^\/goal(?:\s|$)/.test(line)) {
+      send({type:'goalState',sessionId,id,phase:'error'});return;
+    }
+    const run={sessionId,id,agent,controller:new AbortController(),starting:true};
+    runs.set(sessionId,run);
+    try {
+      const result=await domain.commands.execute(agent,line,[],run.controller.signal);
+      run.starting=false;
+      if (run.stopping) return stopGoal(run);
+      if (result?.result?.kind!=='success') return goalError(run);
+      goalState(run);
+    } catch {
+      run.starting=false;
+      if (run.stopping) stopGoal(run);
+      else goalError(run);
+    }
+  }
   function disconnect() {
+    for (const run of runs.values()) stopGoal(run);
+    runs.clear();
     hints.clear();
     for (const {controller} of compactions.values()) controller.abort();
     compactions.clear();
@@ -178,6 +301,19 @@ export function install(ctx, channel) {
   }
   function message(m) {
     if (m?.hub !== 'dsh-plan') return;
+    if (m.type==='goalSnapshot') {
+      const agent=ctx.agents.get(m.sessionId);
+      const goal=agent && domain?.goals.get(agent);
+      if (goal) send({...m,phase:goal.phase==='active'?'paused':goal.phase,objective:goal.objective});
+      return;
+    }
+    if (m.type==='goalInspect') { inspectGoal(m); return; }
+    if (m.type==='goal') { void startGoal(m); return; }
+    if (m.type==='goalStop') {
+      const run=runs.get(m.sessionId);
+      if (run?.id===m.id) stopGoal(run,m.clear===true);
+      return;
+    }
     if(m.type==='services'){
       const {sessionId,id,text}=m;
       if(!text){

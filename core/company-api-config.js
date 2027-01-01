@@ -322,6 +322,7 @@ function applyCompanyConfig(config, raw) {
   const dsh = connection(raw, 'deepseek-acp');
   // DSH 自有接口（2026-11-20）：填了接口地址就直连（core/company-model-proxy.js dshOwnRoute），不再一律当「没配」。
   config.dshBackend = dsh.backend === 'proxy' ? 'proxy' : dsh.baseURL ? 'api' : 'local';
+  config.dshImportedOnly = !!dsh.baseURL && dsh.baseURL === raw.acp?.dshImportedEndpoint;
   config.dshUpstream = dsh.backend === 'proxy' ? dsh.upstream : '';
   // 启动配置会一直缓存。没选型号时保留空值（公司模型、API 网关都一样），让 dshRoute 在建会话时取当时的默认值：
   // 写死一个推荐型号，网关上没有它时整条线路就用不了。

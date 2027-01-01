@@ -43,3 +43,23 @@ test('没配 Key 的 DSH：直接打开或切过去都显示「用部门 API key
   await env.pick('claude'); await env.pick('deepseek');
   check();
 });
+
+test('DSH 无来源时启动按钮直达连接管理，其他工具不受影响', async t => {
+  const env = mount(t);
+  env.wc.openNewSessionModal({ kind: 'deepseek' }); await delay(100);
+  const submit = env.document.getElementById('new-session-submit');
+  assert.equal(submit.textContent, '连接管理');
+  assert.equal(env.wc.launchSnapshot().dshNeedsConnection, true);
+  await env.pick('claude');
+  assert.equal(submit.textContent, '创建会话');
+});
+
+test('DSH 只在确认没有任何来源时引导', () => {
+  const needs = require('../renderer/launch-model-cards').needsDshConnection;
+  assert.equal(needs(empty, {}, false), true);
+  for (const status of [{ shared: true }, { state: 'running' }, { state: 'starting' }])
+    assert.equal(needs(empty, status, false), false);
+  for (const available of [true, null]) assert.equal(needs(empty, {}, available), false);
+  for (const provider of [{ backend: 'api' }, { own: { backend: 'api' } }, { gatewayModels: [{ id: 'a' }] }, { hasKey: true }])
+    assert.equal(needs(provider, {}, false), false);
+});

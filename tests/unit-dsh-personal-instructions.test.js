@@ -44,3 +44,31 @@ test('单份个人规则过大不影响另一份和发送，已同步的基础�
   fs.writeFileSync(path.join(isolated,'AGENTS.md'),content);
   assert.deepEqual(collect(),[]);
 });
+
+test('个人规则跟随文件软链接，失效链接提示一次，缺省文件不提示',t=>{
+  const homeDir=fs.mkdtempSync(path.join(os.tmpdir(),'dsh-link-'));
+  t.after(()=>fs.rmSync(homeDir,{recursive:true,force:true}));
+  const link=path.join(homeDir,'.dsh','AGENTS.md'),target=path.join(homeDir,'rules.md');
+  fs.mkdirSync(path.dirname(link));
+  fs.writeFileSync(target,'linked rule');
+  try { fs.symlinkSync(target,link,'file'); }
+  catch(e) {
+    if(e.code!=='EPERM'||process.platform!=='win32')throw e;
+    // Windows without symlink privilege: emulate the link only for this path.
+    for(const name of ['lstatSync','statSync','readFileSync']){
+      const original=fs[name];
+      t.mock.method(fs,name,(p,...args)=>p!==link?original(p,...args):
+        name==='lstatSync'?{isFile:()=>false,isSymbolicLink:()=>true}:original(target,...args));
+    }
+  }
+  const warnings=[];
+  const collect=()=>sharedWorkspaceRules({session:{cwd:homeDir,kind:'deepseek-acp'},homeDir,
+    workspaceService:{getWorkspaceRoot:()=>homeDir},onPersonalWarning:m=>warnings.push(m)});
+  assert.deepEqual(collect(),[{path:link,content:'linked rule'}]);
+  assert.deepEqual(warnings,[]);
+  fs.unlinkSync(target);
+  assert.deepEqual(collect(),[]);
+  assert.equal(warnings.length,1);
+  assert.match(warnings[0],/\.dsh/);
+  assert.match(warnings[0],/链接目标不存在/);
+});

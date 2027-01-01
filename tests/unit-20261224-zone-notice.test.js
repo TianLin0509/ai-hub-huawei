@@ -12,8 +12,8 @@ test('缺区域：快速启动留在启动窗口，不跳连接管理，也不�
 });
 test('缺区域只有一支，排在「免费模型领取失败」和笼统的「当前不可用」前面，把下一步说全', () => {
   const body = fn('function paintStatus(');
-  const zone = body.indexOf('} else if (snap.modelNeedsZone)'), claim = body.indexOf("} else if (claim?.phase === 'bad'"), generic = body.indexOf("['needs', 'error'].includes(snap.modelState)");
-  assert.ok(zone > 0 && zone < claim && claim < generic); assert.equal(body.split('modelNeedsZone)').length, 2, '不留两套分支'); assert.equal(body.split('data-f1-act="zone"').length, 2);
+  const zone = body.indexOf('} else if (snap.modelNeedsZone'), claim = body.indexOf("} else if (claim?.phase === 'bad'"), generic = body.indexOf("['needs', 'error'].includes(snap.modelState)");
+  assert.ok(zone > 0 && zone < claim && claim < generic); assert.equal(body.split('} else if (snap.modelNeedsZone').length, 2, '不留两套分支'); assert.equal(body.split('data-f1-act="zone"').length, 2);
   const text = body.slice(zone, claim);
   assert.match(text, /改用部门 Key 或免费模型/); assert.match(text, /部门 Key。免费模型也没领到/, '免费模型自动领取也失败时，仍先说区域和下一步');
 });

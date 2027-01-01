@@ -34,10 +34,21 @@ class PlanBridge {
       if(owner && !owner.closed)owner.tools?.resetRepetition?.();
       return;
     }
+    if (m.type==='goalReady') { this.goalReady=true; return; }
     if (typeof m.id !== 'string') return;
     const {id,sessionId} = m;
     const member = this.host.members.get(sessionId);
+    if (m.type==='goalSnapshot') {
+      if (member && !member.closed && member.goalSnapshot===id)
+        member.emit('dsh-goal',{phase:m.phase,objective:m.objective});
+      return;
+    }
     const entry = this.pending.get(id);
+    if (entry?.goal) {
+      if (m.type==='goalState' && sessionId===entry.sessionId && member===entry.member)
+        entry.update(m);
+      return;
+    }
     if (entry?.compact) {
       if (m.type === 'compacted' && sessionId === entry.sessionId && member === entry.member)
         entry.finish(m.count);
@@ -89,7 +100,105 @@ class PlanBridge {
       this.send({type:'services',sessionId,id,text}).catch(()=>finish(false));
     });
   }
+  controlGoal(member,clear) {
+    for (const [id,p] of this.pending) if (p.goal && p.member===member)
+      return this.send({type:'goalStop',id,sessionId:p.sessionId,clear});
+    throw notSent('目标状态已变化，请发送 /goal 查看。');
+  }
+  async nativePrompt(member,client,params,timeout) {
+    // ACP returns at the first idle edge. A goal created by a tool can
+    // already be armed for the next step even though ACP reports end_turn.
+    const watch={};
+    member.goalWatch=watch;
+    try {
+      const result=await client.request('session/prompt',params,timeout);
+      if (!this.goalReady || member.closed || this.host.members.get(params.sessionId)!==member) return result;
+      return await this.goal(member,params.sessionId,null,result,watch.cancelled || result?.stopReason==='cancelled');
+    } finally {
+      if (member.goalWatch===watch) delete member.goalWatch;
+    }
+  }
+  goal(member,sessionId,line,original,cancelled=false) {
+    if (member.closed || this.host.members.get(sessionId)!==member) throw notSent('会话已关闭');
+    const id=randomUUID();
+    return new Promise((resolve,reject)=>{
+      const entry={goal:true,sessionId,member,cancelled};
+      let lastMessage,count=0,lastTool,terminal;
+      const drained=tail=>!tail || (tail.toolCallId ? tail.toolCallId===lastTool :
+        lastMessage===tail.messageId && count>=tail.count);
+      const observe=m=>{
+        const u=m.params?.update;
+        if (m.params?.sessionId!==sessionId) return;
+        if (u?.sessionUpdate==='agent_message_chunk' && u.content?.type==='text' && u.content.text) {
+          count=lastMessage===u.messageId?count+1:1;
+          lastMessage=u.messageId;
+        }
+        if (u?.sessionUpdate==='tool_call_update') lastTool=u.toolCallId;
+        if (terminal && drained(terminal.tail)) update(terminal);
+      };
+      member.on('notification',observe);
+      const finish=phase=>{
+        if (!this.pending.delete(id)) return;
+        member.off('notification',observe);
+        clearTimeout(timer);
+        // An ordinary reply already finished. Failing to inspect goals must not
+        // turn it into an error; still stop any goal that may be running.
+        if (!line && !entry.accepted && !entry.cancelled && (!phase || phase==='error')) {
+          this.send({type:'goalStop',id,sessionId}).catch(()=>{});
+          return resolve(original);
+        }
+        if (phase==='cancelled' || !phase) {
+          this.send({type:'goalStop',id,sessionId}).catch(()=>{});
+          member.emit('dsh-goal',null);
+          if (!phase) return reject(new Error('未确认目标状态，请发送 /goal 查看。'));
+          return resolve({stopReason:'cancelled'});
+        }
+        if (entry.cancelled) return resolve({stopReason:'cancelled'});
+        if (phase==='unchanged') return resolve(original);
+        if (phase==='failed' || (phase==='error' && (entry.accepted || !line))) {
+          if (phase==='error') member.emit('dsh-goal',null);
+          return reject(new Error('目标执行失败，请发送 /goal 查看。'));
+        }
+        if (phase==='error') return reject(notSent('未能执行目标命令，请检查 DSH 版本和当前目标。'));
+        const reason=phase==='blocked' && ({
+          'round-limit':'目标已达续跑轮数上限。',
+          'queue-failed':'目标续跑排队失败。',
+          'prompt-rejected':'目标续跑请求未被接受。'
+        })[entry.reason];
+        const status=reason || ({none:'当前没有目标。',paused:'目标已暂停。',blocked:'目标遇到阻碍。',complete:'目标已完成。'})[phase];
+        const text=entry.incomplete ? status+'\n'+'本轮最后的输出可能不完整，请核对后再继续。' : status;
+        member.emit('notification',{method:'session/update',params:{sessionId,update:{
+          sessionUpdate:'agent_message_chunk',content:{type:'text',text:'\n'+text}
+        }}});
+        const interrupted=entry.incomplete || (entry.accepted && phase!=='complete');
+        resolve({stopReason:interrupted?'cancelled':'end_turn'});
+      };
+      let timer=setTimeout(()=>finish(false),10000);
+      const update=message=>{
+        const {phase,objective,failed,tail}=message;
+        if (!line && phase==='unchanged') return finish(phase);
+        if (!['active','paused','blocked','complete','none'].includes(phase)) return finish('error');
+        clearTimeout(timer);
+        if (phase!=='active' && !drained(tail)) {
+          terminal=message;
+          timer=setTimeout(()=>{
+            // Missing stdout must not discard a confirmed native terminal state.
+            entry.incomplete=true;
+            update({...message,tail:null});
+          },5000);
+          return;
+        }
+        entry.reason=message.reason;
+        if (phase==='active') entry.accepted=true;
+        member.emit('dsh-goal',phase==='none'?null:{phase,objective});
+        if (phase!=='active') finish(failed?'failed':phase);
+      };
+      this.pending.set(id,Object.assign(entry,{finish,update}));
+      this.send({type:line?'goal':'goalInspect',sessionId,id,line,cancelled}).catch(()=>finish(false));
+    });
+  }
   async prompt(member,client,params,timeout) {
+    member.goalSnapshot=null;
     if(member.servicesReady){
       const ready=member.servicesReady;
       await ready;
@@ -99,6 +208,10 @@ class PlanBridge {
     const {sessionId,prompt} = params;
     const text = prompt?.[0];
     const body = text?.type === 'text' ? text.text?.trimStart() : '';
+    if (!params.externalPrompt && /^\/goal(?:\s|$)/.test(body)) {
+      if (prompt.length!==1) throw notSent('请单独发送目标命令，不要附加文件。');
+      return this.goal(member,sessionId,body.trim());
+    }
     if (!params.externalPrompt && /^\/compact(?:\s|$)/.test(body)) {
       if (body.trim() !== '/compact' || prompt.length !== 1)
         throw notSent('请单独发送 /compact，不要附加文字或文件。');
@@ -125,7 +238,7 @@ class PlanBridge {
       return {stopReason:'end_turn'};
     }
     if (params.externalPrompt || !/^\/plan(?:\s|$)/.test(body))
-      return client.request('session/prompt',params,timeout);
+      return this.nativePrompt(member,client,params,timeout);
     const task = body.slice(5).trim();
     const active = !/^off(?:\s|$)/i.test(task);
     if (!active && (task.length !== 3 || prompt.length > 1))
@@ -146,7 +259,7 @@ class PlanBridge {
       }}});
       return {stopReason:'end_turn'};
     }
-    return client.request('session/prompt',{...params,prompt:[{...text,text:task},...prompt.slice(1)]},timeout);
+    return this.nativePrompt(member,client,{...params,prompt:[{...text,text:task},...prompt.slice(1)]},timeout);
   }
   async respond(member,requestId,value) {
     const id=requestId.slice(prefix.length);
@@ -169,9 +282,13 @@ class PlanBridge {
     this.pending.delete(id);
     entry.member.emit('dsh-plan-cancelled',prefix+id);
   }
-  cancel(member) {
+  cancel(member,interrupt=false) {
+    if(member.goalWatch)member.goalWatch.cancelled=true;
     for (const [id,p] of this.pending) if (p.member === member) {
-      if (p.finish) p.finish(p.compact?'cancelled':false);
+      if (p.goal && interrupt) {
+        p.cancelled=true;
+        this.send({type:'goalStop',id,sessionId:p.sessionId}).catch(()=>p.finish(false));
+      } else if (p.finish) p.finish(p.compact||p.goal?'cancelled':false);
       else {
         this.withdraw(id,p);
         this.send({type:'answer',id,sessionId:p.sessionId,decision:'cancel'}).catch(()=>this.close());

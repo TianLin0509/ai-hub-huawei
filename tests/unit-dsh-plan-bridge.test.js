@@ -218,3 +218,177 @@ test('DSH 内置编辑完成后仅重置本会话外接工具计数，子任务�
   await run('edit');
   assert.deepEqual([resets,other,continued],[1,0,4]);
 });
+
+test('目标走原生命令，运行中保持本轮，其他会话不能结束它',async()=>{
+  const {prompt,receive,sent,calls,a,host}=setup();
+  const run=prompt('/goal finish');
+  assert.equal(calls.length,0);
+  assert.equal(sent[0].type,'goal');
+  const receipt={type:'goalState',id:sent[0].id,phase:'active',objective:'finish'};
+  receive(receipt);
+  receive({...receipt,sessionId:'b',phase:'complete'});
+  assert.ok(host.plan.pending.has(receipt.id));
+  receive({...receipt,phase:'complete'});
+  assert.equal((await run).stopReason,'end_turn');
+  assert.equal(host.plan.pending.size,0);
+  assert.equal(a.sessionId,'a');
+});
+test('停止时目标停止，不把目标交给模型再次发送',async()=>{
+  const {prompt,receive,sent,calls,a,host}=setup();
+  const run=prompt('/goal resume');
+  assert.equal(calls.length,0);
+  receive({type:'goalState',id:sent[0].id,phase:'active',objective:'finish'});
+  await a.notify('session/cancel',{sessionId:'a'});
+  assert.ok(sent.some(m=>m.type==='goalStop' && m.id===sent[0].id));
+  assert.ok(host.plan.pending.has(sent[0].id),'引擎尚未停下');
+  const states=[];a.on('dsh-goal',g=>states.push(g));
+  receive({type:'goalState',id:sent[0].id,phase:'paused',objective:'finish'});
+  assert.equal(states.at(-1)?.phase,'paused');
+  assert.equal((await run).stopReason,'cancelled');
+  assert.equal(host.plan.pending.size,0);
+});
+
+for (const method of ['waitForTreeWork','waitForChildren']) {
+test('目标恢复不自动启动，收尾等待子任务并复查父任务 '+method,async()=>{
+  const {install}=await import('../core/dsh-plan-plugin.mjs');
+  const hooks={},messages=[],calls=[];
+  let waits=0;
+  const children={async [method](parent){
+    assert.equal(this,children);
+    assert.equal(parent,agent);
+    return ++waits===1;
+  }};
+  const agent={session:{id:'a',header:{}},status:'idle'};
+  let goal={phase:'active',objective:'test',activation:'disarmed'};
+  const scope={effect(){},goals:{get:()=>goal},commands:{async execute(owner,line,parts,signal){
+    assert.equal(owner,agent);assert.deepEqual(parts,[]);assert.equal(signal.aborted,false);
+    calls.push(line);
+    if(line==='/goal resume') goal.activation='armed';
+    return {result:{kind:'success'}};
+  }}};
+  const channel=Object.assign(new EventEmitter(),{connected:true,send(m,cb){messages.push(m);cb();}});
+  install({agents:new Map([['a',agent]]),effect(){},on(n,f){hooks[n]=f;},
+    get(key){if(key==='subagents')return children;},
+    inject(keys,fn){if(keys.includes('goals'))fn(scope);}},channel);
+  const tick=()=>new Promise(resolve=>setImmediate(resolve));
+  const run=(id,line)=>channel.emit('message',{hub:'dsh-plan',sessionId:'a',type:'goal',id,line});
+  hooks['agent/created']({agent});await tick();
+  assert.equal(calls.length,0);
+  run('1','/goal');await tick();assert.equal(messages.at(-1).phase,'paused');
+  assert.equal(waits,0,'查看目标不等待无关子任务');
+  run('2','/goal resume');await tick();assert.equal(messages.at(-1).phase,'active');
+  agent.status='running';goal.phase='complete';hooks['goal/changed']({agent});await tick();
+  assert.equal(messages.at(-1).phase,'active');
+  agent.status='idle';hooks['agent/status']({agent,status:'idle'});await tick();
+  assert.equal(messages.at(-1).phase,'complete');
+  assert.equal(waits,2,'等待子任务后应复查父任务');
+  assert.deepEqual(calls,['/goal','/goal resume']);
+  const ipc=(type,id,extra={})=>channel.emit('message',{hub:'dsh-plan',sessionId:'a',type,id,...extra});
+  scope.goals.pause=()=>{goal.phase='paused';};
+  scope.goals.clear=()=>{goal=null;};
+  agent.cancel=()=>{};
+  goal.phase='active';agent.status='running';
+  ipc('goalInspect','3');assert.equal(messages.at(-1).phase,'active');
+  ipc('goalStop','3');assert.equal(messages.at(-1).phase,'active');
+  agent.status='idle';hooks['agent/status']({agent});await tick();
+  assert.equal(messages.at(-1).phase,'paused');
+  goal.phase='active';ipc('goalInspect','4');hooks['agent/error']({agent});await tick();
+  assert.equal(messages.at(-1).failed,true);
+  assert.equal(messages.at(-1).phase,'paused');
+  goal.phase='active';ipc('goalInspect','5');ipc('goalStop','5',{clear:true});
+  assert.equal(messages.at(-1).phase,'none');
+  ipc('goalInspect','6');assert.equal(messages.at(-1).phase,'unchanged');
+});
+}
+
+test('普通提问中由模型创建目标，原始请求结束后等目标收尾',async()=>{
+  const {prompt,receive,sent,host}=setup();
+  receive({type:'goalReady'});
+  const run=prompt('一直执行到完成');
+  await new Promise(r=>setImmediate(r));
+  assert.equal(sent.at(-1)?.type,'goalInspect');
+  const id=sent.at(-1).id;
+  receive({type:'goalState',id,phase:'active',objective:'test'});
+  assert.ok(host.plan.pending.has(id));
+  receive({type:'goalState',id,phase:'complete'});
+  assert.equal((await run).stopReason,'end_turn');
+});
+test('DSH 没报告支持目标时，普通回复结束后不查目标，不多等',async()=>{
+  const {prompt,sent}=setup();
+  assert.equal((await prompt('普通问题')).stopReason,'end_turn');
+  assert.ok(!sent.some(m=>m.type==='goalInspect'));
+});
+test('普通回复已完成，目标状态查不到时不能把它改判成失败',async()=>{
+  const {prompt,receive,sent}=setup();
+  receive({type:'goalReady'});
+  const run=prompt('普通问题');
+  await new Promise(r=>setImmediate(r));
+  const {id,type}=sent.at(-1);
+  assert.equal(type,'goalInspect');
+  receive({type:'goalState',id,phase:'error'});
+  assert.equal((await run).stopReason,'end_turn');
+  assert.ok(sent.some(m=>m.type==='goalStop' && m.id===id),'可能在跑的目标仍要停下');
+});
+test('已接收的目标失败后退出进行中，不提示版本或未发送',async()=>{
+  const {prompt,receive,sent,a}=setup();
+  let state;a.on('dsh-goal',g=>state=g);
+  const run=prompt('/goal test');
+  const msg={type:'goalState',id:sent[0].id,objective:'test'};
+  receive({...msg,phase:'active'});
+  receive({...msg,phase:'paused',failed:true});
+  await assert.rejects(run,e=>!e.notSent&&!/版本/.test(e.message));
+  assert.equal(state.phase,'paused');
+});
+test('忙时目标命令明确退回草稿',async()=>{
+  const {DshCardSession}=require('../core/dsh-card-session');
+  const member=Object.assign(Object.create(DshCardSession.prototype),{active:{id:'busy'},runtime:{connection:'connected'},receipts:new Map(),start:async()=>{}});
+  for(const text of ['/goal test','/goal edit test'])
+    await assert.rejects(member.send(text),e=>e.notSent===true);
+});
+
+test('目标完成回执抢先到达，最后两个正文块都收到才允许下一轮',async()=>{
+  const {prompt,receive,sent,a,host}=setup();
+  const run=prompt('/goal test');
+  const id=sent[0].id;
+  receive({type:'goalState',id,phase:'active'});
+  receive({type:'goalState',id,phase:'complete',tail:{messageId:'last',count:2}});
+  const chunk=messageId=>a.emit('notification',{method:'session/update',params:{sessionId:'a',
+    update:{sessionUpdate:'agent_message_chunk',messageId,content:{type:'text',text:'正文'}}}});
+  chunk('other');chunk('last');
+  assert.ok(host.plan.pending.has(id));
+  chunk('last');
+  assert.equal((await run).stopReason,'end_turn');
+  assert.equal(host.plan.pending.size,0);
+});
+test('运行中的目标受阻、暂停或清除，排队消息均等待用户确认',async()=>{
+  for (const phase of ['blocked','paused','none']){
+    const {prompt,receive,sent}=setup();
+    const run=prompt('/goal test'),id=sent[0].id;
+    receive({type:'goalState',id,phase:'active'});
+    receive({type:'goalState',id,phase});
+    assert.equal((await run).stopReason,'cancelled');
+  }
+});
+test('旧会话不能给新成员发目标，连接断开释放目标等待',async()=>{
+  const {prompt,receive,sent,a,host}=setup();
+  const run=prompt('/goal test');
+  receive({type:'goalState',id:sent[0].id,phase:'active'});
+  host.plan.close();
+  await assert.rejects(run,/未确认/);
+  assert.equal(host.plan.pending.size,0);
+  host.members.delete('a');
+  await assert.rejects(prompt('/goal stale'),e=>e.notSent===true);
+  assert.equal(a.listenerCount('notification'),0);
+});
+
+test('末段正文缺失仍保留暂停回执，不误放队列',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {prompt,receive,sent,a}=setup();
+  let state;a.on('dsh-goal',g=>state=g);
+  const run=prompt('/goal test'),id=sent[0].id;
+  receive({type:'goalState',id,phase:'active'});
+  receive({type:'goalState',id,phase:'paused',tail:{messageId:'lost',count:1}});
+  t.mock.timers.tick(5001);
+  assert.equal((await run).stopReason,'cancelled');
+  assert.equal(state.phase,'paused');
+});
