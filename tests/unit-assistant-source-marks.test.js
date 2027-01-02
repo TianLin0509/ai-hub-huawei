@@ -66,7 +66,7 @@ test('卡片渲染接线：只有公司助理会话的回合带标记，其他�
   assert.match(src, /if \(assistantMarks\) turn = stripAssistantReceipts\(turn\);/);
   assert.match(src, /assistantSourceMarks: true/);
   assert.match(src, /const sourceTags = html => turn\.assistantSourceMarks \? require\('\.\/assistant-source-marks'\)\.tagSourceMarks\(html, escapeHtml\) : html;/);
-  assert.match(src, /const body = (?:failureLine \+ )?sourceTags\(/);
+  assert.match(src, /const body = (?:\w+Line \+ )*sourceTags\(/);
   assert.match(src, /data-action="assistant-source"/);
   assert.match(src, /win\.__companyAssistantShowSource/);
   // 助理页用同一套识别规则，点开出处的入口对得上。

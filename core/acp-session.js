@@ -895,10 +895,13 @@ class AcpSession extends EventEmitter {
         ...(card.role==='assistant' ? (()=>{
           const turn=turnById.get(card.providerTurnId),context=turn?.contextUsage;
           let failureView;
+          if(this.options.kind==='deepseek-acp' && this.live?.retrying && this.live.turnId===turn?.id)
+            failureView={dshRetrying:true,displayMessages:card.displayMessages.map(m=>
+              m.itemId===this.live.retryItem ? {...m,displayVisibility:'body'} : m)};
           if(this.options.kind==='deepseek-acp' && turn?.status==='failed'){
             const partial=turn.items?.some(i=>i.hubFailureNotice && i.id?.endsWith(':message:partial'));
             const exit=turn.items?.find(i=>i.hubFailureNotice && i.id?.endsWith(':message:hub-exit'));
-            const dshFailure=require('./dsh-turn-outcome').cardFailure(turn.error,partial,!!exit);
+            const dshFailure=require('./dsh-turn-outcome').cardFailure(turn.error,partial,!!exit,this.options.dshRouteKind);
             if(dshFailure)failureView={dshFailure};
             // The partial reply already carries the exit warning. Don't also
             // render the same exit as a progress item. Keep history intact.

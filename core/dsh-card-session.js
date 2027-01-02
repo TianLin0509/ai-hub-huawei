@@ -88,11 +88,25 @@ class DshCardSession extends AcpSession {
     }
     if (frame.type === 'end') return;
     const attempt = live.attempts.get(key);
+    if (frame.type === 'regenerating' && attempt?.text.trim() && !this.active.cancelling) {
+      this.dropLive('thought');
+      live.retrying=true;
+      live.retryItem=turnId+':live:message:'+key;
+      this.contentRevision++;
+      this.emit('items');
+      return;
+    }
     const chunk = frame.chunk;
     if (!attempt || !chunk || !['text-delta', 'reasoning-delta'].includes(chunk.type)) return;
     const thinking = chunk.type === 'reasoning-delta';
     attempt[thinking ? 'thinking' : 'text'] += chunk.text || '';
     const id = `${turnId}:live:${thinking ? 'thought' : 'message'}:${key}`;
+    if (!thinking && live.retrying) {
+      if (!/\S/.test(attempt.text)) return;
+      for (const [oldId,old] of this.items)
+        if (old.live && old.type==='agentMessage' && oldId!==id) this.items.delete(oldId);
+      live.retrying=false;
+    }
     const item = this.items.get(id) || { id, type: thinking ? 'reasoning' : 'agentMessage', text: '', live: true, hubStartedAt: attempt.at };
     item.text = attempt[thinking ? 'thinking' : 'text'];
     if (thinking) item.summary = [item.text];
@@ -192,13 +206,14 @@ class DshCardSession extends AcpSession {
     for (const [id, item] of this.items) {
       if (item.live && (!kind || id.includes(`:live:${kind}:`))) { this.items.delete(id); dropped = true; }
     }
-    if (kind === 'message' || !kind) { live.committedAt = Date.now(); live.attempts.clear(); }
+    if (kind === 'message' || !kind) { live.retrying=false; live.committedAt = Date.now(); live.attempts.clear(); }
     if (dropped) { this.contentRevision++; this.emit('items'); }
   }
 
   notification(message) {
     const kind = message?.method === 'session/update' && message.params?.sessionId === this.threadId ? message.params.update?.sessionUpdate : null;
     if (this.liveTap && kind === 'agent_thought_chunk') this.dropLive('thought');
+    if (this.liveTap && kind==='tool_call' && this.live?.retrying) this.dropLive();
     if (this.liveTap && kind === 'agent_message_chunk') this.dropLive('message');
     return super.notification(message);
   }
@@ -229,8 +244,9 @@ class DshCardSession extends AcpSession {
         if (item.type==='agentMessage' && item.text?.trim() && !partial?.text.startsWith(item.text)) partial=item;
         this.items.delete(id);
       }
+      const stoppedDuringRetry=status==='interrupted' && this.live.retrying;
       this.live=null;
-      if (partial && status==='failed' && stop!=='refusal') {
+      if (partial && (status==='failed' || stoppedDuringRetry) && stop!=='refusal') {
         const item={id:active.turnId+':message:partial',type:'agentMessage',
           hubStartedAt:partial.hubStartedAt,hubFailureNotice:true,
           text:'回复未完成，以下是中断前收到的部分内容。\n\n'+partial.text};
@@ -238,7 +254,7 @@ class DshCardSession extends AcpSession {
         this.persist({onlyTurn:active.turnId,appendedItem:item});
       }
     }
-    if (status === 'failed') error = dshFailureText(stop === 'refusal' ? 'refusal' : error);
+    if (status === 'failed') error = dshFailureText(stop === 'refusal' ? 'refusal' : error,{card:true});
     else if (status === 'completed') error = null;
     return super.finish(active, status, error, nativeResult);
   }

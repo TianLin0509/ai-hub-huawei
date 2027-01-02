@@ -28,27 +28,37 @@ const TIMEOUT = /\btime(?:d)?\s*out\b|timeout/i;
 // 从「400: {"error":{"message":"…"}}」这类原文里取出服务端给的那句话。
 function serverMessage(text) {
   const start = text.indexOf('{');
-  if (start < 0) return '';
+  if (start < 0) return {};
   try {
     const body = JSON.parse(text.slice(start));
+    const type = body?.error?.type ?? body?.type;
     const m = body?.error?.message ?? body?.message ?? (typeof body?.error === 'string' ? body.error : '');
-    return typeof m === 'string' ? m : '';
-  } catch { return ''; }
+    return {type, message:typeof m === 'string' ? m : ''};
+  } catch { return {}; }
 }
 
 // DSH 报的失败原文 → 一行人话。公司反代给的中文提示原样保留（它已经讲清了卡在哪一步），只去掉协议外壳和内部标记。
-function dshFailureText(raw, { kind } = {}) {
+function dshFailureText(raw, { kind, card = false } = {}) {
   if (kind === 'blocked' || raw === 'refusal') return BLOCKED_TEXT;
   let text = String(raw || '').replace(/\s+/g, ' ').trim();
   if (!text) return UNKNOWN_TEXT;
-  const status = /^([45]\d\d)\b\s*[:：]?\s*/.exec(text);
-  const inner = serverMessage(text);
+  // ACP can wrap HTTP errors in "turn failed: …". Preserve the status
+  // before extracting the JSON message, which may only say "internal".
+  const status = /^(?:(?:turn failed|session prompt failed|internal error|error):\s*)*(?:HTTP(?: status)?\s+)?([45]\d\d)\b\s*[:：]?\s*/i.exec(text);
+  const {message:inner, type} = serverMessage(text);
+  const category = card && !status && ['authentication_error','rate_limit_error','server_error'].includes(type) ? type : '';
   if (inner) text = inner.trim();
   else if (status) text = text.slice(status[0].length).trim() || text;
   text = text.replace(/\s*\[connection interrupted\]\s*/gi, ' ').trim();
   if (/\b(?:(?:input(?: tokens?)?|prompt) (?:is )?too long|too many input tokens|range of input length should be|context_length_exceeded|maximum context length)\b/i.test(text))
     return '上下文过长，请缩短消息或单独发送 /compact 压缩上下文后再试。';
-  if (/[一-鿿]/.test(text)) return text.slice(0, 200);
+  if (category) return category+'：'+text.slice(0,160);
+  if (/[一-鿿]/.test(text)) {
+    // Keep protocol context for the card even if the translated message
+    // contains no recognizable English code. Terminal messages stay unchanged.
+    const prefix=card && status && !/已暂停|被暂停|手动暂停/.test(text) && /^(401|429|5\d\d)$/.test(status[1]) ? 'HTTP '+status[1]+'：' : '';
+    return prefix+text.slice(0,200);
+  }
   if (TRANSPORT.test(text)) return '和模型服务的连接中途断了，可以直接再发一次';
   if (TIMEOUT.test(text)) return '模型服务长时间没有回应，可以直接再发一次';
   const code = status ? `（HTTP ${status[1]}）` : '';
@@ -57,7 +67,7 @@ function dshFailureText(raw, { kind } = {}) {
 
 // Stored errors may still contain provider diagnostics. Only fixed messages
 // may enter the reply body. Do not change the error used for runtime decisions.
-function cardFailure(error, partial, exited) {
+function cardFailure(error, partial, exited, route) {
   // With no partial answer the existing exit notice is itself the reply.
   if(exited) return partial ? 'DSH 后端已退出，这一轮没有完成。请先核对结果，再决定是否重发。' : '';
   const text=String(error || '');
@@ -71,10 +81,17 @@ function cardFailure(error, partial, exited) {
     return '这个会话固定用的账号已不在号池里，请新建会话重新选择账号。';
   if (/没有 .{1,60} 的权限，本会话固定用它/.test(text))
     return '当前账号没有此模型的权限，请新建会话选择有权限的账号。';
+  const own=route==='own', company=route==='company';
+  if (/invalid[_ ]api[_ ]key|authentication_error|HTTP 401\b|密钥无效/i.test(text))
+    return own ? '自有接口认证失败，请检查接口密钥。' : company ? '公司模型认证失败，请检查登录状态。' : '模型认证失败，请检查密钥或登录状态。';
   if (/HTTP 40[13]\b|登录.{0,8}(?:失效|过期)|没有.{0,8}权限/i.test(text))
     return '模型服务拒绝了请求，请检查登录状态、模型权限和账号额度。';
   if (/exceeded your current quota|in good standing|insufficient[_ ](?:quota|balance)|quota (?:exceeded|(?:has been )?exhausted)|额度(?:已)?(?:用尽|耗尽|用完|不足)|余额不足/i.test(text))
     return '模型额度已用尽，请检查账号额度或更换模型后再试。';
+  if (/HTTP 429\b|rate[_ ]limit|too many requests|限流|请求过于频繁/i.test(text))
+    return own ? '自有接口请求过于频繁，请稍等再试。' : company ? '公司模型请求过于频繁，请稍等再试。' : '模型请求过于频繁，请稍等再试。';
+  if (/HTTP 5\d\d\b|server_error|internal server error|服务方故障/i.test(text))
+    return own ? '自有接口服务方出现故障，请稍后再试。' : company ? '公司模型服务暂时故障，请稍后再试。' : '模型服务方出现故障，请稍后再试。';
   if (text===BLOCKED_TEXT) return text;
   if (partial){
     if (TRANSPORT.test(text) || /中途(?:超时)?断开|连接中途断了|没有正常结束/.test(text))

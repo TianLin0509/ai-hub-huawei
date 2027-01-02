@@ -503,9 +503,8 @@ function dshRoute({ dataDir, sessionId, model, account, gateway = false, gateway
     // 重试分两层（2026-11-24）：还没出字前的短暂失败只由反代自己重试（core/company-proxy/upstream-retry.mjs），
     // 用完仍失败时反代回 DSH 不会再重试的状态码；已经出字后中途断流 / 超时，反代的错误帧带英文标记，
     // 由 DSH 自带重试在同一轮里重跑这一步，最多 2 次。以前这里是 0 次：公司上游偶发一次断流就直接变成一轮报错。
-    // 只有终端模式（midStreamRetry）打开：它按每次尝试分开显示，失败那次的半截文字会被丢掉；卡片模式的 ACP 桥按
-    // 「轮次 + 步骤」给文字编号，重试时编号不变，Hub 卡片会把两次的半截文字拼在一起，所以保持 0 次。
-    // 网关路线也是 0 次：网关自己有长首包等待和重试，再叠 DSH 的重试最坏要等十几分钟。
+    // 终端用内置策略。卡片保持内置重试关闭，只由插件处理出字后断流，
+    // 首包前仍完全交给上游，避免两层重试相乘。
     // 思考档位 low / medium / high 都给 DSH 选（反代照传给公司上游，2026-11-27 黄区实测上游接受 low）；默认 low（2026-12-07，最快出字）。
     providerConfig: { api: 'openai-completions', baseURL: origin(endpoint) + '/v1', apiKeyEnv: KEY_ENV,
       retryPolicy: { mode: 'normal', maxRetries: !gateway && midStreamRetry ? 2 : 0 }, reasoning: 'low',

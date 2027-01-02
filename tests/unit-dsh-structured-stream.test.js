@@ -45,6 +45,49 @@ const frame = (sessionId, f, at = Date.now()) => ({ type: 'stream', sessionId, a
 const delta = (attemptId, text, type = 'text-delta') => ({ type: 'chunk', attemptId, chunk: { type, text } });
 const liveItems = session => [...session.items.values()].filter(i => i.live);
 
+test('重新生成时保留半句，空白和思考不替换，正文开始才换',async t=>{
+  const {host,session,prompt}=setup();
+  t.after(()=>{prompt.resolve({stopReason:'end_turn'});session.kill();host.stop();});
+  await session.start();
+  session._send('请继续').catch(()=>{});
+  await wait(10);
+  const send=f=>session.client.emit('stream',frame(session.threadId,f));
+  const texts=()=>liveItems(session).filter(i=>i.type==='agentMessage').map(i=>i.text);
+  send({type:'start',attemptId:'old'});send(delta('old','半句'));
+  send(delta('old','上一轮推理','reasoning-delta'));
+  send({type:'regenerating',attemptId:'old'});
+  assert.equal(liveItems(session).some(item=>item.type==='reasoning'),false);
+  assert.equal(session.live.retrying,true);
+  send({type:'start',attemptId:'new'});send(delta('new','思考','reasoning-delta'));send(delta('new',' '));
+  assert.deepEqual(texts(),['半句']);
+  const cards=require('../renderer/simple-chat-display').displayChatTurns(session.readTranscript());
+  assert.ok(cards.some(c=>c.role==='assistant'&&c.dshRetrying&&c.text==='半句'));
+  send(delta('new','完整'));
+  assert.deepEqual(texts(),[' 完整']);
+  assert.equal(session.live.retrying,false);
+});
+
+for (const end of ['cancelled','tool_call']) test('重试期间处理 '+end, async t=>{
+  const {host,session,prompt,fake}=setup();
+  t.after(()=>{session.kill();host.stop();});
+  await session.start();
+  const done=session._send('请继续').catch(()=>{});
+  await wait(10);
+  const id=session.active.turnId;
+  const send=f=>session.client.emit('stream',frame(session.threadId,f));
+  send({type:'start',attemptId:'x'});send(delta('x','第一句'));
+  send({type:'regenerating',attemptId:'x'});
+  if(end==='tool_call'){
+    fake.update(session.threadId,{sessionUpdate:'tool_call',toolCallId:'t',title:'read',status:'pending'});
+    assert.equal(session.live.retrying,false);
+    assert.equal(liveItems(session).length,0);
+  }
+  prompt.resolve({stopReason:'cancelled'});await done;
+  const turn=session.history.get(id);
+  assert.equal(turn.status,'interrupted');
+  assert.equal(turn.items.some(i=>i.text?.includes('第一句')),end==='cancelled');
+});
+
 test('断流失败时保留最后一次有正文的尝试，不保留临时思考或重复回复',async t=>{
   const {host,session,prompt}=setup();
   t.after(()=>{session.kill();host.stop();});

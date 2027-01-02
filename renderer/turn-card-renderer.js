@@ -823,7 +823,7 @@ function renderTurnCardContent(turn, context = {}) {
   const liveEmptyNow = emptyText && !noUpdate && !isUser && liveEmptyTurn(turn, context.sessionId);
   // 在跑：只有思考 / 什么都还没有 → 「正在生成…」；已经有工具或过程 → 不占位（过程行自己会显示）。
   const dshFailure = !isUser && turn.kind === 'deepseek-acp' && turn.dshFailure;
-  const emptyNative = noUpdate ? '无新进展' : liveEmptyNow ? (bare && turn.nativeOutcome !== 'completed' ? '正在生成…' : '') : emptyText && (({completed:'本轮已完成，没有回答正文',interrupted:'本轮已中断',failed:dshFailure || '本轮执行失败'})[turn.nativeOutcome]
+  const emptyNative = noUpdate ? '无新进展' : liveEmptyNow ? (bare && turn.nativeOutcome !== 'completed' ? '正在生成…' : '') : emptyText && (({completed:'本轮已完成，没有回答正文',interrupted:'本轮已中断',failed:dshFailure ? require('../core/i18n').translate(dshFailure) : '本轮执行失败'})[turn.nativeOutcome]
     || (bare && NO_TEXT));
   // 回答卡读不到正文（答完了却没正文 / 整条没内容）且是 CodeAgent 会话：留一个就地提示位，
   // 本机 CodeAgent 版本过旧时在这里写原因和「升级 CodeAgent」（renderer/codeagent-version-inline.js）。
@@ -844,8 +844,10 @@ function renderTurnCardContent(turn, context = {}) {
     briefFold: isUser || isProgress ? null : briefFoldState(turn, context.sessionId) };
   const failureLine = dshFailure && !emptyText && !noUpdate && !isProgress &&
     (turn.nativeOutcome==='failed' || turn.deliveryContext?.nativeOutcome==='failed') && !turn.text.includes(dshFailure)
-    ? `<div class="turn-native-outcome" data-copy-exclude>${escapeHtml(dshFailure)}</div>` : '';
-  const body = failureLine + sourceTags(isProgress && !emptyNative ? require('./conversation-message-view').renderProgressRow(turn,
+    ? `<div class="turn-native-outcome" data-copy-exclude>${escapeHtml(require('../core/i18n').translate(dshFailure))}</div>` : '';
+  const retryLine = turn.dshRetrying && !isUser && !isProgress && !emptyText
+    ? `<div class="turn-native-outcome" data-copy-exclude>${escapeHtml(require('../core/i18n').translate('连接中断，正在重新生成'))}</div>` : '';
+  const body = retryLine + failureLine + sourceTags(isProgress && !emptyNative ? require('./conversation-message-view').renderProgressRow(turn,
     {escapeHtml,renderMarkdown:renderMarkdownPreservingLocalPaths,foldLong:false,actions:renderCardActions(turn, context)})
     : emptyNative ? `<span class="turn-native-outcome">${escapeHtml(emptyNative)}</span>${versionSlot}`
     : (!isUser && require('./conversation-message-view').renderReplySegments(turn,
@@ -1523,6 +1525,7 @@ function turnRenderSignature(turn, sessionId) {
   if (!turn) return '';
   const raw = JSON.stringify({
     role: turn.role || '',
+    ...(turn.dshRetrying ? {dshRetrying:true} : {}),
     stopped: turn.stopped === true,
     nativeUserRecordId: turn.nativeUserRecordId || '',
     queuedSupplement: turn.queuedSupplement === true,

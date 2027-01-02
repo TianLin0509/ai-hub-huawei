@@ -21,7 +21,7 @@ export async function loadQuestions(entry) {
 
 export async function apply(ctx, config = {}) {
   if (typeof process.send !== 'function') return;
-  if (config.retryProvider) guardTransportRetry(ctx, config.retryProvider);
+  if (config.retryProvider) guardTransportRetry(ctx, config.retryProvider, delay, config.retryAfterTextOnly);
   // Never let an optional module's rejection dispose the retry hooks above.
   const questions=await loadQuestions(config.dshEntry).catch(() => {
     console.warn('DSH 提问工具不可用，将使用文字提问');
@@ -32,34 +32,49 @@ export async function apply(ctx, config = {}) {
   });
 }
 
-export function guardTransportRetry(ctx, provider, sleep = delay) {
-  const started = new WeakSet();
+export function guardTransportRetry(ctx, provider, sleep = delay, afterTextOnly = false) {
+  const attempts = new WeakMap();
   const retries = new WeakMap();
   ctx.on('agent/assistant-stream', ({agent, frame}) => {
-    if (frame.type === 'start') started.delete(agent);
-    if (frame.chunk?.type === 'text-delta' && frame.chunk.text) started.add(agent);
+    if (frame.type === 'start') attempts.set(agent, {id:frame.attemptId, turn:frame.turn, step:frame.step});
+    const attempt = attempts.get(agent);
+    if (attempt && frame.chunk?.type === 'text-delta' && /\S/.test(frame.chunk.text || '')) attempt.hasText=true;
   }, {global:true});
   async function check({agent, turn, step, config, provider: source, reason, failure = reason?.failure, signal}, next) {
-    if ((source ?? config?.provider) !== provider || !['TRANSPORT','TIMEOUT'].includes(failure?.code)) return next();
+    if ((source ?? config?.provider) !== provider || !failure) return next();
+    // The proxy handles its own HTTP policy. Direct providers use DSH's
+    // retry classes and share a single per-step budget with disconnects.
+    const http = !afterTextOnly && ['RATE_LIMIT','SERVER'].includes(failure.code);
+    if (!http && !['TRANSPORT','TIMEOUT'].includes(failure.code)) return next();
+    // Upstream proxies already retry before any content. Join only a
+    // recovery series that started after visible text in this model step.
+    const last = retries.get(agent);
+    const count = last && last.turn === turn && last.step === step ? last.count : 0;
+    const attempt = attempts.get(agent);
+    const hasText = attempt?.hasText && (attempt.turn == null || attempt.turn === turn)
+      && (attempt.step == null || attempt.step === step);
+    if (afterTextOnly && !hasText && !count) return next();
     // A generic timeout can also mean the server is already processing the request.
     if (failure.code === 'TIMEOUT' && !/\b(?:UND_ERR_CONNECT_TIMEOUT|connect(?:ion)? (?:timeout|timed out|ETIMEDOUT))\b/i.test(failure.message)) return;
     // Some OpenAI-compatible servers report a 4xx using transport wording.
-    if (started.has(agent) || signal?.aborted || (failure.status >= 400 && failure.status < 500)
-        || /^\s*(?:HTTP\s+)?4\d\d\b/i.test(failure.message)) return;
-    if (reason?.kind === 'aborted') return;
-    const last = retries.get(agent);
-    const count = last && last.turn === turn && last.step === step ? last.count : 0;
-    if (count >= 3) return;
+    const status = Number(failure.status ?? /^\s*(?:HTTP\s+)?([45]\d\d)\b/i.exec(failure.message)?.[1]);
+    if (status >= 400 && status < 500 && !(http && status === 429)) return;
+    if (((hasText || afterTextOnly) && failure.code === 'TIMEOUT') || signal?.aborted) return;
+    if (reason?.kind === 'aborted' || (failure.code==='TRANSPORT' && /\b(?:timed? out|timeout)\b/i.test(failure.message))) return;
+    const hint = failure.providerRetryAfterMs;
+    const useHint = Number.isFinite(hint) && hint > 0;
+    if (count >= 3 || (useHint && hint > 10000)) return;
     retries.set(agent,{turn,step,count:count+1});
+    if (hasText) ctx.emit?.('hub/dsh-regenerating',{agent,attemptId:attempt.id});
     // Match DSH's 500/1000/2000 ms backoff with 10% jitter. DSH reissues
     // the same model step; never submit the user prompt a second time.
     try {
-      await sleep(500 * 2 ** count * (0.9 + 0.2 * Math.random()), undefined, {signal});
+      await sleep(useHint ? hint : 500 * 2 ** count * (0.9 + 0.2 * Math.random()), undefined, {signal});
     } catch (error) {
       if (signal?.aborted) return;
       throw error;
     }
-    if (!signal?.aborted && !started.has(agent)) return {kind:'retry'};
+    if (!signal?.aborted) return {kind:'retry'};
   }
   // DSH 0.2 reports errors only; 0.4 reports every completed attempt.
   for (const event of ['agent/request-error','agent/request-finish'])

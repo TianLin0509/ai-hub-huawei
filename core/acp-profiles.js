@@ -341,7 +341,7 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
       if (opts.dshCardScope || opts.dshStreamTap) {
         // Only the DSH child may resolve optional plugins inside a desktop app.asar.
         routePatches.push({ insert: [{ id: 'hub-dsh-plan', name: dshRuntimeFile('dsh-plan-plugin.mjs'),
-          config: { dshEntry: entry.entryPath, ...(companyRoute?.own ? { retryProvider: providerId } : {}) } }] });
+          config: { dshEntry: entry.entryPath, ...(companyRoute ? { retryProvider: providerId, retryAfterTextOnly: !companyRoute.own } : {}) } }] });
       }
     } else if (entry.bridgePath) {
       if (!path.isAbsolute(entry.bridgePath) || !fs.existsSync(path.join(entry.bridgePath, 'package.json'))) throw new Error('DeepSeek ACP 扩展包路径无效');
@@ -422,7 +422,7 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
     ...(probeSessionTools ? {probeSessionTools} : {}),
     // 公司代理 / 网关 / 自有接口的模型名可带 / : ( )（与 dshModelNameOk 放宽口径一致），卡片里换模型时同样放行（审查 W2 P1-2）
     ...(companyRoute ? { relaxedModelNames: true } : {}),
-    ...(companyRoute ? { dshImageModels: dshImageModels(companyRoute, config.dshUpstream) } : {}),
+    ...(companyRoute ? { dshRouteKind: companyRoute.own ? 'own' : 'company', dshImageModels: dshImageModels(companyRoute, config.dshUpstream) } : {}),
     userContextWarning: userContext?.warning || null,
     tokenPlanWait: route.waitForReset ? { missingKey: route.missingKey } : null, model, effort,mcpServers,
     // DSH 非完全放开档：越界申请要用户点「允许一次 / 拒绝」，不能由 Hub 自动批准。

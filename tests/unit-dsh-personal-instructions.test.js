@@ -72,3 +72,28 @@ test('个人规则跟随文件软链接，失效链接提示一次，缺省文�
   assert.match(warnings[0],/\.dsh/);
   assert.match(warnings[0],/链接目标不存在/);
 });
+
+test('大规则不阻断提问，跨会话逐文件提示一次，恢复后可再次提示',async t=>{
+  const {HubMemoryService}=require('../core/hub-memory-service');
+  const {createNoticeGate}=require('../core/notice-gate');
+  const gate=createNoticeGate({});
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'dsh-warn-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const paths=['.dsh','.agents'].map(dir=>path.join(root,dir,'AGENTS.md'));
+  const big='x'.repeat(65537);
+  for(const file of paths){fs.mkdirSync(path.dirname(file));fs.writeFileSync(file,big);}
+  const notices=[], sessions=new Map();
+  const svc=new HubMemoryService({homeDir:root,dataDir:root,workspaceService:{getWorkspaceRoot:()=>root},
+    sessionManager:{sessions,getSession:id=>sessions.get(id),emit:(event,n)=>{
+      if(event==='session-notice'&&gate.decide(n).show)notices.push(n);
+    }}});
+  const send=async id=>{
+    sessions.set(id,{id,kind:'deepseek-acp',cwd:root});
+    assert.equal(await svc.withWorkspaceRules(id,'继续','deepseek-acp',{},text=>text),'继续');
+  };
+  await send('a');await send('b');
+  assert.deepEqual(notices.map(n=>n.sessionId),['a','a']);
+  fs.unlinkSync(paths[0]);await send('c');
+  fs.writeFileSync(paths[0],big);await send('d');
+  assert.deepEqual(notices.map(n=>n.sessionId),['a','a','d']);
+});

@@ -71,7 +71,7 @@ function sharedWorkspaceRules({ session, workspaceService, homeDir, nativeCovera
         content = read(file);
       } catch (error) {
         if (linked || !['ENOENT','ENOTDIR'].includes(error.code))
-          onPersonalWarning?.(`未加载 ${folder}/AGENTS.md，可能没有读取权限、文件超过 64 KB 或链接目标不存在。`);
+          onPersonalWarning?.(ruleWarning(folder),folder,error.code || (linked && error.message==='Invalid rule target' ? 'target' : 'large'));
         continue;
       }
       const body = coverage.normalize(content);
@@ -83,4 +83,16 @@ function sharedWorkspaceRules({ session, workspaceService, homeDir, nativeCovera
   }
   return result;
 }
-module.exports={classifyRule,globalRuleFiles,sharedWorkspaceRules,digest};
+function ruleWarning(folder){
+  return `未加载 ${folder}/AGENTS.md，可能没有读取权限、文件超过 64 KB 或链接目标不存在。`;
+}
+// One service owns both personal roots. Clear only files that recovered.
+function publishRuleWarnings(seen,sessionId,states,emit){
+  for(const folder of seen.keys()) if(!states.has(folder)) seen.delete(folder);
+  for(const [folder,state] of states){
+    if(seen.get(folder)===state) continue;
+    seen.set(folder,state);
+    emit({sessionId,noticeKind:'blocking',level:'warning',message:ruleWarning(folder)});
+  }
+}
+module.exports={publishRuleWarnings,classifyRule,globalRuleFiles,sharedWorkspaceRules,digest};

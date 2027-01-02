@@ -83,3 +83,31 @@ test('主进程和界面的兜底文案不再写死 Codex，没有 message 时�
   assert.doesNotMatch(main + renderer, /'Codex turn failed'/);
   assert.match(main, /message: ev\.message \|\| ev\.reason/);
 });
+
+test('失败正文按接入方式提示，不能把原始诊断写进正文',()=>{
+  const {cardFailure}=require('../core/dsh-turn-outcome');
+  for(const [code,type,message,expected] of [
+    [401,'authentication_error','invalid api key',/检查.*密钥/],
+    [429,'rate_limit_error','rate limit',/频繁.*稍等/],
+    [500,'server_error','internal',/服务方.*故障/],
+  ]){
+    const body=code+': '+JSON.stringify({error:{type,message:message+' ERR71'}});
+    const error=dshFailureText('session prompt failed: '+body);
+    assert.equal(dshFailureText('Internal error: turn failed: '+body),error);
+    const own=cardFailure(error,false,false,'own');
+    assert.match(own,expected);
+    for(const msg of ['internal','接口不可用']) {
+      const typed=dshFailureText('turn failed: '+JSON.stringify({error:{type,message:msg}}),{card:true});
+      assert.equal(cardFailure(typed,false,false,'own'),own);
+      const flat=dshFailureText('Internal error: turn failed: '+JSON.stringify({type,message:msg}),{card:true});
+      assert.equal(cardFailure(flat,false,false,'own'),own);
+    }
+    assert.doesNotMatch(own,/ERR71/);
+    assert.notEqual(cardFailure(error,false,false,'company'),own);
+    const zh=dshFailureText('Internal error: turn failed: '+code+': {"error":{"message":"接口不可用"}}',{card:true});
+    assert.equal(cardFailure(zh,false,false,'own'),own);
+    assert.doesNotMatch(cardFailure(zh,false,false),/公司模型|自有接口|接口不可用/);
+  }
+  assert.doesNotMatch(cardFailure('等待 500 毫秒后断开',false,false,'own'),/服务方/);
+  assert.match(cardFailure('invalid api key',false,false,'company'),/登录/);
+});

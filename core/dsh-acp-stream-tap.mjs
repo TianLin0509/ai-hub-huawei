@@ -18,6 +18,10 @@ export function apply(ctx) {
     written += line.length;
     try { fs.appendFileSync(file, line); } catch { /* live text is best effort; the committed ACP message stays authoritative */ }
   };
+  ctx.on('hub/dsh-regenerating', ({agent,attemptId}) => {
+    if (agent && agent.session?.header?.origin !== 'subagent')
+      append({ type:'stream',sessionId:String(agent.id),at:Date.now(),frame:{type:'regenerating',attemptId} });
+  }, {global:true});
   ctx.on('agent/assistant-stream', ({ agent, frame }) => {
     if (!agent || agent.session?.header?.origin === 'subagent') return;
     if (!frame || (frame.chunk && !['text-delta', 'reasoning-delta'].includes(frame.chunk.type))) return;
