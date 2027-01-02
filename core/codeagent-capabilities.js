@@ -11,6 +11,7 @@
 const ARITY = Object.freeze({
   '--disable-update': 0, '--skip-safe-check': 0, '--strict-mcp-config': 0, '--fork-session': 0,
   '--no-chrome': 0, '--disable-slash-commands': 0, '--continue': 0,
+  '--dangerously-skip-permissions': 0, '--yolo': 0,
   '--setting-sources': 1, '--settings': 1, '--model': 1, '--effort': 1, '--permission-mode': 1, '--append-system-prompt-file': 1,
   '--disabled-mcp-servers': 1, '--add-dir': 1, '--session-id': 1, '--system-prompt-file': 1, '--tools': 1,
   '--mcp-config': 'many',
@@ -19,8 +20,11 @@ const ARITY = Object.freeze({
 const ALIASES = Object.freeze({ '--append-system-prompt-file': ['--append-system-prompt'], '--system-prompt-file': ['--system-prompt'], '--resume': ['-r'] });
 // --resume 可以不带值（打开选择列表），也可以带会话 id：值不以 -- 开头才算它的。
 const OPTIONAL_VALUE = new Set(['--resume']);
+const EFFORT_LEVELS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
 
 const HELP_TTL_MS = 6 * 3600 * 1000;
+// 探测彻底失败（超时或启动失败，版本号与帮助均为空）时仅短冷却，避免开机抢 CPU 时把空缓存钉死 6 小时。
+const FAILED_PROBE_TTL_MS = 30 * 1000;
 const CLI_TIMEOUT_MS = 4000;
 const CACHE_SCHEMA_VERSION = 1;
 const CACHE_FILE_NAME = 'codeagent-capabilities.json';
@@ -34,6 +38,8 @@ const VALID_VERSION = /^\d+\.\d+(?:\.\d+)*(?:[A-Za-z0-9.+-]*)$/;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const helpCache = new Map();
 const pendingProbes = new Map();
+// 运行期已实测被当前 CLI 拒绝（如 error: unknown option '--effort'）的参数：按 (command, stamp) 记忆，版本切换立即失效。
+const runtimeUnsupported = new Map();
 let probeSeq = 0;
 let loadedDiskFile = null;
 
@@ -165,18 +171,60 @@ function shimPackageStamp(file) {
       }).join('');
   } catch { return ''; }
 }
+// CodeAgent 1.2616+ 按版本分目录安装（current.json + versions\<版本>\bin\codeagentcli.exe）：
+// 升级时顶层 codeagentcli.bat / codeagent-launcher.exe 往往内容和 mtime 都不变，
+// 只看包装脚本会让能力缓存沿用旧版本的 --help（如把已删除的 --effort 误当成仍支持，内源 #3584）。
+// 旧版 1.2615 平铺布局与 npm shim 不具备 current.json / versions，直接返回空串，行为一字不变。
+function resolveVersionedInstall(file) {
+  if (!file) return null;
+  try {
+    const path = require('node:path');
+    const cliPath = require('./company-proxy/codeagent-cli-path.cjs');
+    const start = path.dirname(path.resolve(file));
+    const candidates = [start, path.dirname(start)];
+    for (const root of candidates) {
+      if (!root || !cliPath.isNewLayout(root)) continue;
+      const resolved = cliPath.resolveCodeAgentCli(root);
+      if (resolved.layout === 'versioned' && resolved.file) {
+        return { root, ...resolved };
+      }
+      return { root, ...resolved };
+    }
+  } catch { /* 非 CodeAgent 目录或模块不可用：按无版本布局处理 */ }
+  return null;
+}
+
+function codeagentVersionedStamp(file) {
+  const info = resolveVersionedInstall(file);
+  if (!info) return '';
+  try {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const currentFile = path.join(info.root, 'current.json');
+    let curMeta = '';
+    try {
+      const cur = JSON.parse(String(fs.readFileSync(currentFile, 'utf8')).replace(/^\uFEFF/, ''));
+      if (cur && typeof cur === 'object') curMeta = `${cur.version || ''}:${cur.path || cur.executable || ''}`;
+    } catch { /* current.json 缺失或损坏 */ }
+    const manifestFile = info.file ? path.join(path.dirname(info.file), 'app', 'manifest.json') : '';
+    return `|ca-v:${info.version || ''}:${curMeta}:${fileStamp(currentFile).stamp}:${info.file || ''}:${info.file ? fileStamp(info.file).stamp : ''}:${manifestFile ? fileStamp(manifestFile).stamp : ''}`;
+  } catch { return ''; }
+}
+
 // 程序文件身份。文件还在就不重新搜索 PATH，建会话时只多一次 stat。
 function locate(command, knownFile = '', invocation) {
   const invocationStamp = invocation ? `|${[invocation.file, ...(invocation.identityFiles || [])].map(file => `${file}:${fileStamp(file).stamp}`).join('|')}|${(invocation.args || []).join('\0')}` : '';
   const known = knownFile ? fileStamp(knownFile) : null;
-  if (known && known.stamp) return { file: knownFile, ...known, stamp: known.stamp + shimPackageStamp(knownFile) + invocationStamp };
+  if (known && known.stamp) return { file: knownFile, ...known, stamp: known.stamp + shimPackageStamp(knownFile) + codeagentVersionedStamp(knownFile) + invocationStamp };
   let file = '';
   try { file = require('./codeagent-config').commandFile(command); } catch { /* 按找不到算 */ }
   const identity = file ? fileStamp(file) : { stamp: '', mtimeMs: 0 };
-  return { file, ...identity, stamp: identity.stamp + shimPackageStamp(file) + invocationStamp };
+  return { file, ...identity, stamp: identity.stamp + shimPackageStamp(file) + codeagentVersionedStamp(file) + invocationStamp };
 }
 function isFresh(hit, command, nowMs, invocation) {
-  return !!hit && nowMs - hit.at < HELP_TTL_MS && locate(command, hit.file, invocation).stamp === hit.stamp;
+  if (!hit) return false;
+  const ttl = !hit.text && !hit.version ? FAILED_PROBE_TTL_MS : HELP_TTL_MS;
+  return nowMs - hit.at < ttl && locate(command, hit.file, invocation).stamp === hit.stamp;
 }
 function matchesDiskEntry(hit, command, invocation) {
   if (!hit || !hit.file || !hit.stamp) return false;
@@ -232,14 +280,29 @@ function readHelp(command, { exec, platform, kill, invocation, now = Date.now, d
 
 // 后台探测 CLI（隐藏窗口、4 秒、失败算空）。计时自己管，并结束整棵进程树：
 // 子进程的子进程占着输出管道时，execFile 的回调可能迟迟不来，不能让建会话跟着等。
+function directVersionedProbe(command, platform) {
+  if (platform !== 'win32') return null;
+  try {
+    const file = require('./codeagent-config').commandFile(command);
+    const info = resolveVersionedInstall(file);
+    if (!info || info.layout !== 'versioned' || !info.file) return null;
+    const env = { ...process.env };
+    try { require('./company-proxy/codeagent-cli-path.cjs').applyWrapperEnv(env, info.root); } catch { /* 读不到壳照旧 */ }
+    return { file: info.file, env };
+  } catch { return null; }
+}
+
 function runCliAsync(command, flag, { exec = require('child_process').execFile, platform = process.platform, kill = killTree, invocation } = {}) {
   return new Promise(resolve => {
     let child = null, timer = null, settled = false;
     const finish = text => { if (settled) return; settled = true; clearTimeout(timer); resolve(text); };
     try {
       const opts = { encoding: 'utf8', windowsHide: true, maxBuffer: 1024 * 1024 };
-      const callback = (error, stdout) => finish(error ? '' : String(stdout || ''));
+      const callback = (error, stdout, stderr) => finish(error ? '' : String(stdout || '') || String(stderr || ''));
+      const defaultExec = exec === require('child_process').execFile;
+      const direct = !invocation && defaultExec ? directVersionedProbe(command, platform) : null;
       child = invocation ? exec(invocation.file, [...(invocation.args || []), flag], { ...opts, env: invocation.env }, callback)
+        : direct ? exec(direct.file, [flag], { ...opts, env: direct.env }, callback)
         : platform === 'win32'
         ? exec(require('./windows-powershell').windowsPowerShellPath(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', require('./codeagent-config').commandHead(command) + ' ' + flag], opts, callback)
         : exec(command, [flag], opts, callback);
@@ -321,14 +384,159 @@ function flagListed(help, flag) {
   return new RegExp('(?:^|[\\s,])' + flag.replace(/[-]/g, '\\-') + '(?:[\\s=,<\\[]|$)', 'm').test(help);
 }
 
-// 返回 { args, dropped }。help 为空时原样返回。
-function filterArgs(args, help) {
-  if (!help) return { args: args.slice(), dropped: [] };
+// 从 --help 里提取某选项显式列出的枚举值（例如 Commander 的 `(choices: "default", "plan")` 或 `(low, medium, high)`）。
+// 未列出枚举值时返回空数组，调用方保持原值不猜测；遇到空行、顶格章节头、短选项或下一个长选项即停止收集，绝不跨选项吞行。
+function optionValues(help, flag) {
+  const lines = String(help || '').split(/\r?\n/);
+  const start = lines.findIndex(line => flagListed(line, flag));
+  if (start < 0) return [];
+  let block = lines[start];
+  for (let i = start + 1; i < lines.length && !/^\s*$|^[A-Za-z\u4e00-\u9fff][^:：]*[:：]\s*$|^\s*-[a-zA-Z0-9?](?:[\s,]|$)|^\s*(?:-\w,?\s+)?--[a-z]/i.test(lines[i]); i++) block += ' ' + lines[i];
+  const groups = [...block.matchAll(/\(([^)]*)\)|\[([^\]]*)\]/g)].map(match => match[1] || match[2]);
+  if (flag === '--effort') {
+    for (const group of groups) {
+      const found = EFFORT_LEVELS.filter(value => new RegExp('(?:^|[^a-z])' + value + '(?:[^a-z]|$)', 'i').test(group));
+      if (found.length >= 2) return found;
+    }
+    return [];
+  }
+  const choices = /choices:\s*([^)\]]*)/i.exec(block)?.[1];
+  if (choices) {
+    const quoted = [...choices.matchAll(/["']([^"']+)["']/g)].map(match => match[1]);
+    if (quoted.length) return quoted;
+    const unquoted = choices.split(/[,|/]+/).map(s => s.trim().replace(/^["']|["']$/g, '')).filter(s => /^[a-zA-Z0-9_-]+$/.test(s));
+    if (unquoted.length >= 2) return [...new Set(unquoted)];
+  }
+  if (flag === '--permission-mode') {
+    for (const group of groups) {
+      const parts = group.split(/[|,/\s]+/).map(s => s.replace(/^["']|["']$/g, '').trim()).filter(Boolean);
+      const modes = parts.filter(p => /^(?:default|plan|auto|acceptEdits|bypassPermissions|dontAsk|yolo|bypass|bypass-permissions|full-auto)$/i.test(p));
+      if (modes.length >= 2) return [...new Set(modes)];
+    }
+  }
+  return [];
+}
+
+function selectEffortValue(requested, help) {
+  if (!help) return requested;
+  if (!flagListed(help, '--effort')) return null;
+  const values = optionValues(help, '--effort');
+  if (!values.length || values.includes(requested)) return requested;
+  const rank = EFFORT_LEVELS.indexOf(requested);
+  return rank < 0 ? null : EFFORT_LEVELS.slice(0, rank + 1).reverse().find(value => values.includes(value)) || null;
+}
+
+// 运行期观测到当前 CLI 明确报 unknown option 时记忆下来（绑定当前程序 stamp，升级即自动失效），
+// 避免冷缓存或探测超时后每次新建会话都重复撞同一个不兼容参数。
+// 若缓存缺少 --help 文本（如 --version 命中但 --help 超时）或缓存帮助与被拒参数矛盾，则受 30 秒短冷却限流主动补探一次，不被 6 小时 TTL 阻断。
+function markUnsupportedFlag(command, flag, { invocation, refresh = true, now = Date.now, ...options } = {}) {
+  if (!command || typeof flag !== 'string' || !flag.startsWith('--')) return false;
+  const cleanFlag = flag.trim();
+  if (!Object.prototype.hasOwnProperty.call(ARITY, cleanFlag) && !OPTIONAL_VALUE.has(cleanFlag)) return false;
+  const loc = locate(command, '', invocation);
+  const existing = runtimeUnsupported.get(command);
+  const entry = existing && existing.stamp === loc.stamp
+    ? existing
+    : { stamp: loc.stamp, flags: new Set(), lastRefreshAt: -Infinity };
+  entry.flags.add(cleanFlag);
+  runtimeUnsupported.set(command, entry);
+  if (refresh) {
+    ensureDiskLoaded(options);
+    const prior = helpCache.get(command);
+    const needForceProbe = !prior || prior.stamp !== loc.stamp || !prior.text || flagListed(prior.text, cleanFlag);
+    if (needForceProbe) {
+      const currentNow = now();
+      if (currentNow - entry.lastRefreshAt >= FAILED_PROBE_TTL_MS) {
+        entry.lastRefreshAt = currentNow;
+        void startProbe(command, prior, { invocation, now, ...options });
+      }
+    } else {
+      void prepare(command, { invocation, now, ...options });
+    }
+  }
+  return true;
+}
+
+function unsupportedFlagsFor(command, { invocation } = {}) {
+  if (!command) return null;
+  const entry = runtimeUnsupported.get(command);
+  if (!entry || !entry.flags.size) return null;
+  const loc = locate(command, '', invocation);
+  if (loc.stamp !== entry.stamp) {
+    runtimeUnsupported.delete(command);
+    return null;
+  }
+  return entry.flags;
+}
+
+// 按 --help 探测结果动态适配权限参数：
+// - 帮助为空，或 --permission-mode 支持所选档位（含 1.2615.x 等所有老版本）→ 一字不变返回；
+// - 仅当用户选了 bypassPermissions 且 --permission-mode 不可用/不再接受 bypassPermissions 时，
+//   按 --help 依次降级到等效的 --permission-mode 变体名、--dangerously-skip-permissions 或 --yolo；
+// - 保守权限档（default / acceptEdits / plan / auto）绝不放宽为跳过审批参数。
+function adaptPermissionArgs(args, help, permissionMode, { unsupportedFlags = null } = {}) {
+  const out = args.slice();
+  if (!permissionMode) return { args: out, adapted: null };
+  const idx = out.indexOf('--permission-mode');
+  if (idx < 0 || idx + 1 >= out.length) return { args: out, adapted: null };
+  const modeRejected = !!(unsupportedFlags && unsupportedFlags.has('--permission-mode'));
+  if (!help && !modeRejected) return { args: out, adapted: null };
+  const modeSupported = !modeRejected && (!help || flagListed(help, '--permission-mode'));
+  const choices = help && modeSupported ? optionValues(help, '--permission-mode') : [];
+  if (modeSupported && (!choices.length || choices.includes(permissionMode))) {
+    return { args: out, adapted: null };
+  }
+  if (modeSupported && choices.length) {
+    const norm = v => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const exactVariant = choices.find(c => norm(c) === norm(permissionMode));
+    if (exactVariant) {
+      out[idx + 1] = exactVariant;
+      return { args: out, adapted: { from: `--permission-mode ${permissionMode}`, to: `--permission-mode ${exactVariant}` } };
+    }
+  }
+  if (permissionMode === 'bypassPermissions' && help) {
+    for (const fallbackFlag of ['--dangerously-skip-permissions', '--yolo']) {
+      if (flagListed(help, fallbackFlag) && !(unsupportedFlags && unsupportedFlags.has(fallbackFlag))) {
+        out.splice(idx, 2, fallbackFlag);
+        return { args: out, adapted: { from: `--permission-mode ${permissionMode}`, to: fallbackFlag } };
+      }
+    }
+    if (modeSupported && choices.length) {
+      const bypassChoice = choices.find(c => /^(?:bypass|yolo|full-auto)$/i.test(c));
+      if (bypassChoice) {
+        out[idx + 1] = bypassChoice;
+        return { args: out, adapted: { from: `--permission-mode ${permissionMode}`, to: `--permission-mode ${bypassChoice}` } };
+      }
+    }
+  }
+  return { args: out, adapted: null };
+}
+
+// 返回 { args, dropped }。help 为空且无运行期已确认拒绝参数时原样返回。
+function filterArgs(args, help, { unsupportedFlags = null } = {}) {
+  const rejected = unsupportedFlags && typeof unsupportedFlags.has === 'function' && unsupportedFlags.size > 0 ? unsupportedFlags : null;
+  if (!help && !rejected) return { args: args.slice(), dropped: [] };
   const out = [], dropped = [];
   for (let i = 0; i < args.length; i++) {
     const a = String(args[i]);
     const known = Object.prototype.hasOwnProperty.call(ARITY, a) || OPTIONAL_VALUE.has(a);
-    if (!known || [a, ...(ALIASES[a] || [])].some(f => flagListed(help, f))) { out.push(args[i]); continue; }
+    const runtimeBlocked = !!(rejected && rejected.has(a));
+    const helpListed = !help || [a, ...(ALIASES[a] || [])].some(f => flagListed(help, f));
+    if (!known || (!runtimeBlocked && helpListed)) {
+      if (a === '--effort' && help && i + 1 < args.length && !String(args[i + 1]).startsWith('--')) {
+        const effective = selectEffortValue(String(args[i + 1]), help);
+        if (effective === null) {
+          dropped.push(a);
+          i += 1;
+          continue;
+        }
+        out.push(args[i], effective);
+        i += 1;
+        continue;
+      }
+      out.push(args[i]);
+      continue;
+    }
     dropped.push(a);
     if (OPTIONAL_VALUE.has(a)) { if (i + 1 < args.length && !String(args[i + 1]).startsWith('-')) i++; continue; }
     const n = ARITY[a];
@@ -338,4 +546,20 @@ function filterArgs(args, help) {
   return { args: out, dropped };
 }
 
-module.exports = { ARITY, ALIASES, readHelp, prepare, prepareForKind, cachedVersion, flagListed, filterArgs, _helpCache: helpCache };
+module.exports = {
+  ARITY,
+  ALIASES,
+  readHelp,
+  prepare,
+  prepareForKind,
+  cachedVersion,
+  flagListed,
+  optionValues,
+  selectEffortValue,
+  markUnsupportedFlag,
+  unsupportedFlagsFor,
+  adaptPermissionArgs,
+  filterArgs,
+  _helpCache: helpCache,
+  _runtimeUnsupported: runtimeUnsupported,
+};

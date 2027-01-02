@@ -1554,7 +1554,9 @@ sessionListEl.addEventListener('keydown', event => {
     let picked = null;
     try { picked = storage.getItem(GROUP_MODE_KEY); } catch {}
     if (picked === 'time' || picked === 'folder') return;
-    groupMode = doc.documentElement?.dataset?.cardStyle === 'clean' ? 'time' : 'folder';
+    const view = doc.documentElement?.dataset;
+    const originalDefault = view?.cardStyle === 'clean' ? 'time' : 'folder';
+    groupMode = view?.paperPage ? 'time' : originalDefault;
   }
   function renderSessionListImmediate() {
     hasRenderedOnce = true;

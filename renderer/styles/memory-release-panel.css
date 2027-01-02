@@ -66,6 +66,9 @@
 .lo-switch input:focus-visible + .lo-track { outline: 2px solid var(--brand); outline-offset: 2px; }
 .lo-keep { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; color: var(--fg-muted); }
 .lo-keepalive { height: 24px; padding: 0 6px; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--surface-overlay); color: var(--fg-default); font: inherit; font-size: 12px; }
+.lo-keepalive option, .cfg-low-overhead-keep select option { background: var(--surface-overlay); color: var(--fg-default); }
+:root:is([data-theme='dark'], [data-theme='frost']) :is(.lo-keepalive, .cfg-low-overhead-keep select) { color-scheme: dark; background: var(--surface-overlay); color: var(--fg-strong, var(--fg-default)); border-color: var(--border-mid, var(--border-subtle)); }
+:root:is([data-theme='dark'], [data-theme='frost']) :is(.lo-keepalive, .cfg-low-overhead-keep select) option { background: var(--surface-overlay); color: var(--fg-strong, var(--fg-default)); }
 #sidebar-strip .strip-low-overhead { display: inline-flex; align-items: center; justify-content: center; flex: none; height: 16px; min-width: 16px; padding: 0 4px; border-radius: 4px; background: var(--brand-tint); color: var(--brand-text, var(--brand)); font-size: 10px; font-weight: 600; line-height: 1; cursor: pointer; }
 .cfg-low-overhead-field { margin: 0 0 16px; }
 .cfg-low-overhead-field .config-toggle-row { margin-bottom: 6px; }

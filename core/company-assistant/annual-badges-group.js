@@ -14,18 +14,21 @@ function tagOf(rank, speakers, mine) {
   return rank <= Math.max(5, Math.round(speakers / 4)) ? '常驻发言人' : '偶尔冒泡';
 }
 
-async function analyzeGroup(archive, owner, settings, { id, name = '', now = Date.now(), signal, onProgress } = {}) {
+async function analyzeGroup(archive, owner, settings, { id, name = '', now = Date.now(), signal, onProgress, onSamples } = {}) {
   if (!owner || archive.owner() !== owner || settings.archive === false) throw Error('unavailable');
   const { year, start, end } = require('./annual-badges-season').yearRange(now), XI = require('./welink-export-import');
+  const AB = require('./annual-badges');
   const { sameAccount, sameStrict } = require('../self-distill/self-ids');
   const isMine = a => sameAccount(a, owner) || settings.extraIds?.some(x => sameStrict(a, x)) === true;
   const idx = archive.loadIndex(owner), imports = archive.imports(), im = imports.loadIndex(owner), meta = idx.convs[id], added = im.convs?.[id];
   const title = [name, meta?.name, added?.name].map(n => String(n || '').replace(/[(（]\d{5,20}[)）](?:\(\d+\))?$/, '').trim()).find(n => n && n !== id) || id; // 只在导出里有的群，名字取自文件名「群名(群号)」
-  const why = require('./annual-badges').exclusion(settings), skip = archive.ignored(), hit = [title, meta?.name, ...(added?.names || [])].some(n => why({ id, name: n || '', group: true }) || skip(id, { name: n || '', group: true }));
+  const why = AB.exclusion(settings), skip = archive.ignored(), hit = [title, meta?.name, ...(added?.names || [])].some(n => why({ id, name: n || '', group: true }) || skip(id, { name: n || '', group: true }));
   if (hit) return { empty: true, year, excluded: { name: 0, ignored: 1 } };
   const base = archive.read(owner, id, { since: start }), got = added ? imports.readChecked(owner, id) : { rows: [] };
   const rows = [...base, ...XI.dedupe(base.map(r => ({ at: r.at, a: r.a, t: r.t })), got.rows)];
   const seen = new Set(), speakers = new Map(), days = new Map(), hours = Array(24).fill(0), months = Array(12).fill(0), words = new Map();
+  const sampleItems = [];
+  const clock = at => { const s = new Date(at + 8 * 3600000).toISOString(); return s.slice(5, 7) + s.slice(8, 10) + ' ' + s.slice(11, 16); };
   let n = 0, m = 0, first = Infinity, last = 0, image = 0, file = 0, haha = 0, atMe = 0, chars = 0;
   const selves = [idx.names[owner], ...(settings.extraIds || []).map(x => idx.names[x])].filter(x => x && x.length >= 2);
   let k = 0;
@@ -42,11 +45,23 @@ async function analyzeGroup(archive, owner, settings, { id, name = '', now = Dat
     if (kind !== 'text') continue;
     if (/哈{2,}/.test(t)) haha++;
     if (!mine && selves.some(x => t.includes('@' + x) || t.includes('＠' + x))) atMe++;
+    if (onSamples && !AB.holdReason(t)) {
+      const cleanBody = AB.maskSecrets(t.trim()).replace(/\s+/g, ' ');
+      if (cleanBody && !/^\s*(?:>|引用|转发)/.test(cleanBody)) {
+        const trimmed = Array.from(cleanBody).slice(0, 160).join('');
+        const who = mine ? '我' : (s.name || '群友');
+        sampleItems.push({ at: r.at, mine, body: trimmed.length, line: `${clock(r.at)} ${who}｜${trimmed}` });
+      }
+    }
     if (chars < 3000000) { const p = plain(t); chars += p.length; for (const w of wordsIn(p)) words.set(w, (words.get(w) || 0) + 1); }
   }
   signal?.throwIfAborted();
   if (archive.owner() !== owner) throw Error('account');
   if (!n) return { empty: true, year, excluded: { name: 0, ignored: 0 } };
+  if (onSamples) {
+    sampleItems.sort((a, b) => a.at - b.at);
+    onSamples([{ ...AB.material(sampleItems), count: () => 0 }]);
+  }
   const names = new Set([...Object.values(idx.names), ...[...speakers.values()].map(s => s.name)].filter(Boolean).flatMap(x => [low(x), ...wordsIn(x)].map(low)));
   const hide = (settings.ignoreKeywords || []).map(low).filter(Boolean);
   const top = [...words].filter(([w, c]) => c >= 3 && !STOP.has(w) && !STOP.has(low(w)) && !HALF.test(w) && !names.has(low(w)) && !hide.some(h => low(w).includes(h) || h.includes(low(w)))).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 12).map(([w, c]) => ({ w, n: c }));

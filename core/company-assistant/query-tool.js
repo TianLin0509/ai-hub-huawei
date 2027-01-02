@@ -136,8 +136,8 @@ class AssistantQuery {
           + (sc.directoryFallback ? '较大范围查询失败，已退回兼容查询，覆盖仍待核对。' : '')
           + (sc.directoryInvalid ? `${sc.directoryInvalid} 条会话目录记录无法识别，未覆盖对应会话。` : '')
           + (sc.groupsOff ? '用户已关闭「收集 WeLink 群聊」，未取任何群消息（助理设置「收集与忽略」里可打开）。' : '')
-          + (sc.ignored && !sc.groupsOff ? `按用户设置忽略了 ${sc.ignored} 个群或联系人，未取它们的消息（助理设置「收集与忽略」里可改）。` : '')
-          + (sc.ignored && sc.groupsOff ? '另有用户在「收集与忽略」里勾选忽略的私聊，也未取。' : ''),
+          + (sc.ignored && !sc.groupsOff ? (sc.filterMode === 'whitelist' ? `按用户白名单设置仅监控选定群或联系人，已跳过其余 ${sc.ignored} 个会话（助理设置「收集与忽略」里可改）。` : `按用户设置忽略了 ${sc.ignored} 个群或联系人，未取它们的消息（助理设置「收集与忽略」里可改）。`) : '')
+          + (sc.ignored && sc.groupsOff ? (sc.filterMode === 'whitelist' ? '另有不在白名单内的私聊，也未取。' : '另有用户在「收集与忽略」里勾选忽略的私聊，也未取。') : ''),
         details: sc.conversations || [], errors: snap.errors || [] };
     } else {
       const meetings = (snap.meetings || []).filter(x => D.eventInRange(x, range)), calendar = (snap.calendar || []).filter(x => D.eventInRange(x, range));

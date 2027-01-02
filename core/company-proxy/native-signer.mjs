@@ -121,7 +121,9 @@ async function loadedPair(files, codeagentDir, tempDir, { fallbackFfi = '', expe
 }
 
 export async function findNativeRuntime({ codeagentDir, runtimeDir, tempDir } = {}) {
-  for (const dir of [runtimeDir, codeagentDir && cliPath.codeagentCliBin(codeagentDir)].filter(Boolean)) {
+  const binDir = codeagentDir ? cliPath.codeagentCliBin(codeagentDir) : '';
+  const appDir = binDir && codeagentDir && cliPath.isNewLayout(codeagentDir) ? join(binDir, 'app') : '';
+  for (const dir of [runtimeDir, binDir, appDir].filter(Boolean)) {
     const hit = await pair(dir); if (hit) return hit;
   }
   if (!tempDir) return null;
@@ -444,7 +446,12 @@ async function installRootFreshSinglePair(versionOwn, codeagentDir, installTempP
     : installTempProbe.loadedSeen;
   const seen = Array.isArray(seenRaw) ? seenRaw : [];
   const targetDllLower = resolve(hit.dll).toLowerCase();
-  const loadedByProbeProcess = seen.some(f => typeof f === 'string' && isAbsolute(f) && resolve(f).toLowerCase() === targetDllLower);
+  const targetFfiLower = resolve(hit.ffi).toLowerCase();
+  const loadedByProbeProcess = seen.some(f => {
+    if (typeof f !== 'string' || !isAbsolute(f)) return false;
+    const low = resolve(f).toLowerCase();
+    return low === targetDllLower || low === targetFfiLower;
+  });
   let freshlyWritten = false;
   const before = installTempProbe.beforeSnapshot;
   if (before && before.ok === true && before.dirs instanceof Map) {

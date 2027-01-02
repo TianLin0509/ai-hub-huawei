@@ -81,14 +81,18 @@ function resumeOf(c) {
     ...(c.rateAttempt ? { rateAttempt: c.rateAttempt } : {}),
     reason: one(c.reason || '', 80), ...(c.autoAt && !c.claimedBy ? { autoAt: Number(c.autoAt) } : {}), ...(c.autoOffCode ? { autoOffCode: c.autoOffCode } : {}) };
 }
-function buildRunningOverview({ sessions = [], cards = [], teams = [], resume = [], now = Date.now(), facts = () => ({}) } = {}) {
+function buildRunningOverview({ sessions = [], cards = [], teams = [], resume = [], meetings = [], now = Date.now(), facts = () => ({}) } = {}) {
   const cardOf = new Map((cards || []).map(c => [c.sessionId, c]));
   const resumeById = new Map();
   for (const c of resume || []) if (c && c.sessionId && !resumeById.has(c.sessionId)) resumeById.set(c.sessionId, c);
   const rows = [], rest = { total: 0 };
+  const sessionById = new Map();
+  const factsById = new Map();
   for (const s of sessions || []) {
     if (!s || !s.id) continue;
+    sessionById.set(s.id, s);
     const f = facts(s) || {};
+    factsById.set(s.id, f);
     const rc = !f.internal ? resumeById.get(s.id) || null : null;
     // 续跑候选里的会话多半已休眠（Hub 重开后都是休眠态），休眠也照列；群聊成员、内部会话不列。
     if (f.listed === false && !rc) { rest.total++; continue; }
@@ -121,6 +125,59 @@ function buildRunningOverview({ sessions = [], cards = [], teams = [], resume = 
       team: teamTag(s.id, teams), warnings,
     });
   }
+  // #3605：活跃 AI 群聊按群级汇总纳入在跑一览（单个群成员仍只记在 rest，不刷屏，但活跃群聊本身可见）。
+  for (const m of meetings || []) {
+    if (!m || !m.id || m.status === 'closed') continue;
+    const memberIds = new Set(Array.isArray(m.subSessions) ? m.subSessions.filter(Boolean) : []);
+    for (const s of sessions || []) if (s && s.id && s.meetingId === m.id) memberIds.add(s.id);
+    const members = [...memberIds].map(id => {
+      const s = sessionById.get(id);
+      const f = factsById.get(id) || (s ? facts(s) || {} : {});
+      return { id, s, f, outAt: s ? lastOutputAt(s, f) : 0 };
+    });
+    const totalMembers = members.length;
+    const runningMembers = members.filter(x => !!x.f.busy);
+    const waitingMembers = members.filter(x => !!x.f.needsInput && (!!x.f.busy || (x.outAt && now - x.outAt <= WAIT_KEEP_MS)));
+    const failedMembers = members.filter(x => !!x.f.failed);
+    const memberOutAt = Math.max(0, ...members.map(x => x.outAt || 0));
+    const meetingDoneAt = Math.max(
+      Number(m.lastCompletedAt) || 0,
+      ...members.filter(x => x.f.completed).map(x => Number(x.f.completedAt) || x.outAt || 0),
+    );
+    const outAt = Math.max(memberOutAt, meetingDoneAt);
+    const busy = runningMembers.length > 0 || m.status === 'running';
+    let group = null, state = '';
+    if (waitingMembers.length > 0) {
+      group = 'waiting';
+      state = totalMembers ? `${waitingMembers.length}/${totalMembers} 位成员在等你确认或回复` : '在等你确认或回复';
+    } else if (failedMembers.length > 0 && !busy) {
+      group = 'suspect';
+      state = totalMembers ? `${failedMembers.length}/${totalMembers} 位成员运行异常` : '群聊成员运行异常';
+    } else if (busy) {
+      group = 'running';
+      state = runningMembers.length && totalMembers ? `${runningMembers.length}/${totalMembers} 位成员在跑` : '群聊进行中';
+    } else if (meetingDoneAt > 0 && now - meetingDoneAt <= RECENT_DONE_MS) {
+      group = 'done';
+      state = '群聊本轮已答完';
+    }
+    if (!group) continue;
+    rows.push({
+      id: m.id,
+      meetingId: m.id,
+      isGroupChat: true,
+      title: one(m.title || '未命名群聊', 40),
+      kind: 'AI 群聊',
+      group,
+      state,
+      outAt: outAt || null,
+      silent: ago(outAt, now),
+      line: totalMembers ? `共 ${totalMembers} 位成员` : '',
+      resume: null,
+      decision: null,
+      team: null,
+      warnings: [],
+    });
+  }
   // 主进程会话表里只有开着终端的会话；Hub 重开后恢复的休眠会话只在界面那边。断了的候选卡里自带标题和种类，直接成行。
   const seen = new Set((sessions || []).map(s => s && s.id));
   for (const c of resumeById.values()) {
@@ -142,7 +199,7 @@ function buildRunningOverview({ sessions = [], cards = [], teams = [], resume = 
 function rowText(r) {
   const parts = [r.title, r.kind, r.state, r.silent === '没有输出记录' ? r.silent : r.silent + '有输出'];
   if (r.decision) parts.push('拍板：' + r.decision.question + (r.decision.recommendation ? '（推荐 ' + r.decision.recommendation + '）' : ''));
-  else if (r.line) parts.push((r.resume ? '' : '卡：') + r.line);
+  else if (r.line) parts.push((r.resume || r.isGroupChat ? '' : '卡：') + r.line);
   if (r.team) parts.push(r.team.text);
   return '- ' + parts.filter(Boolean).join('｜') + (r.warnings.length ? ' ⚠ ' + r.warnings.join('；') : '');
 }
@@ -173,7 +230,7 @@ function renderText({ rows, counts, now }) {
 }
 
 // ---- 主进程侧取数：只读 Hub 已有的会话信息、进展卡快照和组队表 ----
-function createRunningOverview({ getSessions, getCards = () => [], getTeams = () => [], getResume = () => [], isAgentTurnActive = () => false,
+function createRunningOverview({ getSessions, getCards = () => [], getTeams = () => [], getResume = () => [], getMeetings = () => [], isAgentTurnActive = () => false,
   isReportedRunning = null, getLastOutputAt = () => 0, exclude = () => false, now = () => Date.now() } = {}) {
   const truth = require('./session-runtime-truth');
   const attention = require('./session-attention-state');
@@ -205,11 +262,12 @@ function createRunningOverview({ getSessions, getCards = () => [], getTeams = ()
   }
   // exclude：调用方再排除一批（公司助理排除它自己那些问答会话）。
   function get({ exclude: extraExclude = null } = {}) {
-    let cards = [], teams = [], resume = [];
+    let cards = [], teams = [], resume = [], meetings = [];
     try { cards = getCards() || []; } catch {}
     try { teams = getTeams() || []; } catch {}
     try { resume = getResume() || []; } catch {}
-    return buildRunningOverview({ sessions: getSessions() || [], cards, teams, resume, now: now(), facts: s => facts(s, extraExclude) });
+    try { meetings = getMeetings() || []; } catch {}
+    return buildRunningOverview({ sessions: getSessions() || [], cards, teams, resume, meetings, now: now(), facts: s => facts(s, extraExclude) });
   }
   return { get, facts };
 }

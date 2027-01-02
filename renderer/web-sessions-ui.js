@@ -43,7 +43,7 @@ function createWebSessionsUi({
   let data = { items: [], sites: [], identities: { main: '默认' }, shownId: null, dockAvailable: false, dockEnabled: false };
   let panelError = '';
   const webActivity = require('./viewing-state').createActivityTracker({ target: document });
-  let shownId = null, occluded = false, occludeStreak = 0, watch = null, editingId = null;
+  let shownId = null, occluded = false, occludeStreak = 0, visibleSyncSeq = 0, watch = null, editingId = null;
   let secondaryShownId = null;
   const collapsedTables = new Set();
   let launchPickedSites = new Set(['deepseek', 'chatgpt', 'kimi']);
@@ -103,7 +103,7 @@ function createWebSessionsUi({
     const r = host && host.getBoundingClientRect();
     if (r && r.width > 0 && r.height > 0) Object.assign(panel.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
     else {
-      const bar = document.getElementById('app-toolbar'), side = document.getElementById('sidebar');
+      const bar = document.getElementById('app-toolbar'), side = document.getElementById('session-sidebar') || document.getElementById('sidebar');
       const left = side ? side.getBoundingClientRect().right : 0, top = bar ? bar.getBoundingClientRect().bottom : 0;
       Object.assign(panel.style, { left: left + 'px', top: top + 'px', width: (window.innerWidth - left) + 'px', height: (window.innerHeight - top) + 'px' });
     }
@@ -117,16 +117,32 @@ function createWebSessionsUi({
   function checkOcclusion() {
     if (panel.hidden || !shownId) return;
     const b = slot.getBoundingClientRect();
+    if (!b || b.width < 2 || b.height < 2) return;
     const points = [[b.left + b.width / 2, b.top + b.height / 2], [b.left + 24, b.top + 24], [b.right - 24, b.top + 24]];
     const covered = document.hidden || points.some(([x, y]) => { const el = document.elementFromPoint(x, y); return !el || !slot.contains(el); });
     occludeStreak = covered ? occludeStreak + 1 : 0;
     const next = covered && (occluded || occludeStreak >= 1);
     if (next !== occluded) {
+      const prev = occluded;
+      const seq = ++visibleSyncSeq;
       occluded = next;
-      void call('web-sessions:visible', { visible: !occluded, slot: 'primary' }).catch(() => {});
-      if (!occluded) syncBounds();
+      void call('web-sessions:visible', { visible: !next, slot: 'primary' }).then(() => {
+        if (seq === visibleSyncSeq && !panel.hidden && shownId && !occluded) syncBounds();
+      }).catch(() => {
+        // 恢复或隐藏 IPC 失败时回滚本地标记，确保下一次检测会重试而不是永久空白（#3618）
+        if (seq === visibleSyncSeq) occluded = prev;
+      });
     }
   }
+  function scheduleOcclusionRecheck() {
+    if (panel.hidden || !shownId) return;
+    if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(() => checkOcclusion());
+    else checkOcclusion();
+  }
+  document.addEventListener?.('hub:rail-group-closed', scheduleOcclusionRecheck);
+  document.addEventListener?.('hub:navigation-layout', () => { syncBounds(); scheduleOcclusionRecheck(); });
+  document.addEventListener?.('visibilitychange', scheduleOcclusionRecheck);
+  document.addEventListener?.('click', () => { if (occluded) scheduleOcclusionRecheck(); });
   const observer = window.ResizeObserver ? new window.ResizeObserver(() => syncBounds()) : null;
 
   async function open(id, { bypassSplit = false } = {}) {
@@ -134,7 +150,7 @@ function createWebSessionsUi({
     const item = data.items.find(i => i.id === id);
     if (!item) { report(new Error('这个网页会话已不存在')); return; }
     try { beforeShow(); } catch (e) { console.warn('[web-sessions] 关闭其他视图失败：', e.message); }
-    shownId = id; occluded = false; occludeStreak = 0; panelError = '';
+    shownId = id; occluded = false; occludeStreak = 0; visibleSyncSeq++; panelError = '';
     try { ipcRenderer.send('hub-pet:session-seen', 'web:' + id); } catch (_) {}
     panel.hidden = false;
     document.body.classList.add('web-session-open');
@@ -142,14 +158,17 @@ function createWebSessionsUi({
     window.__webSessionAfterShow?.();
     const host = document.getElementById('terminal-panel');
     if (observer && host) { observer.disconnect(); observer.observe(host); observer.observe(slot); }
-    clearInterval(watch); watch = setInterval(checkOcclusion, 300);
+    clearInterval(watch); watch = null;
     await new Promise(r => window.requestAnimationFrame(() => window.requestAnimationFrame(r)));
     if (shownId !== id) return;   // 等这两帧的时候用户已经去了别处：别再把网页盖上来
     place();
     try { accept(await call('web-sessions:show', { id, slot: 'primary', bounds: measureRect(slot) || { x: 0, y: 0, width: 1, height: 1 } })); }
     catch (e) { panelError = e.message; paintPanel(); return; }
+    if (shownId !== id) return;
     panelError = '';
     syncBounds();
+    watch = setInterval(checkOcclusion, 300);
+    checkOcclusion();
   }
   function hidePanel({ notify = true } = {}) {
     if (panel.hidden) return;

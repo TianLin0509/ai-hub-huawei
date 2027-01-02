@@ -1,6 +1,7 @@
 'use strict';
 const W = require('./welink');
 const Cooldown = require('./welink-cooldown');
+const CredLock = require('./welink-cred-lock');
 const CHECK_MS = 5 * 60000, RETRY_MS = 10 * 60000, SCAN_LIMIT = 2;
 // 已提示扫码后仍每 30 分钟悄悄试一次（2026-11-06）：夜里 WeLink 桌面端没开、早上开了，Hub 自己就续上，不用等人点。
 // 一出二维码就立刻停，不打扰；提示只发一次。
@@ -250,9 +251,56 @@ class AuthKeeper {
       this.set({ state: 'unknown', error: '其他进程正在续期 WeLink，稍后自动复核' });
     }
   }
+  credLockOptions(op) {
+    const custom = typeof this.a.credLockOptions === 'function' ? this.a.credLockOptions() : this.a.credLock;
+    if (custom === false) return null;
+    if (custom && typeof custom === 'object') {
+      return {
+        owner: 'assistant',
+        op: Array.isArray(op) ? op.join(' ') : String(op || 'refresh'),
+        now: () => this.a.now(),
+        ...(this.a.authLockWaitMs ? { waitMs: Math.max(500, Number(this.a.authLockWaitMs)) } : {}),
+        ...(this.a.authLockPollMs ? { pollMs: Math.max(5, Number(this.a.authLockPollMs)) } : {}),
+        ...custom,
+      };
+    }
+    if (this.a.blackboard?.dir) {
+      return {
+        lockDir: this.a.blackboard.dir,
+        primaryCredFile: '',
+        peerCredFiles: [],
+        owner: 'assistant',
+        op: Array.isArray(op) ? op.join(' ') : String(op || 'refresh'),
+        now: () => this.a.now(),
+        initialJitter: false,
+        jitterMinMs: 0,
+        jitterMaxMs: 0,
+        ...(this.a.authLockWaitMs ? { waitMs: Math.max(500, Number(this.a.authLockWaitMs)) } : {}),
+        ...(this.a.authLockPollMs ? { pollMs: Math.max(5, Number(this.a.authLockPollMs)) } : {}),
+      };
+    }
+    return null;
+  }
   async withAuthRenewal(op, fn) {
     const bb = this.a.blackboard;
-    if (!bb?.claimAuthBusyAsync && !bb?.claimAuthBusy) return { ran: true, value: await fn(null) };
+    const runWithCredLock = async authBusyId => {
+      const lockOpts = this.credLockOptions(op);
+      if (!lockOpts) return { ran: true, value: await fn(authBusyId, null, null) };
+      const res = await CredLock.withCredentialRefreshLock({
+        ...lockOpts,
+        onPeerFresh: lockOpts.onPeerFresh || (lockOpts.iso && lockOpts.home ? async () => {
+          try {
+            const H = require('./welink-home');
+            return { adopted: !!H.syncFromGlobal({ iso: lockOpts.iso, home: lockOpts.home, force: true, env: lockOpts.env }).synced };
+          } catch { return { adopted: false }; }
+        } : null),
+      }, async ({ lockId, lockFile } = {}) => fn(authBusyId, lockId || null, lockFile || null));
+      if (res.reused) return { ran: false, deferredToPeer: true, reused: true, reason: res.reason };
+      if (res.unavailable) return { ran: false, unavailable: true, errorCode: res.errorCode || 'unavailable' };
+      if (res.timedOut) return { ran: false, lockBusy: true };
+      return { ran: true, value: res.value };
+    };
+    if (!bb?.claimAuthBusyAsync && !bb?.claimAuthBusy) return runWithCredLock(null);
     const waitMs = Math.max(200, Number(this.a.authLockAcquireWaitMs ?? 5000));
     const claim = bb.claimAuthBusyAsync
       ? await bb.claimAuthBusyAsync('assistant', op, { ttlMs: 150000, waitMs })
@@ -265,7 +313,7 @@ class AuthKeeper {
       if (claim.unavailable) return { ran: false, unavailable: true, errorCode: claim.errorCode || 'unavailable' };
       return { ran: false, lockBusy: true };
     }
-    try { return { ran: true, value: await fn(claim.id) }; }
+    try { return await runWithCredLock(claim.id); }
     finally { if (claim.id) bb.releaseAuthBusy(claim.id); }
   }
   async renewViaWeclaw(refresh, authBusyId = null) {
@@ -324,8 +372,11 @@ class AuthKeeper {
       if (login.reason === 'refreshable') {
         if (this.current.state === 'signed-out' || this.wrongAccount(login, now)) return this.status();
         let touch = null;
-        const lockRes = await this.withAuthRenewal(TOUCH_ARGS, async authBusyId => {
-          const opt = authBusyId ? { authBusyId } : {};
+        const lockRes = await this.withAuthRenewal(TOUCH_ARGS, async (authBusyId, credLockId, credLockFile) => {
+          const opt = {
+            ...(authBusyId ? { authBusyId } : {}),
+            ...(credLockId ? { credLock: { credLockId, ...(credLockFile ? { lockFile: credLockFile } : {}) } } : {}),
+          };
           try { touch = await this.a.rawWelink(TOUCH_ARGS, { timeoutMs: TOUCH_TIMEOUT_MS, ...opt }); }
           catch (error) { touch = { code: -1, stdout: '', stderr: String(error?.message || error) }; }
           if (this.closed || this.sharedState()?.state === 'signed_out') return null;
@@ -426,8 +477,11 @@ class AuthKeeper {
       const since = this.current.lastAttemptAt ? now - this.current.lastAttemptAt : Infinity;
       if (this.current.scanAttempts >= SCAN_LIMIT ? since < SLOW_RETRY_MS : since < RETRY_MS) { this.notifyScan(); return this.status(); }
       // P0-1：跨进程单链续期租约，保护员工助手代办与 auth login 全程；若同机另一进程已在续期，等待后只读复核即可，绝不双发 auth login 互顶。
-      const loginLock = await this.withAuthRenewal(['auth', 'login'], async authBusyId => {
-        const opt = authBusyId ? { authBusyId } : {};
+      const loginLock = await this.withAuthRenewal(['auth', 'login'], async (authBusyId, credLockId, credLockFile) => {
+        const opt = {
+          ...(authBusyId ? { authBusyId } : {}),
+          ...(credLockId ? { credLock: { credLockId, ...(credLockFile ? { lockFile: credLockFile } : {}) } } : {}),
+        };
         // 员工助手在线时先请它代办免密登录（不出二维码）；没装、没开、没登录或没成功就照原样往下走。
         if (!early && await this.renewViaWeclaw(refresh, authBusyId)) return { done: true };
         // 等员工助手的这一两秒里本人可能点了退出、点了扫码，或 Hub 在关：照原来的规矩不再自动登录。

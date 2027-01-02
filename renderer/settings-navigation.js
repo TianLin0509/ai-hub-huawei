@@ -57,6 +57,7 @@ const TARGETS = [
   ['files','cfg-work-file-root','Hub 工作文件根目录',['改到D盘','D盘','文件位置','C盘','换盘','存储','工作目录']],
   ['files','cfg-operations-restore-root','Checkpoint 恢复目录',['检查点']],
   ['advanced','cfg-team-auto-approve','负责人组队自动批准',['自动批准']],
+  ['advanced','cfg-team-member-permission-mode','群聊与组队成员权限模式',['安全模式','开放权限','成员守卫','群聊权限']],
   ['notify','cfg-notify-mode','桌面回执',['完成提醒','通知太多','弹窗','右下角']],
   ['notify','cfg-codeagent-cli-notify','CodeAgent 自带的完成提醒',['重复提醒','重复通知']],
   ['notify','cfg-fail-notice','显示执行失败提示',['失败提醒']],

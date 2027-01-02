@@ -252,6 +252,9 @@ function buildMeetingsForState(meetingList, meetingManager) {
       orchestration: authoritative.orchestration || rendererMeeting.orchestration || null,
       // 群级「回答来源」由主进程权威维护（meeting:set-answer-source 写入）；渲染层快照不带或较旧时不能把它冲成空。
       answerSource: 'answerSource' in authoritative ? (authoritative.answerSource ?? null) : (rendererMeeting.answerSource ?? null),
+      memberPermissionMode: 'memberPermissionMode' in authoritative
+        ? (authoritative.memberPermissionMode ?? null)
+        : (rendererMeeting.memberPermissionMode ?? null),
     };
   });
 }
@@ -295,13 +298,25 @@ function handlePersistSessions(list, meetingList, deps, { deferStateSave = false
     stateStore,
   } = deps;
 
-  // Guard: an empty list while two or more sessions were last persisted is far more
-  // likely an incomplete renderer snapshot (restore not finished) than a user deleting
-  // everything at once. Single deletes still flow through the normal diff below.
-  if (list.length === 0) {
-    const lastIds = getLastPersistedSessionIds();
-    if (lastIds && lastIds.size >= 2) {
-      console.warn(`[persist-sessions] refused empty session list (last persisted ${lastIds.size}), no records removed`);
+  // Guard (#3560): refuse empty or incomplete renderer snapshots that suddenly drop
+  // multiple previously persisted sessions without explicit main-process deletion records
+  // (e.g. renderer hydration incomplete). Normal single-session deletes and explicit
+  // single/batch deletes (marked via delete-session / close-meeting) continue normally.
+  const lastIds = getLastPersistedSessionIds();
+  if (lastIds && lastIds.size >= 2) {
+    const incomingIds = new Set(list.map(session => session && session.hubId).filter(Boolean));
+    const restoredGuardEarly = require('../../core/meeting-trash.js').isRestored;
+    const isExplicitlyDeleted = id => !!(deps.sessionManager?.isSessionDeleted?.(id) || deps.sessionManager?.isSessionClosed?.(id));
+    const unexpectedMissing = [];
+    for (const oldId of lastIds) {
+      if (!incomingIds.has(oldId) && !restoredGuardEarly(oldId) && !isExplicitlyDeleted(oldId)) {
+        unexpectedMissing.push(oldId);
+      }
+    }
+    if ((list.length === 0 && unexpectedMissing.length >= 1) || unexpectedMissing.length >= 2) {
+      console.warn(
+        `[persist-sessions] refused incomplete session snapshot (incoming ${list.length}, last persisted ${lastIds.size}, unexpected missing ${unexpectedMissing.length}), no records removed`,
+      );
       return false;
     }
   }

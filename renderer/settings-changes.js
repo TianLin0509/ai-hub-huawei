@@ -16,6 +16,7 @@ const fields = new Map([
   ['move-installed-tools', null, '把已装的工具也搬过去'],
   ['move-defer', null, '正在用的工具下次启动时再搬'],
   ['team-auto-approve', 'teamAutoApproveLeads', '负责人组队自动批准'],
+  ['team-member-permission-mode', 'teamMemberPermissionMode', '群聊与组队成员权限模式'],
   ['notification-enabled', null, '当前会话通知'],
   ['notification-include-preview', 'notificationIncludePreview', '附带回答与成果快递'],
   ['notification-group-chats', 'notificationNotifyGroupChats', '群聊完成通知'],

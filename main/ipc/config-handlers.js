@@ -125,6 +125,7 @@ function toMaskedConfig(config) {
     aliyunMetricsUrl: operations.aliyunMonitor.metricsUrl,
     aliyunBearerToken: maskSecret(operations.aliyunMonitor.bearerToken),
     aliyunBearerTokenSet: !!operations.aliyunMonitor.bearerToken,
+    teamMemberPermissionMode: config.team?.memberPermissionMode === 'safe' ? 'safe' : 'open',
   };
 }
 
@@ -176,6 +177,7 @@ function toEditableConfig(config) {
     aliyunBearerToken: operations.aliyunMonitor.bearerToken,
     operationsRestoreRoot: operations.restoreRoot,
     teamAutoApproveLeads: config.team?.autoApproveLeads !== false,
+    teamMemberPermissionMode: config.team?.memberPermissionMode === 'safe' ? 'safe' : 'open',
     ...structuredPrimaryForm(config),
     agentContextWindows: require('../../core/agent-context-windows').normalized(config.agentContextWindows),
     ...workspaceRootForm(config),
@@ -483,8 +485,12 @@ function buildConfigJsonUpdate(existing, newConfig) {
         return { ...base, structuredPrimaryByKind: { ...saved, ...changed, defaultsRev: registry.STRUCTURED_DEFAULTS_REV } };
       })(),
     } : {}),
-    ...(H('teamAutoApproveLeads') ? {
-      team: { ...(existing.team && typeof existing.team === 'object' && !Array.isArray(existing.team) ? existing.team : {}), autoApproveLeads: newConfig.teamAutoApproveLeads !== false },
+    ...((H('teamAutoApproveLeads') || H('teamMemberPermissionMode')) ? {
+      team: {
+        ...(existing.team && typeof existing.team === 'object' && !Array.isArray(existing.team) ? existing.team : {}),
+        ...(H('teamAutoApproveLeads') ? { autoApproveLeads: newConfig.teamAutoApproveLeads !== false } : {}),
+        ...(H('teamMemberPermissionMode') ? { memberPermissionMode: newConfig.teamMemberPermissionMode === 'safe' ? 'safe' : 'open' } : {}),
+      },
     } : {}),
   };
 

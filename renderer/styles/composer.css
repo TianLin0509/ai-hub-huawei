@@ -382,6 +382,7 @@
 
 /* 长文本粘贴块（composer-paste-chips.js）：DOM 里的文字是内部标记，font-size:0 藏起来，
    看到的标签来自 data-label。不可编辑，退格整块删除。 */
+#paper-input .fi-paste-chip,
 .floating-input-box .fi-paste-chip {
   display: inline-block;
   font-size: 0;
@@ -397,10 +398,12 @@
   user-select: all;
   white-space: nowrap;
 }
+#paper-input .fi-paste-chip::before,
 .floating-input-box .fi-paste-chip::before {
   content: attr(data-label);
   font: 12px/1.6 var(--font-sans, -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif);
 }
+#paper-input .fi-paste-chip:hover,
 .floating-input-box .fi-paste-chip:hover {
   color: var(--text-primary);
   border-color: var(--text-secondary);

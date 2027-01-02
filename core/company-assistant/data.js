@@ -8,6 +8,7 @@ const RJ = require('../reply-judge');
 const WA = require('./welink-account');
 const Identity = require('./identity');
 const AvatarRules = require('../avatar/rules');
+const { sameStrict } = require('../self-distill/self-ids');
 const pad = n => String(n).padStart(2, '0');
 const { SHANGHAI_ZONE, DISPLAY_ZONE, IN_SHANGHAI, ZONE_WORD } = require('./display-zone');
 const formatters = new Map();
@@ -782,15 +783,59 @@ function eventInRange(m, range, { withCancelled = false } = {}) {
   return true;
 }
 
-// 汇总时忽略的群和联系人（Issue #2，2026-12-01）：设置里从最近会话勾选（按会话编号），或按名称关键字（不分大小写）。
-// 默认都为空，返回 null，取数与汇总的行为和以前完全一样。被忽略的会话不取消息，简报、定时汇总、提醒、提问取材都看不到。
+// 会话监控筛选模式（#3600/#3374）：
+// - 'all'（默认）：全量收取，零惊吓、不漏消息；
+// - 'blacklist'：忽略选定群/联系人或名称关键词（旧配置 ignoreConversations/ignoreKeywords 自动无缝承接为黑名单）；
+// - 'whitelist'：仅监控选定群/联系人或名称关键词，其余会话跳过采集与简报，大幅降噪省 token。
+const FILTER_MODES = Object.freeze(['all', 'whitelist', 'blacklist']);
+function effectiveFilterMode(settings) {
+  const mode = settings?.filterMode;
+  if (mode === 'all' || mode === 'whitelist' || mode === 'blacklist') return mode;
+  const hasIgnore = (Array.isArray(settings?.ignoreConversations) && settings.ignoreConversations.length > 0)
+    || (Array.isArray(settings?.ignoreKeywords) && settings.ignoreKeywords.length > 0);
+  return hasIgnore ? 'blacklist' : 'all';
+}
+
+// 汇总时忽略/筛选的群和联系人（Issue #2 + #3600 白/黑名单）：
+// 默认 filterMode='all' 且空名单时返回 null，取数与汇总行为和以前完全一样。
 function ignoreMatcher(settings) {
-  const ids = new Set((Array.isArray(settings?.ignoreConversations) ? settings.ignoreConversations : []).map(c => String(c?.id ?? '')).filter(Boolean));
-  const words = (Array.isArray(settings?.ignoreKeywords) ? settings.ignoreKeywords : []).map(w => String(w).trim().toLowerCase()).filter(Boolean);
+  const mode = effectiveFilterMode(settings);
   // 「收集 WeLink 群聊」关掉（2026-12-11）：所有群都按忽略处理，取数、长期档案、读快照三处一起生效；私聊照常。
   const groupsOff = settings?.collectGroups === false;
+  if (mode === 'whitelist') {
+    const allowList = Array.isArray(settings?.allowConversations) ? settings.allowConversations : [];
+    const allowIds = new Set(allowList.map(c => String(c?.id ?? '').trim()).filter(Boolean));
+    // 私聊账号 ID 大小写归一并与档案 sameStrict 口径一致，群聊保持精确 ID 匹配（P1-5）。
+    const allowP2pList = allowList.filter(c => !c?.group && String(c?.id ?? '').trim()).map(c => String(c.id).trim());
+    const allowP2pLower = new Set(allowP2pList.map(id => id.toLowerCase()));
+    const allowWords = (Array.isArray(settings?.allowKeywords) ? settings.allowKeywords : []).map(w => String(w).trim().toLowerCase()).filter(Boolean);
+    return conv => {
+      if (!conv) return false;
+      if (groupsOff && !!conv.group) return true;
+      const id = String(conv.id ?? '').trim();
+      if (id && (allowIds.has(id) || (!conv.group && (allowP2pLower.has(id.toLowerCase()) || allowP2pList.some(a => sameStrict(a, id)))))) return false;
+      const name = String(conv.name || '').toLowerCase();
+      if (allowWords.length > 0 && allowWords.some(w => name.includes(w))) return false;
+      return true;
+    };
+  }
+  if (mode === 'all') {
+    if (!groupsOff) return null;
+    return conv => !!conv && !!conv.group;
+  }
+  const ignoreList = Array.isArray(settings?.ignoreConversations) ? settings.ignoreConversations : [];
+  const ids = new Set(ignoreList.map(c => String(c?.id ?? '').trim()).filter(Boolean));
+  const p2pList = ignoreList.filter(c => !c?.group && String(c?.id ?? '').trim()).map(c => String(c.id).trim());
+  const p2pLower = new Set(p2pList.map(id => id.toLowerCase()));
+  const words = (Array.isArray(settings?.ignoreKeywords) ? settings.ignoreKeywords : []).map(w => String(w).trim().toLowerCase()).filter(Boolean);
   if (!ids.size && !words.length && !groupsOff) return null;
-  return conv => !!conv && ((groupsOff && !!conv.group) || ids.has(String(conv.id ?? '')) || (words.length > 0 && words.some(w => String(conv.name || '').toLowerCase().includes(w))));
+  return conv => {
+    if (!conv) return false;
+    if (groupsOff && !!conv.group) return true;
+    const id = String(conv.id ?? '').trim();
+    if (id && (ids.has(id) || (!conv.group && (p2pLower.has(id.toLowerCase()) || p2pList.some(a => sameStrict(a, id)))))) return true;
+    return words.length > 0 && words.some(w => String(conv.name || '').toLowerCase().includes(w));
+  };
 }
 // 读快照时再按当前设置去掉一次：刚改的设置不等下一轮取数就生效，旧快照、限流时沿用的上轮数据也一样。会话目录保留，设置页还要从里面勾选。
 // 「收集会议」关掉（2026-12-11 复审 P1-1）：读视图里当天旧的会议与日程也立即隐去，磁盘原件不改，打开即恢复。
@@ -811,7 +856,10 @@ function withoutIgnored(snapshot, settings) {
   }
   const scope = snapshot.scope && typeof snapshot.scope === 'object' ? { ...snapshot.scope } : snapshot.scope;
   if (scope && Array.isArray(scope.conversations)) scope.conversations = scope.conversations.filter(c => !ignored(convOf(c.id, snapshot.messages?.[c.id])));
-  if (scope) scope.ignored = Math.max(scope.ignored || 0, dropped, (snapshot.conversations || []).filter(c => c.id !== settings?.phone?.groupId && ignored(c)).length);
+  if (scope) {
+    scope.filterMode = effectiveFilterMode(settings);
+    scope.ignored = Math.max(scope.ignored || 0, dropped, (snapshot.conversations || []).filter(c => c.id !== settings?.phone?.groupId && ignored(c)).length);
+  }
   return { ...snapshot, messages, scope };
 }
 // 消息出处编号 msg:<会话编号>:<消息键> → 会话编号（消息键里没有冒号；会话编号里有也不会切错）。
@@ -826,4 +874,4 @@ function briefWithoutIgnored(brief, settings, conversations = []) {
   return { ...brief, sections: brief.sections.map(sec => Array.isArray(sec.items) ? { ...sec, items: offMeetings && sec.key === 'meetings' ? [] : sec.items.filter(item => !hidden(item)) } : sec) };
 }
 
-module.exports = { convRows, repliedAfter, selfIdList, isSelfAccount, markSelf, nameList, selfNames, namedInText, atMeFrom, atAllFrom, mentionsMe, ownExtraIds, snapshotSelfIds, idCmp, sameMsgKey, DISPLAY_ZONE, IN_SHANGHAI, ZONE_WORD, zoneLabel, zonedAt, shiftDate, dayKey, clock, displayTime, dateParts, timeValue, toMs, explicitBoolean, listIn, textOf, short, namesOf, messageRecords, conversationRecords, messageId, meetings, isCancelledMeeting, calendarEvents, isCancelledCalendarEvent, conversations, messages, mails, awaiting, reviewAnchor, relatedGroups, sourceIndex, todaysMeetings, unresolvedMeetings, replaceUmMedia, eventTimeUnknown, eventInRange, mergeMeetings, meetingKey, meetingBaseSubject, cancelledByTitle, ignoreMatcher, withoutIgnored, briefWithoutIgnored, convOfSource, quoteOf };
+module.exports = { convRows, repliedAfter, selfIdList, isSelfAccount, markSelf, nameList, selfNames, namedInText, atMeFrom, atAllFrom, mentionsMe, ownExtraIds, snapshotSelfIds, idCmp, sameMsgKey, DISPLAY_ZONE, IN_SHANGHAI, ZONE_WORD, zoneLabel, zonedAt, shiftDate, dayKey, clock, displayTime, dateParts, timeValue, toMs, explicitBoolean, listIn, textOf, short, namesOf, messageRecords, conversationRecords, messageId, meetings, isCancelledMeeting, calendarEvents, isCancelledCalendarEvent, conversations, messages, mails, awaiting, reviewAnchor, relatedGroups, sourceIndex, todaysMeetings, unresolvedMeetings, replaceUmMedia, eventTimeUnknown, eventInRange, mergeMeetings, meetingKey, meetingBaseSubject, cancelledByTitle, FILTER_MODES, effectiveFilterMode, ignoreMatcher, withoutIgnored, briefWithoutIgnored, convOfSource, quoteOf };

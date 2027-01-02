@@ -46,7 +46,7 @@ function installSidebarQuickLaunch({ document, window, storage = window.localSto
   }
 
   const silent = on => { if (on) document.documentElement.dataset.quickLaunching = '1'; else delete document.documentElement.dataset.quickLaunching; };
-  async function trigger(kind) {
+  async function trigger(kind, homeTask = null) {
     if (!f1()?.quickStart) { document.getElementById('btn-new')?.click(); return false; }
     // 正在开的那个自己在转圈，再点不用说；点了别的要说一声。
     if (busyKind) { if (kind !== busyKind) toast(t('上一个会话还在创建，等它建好再点'), 'info'); return false; }
@@ -59,7 +59,7 @@ function installSidebarQuickLaunch({ document, window, storage = window.localSto
     const reveal = setTimeout(() => silent(false), SILENT_LIMIT_MS);
     const show = () => silent(false);
     try {
-      const run = f1().quickStart(kind, { waitMs: WAIT_LIMIT_MS }); // 它自己开窗是同步的，下面只会听到用户手动打开的那次
+      const run = f1().quickStart(kind, { waitMs: WAIT_LIMIT_MS, ...(homeTask ? { homeTask } : {}) }); // 它自己开窗是同步的，下面只会听到用户手动打开的那次
       window.addEventListener('launch-center:session-opened', show);
       created = (await run)?.created === true;
     }

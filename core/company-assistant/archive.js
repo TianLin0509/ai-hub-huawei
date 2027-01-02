@@ -63,13 +63,19 @@ class WelinkArchive {
     this.job = null;
     this.cache = new Map(); // owner|convId → { ids:Set, size }
   }
-  // 汇总忽略（Issue #2 返工）：被忽略的群和私聊不补档、不进人物材料和 welink_history 检索；已存的档案不删，取消忽略即恢复。
+  // 汇总筛选（Issue #2 + #3600 白/黑名单）：未命中监控范围的群和私聊不补档、不进人物材料和 welink_history 检索；已存的档案不删，改回设置即恢复。
   ignored() {
     let s = null;
     try { s = this.a.settings?.(); } catch { s = null; }
-    const match = D.ignoreMatcher(s), people = Array.isArray(s?.ignoreConversations) ? s.ignoreConversations : [];
+    const match = D.ignoreMatcher(s), mode = D.effectiveFilterMode(s);
+    if (!match) return () => false;
+    const people = mode === 'blacklist' && Array.isArray(s?.ignoreConversations) ? s.ignoreConversations : [];
+    const allowedPeople = mode === 'whitelist' && Array.isArray(s?.allowConversations) ? s.allowConversations : [];
     // 私聊账号大小写写法不同也算同一个人（档案沿用先建的那种写法，见 keyOf）。
-    return match ? (id, meta = {}) => match({ id, name: meta.name || '', group: !!meta.group }) || (!meta.group && people.some(c => c?.id && sameStrict(c.id, id))) : () => false;
+    return (id, meta = {}) => {
+      if (mode === 'whitelist' && !meta.group && allowedPeople.some(c => c?.id && sameStrict(c.id, id))) return false;
+      return match({ id, name: meta.name || '', group: !!meta.group }) || (!meta.group && people.some(c => c?.id && sameStrict(c.id, id)));
+    };
   }
   owner() {
     const auth = this.a.auth?.status?.();
@@ -240,7 +246,11 @@ class WelinkArchive {
     conv = { ...conv, id: this.keyOf(seen, conv.id) };
     if (seen.convs[conv.id]?.group) throw new Error('这是一个群，不能单独补');
     const names = [seen.convs[conv.id]?.name, seen.names[conv.id], conv.name];
-    if (names.some(name => this.ignored()(conv.id, { name, group: false }))) throw new Error('这一位在忽略名单里，没有补');
+    const mode = D.effectiveFilterMode(this.a.settings?.());
+    const blocked = mode === 'whitelist'
+      ? !names.some(name => !this.ignored()(conv.id, { name, group: false }))
+      : names.some(name => this.ignored()(conv.id, { name, group: false }));
+    if (blocked) throw new Error('这一位在忽略名单里，没有补');
     const job = this.job = { owner, trigger: 'person', phase: '存消息', done: 0, total: 1, added: 0, calls: 0, startedAt: this.now(), abort: new AbortController() };
     const stop = () => job.abort.abort();
     signal?.addEventListener('abort', stop, { once: true });

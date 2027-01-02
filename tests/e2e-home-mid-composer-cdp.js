@@ -11,6 +11,9 @@ const REPO = path.resolve(__dirname, '..');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const freePort = () => new Promise((resolve, reject) => { const s = net.createServer(); s.on('error', reject); s.listen(0, '127.0.0.1', () => { const port = s.address().port; s.close(() => resolve(port)); }); });
 const options = { entry: REPO, out: path.join(REPO, 'artifacts', 'home-mid-composer-' + Date.now()) };
+const compatibility = process.argv[2] === '--paper-compat';
+const paper = compatibility || process.argv[2] === '--paper';
+if (paper) process.argv.splice(2, 1);
 for (let i = 2; i < process.argv.length; i += 2) {
   if (!['--entry', '--out'].includes(process.argv[i]) || !process.argv[i + 1]) throw Error('Expected --entry / --out');
   options[process.argv[i].slice(2)] = path.resolve(process.argv[i + 1]);
@@ -64,6 +67,14 @@ async function run() {
     evidence.companyShell = await c.eval('!!document.documentElement.dataset.hwShell');
     // Record what the composer hands to the main process: PTY keystrokes or the structured prompt send.
     await c.eval(`window.__sent=[];{const send=ipcRenderer.send.bind(ipcRenderer),invoke=ipcRenderer.invoke.bind(ipcRenderer);ipcRenderer.send=(ch,p)=>{if(ch==='terminal-input')__sent.push({ch,...p});return send(ch,p)};ipcRenderer.invoke=(ch,p,...r)=>{if(ch==='session:send-prompt')__sent.push({ch,sessionId:p?.sessionId,data:JSON.stringify(p)});return invoke(ch,p,...r)}}`);
+
+    if (paper) {
+      const exercise = compatibility ? require('./helpers/paper-compat') : require('./helpers/paper-workspace');
+      await exercise({ c, wait, click, type, sleep, check, out: options.out });
+      check('no renderer errors', evidence.rendererErrors.length === 0);
+      evidence.ok = true;
+      return;
+    }
 
     // Group chat first: the home "new group" entry is only on the empty home screen.
     await require('./helpers/rail-nav').railClick(c, click, 'btn-home'); await click('#home-create-group');

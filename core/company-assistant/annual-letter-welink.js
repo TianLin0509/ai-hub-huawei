@@ -68,18 +68,16 @@ function source(studio) {
     });
     await confirmed(signal);
     check(); guard(scope);
-    const mask = require('./annual-badges-merits').nameFilter(result.people || [], accounts, [index, imported], snap.settings.ignoreConversations || []);
     rows.sort((a,b) => a.at-b.at);
-    const clean = raw => mask(AB.maskSecrets(raw.normalize('NFKC')))
-      .replace(/(?:@[\w\u4e00-\u9fff.-]+|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}|[a-z]{0,4}\d{5,})/gi, '[已隐去]');
+    const controlChars = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u202a-\u202e\u2066-\u2069]/g;
+    const clean = raw => AB.maskSecrets(String(raw ?? '').normalize('NFKC')).replace(controlChars, '');
     // 写信需要足够的素材。职场画像和表达统计有多少看多少，也接受只有短句的对话。
     let n = pickNotes(rows, { maxChars, mask: clean });
     if (allowFew && !n.notes.length) n = pickNotes(rows, { maxChars, mask: clean, minLength: 2 });
-    n.notes = n.notes.filter(row => !AB.hasSecret(row.t) && !AB.isInstruction(row.t) && !mask.hasLeak(row.t));
     n.often = [];
     if (allowFew && !n.notes.length) throw fail('没找到你在 WeLink 私聊中的发言。请导入包含本人发言的聊天记录。');
     if (!allowFew && (n.count < 12 || n.notes.length < 3)) throw fail('可用的 WeLink 本人发言太少，请先导入更多私聊。');
-    return { ...n, partial: !!result.partial, usedImports, clean, leaked: text => mask.hasLeak(text) };
+    return { ...n, partial: !!result.partial, usedImports, clean, leaked: () => false };
   }
   return { current, guard, read, undo, checking: () => !!studio.checking, confirmed };
 }

@@ -10,7 +10,7 @@ const active = st => jobs(st).find(live);
 function disclosure({ count, occasion, single, name }) {
   const rounds = Math.ceil(count / 2);
   return [single ? `给${name}换一句${occasions[occasion]}` : `为 ${count} 位伙伴定制${occasions[occasion]}`,
-    `向所选模型发送 ${count} 位伙伴的姓名与共同记忆。优先复用已有故事，没有故事时每人抽取约 3,500 字私聊样本。密码、口令先打码。预计 ${rounds * 15}–${rounds * 30} 秒。写好后会替换同一场景、同一口吻的旧稿，绝不自动发消息。`];
+    `向所选模型发送 ${count} 位伙伴的姓名与共同记忆。优先复用已有故事，没有故事时每人抽取约 3,500 字私聊样本。预计 ${rounds * 15}–${rounds * 30} 秒。写好后会替换同一场景、同一口吻的旧稿，绝不自动发消息。`];
 }
 
 // 姓名只用于展示。按榜单原顺序取账号，用明确的别名认领旧稿，不按同名或排名认人。
@@ -26,7 +26,7 @@ function partners(st, view) {
   });
 }
 
-function createGreetings({ document, root, state, esc, took, pickModel, remember, modal, need, load, copy, postcard, showMessage }) {
+function createGreetings({ document, root, state, esc, took, pickModel, resolveModel, withModelFallback, remember, modal, need, load, copy, postcard, showMessage }) {
   let view = null;
   const layer = () => root().querySelector('[data-ab-greetings]');
   function close() {
@@ -64,6 +64,16 @@ function createGreetings({ document, root, state, esc, took, pickModel, remember
   }
   function card({ item, name, tag }, busy) {
     const attrs = `data-id="${esc(item.id)}" data-at="${esc(item.at)}"`;
+    if (view?.editingId === item.id) {
+      return `<article class="ab-gr-card editing" data-gr-edit="${esc(item.id)}">
+        <header><strong>${esc(name)}</strong><small>${esc(tag)}</small></header>
+        <div class="ab-edit-form">
+          <label>共同记忆<input type="text" data-edit-field="hook" maxlength="48" value="${esc(item.hook || '')}"></label>
+          <label>祝福正文<textarea rows="3" data-edit-field="text">${esc(item.text)}</textarea></label>
+          <div class="ab-edit-actions"><button type="button" class="ab-btn pine" data-ab="greetings-save-edit" ${attrs}>保存</button>
+            <button type="button" class="ab-btn" data-ab="greetings-cancel-edit">取消</button></div>
+        </div></article>`;
+    }
     return `<article class="ab-gr-card">
       <header><strong>${esc(name)}</strong><small>${esc(tag)}</small>
         <button type="button" data-ab="greetings-remove" ${attrs} aria-label="删除给${esc(name)}的祝福" title="删除这条祝福" ${busy}>×</button></header>
@@ -72,6 +82,7 @@ function createGreetings({ document, root, state, esc, took, pickModel, remember
       ${item.similar ? '<p class="ab-gr-warn">措辞与另一位略接近，建议换一句</p>' : ''}
       <footer><button type="button" class="ab-btn pine" data-ab="greetings-copy" ${attrs}>复制祝福</button>
         <button type="button" class="ab-btn" data-ab="greetings-card" ${attrs}>做成明信片</button>
+        <button type="button" class="ab-link" data-ab="greetings-edit" ${attrs} ${busy}>编辑</button>
         <button type="button" class="ab-link" data-ab="greetings-rewrite" ${attrs} ${busy}>换一句</button></footer>
     </article>`;
   }
@@ -88,6 +99,15 @@ function createGreetings({ document, root, state, esc, took, pickModel, remember
     const chips = people.map(p => `<button type="button" data-ab="greetings-toggle" data-account="${esc(p.account)}" aria-pressed="${view.selected.has(p.account)}" title="${esc(p.name)}${p.item ? ' · 已生成' : ''}"><span>${esc(p.name)}</span>${p.item ? '<i aria-label="已生成"></i>' : ''}</button>`).join('');
     const label = selected.some(p => p.item) ? `生成 / 更新选中 ${selected.length} 位` : `生成祝福（已选 ${selected.length} 位）`;
     const host = layer(), list = '.ab-gr-list', scroll = host.querySelector(list)?.scrollTop || 0;
+    // 行内编辑期间若被编辑记录仍存在且未变化，跳过被动重绘，防止后台心跳销毁输入框与未保存内容
+    if (view.editingId && !running && !view.pending) {
+      const editCard = cards.find(p => p.item?.id === view.editingId);
+      const editSig = editCard ? `${view.owner}|${view.occasion}|${view.tone}|${editCard.item.id}|${editCard.item.at}` : '';
+      if (editSig && view._editRenderedSig === editSig && host.querySelector?.(`[data-gr-edit="${view.editingId}"]`)) return;
+      view._editRenderedSig = editSig;
+    } else {
+      view._editRenderedSig = '';
+    }
     const focused = host.contains(document.activeElement) && document.activeElement?.dataset;
     host.innerHTML = `<section class="ab-dialog ab-greetings" role="dialog" aria-modal="true" aria-labelledby="ab-gr-title" tabindex="-1">
       <header><div><h2 id="ab-gr-title">给老搭档们拜个年</h2><p>按真实共同记忆定制，绝不自动替你发消息</p></div>
@@ -149,8 +169,18 @@ function createGreetings({ document, root, state, esc, took, pickModel, remember
       return load();
     }
     if (active(st) || v.pending) return;
-    if (action === 'greetings-occasion' && Object.hasOwn(occasions, value)) { v.occasion = value; return render(); }
-    if (action === 'greetings-tone' && Object.hasOwn(tones, value)) { v.tone = value; return render(); }
+    if (action === 'greetings-occasion' && Object.hasOwn(occasions, value)) { v.occasion = value; v.editingId = ''; return render(); }
+    if (action === 'greetings-tone' && Object.hasOwn(tones, value)) { v.tone = value; v.editingId = ''; return render(); }
+    if (action === 'greetings-edit' && row) { v.editingId = row.item.id; return render(); }
+    if (action === 'greetings-cancel-edit') { v.editingId = ''; return render(); }
+    if (action === 'greetings-save-edit' && row) {
+      const box = layer().querySelector(`[data-gr-edit="${row.item.id}"]`);
+      const hook = box?.querySelector?.('[data-edit-field="hook"]')?.value ?? row.item.hook;
+      const text = box?.querySelector?.('[data-edit-field="text"]')?.value ?? row.item.text;
+      await need('edit-item', { who, kind: 'greeting', id: row.item.id, account: row.item.account, occasion, tone, patch: { hook, text } });
+      if (same()) { v.editingId = ''; showMessage('祝福已保存'); }
+      return load();
+    }
     if (action === 'greetings-remove' && row) {
       if (!await modal.confirm({ title: '删除这条祝福？', description: `只删除给${row.name}的这条${occasions[occasion]}，其他草稿会保留。`, action: '删除', opener: button })) return;
       if (!current([row]) || active(state())) return;
@@ -162,7 +192,36 @@ function createGreetings({ document, root, state, esc, took, pickModel, remember
     const rows = single ? (row ? [row] : []) : people.filter(p => selected.has(p.account));
     if (!rows.length) return;
     const accounts = rows.map(p => p.account);
-    const choice = await pickModel('greetings', button, { count: accounts.length, occasion, single, name: row?.name });
+    const opts = { count: accounts.length, occasion, single, name: row?.name };
+    if (withModelFallback) {
+      let abortedByDrift = false;
+      const checkValid = () => {
+        if (!same()) return false;
+        if (!current(rows) || active(state()) || v.pending) { abortedByDrift = true; return false; }
+        return true;
+      };
+      try {
+        const out = await withModelFallback({
+          kind: 'greetings', opener: button, options: opts,
+          valid: checkValid,
+          run: async choice => {
+            v.pending = true;
+            render();
+            try { return await need('greetings-start', { who, accounts, occasion, tone, choice, single }); }
+            finally { v.pending = false; if (same()) render(); }
+          },
+        });
+        if (abortedByDrift) return showMessage('名单或祝福已经变化，请重新选择');
+        if (out.canceled) return;
+        await load();
+      } finally {
+        v.pending = false;
+        if (same()) render();
+      }
+      return;
+    }
+    const choose = resolveModel || pickModel;
+    const choice = await choose('greetings', button, opts);
     if (!choice || !same()) return;
     if (!current(rows) || active(state()) || v.pending) return showMessage('名单或祝福已经变化，请重新选择');
     v.pending = true;

@@ -236,6 +236,9 @@
 .ca-ignore-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 16px}
 .ca-ignore-grid label{min-width:0}
 .ca-ignore-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ca-filter-modes{gap:14px}
+.ca-settings input[type=radio]{width:15px;min-width:15px;height:15px;margin:0;accent-color:var(--hw-brand)}
+.ca-manual-add{margin-top:4px}
 .ca-settings fieldset{display:flex;flex-wrap:wrap;align-items:center;gap:10px 24px;min-width:0;margin:0;padding:16px 2px 18px;border:0;border-top:1px solid var(--hw-line);border-radius:0}
 .ca-tab-body>fieldset:first-child{border-top:0}
 .ca-settings legend{float:left;width:100%;margin:0 0 4px;padding:0;font-size:14px;font-weight:600;color:var(--hw-text-1)}

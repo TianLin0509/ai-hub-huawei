@@ -2,7 +2,15 @@
 const { createAppearanceStore, readJson } = require('../../core/appearance-packs');
 function registerAppearanceIpc(ipcMain, { dataDir, sendToRenderer = () => {}, env = process.env, electron = require('electron') }) {
   let sources;
-  if (env.AI_HUB_APPEARANCE_SOURCES) sources = JSON.parse(env.AI_HUB_APPEARANCE_SOURCES);
+  if (env.AI_HUB_APPEARANCE_SOURCES) {
+    try {
+      const parsed = JSON.parse(env.AI_HUB_APPEARANCE_SOURCES);
+      if (Array.isArray(parsed) && parsed.every(item => item && typeof item === 'object' && !Array.isArray(item))) sources = parsed;
+      else console.warn('[appearance] AI_HUB_APPEARANCE_SOURCES 必须是 JSON 对象数组，已回退默认源');
+    } catch (error) {
+      console.warn('[appearance] AI_HUB_APPEARANCE_SOURCES 解析失败，已回退默认源：', error && error.message ? error.message : String(error));
+    }
+  }
   const store = createAppearanceStore({ dataDir, ...(sources ? { sources } : {}),
     ...(env.AI_HUB_APPEARANCE_LIBRARY ? { bundledDir: env.AI_HUB_APPEARANCE_LIBRARY } : {}),
     fetchImpl: (...args) => electron.net.fetch(...args), emit: sendToRenderer,

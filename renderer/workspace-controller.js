@@ -159,14 +159,25 @@
   // 用户在启动中心明确选了「跟随 CodeAgent」那一项：这次不套 Hub 设的默认模型。
   let codeagentFollowCli = false;
   let codeagentUnavailableNote = '';
-  // Hub 里「设为默认」的 CodeAgent 模型在这个号当前清单里对应的那一项（大小写、w3/ 前缀、-Auto 后缀同 core hubDefaultModel）。
+  // Hub 里「设为默认」的 CodeAgent 模型在这个号当前清单里对应的那一项（大小写、w3/ 前缀、-Auto 后缀及已下线构建戳继任者同 core hubDefaultModel）。
   function codeagentHubDefaultOption(options) {
     const saved = String(hubDefaultModels.codeagent || '');
     if (!saved) return null;
     const bare = saved.replace(/^(?:w3|built-in|builtin)\//i, '');
     const find = name => options.find(option => option.id.toLowerCase() === name.toLowerCase() && !option.provider)
       || options.find(option => option.id.toLowerCase() === name.toLowerCase());
-    return find(saved) || find(bare) || find(bare + '-Auto') || null;
+    const direct = find(saved) || find(bare) || find(bare + '-Auto');
+    if (direct) return direct;
+    try {
+      const { findRetiredBuildSuccessor } = require('../core/model-name-match');
+      const dedupe = list => [...new Set(list.filter(Boolean))];
+      const builtInIds = dedupe(options.filter(o => !o.provider).map(o => o.id));
+      const allIds = dedupe(options.map(o => o.id));
+      const successor = (builtInIds.length && findRetiredBuildSuccessor(bare, builtInIds))
+        || findRetiredBuildSuccessor(bare, allIds);
+      if (successor) return find(successor) || null;
+    } catch { /* 匹配出错时按未命中处理 */ }
+    return null;
   }
   const codeagentModelLabel = id => { try { return require('../core/codeagent-models').modelLabel(id); } catch { return id; } };
   // 个人账号的登录状态（号池列表里的 personal.state）：不是 ready 时在账号下拉和说明里写出来。

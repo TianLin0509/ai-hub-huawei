@@ -231,7 +231,27 @@ function resolveModel(name, models, defaultId, { strict = false } = {}) {
   const words = v => new Set(String(v || '').toLowerCase().split(/[^a-z]+/).filter(w => w.length > 1 && !familyOf(w)));
   const wanted = words(want);
   const score = m => [...words(m.id + ' ' + (m.menuId || ''))].filter(w => wanted.has(w)).length;
-  const best = xs => xs.reduce((a, b) => (score(b.m) > score(a.m) ? b : a));
+  const dateTag = m => {
+    const matches = [...String(m.id || '').matchAll(/(?:^|[^a-z0-9])(\d{4}|\d{6}|\d{8})(?=$|[^a-z0-9])/gi)];
+    if (!matches.length) return null;
+    const raw = matches[matches.length - 1][1];
+    const hasYear = raw.length === 6 || raw.length === 8;
+    const ymd = raw.length === 8 ? Number(raw) : raw.length === 6 ? 20000000 + Number(raw) : 0;
+    const mmdd = raw.length === 4 ? Number(raw) : Number(raw) % 10000;
+    return { hasYear, ymd, mmdd };
+  };
+  const newerDateTag = (b, a) => {
+    const tb = dateTag(b), ta = dateTag(a);
+    if (!tb) return false;
+    if (!ta) return true;
+    if (tb.hasYear && ta.hasYear) return tb.ymd > ta.ymd;
+    return tb.mmdd > ta.mmdd;
+  };
+  const best = xs => xs.reduce((a, b) => {
+    const sa = score(a.m), sb = score(b.m);
+    if (sb !== sa) return sb > sa ? b : a;
+    return newerDateTag(b.m, a.m) ? b : a;
+  });
   const sameVersion = withVersion.filter(x => x.v === version);
   if (sameVersion.length) return { id: best(sameVersion).m.id, how: 'version' };
   const newer = withVersion.filter(x => cmpVersion(x.v, version) > 0).sort((a, b) => cmpVersion(a.v, b.v));

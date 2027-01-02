@@ -354,9 +354,14 @@ function ensureHiddenOwner(BaseWindow) {
       width: 1,
       height: 1,
       frame: false,
+      thickFrame: false,
       skipTaskbar: true,
       focusable: false,
       resizable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      hasShadow: false,
       title: 'AI Hub W3 Host',
     });
     hiddenOwner.on?.('closed', () => { hiddenOwner = null; });
@@ -364,6 +369,38 @@ function ensureHiddenOwner(BaseWindow) {
     hiddenOwner = null;
   }
   return hiddenOwner;
+}
+
+// #3550 / #3602：Windows 10/11 下无 skipTaskbar/focusable:false/frame:false 的隐藏 BrowserWindow
+// 会以普通顶层窗口样式进入 DWM/Alt+Tab 列表，销毁后残留无法关闭的幽灵卡片。
+// 所有后台隐藏窗口统一走本函数，显式关闭任务栏、聚焦与窗口边框；可见的手动登录窗不受影响。
+function hiddenBrowserWindowOptions({ parent = null, width = 1280, height = 840, title = 'AI HUB-H W3 Background Task', webPreferences = {} } = {}) {
+  return {
+    ...(parent ? { parent } : {}),
+    show: false,
+    skipTaskbar: true,
+    focusable: false,
+    frame: false,
+    thickFrame: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    hasShadow: false,
+    width,
+    height,
+    autoHideMenuBar: true,
+    title,
+    webPreferences,
+  };
+}
+
+function safeDestroyWindow(win, { hidden = false } = {}) {
+  if (!win || win.isDestroyed?.()) return;
+  if (hidden) {
+    try { win.setSkipTaskbar?.(true); } catch {}
+    try { win.hide?.(); } catch {}
+  }
+  try { win.destroy(); } catch {}
 }
 
 function parseWindowSize(spec = '520,760') {
@@ -439,23 +476,31 @@ async function launchBuiltinW3Browser({
     const effectiveShow = !!show && process.env.CLAUDE_HUB_E2E_WINDOW_MODE !== 'hidden';
     const dims = effectiveShow ? parseWindowSize(windowSize) : { width: 1280, height: 840 };
     const parent = effectiveShow ? null : ensureHiddenOwner(BaseWindow);
-    const win = new BrowserWindow({
-      ...(parent ? { parent } : {}),
-      show: effectiveShow,
+    const webPreferences = {
+      partition: ctxEntry.partition,
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: false,
+      spellcheck: false,
+      devTools: false,
+    };
+    const win = new BrowserWindow(effectiveShow ? {
+      show: true,
       width: dims.width,
       height: dims.height,
       autoHideMenuBar: true,
       title: 'W3 单点登录 — AI HUB-H',
-      webPreferences: {
-        partition: ctxEntry.partition,
-        sandbox: true,
-        contextIsolation: true,
-        nodeIntegration: false,
-        backgroundThrottling: false,
-        spellcheck: false,
-        devTools: false,
-      },
-    });
+      webPreferences,
+    } : hiddenBrowserWindowOptions({
+      parent,
+      width: dims.width,
+      height: dims.height,
+      title: 'AI HUB-H W3 Background Task',
+      webPreferences,
+    }));
+    if (!effectiveShow) { try { win.setSkipTaskbar?.(true); } catch {} }
+    win._isHiddenBuiltinWindow = !effectiveShow;
     win.webContents.setAudioMuted?.(true);
     trackBuiltinWindow(win);
     // 同窗口内接管新开页（登录站只放行同公司域 HTTPS，业务临时页放行正常 HTTPS）
@@ -568,7 +613,7 @@ async function launchBuiltinW3Browser({
       }
       if (method === 'Target.closeTarget') {
         const t = targets.get(params.targetId);
-        if (t && !t.win.isDestroyed()) t.win.destroy();
+        if (t) safeDestroyWindow(t.win, { hidden: !!t.win?._isHiddenBuiltinWindow });
         return { result: { success: !!t } };
       }
       if (method === 'Target.createBrowserContext') {
@@ -588,7 +633,7 @@ async function launchBuiltinW3Browser({
         const ctxEntry = contexts.get(contextId);
         if (ctxEntry && contextId !== 'D') {
           for (const t of [...targets.values()]) {
-            if (t.contextId === contextId && !t.win.isDestroyed()) t.win.destroy();
+            if (t.contextId === contextId) safeDestroyWindow(t.win, { hidden: !!t.win?._isHiddenBuiltinWindow });
           }
           if (ctxEntry._dlHandler) { try { ctxEntry.ses.removeListener?.('will-download', ctxEntry._dlHandler); } catch {} }
           await ctxEntry.ses.clearStorageData().catch(() => {});
@@ -681,7 +726,7 @@ async function launchBuiltinW3Browser({
     closed = true;
     for (const t of [...targets.values()]) {
       t._detach?.();
-      try { if (!t.win.isDestroyed()) t.win.destroy(); } catch { /* 已销毁 */ }
+      safeDestroyWindow(t.win, { hidden: !!t.win?._isHiddenBuiltinWindow });
     }
     targets.clear();
     bySession.clear();
@@ -780,12 +825,10 @@ async function openBuiltinEphemeralPage({
   ses.on?.('will-download', onWillDownload);
 
   const parent = ensureHiddenOwner(BaseWindow);
-  const win = new BrowserWindow({
-    ...(parent ? { parent } : {}),
-    show: false,
+  const win = new BrowserWindow(hiddenBrowserWindowOptions({
+    parent,
     width: 1280,
     height: 840,
-    autoHideMenuBar: true,
     title: 'AI HUB-H W3 Background Task',
     webPreferences: {
       partition,
@@ -796,7 +839,9 @@ async function openBuiltinEphemeralPage({
       spellcheck: false,
       devTools: false,
     },
-  });
+  }));
+  try { win.setSkipTaskbar?.(true); } catch {}
+  win._isHiddenBuiltinWindow = true;
   win.webContents.setAudioMuted?.(true);
   trackBuiltinWindow(win);
   win.webContents.setWindowOpenHandler?.(({ url }) => {
@@ -820,7 +865,7 @@ async function openBuiltinEphemeralPage({
     try { ses.removeListener?.('will-download', onWillDownload); } catch {}
     try { dbg.removeListener('message', onMessage); } catch {}
     try { if (dbgAttached && dbg.isAttached()) dbg.detach(); } catch {}
-    try { if (!win.isDestroyed()) win.destroy(); } catch {}
+    safeDestroyWindow(win, { hidden: true });
     await ses.clearStorageData().catch(() => {});
     await ses.clearAuthCache?.().catch(() => {});
     const guard = sessionConfigs.get(ses);
@@ -924,5 +969,6 @@ module.exports = {
   launchBuiltinW3Browser,
   getBuiltinWindows,
   destroyHiddenOwner,
+  hiddenBrowserWindowOptions,
   _ephemPoolStats,
 };

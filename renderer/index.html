@@ -156,6 +156,7 @@
   <link rel="stylesheet" href="styles/sidebar-batch.css">
   <!-- 卡片视图「清爽 · 纸面」（2026-12-11）：只在 html[data-card-style="clean"] 下生效，经典视图不受影响 -->
   <link rel="stylesheet" href="styles/clean-paper.css">
+  <link rel="stylesheet" href="styles/paper-layout.css">
   <link rel="stylesheet" href="styles/quick-launch-toolbar.css">
   <link rel="stylesheet" href="styles/settings-workspace.css">
   <link rel="stylesheet" href="styles/one-screen.css">
@@ -1222,6 +1223,14 @@
               <input type="checkbox" id="cfg-team-auto-approve" checked>
               <span><strong>负责人组队自动批准</strong><small>默认开：负责人提交招人计划后，账号和模型按号池校验通过即直接建成员，不用再到侧栏点「待批准」。关掉后回到人工批准。</small></span>
             </label>
+          </div>
+          <div class="config-field" id="cfg-team-member-permission-field">
+            <label for="cfg-team-member-permission-mode">群聊与组队成员权限模式</label>
+            <select id="cfg-team-member-permission-mode" aria-label="群聊与组队成员权限模式">
+              <option value="open">开放全部权限（默认）</option>
+              <option value="safe">安全模式（拦截高危操作，会限制部分成员权限）</option>
+            </select>
+            <small class="config-reading-note">默认开放全部权限，避免组队与 AI 群聊成员执行正常任务时频繁被拦截；手动切到「安全模式」后，启用成员守卫拦截改写 Hub 数据、批量杀进程、推送主干及命令替换绕过等高危操作。新建群聊时可在「高级」里单独覆盖。</small>
           </div>
           <!-- 纯离线模式（2026-11-24）：收在「高级」页最下方的「隐私」折叠里，默认关＝参与社区；切换立即生效（renderer/community-page.js 接线）。 -->
           <details class="config-privacy-fold" id="cfg-community-offline-field" hidden>

@@ -9,7 +9,7 @@ const took = ms => { const s = Math.max(0, Math.floor(ms / 1000)); return s < 60
 const day = t => { const d = new Date(t); return `${d.getFullYear()} 年 ${d.getMonth() + 1} 月 ${d.getDate()} 日`; };
 const paras = text => String(text).split(/\n+/).map(x => x.trim()).filter(Boolean);
 const seal = year => `<i class="ab-letter-seal" aria-hidden="true">${year}<br>年末<br>来信</i>`;
-const footnote = l => l.agent === '古法撰写' ? '非 Agent 模式 · 由本机 CPU 按日期和表达整理。取材于' + (l.sources ? (l.sources.agent ? '你对 Agent 说的 ' + num(l.sources.agent) + ' 句和' : '') + '你在 WeLink 私聊里说的 ' + num(l.sources.welink) + ' 句。' + (l.sources.partial ? '部分月份记录可能不完整。' : '') : '你对 Agent 说的 ' + num(l.used) + ' 句。') : l.sources ? '由 ' + l.agent + ' 写成。取材于' + (l.sources.agent ? '你对 Agent 说的 ' + num(l.sources.agent) + ' 句，以及' : '') + '你在 WeLink 私聊里说的 ' + num(l.sources.welink) + ' 句。' + (l.sources.partial ? '部分月份记录可能不完整。' : '') + '判断不一定对。' : `这封信由 ${l.agent} 写成。它不记得这一年，是从你说过的 ${num(l.count)} 句话里抽了 ${num(l.used)} 句，读过之后写的，判断不一定对。`;
+const footnote = l => l.agent === '古法撰写' ? '非 Agent 模式 · 由本机 CPU 按日期和表达整理。取材于' + (l.sources ? (l.sources.agent ? '你对 Agent 说的 ' + num(l.sources.agent) + ' 句和' : '') + '你在 WeLink 私聊里说的 ' + num(l.sources.welink) + ' 句。' + (l.sources.partial ? '部分月份记录可能不完整。' : '') : '你对 Agent 说的 ' + num(l.used) + ' 句。') : l.sources ? '由 ' + l.agent + ' 写成。取材于' + (l.sources.agent ? '你对 Agent 说的 ' + num(l.sources.agent) + ' 句，以及' : '') + '你在 WeLink 私聊里说的 ' + num(l.sources.welink) + ' 句。' + (l.sources.partial ? '部分月份记录可能不完整。' : '') : `这封信由 ${l.agent} 写成，从你说过的 ${num(l.count)} 句话里抽了 ${num(l.used)} 句。`;
 function outline(info, token) {
   if (!token) return '';
   const action = '<button type="button" class="ab-link" data-ab="letter-outline">看看 WeLink 取材范围</button>';
@@ -34,11 +34,11 @@ function view(st, info) {
   return `<section class="ab-cover ab-letter-cover">${Art.confettiSvg(1200, 640, 30)}<div class="ab-cover-text"><p class="ab-kicker">年度来信</p><h2>这一年，<br>写给自己一封信</h2>
     ${m.welink ? `<p class="ab-lead">${m.available ? '你向 AI 追问的，和你对同事说的，<br>藏着哪些相似和不同？' : '从你在 WeLink 私聊里说过的话，<br>看看这一年的自己。'}</p>
     <div class="ab-cta"><button type="button" class="ab-btn gold" data-ab="letter-combined">${m.available ? '结合 WeLink 写信' : '用 WeLink 写信'}</button>${m.available ? '<button type="button" class="ab-btn ghost" data-ab="letter-start">只用 Agent 对话</button>' : ''}</div>
-    <p class="ab-note">只选你自己说过的话，不取对方原话和群聊。无需 Agent，选「古法撰写」即可。</p>${outline(info,m.welink)}` :
+    <p class="ab-note">可选 Agent 深度撰写，也可直接选「古法撰写」。</p>${outline(info,m.welink)}` :
     `<p class="ab-lead">导入 WeLink 私聊，就能用本机 CPU 写信。<br>只用 Agent 对话写信时，不读取 WeLink 聊天。</p>
     ${m.available ? '<div class="ab-cta"><button type="button" class="ab-btn gold" data-ab="letter-start">写年度来信</button></div><p class="ab-note">可选「古法撰写」。用 Agent 时先选模型，确认后再发送。</p>' : Guide.noLetter()}
     ${st.ready ? '<button type="button" class="ab-link" data-ab="import-manual">导入 WeLink 私聊</button>' : ''}`}
-    <details class="ab-privacy"><summary>会用到哪些内容</summary><p>按月取样，过滤团队转发、自动任务和忽略名单，密码和口令先打码。结合 WeLink 时只读你本人发出的私聊文字，抽样不另存。信保存在本机，可以重写或删除。</p></details></div>
+    <details class="ab-privacy"><summary>会用到哪些内容</summary><p>按月抽样你与 Agent 和 WeLink 的年度记录交由所选模型写信。信保存在本机，随时可以重写或删除。</p></details></div>
     ${Guide.location('letter')}<div class="ab-letter-art" aria-hidden="true"><div class="back"></div><div class="front">${seal(year)}<b>你好：</b>${'<u></u>'.repeat(7)}</div></div></section>`;
 }
 function writing(j, st) {

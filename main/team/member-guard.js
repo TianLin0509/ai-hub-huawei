@@ -67,9 +67,15 @@ function defaultWorkRoots() {
   return out.filter(Boolean);
 }
 
+const PERMISSION_MODES = Object.freeze(['open', 'safe']);
+function normalizePermissionMode(value) {
+  const v = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return PERMISSION_MODES.includes(v) ? v : null;
+}
+
 function createMemberGuard({ getTeamService, getSession, hubDataDir, isolated = false, logger = console, getConfig = () => ({}),
   now = () => Date.now(), branchOf = gitBranch, birthOf = dirBirth, env = process.env, workRoots = defaultWorkRoots,
-  refExists = gitRefExists, programDirs = [HUB_PROGRAM_DIR], getMeeting = () => null } = {}) {
+  refExists = gitRefExists, programDirs = [HUB_PROGRAM_DIR], getMeeting = () => null, defaultPermissionMode = 'safe' } = {}) {
   const lastBlocked = new Map(); // sid -> { fingerprint, category, label, reason, command, at }
   const passes = new Map();      // sid -> { fingerprint, until }
   const scopes = new Map();      // sid -> { lead, cats: Map(category -> until) }：绑定开放行的负责人，换队后作废（审查 m68 P2-2）
@@ -80,6 +86,26 @@ function createMemberGuard({ getTeamService, getSession, hubDataDir, isolated = 
   const dataDirs = uniq([path.join(home, '.ai-hub-community'), hubDataDir]);
   const protectedPids = isolated ? new Set() : new Set([process.pid]);
   const logFile = hubDataDir ? path.join(hubDataDir, 'logs', 'member-guard.jsonl') : null;
+  const fallbackPermissionMode = normalizePermissionMode(defaultPermissionMode) || 'open';
+
+  function resolvePermissionMode({ meetingId = null, sessionId = null } = {}) {
+    try {
+      let mid = meetingId;
+      if (!mid && sessionId) {
+        const s = getSession?.(sessionId);
+        mid = (s?.info && typeof s.info === 'object' ? s.info : s)?.meetingId || null;
+      }
+      if (mid) {
+        const meetingMode = normalizePermissionMode(getMeeting?.(mid)?.memberPermissionMode);
+        if (meetingMode) return meetingMode;
+      }
+      const cfg = getConfig?.() || {};
+      const cfgMode = normalizePermissionMode(cfg.team?.memberPermissionMode)
+        || normalizePermissionMode(cfg.teamMemberGuard?.mode);
+      if (cfgMode) return cfgMode;
+    } catch { /* 读配置异常时按默认模式处理 */ }
+    return fallbackPermissionMode;
+  }
 
   function log(entry) {
     if (!logFile) return;
@@ -110,6 +136,8 @@ function createMemberGuard({ getTeamService, getSession, hubDataDir, isolated = 
     try {
       const service = getTeamService && getTeamService();
       const found = service?.teamOfMember?.(sessionId);
+      const isReadOnly = found?.member?.access === 'read';
+      if (!isReadOnly && resolvePermissionMode({ sessionId }) === 'open') return { decision: 'allow', mode: 'open' };
       if (!found || !found.member) {
         // 群聊成员（E7 起一律可写）改走终端（或本来就是终端成员）：hook 问到这里，按卡片同一段群聊分支判红线并记日志
         // （定因 20261211：之前这里直接放行、不留日志，终端方式的群聊成员没有任何红线守卫）。
@@ -298,9 +326,12 @@ function createMemberGuard({ getTeamService, getSession, hubDataDir, isolated = 
       const service = getTeamService && getTeamService();
       // 组队服务都拿不到（还没起来或出错）：组队卡片成员没法判定，按出错拒并改回终端（AG P1-1②）。群聊成员不靠组队服务。
       if (!service && !meetingId) return { decision: 'deny', reason: '组队服务暂时不可用，这一步先不放行；这名成员会改用终端方式继续。', guardError: true };
+      const found = service?.teamOfMember?.(sessionId);
+      // 仅组队成员区分只读（access='read' 或卡片 readOnly=true）；群聊成员按 E7 一律可写，忽略旧讨论群残留 readOnly 标记。
+      const isReadOnly = found?.member ? (readOnly === true || found.member.access === 'read') : false;
+      if (!isReadOnly && resolvePermissionMode({ meetingId, sessionId }) === 'open') return { decision: 'allow', mode: 'open' };
       // serve 写工作目录外的文件先问 external_directory（整目录授权）：组队、群聊成员都在这里判，放在组队成员短路之前（复审三 P0-2）。
       if (/^external[_ ]?directory$/i.test(String(toolName || ''))) return await externalDirectory({ sessionId, toolInput, cwd, meetingId, readOnly, audit });
-      const found = service?.teamOfMember?.(sessionId);
       if (found?.member && !audit) {
         // 卡片方式下判定出错一律拒（终端方式那条 hook 出错放行，是因为误拦一次的代价大；卡片没有 hook 兜底，见 P1-1）。
         const verdict = await check({ sessionId, toolName, toolInput, cwd });
@@ -315,7 +346,7 @@ function createMemberGuard({ getTeamService, getSession, hubDataDir, isolated = 
         if (!meetingId) return { decision: 'deny', reason: '名册里查不到这名卡片成员（可能已离队），这一步先不放行；这名成员会改用终端方式继续。', guardError: true };
         access = 'write';
         if (hubDataDir && /^[A-Za-z0-9_-]{1,255}$/.test(String(meetingId))) extraRoots = [path.join(hubDataDir, 'task-docs', String(meetingId))];
-      } else access = found.member.access === 'read' ? 'read' : 'write';
+      } else access = (readOnly === true || found.member.access === 'read') ? 'read' : 'write';
       const hit = await classify({ toolName, toolInput }, {
         cwd: cwd || sessionCwd, access, env, allowRoots: uniq([sessionCwd, cwd, found?.member?.cwd, found?.member?.worktree?.path, ...extraRoots, ...tempRoots]),
         tempRoots: uniq([...tempRoots, ...extraRoots]), workRoots: uniq(typeof workRoots === 'function' ? workRoots() : workRoots || []),
@@ -346,7 +377,7 @@ function createMemberGuard({ getTeamService, getSession, hubDataDir, isolated = 
     }
   }
 
-  return { check, checkCard, pass, meetingAnswerRoots, memberWritable, _state: { lastBlocked, passes, scopes } };
+  return { check, checkCard, pass, resolvePermissionMode, meetingAnswerRoots, memberWritable, _state: { lastBlocked, passes, scopes } };
 }
 
 // 会话是否按组队成员启动（决定叠加文件里要不要挂成员守卫）：新建时 opts.memberGuard，恢复、重拉时按名册。
@@ -385,4 +416,4 @@ function handleHttp(req, res, { hookToken, getGuard }) {
   });
 }
 
-module.exports = { createMemberGuard, memberLaunchInfo, requestFromPayload, handleHttp, PASS_TTL_MS };
+module.exports = { createMemberGuard, normalizePermissionMode, memberLaunchInfo, requestFromPayload, handleHttp, PASS_TTL_MS };

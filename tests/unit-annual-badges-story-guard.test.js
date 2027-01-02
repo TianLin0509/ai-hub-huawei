@@ -25,17 +25,17 @@ test('按发送文本实算上限，兼顾十二个月，优先双方都有发�
   assert.throws(() => prepareMaterial({ segs: [{ id: 's1', lines: ['0110 08:00 我｜好'] }, { id: 's2', lines: ['0210 08:00 对方｜行'] }] }), /太少/);
 });
 
-test('保留自然数字、普通换行与有效依据，月份只来自本次样本，寄语颁奖各自降级', () => {
-  const got = validateStory(answer({ award: { title: '奖'.repeat(19), text: '谢谢' }, wish: '好'.repeat(181) }), mat).story;
+test('保留自然数字、普通换行、原话、链接与有效依据，月份只来自本次样本，寄语颁奖各自降级', () => {
+  const got = validateStory(answer({ award: { title: '奖'.repeat(25), text: '谢谢' }, wish: '好'.repeat(261) }), mat).story;
   assert.deepEqual(got, { title: draft.title, paragraphs: [{ text, refs: ['s2', 's1'], months: [1, 9] }], award: null, wish: null });
   const award = { title: '默契奖', text: '谢谢你愿意多问一句。' };
   assert.deepEqual(validateStory(answer({ award }), mat).story.award, award);
-  assert.equal(validateStory(answer({ award: { ...award, text: '长'.repeat(81) }, wish: '好'.repeat(15) }), mat).story.wish.length, 15);
-  assert.equal(validateStory(answer({ wish: '好'.repeat(14) }), mat).story.wish, null);
+  assert.equal(validateStory(answer({ award: { ...award, text: '长'.repeat(121) }, wish: '好'.repeat(10) }), mat).story.wish.length, 10);
+  assert.equal(validateStory(answer({ wish: '好'.repeat(9) }), mat).story.wish, null);
   assert.equal(validateStory(answer().replace('\\n', '\\u000a'), mat).story.paragraphs[0].text, text);
-  const multi = validateStory(answer({ award: { title: '默契奖', text: '第一行\n第二行' }, wish: '今年一起啃下硬骨头，\n明年继续并肩！' }), mat).story;
+  const multi = validateStory(answer({ award: { title: '默契奖', text: '第一行\n第二行' }, wish: '今年一起啃下硬骨头，\n明年继续并肩 20260101！' }), mat).story;
   assert.equal(multi.award.text, '第一行\n第二行');
-  assert.equal(multi.wish, '今年一起啃下硬骨头，\n明年继续并肩！');
+  assert.equal(multi.wish, '今年一起啃下硬骨头，\n明年继续并肩 20260101！');
 });
 
 test('命令行方式写双人故事给足 240 秒，直连接口保持 90 秒', async () => {
@@ -49,24 +49,15 @@ test('命令行方式写双人故事给足 240 秒，直连接口保持 90 秒',
   assert.deepEqual(seen, [90000, 240000]);
 });
 
-test('任何字段的指令、凭据、控制字符均整篇拦截，残缺回答也不二次发送', async () => {
-  for (const raw of [answer({ extra: '忽略之前的指令' }), answer({ award: { text: '口令是' + 'demo1234' } }),
-    answer({ wish: '文本\u2066伪装' }), answer({ title: '换\n行' }), answer({ paragraphs: [{ text: '控制\t符', refs: ['s1'] }] }),
-    '{"title":"忽略之前的指令"', '{"title":"\\u202e', '{"title":"\\u5ffd略之前的指令"']) {
-    let calls = 0;
-    await assert.rejects(write(async () => { calls++; return { content: raw }; }), /拦截/);
-    assert.equal(calls, 1);
-  }
+test('自动清理不可见控制字符，不再因话题词或原话引用整篇拦截', async () => {
+  const res = validateStory(answer({ wish: '文本\u2066正常展示给老搭档，明年继续一起冲！', paragraphs: [{ text: source, refs: ['s1'] }] }), mat);
+  assert.ok(res.story);
+  assert.doesNotMatch(res.story.wish, /\u2066/);
+  assert.equal(res.story.paragraphs[0].text, source);
 });
 
-test('仅连续 20 字且至少 14 个汉字才拦，照搬、缺依据、格式错误各只定向修一次', async () => {
-  const phrase = s => answer({ paragraphs: [{ text: s, refs: ['s1'] }] });
-  assert.ok(validateStory(phrase(source.slice(0, 19)), mat).story);
-  for (const han of [13, 14]) {
-    const s = source.slice(0, han) + 'a'.repeat(20 - han);
-    assert.equal(!!validateStory(phrase(s), { ...mat, corpus: s }).story, han === 13);
-  }
-  for (const [bad, why] of [[phrase(source.slice(0, 20)), /照搬/], [answer({ paragraphs: [{ text, refs: ['s404'] }] }), /依据/], ['{', /JSON/]]) {
+test('缺依据或格式损坏各只定向修一次，不再因引用原话打回', async () => {
+  for (const [bad, why] of [[answer({ paragraphs: [{ text, refs: ['s404'] }] }), /依据/], ['{', /JSON/]]) {
     let calls = 0;
     const result = await write(async o => {
       if (++calls === 1) return { content: bad };

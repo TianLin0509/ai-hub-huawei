@@ -796,5 +796,9 @@
   "左侧功能归成 6 类": "Group the sidebar into 6",
   "同类功能在窗口顶部切换；关闭后用原来的侧栏，原来的顺序还在。": "Related features become tabs at the top of the window. Turn off to use the previous sidebar with its order kept.",
   "已切回原来的侧栏，顺序没变。想换回来：设置 → 界面与侧栏 → 侧栏与主页 → 左侧功能归成 6 类。": "Back to the previous sidebar, order unchanged. To switch again: Settings → Interface & sidebar → Sidebar & home → Group the sidebar into 6.",
-  "左侧功能归成了 6 类，同类功能在窗口顶部切换。想用原来的：点左下角头像 → 切回原来的侧栏。": "The sidebar is now grouped into 6. Related features are tabs at the top of the window. To go back: avatar at the bottom left → Use the previous sidebar."
+  "左侧功能归成了 6 类，同类功能在窗口顶部切换。想用原来的：点左下角头像 → 切回原来的侧栏。": "The sidebar is now grouped into 6. Related features are tabs at the top of the window. To go back: avatar at the bottom left → Use the previous sidebar.",
+  "群聊与组队成员权限模式": "Group Chat & Team Member Permission Mode",
+  "开放全部权限（默认）": "Allow All Permissions (Default)",
+  "安全模式（拦截高危操作，会限制部分成员权限）": "Safe Mode (Block High-Risk Actions; Restricts Some Member Permissions)",
+  "默认开放全部权限，避免组队与 AI 群聊成员执行正常任务时频繁被拦截；手动切到「安全模式」后，启用成员守卫拦截改写 Hub 数据、批量杀进程、推送主干及命令替换绕过等高危操作。新建群聊时可在「高级」里单独覆盖。": "Allow all permissions by default so team and AI group chat members are not blocked during normal tasks. Switch to Safe Mode to enable member guards against high-risk actions (modifying Hub data, bulk killing processes, pushing main, and command-substitution bypasses). Can be overridden per group chat under Advanced."
 }

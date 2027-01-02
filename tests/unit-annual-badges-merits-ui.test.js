@@ -67,8 +67,8 @@ test('默认沟通画像，保留本机和 AI 分享，切换到当年私密引�
   await f.update();
   assert.match(f.html(), /share-self.*沟通画像.*你的长处/s);
   await f.select();
-  assert.match(f.html(), /高频工作私聊.*仅本机私密保存，不出公开海报.*整理 2031 隐形战功/s);
-  assert.doesNotMatch(f.html(), /share-|postcard|明信片|分享我的画像/);
+  assert.match(f.html(), /高频工作私聊.*协作伙伴.*整理 2031 隐形战功/s);
+  assert.doesNotMatch(f.html(), /仅本机私密保存|不出公开海报/);
   f.st.who = 'other'; await f.update();
   assert.match(f.html(), /aria-pressed="true">沟通画像/);
   await f.select(); await f.click('tab', { tab: 'top' }); await f.click('tab', { tab: 'self' });
@@ -80,7 +80,7 @@ test('取消选模不发请求，确认后按本人启动，流式阶段与取�
   await f.select(); f.calls.length = 0; f.choice = null;
   await f.act('start');
   assert.deepEqual(f.calls, []);
-  assert.match(f.prompts[0].description, /前 10 位.*最多 1 万字.*同事姓名已脱敏.*密码、口令先打码.*仅本机私密保存.*不生成公开海报/);
+  assert.match(f.prompts[0].description, /前 10 位.*最多 1\.2 万字.*年终述职素材/);
   f.choice = choice; await f.act('start');
   assert.deepEqual(f.calls[0], { action: 'merits-start', who: 'viewer', choice, png: false });
   assert.match(f.html(), /正在筛选工作对话片段.*data-ab-elapsed.*已用.*data-ab="cancel" data-id="writing"/s);
@@ -88,7 +88,7 @@ test('取消选模不发请求，确认后按本人启动，流式阶段与取�
   assert.match(f.html(), /正在提炼关键贡献……（已写 356 字）/);
   assert.doesNotMatch(f.html(), /未核实原文|merits-start/);
   f.st.jobs[0].step = 'verify'; await f.update();
-  assert.match(f.html(), /正在核对依据与防夸大/);
+  assert.match(f.html(), /正在核对依据/);
   await f.click('cancel', { id: 'writing' });
   assert.deepEqual(f.calls.find(c => c.action === 'cancel'), { action: 'cancel', id: 'writing', png: false });
   assert.match(f.html(), /merits-start/);
@@ -98,7 +98,8 @@ test('私密草稿支持四段、分类与折叠依据，不生成公开分享�
   const f = await setup(t, true);
   f.st.merits.items[0].context = '<img src=x>';
   await f.update(); await f.select();
-  assert.match(f.html(), /仅本机私密保存 · 不提供公开分享图.*有新记录，可重整.*2031-02-03 至 2031-12-20.*8 位伙伴.*1,234 条.*含导入记录.*仅覆盖部分对话.*年度个人亮点.*今年协助/s);
+  assert.match(f.html(), /有新记录，可重整.*2031-02-03 至 2031-12-20.*8 位伙伴.*1,234 条.*含导入记录.*仅覆盖部分对话.*年度个人亮点.*今年协助/s);
+  assert.doesNotMatch(f.html(), /仅本机私密保存|不提供公开分享图/);
   assert.match(f.html(), /全部.*啃下的难题.*被求助专长.*隐形推进/s);
   assert.match(f.html(), /背景与问题.*&lt;img src=x&gt;.*我的动作.*记录中可见进展\/结果.*待本人核实.*<details><summary>看看记忆依据（涉及 3、11 月 · 2 个片段）.*伙伴 1 的第 4 段/s);
   assert.doesNotMatch(f.html(), /<img|share-|postcard|明信片|分享图片/);

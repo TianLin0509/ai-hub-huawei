@@ -11,6 +11,33 @@ const path = require('node:path');
 const BUDGET = 15000;
 const ALWAYS = [/^###\s*2\.1\b/, /^###\s*2\.4\b/, /^##\s*7\./]; // 左侧导航、设置菜单、「问问 Hub 能答什么」
 const MAX_INDEX_ITEMS = 8;
+const MAX_CHUNK = 4800; // 超过此长度的三级节按顶层条目拆分，避免单个超长节吃光预算
+const TARGET_SUBCHUNK = 3600;
+
+function splitOversized(title, part) {
+  const trimmed = part.trimEnd();
+  if (trimmed.length <= MAX_CHUNK) return [{ title, head: title, text: trimmed }];
+  const items = trimmed.split(/\n(?=- \*\*)/);
+  if (items.length <= 1) return [{ title, head: title, text: trimmed }];
+  const intro = items.shift().trimEnd();
+  const out = [];
+  let buf = [];
+  let bufLen = intro.length;
+  const flush = () => {
+    if (!buf.length) return;
+    const topics = buf.map(it => (/\*\*([^*\n]+)\*\*/.exec(it) || [])[1] || '').filter(Boolean);
+    out.push({ title, head: [title, ...topics].join(' '), text: `${intro}\n\n${buf.join('\n')}`.trimEnd() });
+    buf = [];
+    bufLen = intro.length;
+  };
+  for (const item of items) {
+    if (buf.length && bufLen + item.length + 2 > TARGET_SUBCHUNK) flush();
+    buf.push(item);
+    bufLen += item.length + 1;
+  }
+  flush();
+  return out;
+}
 
 // 切块：返回 [{ i, title, head, text }]；head 是参与加倍打分的「标题 + 也有人这么问」。
 function chunk(manual) {
@@ -29,7 +56,7 @@ function chunk(manual) {
       }
       continue;
     }
-    out.push({ title, head: title, text: part.trimEnd() });
+    for (const sub of splitOversized(title, part)) out.push(sub);
   }
   return out.map((c, i) => ({ ...c, i }));
 }

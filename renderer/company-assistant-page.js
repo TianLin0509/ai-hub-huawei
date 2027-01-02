@@ -832,11 +832,16 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     const bsSlot = page.querySelector('[data-slot="backstage"]'), bsId = data.session?.id || '', bsSetup = noEngine();
     if (bsSlot && bsSlot.dataset.sid !== bsId + (bsSetup ? '|setup' : '')) { bsSlot.dataset.sid = bsId + (bsSetup ? '|setup' : ''); bsSlot.innerHTML = backstage.backstageButtonHtml({ sessionId: bsId, from: 'assistant', needsSetup: bsSetup }); }
     const panel = page.querySelector('[data-slot="panel"]');
-    // 「汇总忽略」页签还是空状态（没取过数据），这次数据里有了最近会话：就地重画出勾选列表，保留已填的关键字（Issue #2 返工）。
+    // 「收集与忽略」页签还是空状态（没取过数据），这次数据里有了最近会话：就地重画出勾选列表，保留已选模式与关键字草稿（Issue #2 / #3600）。
     if (panel && !panel.hidden && panel.dataset.kind === 'settings' && panel.dataset.tab === 'ignore' && !panel.querySelector('[data-slot="ignore-list"]') && ignoreCandidates().length) {
-      const words = panel.querySelector('[data-f="ignoreKeywords"]')?.value;
+      if (ignoreDraft) {
+        ignoreDraftRestore = {
+          ...ignoreDraft,
+          ignoreKeywords: panel.querySelector('[data-f="ignoreKeywords"]')?.value ?? ignoreDraft.ignoreKeywords,
+          allowKeywords: panel.querySelector('[data-f="allowKeywords"]')?.value ?? ignoreDraft.allowKeywords,
+        };
+      }
       openSettings('ignore');
-      const box = panel.querySelector('[data-f="ignoreKeywords"]'); if (box && words != null) box.value = words;
     }
     if (!panel.dataset.kind || panel.dataset.kind === 'login') {
       const html = window.__w3LoginPill?.openWelinkLogin ? '' : loginPanel();
@@ -1515,7 +1520,10 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
         ${viaBot ? `<label><input type="checkbox" data-f="phone-botFallback"${st.botFallback !== false ? ' checked' : ''}>机器人离线超过 2 分钟后，临时用上面的专用群接收问题和提醒（群成员可见）</label>` : ''}
         <label><input type="checkbox" data-f="phone-pushWatched"${st.pushWatched ? ' checked' : ''}>助理派出的、让它盯着的会话答完或卡住时，推到手机</label>
         <label><input type="checkbox" data-f="phone-pushStuck"${st.pushStuck ? ' checked' : ''}>其他会话卡住等你时也推到手机（电脑前 5 分钟内有人操作就不推）</label>
-        <label title="不勾：先说结论、300 字以内（默认）。勾上：先说结论，再把理由和细节讲完整。手机上可发 /help 看命令"><input type="checkbox" data-f="phone-fullAnswer"${st.style === 'full' ? ' checked' : ''}>手机上要完整回答（默认简洁）</label></fieldset>
+        <label title="不勾：先说结论、300 字以内（默认）。勾上：先说结论，再把理由和细节讲完整。手机上可发 /help 看命令"><input type="checkbox" data-f="phone-fullAnswer"${st.style === 'full' ? ' checked' : ''}>手机上要完整回答（默认简洁）</label>
+        <div class="ca-row"><label title="专用群轮询间隔下限；遇 429 限流自动逐级退避，降低被限流概率">群轮询间隔<select data-f="phone-pollIntervalSec">${[
+          [0, '自动（默认：6 秒起，安静自动放慢）'], [15, '至少 15 秒'], [30, '至少 30 秒'], [60, '至少 60 秒'], [120, '至少 2 分钟'], [300, '至少 5 分钟'],
+        ].map(([v, label]) => `<option value="${v}"${Number(st.pollIntervalSec || 0) === v ? ' selected' : ''}>${label}</option>`).join('')}</select></label></div></fieldset>
       <div class="ca-row end"><button type="button" class="ca-btn" data-x="phone-test"${(viaBot ? bot.talked : st.groupId) ? '' : ' disabled'}>发一条测试消息</button><button type="button" class="ca-btn primary" data-x="phone-save">保存</button></div>`;
   }
   async function mountPhoneTab(panel) {
@@ -1545,7 +1553,8 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       if (!g.groupId) { slot.textContent = '请先填入群 ID'; return; }
       e.target.disabled = true; settingsError.textContent = ''; slot.textContent = '正在校验设置并发送欢迎消息…';
       try {
-        const r = await call('phone-settings', { ...g, enabled: true, ...(phoneData.phone.transport === 'bot' ? { transport: 'group' } : {}), extraIds: extraIdsInput.value });
+        const pollIntervalSec = Number(tabBody.querySelector('[data-f="phone-pollIntervalSec"]')?.value || 0);
+        const r = await call('phone-settings', { ...g, enabled: true, ...(phoneData.phone.transport === 'bot' ? { transport: 'group' } : {}), extraIds: extraIdsInput.value, pollIntervalSec });
         if (!r.ok) { slot.innerHTML = `<p class="ca-note bad">${esc(r.error)}</p>`; return; }
         await mountPhoneTab(panel); showMessage?.('手机对话已接通');
       } catch (error) { slot.innerHTML = `<p class="ca-note bad">没有接通：${esc(error.message)}</p>`; showSettingsError(error); }
@@ -1609,7 +1618,8 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       if (on('enabled') && !viaBot && !g.groupId) { showMessage?.('请先填群 ID'); return; }
       e.target.disabled = true; settingsError.textContent = '';
       try {
-        const r = await call('phone-settings', { ...g, ...(viaBot ? { transport: 'bot', botFallback: on('botFallback') } : {}), enabled: on('enabled'), pushWatched: on('pushWatched'), pushStuck: on('pushStuck'), style: on('fullAnswer') ? 'full' : 'brief', extraIds: extraIdsInput.value });
+        const pollIntervalSec = Number(tabBody.querySelector('[data-f="phone-pollIntervalSec"]')?.value || 0);
+        const r = await call('phone-settings', { ...g, ...(viaBot ? { transport: 'bot', botFallback: on('botFallback') } : {}), enabled: on('enabled'), pushWatched: on('pushWatched'), pushStuck: on('pushStuck'), style: on('fullAnswer') ? 'full' : 'brief', extraIds: extraIdsInput.value, pollIntervalSec });
         if (!r.ok) { showMessage?.('没有接通：' + r.error); e.target.disabled = false; return; }
         showMessage?.(r.welcome ? '已接通：欢迎消息已发到手机群' : '手机设置已保存');
         await mountPhoneTab(panel);
@@ -1669,61 +1679,136 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       <fieldset><legend>我的名字（用来认群里 @我）</legend><input type="text" data-f="myName" value="${esc(s.myName)}" placeholder="WeLink 里的显示名"><button type="button" class="ca-btn small" data-x="name">保存</button></fieldset><p class="ca-note">WeLink 数据只留在本机。</p>`;
   }
 
-  // 汇总时忽略的群和联系人（Issue #2）：从最近会话勾选，或按名称关键字；默认空。
+  // 汇总筛选（Issue #2 + #3600 白/黑名单）：默认 'all' 全量收取不漏消息；旧配置 ignoreConversations 自动承接为 'blacklist'。
+  function effectiveFilterMode(s) {
+    if (s?.filterMode === 'all' || s?.filterMode === 'whitelist' || s?.filterMode === 'blacklist') return s.filterMode;
+    return (s?.ignoreConversations?.length || s?.ignoreKeywords?.length) ? 'blacklist' : 'all';
+  }
   function ignoreSummary(s) {
+    const mode = effectiveFilterMode(s);
+    if (mode === 'whitelist') {
+      const n = (s.allowConversations || []).length, k = (s.allowKeywords || []).length;
+      return n || k
+        ? `白名单模式：只监控 ${n ? n + ' 个群或联系人' : ''}${n && k ? '，' : ''}${k ? '名称含「' + (s.allowKeywords || []).join('、') + '」的会话' : ''}。`
+        : '白名单模式：尚未选择会话。';
+    }
+    if (mode === 'all') return '汇总时忽略：无（默认全部会话都看）。';
     const n = (s.ignoreConversations || []).length, k = (s.ignoreKeywords || []).length;
     // 纯文本：放进 HTML 时由调用处 esc，放进 textContent 时直接用（关键字带 & < > 不会显示成转义符）。
     return n || k ? `汇总时忽略：${n ? n + ' 个群或联系人' : ''}${n && k ? '，' : ''}${k ? '名称含「' + (s.ignoreKeywords || []).join('、') + '」的会话' : ''}。` : '汇总时忽略：无（默认全部会话都看）。';
   }
   const IGNORE_PAGE = 24;
-  let ignoreDraft = null;
+  let ignoreDraft = null, ignoreDraftRestore = null;
+  function activeFilterMap() {
+    if (!ignoreDraft) return new Map();
+    return ignoreDraft.mode === 'whitelist' ? ignoreDraft.allowChecked : ignoreDraft.ignoreChecked;
+  }
   function ignoreCandidates() {
     const s = data.settings, phoneGroup = s.phone?.groupId || '';
     const list = (data.conversations || []).filter(c => c && c.id && c.id !== phoneGroup).map(c => ({ id: String(c.id), name: c.name || c.id, group: !!c.group, nameDuplicate: !!c.nameDuplicate }));
     const known = new Set(list.map(c => c.id));
-    // 已忽略但不在最近会话里的，也列出来，方便取消。
-    for (const c of s.ignoreConversations || []) if (!known.has(String(c.id))) list.push({ id: String(c.id), name: c.name || c.id, group: !!c.group, nameDuplicate: !!c.nameDuplicate });
+    // 已在黑/白名单或本次手动录入、但暂不在最近会话里的，也列出来，方便管理或取消。
+    const extras = [...(s.ignoreConversations || []), ...(s.allowConversations || []), ...(ignoreDraft ? ignoreDraft.custom.values() : [])];
+    for (const c of extras) if (c && c.id && !known.has(String(c.id))) {
+      known.add(String(c.id));
+      list.push({ id: String(c.id), name: c.name || c.id, group: !!c.group, nameDuplicate: !!c.nameDuplicate });
+    }
     return list;
+  }
+  function filterModeHint(mode) {
+    if (mode === 'whitelist') return '白名单模式：只采集并进入简报所选群/联系人及命中关键词的会话，其余跳过，可大幅降噪并节省简报 token。';
+    if (mode === 'blacklist') return '黑名单模式：勾上的群和私聊不再取消息，简报、定时汇总、等你回复提醒和提问时都不看它们。';
+    return '全部会话（默认）：收取所有最近群聊与私聊，不漏消息；直接勾选下方会话或填关键词会自动切换为黑名单。';
+  }
+  function syncIgnoreModeUi(panel) {
+    if (!panel || !ignoreDraft) return;
+    const isWhite = ignoreDraft.mode === 'whitelist';
+    panel.querySelectorAll('input[name="ca-filter-mode"]').forEach(r => { r.checked = r.value === ignoreDraft.mode; });
+    const hint = panel.querySelector('[data-slot="filter-hint"]');
+    if (hint) hint.textContent = filterModeHint(ignoreDraft.mode);
+    const listLegend = panel.querySelector('[data-slot="filter-list-legend"]');
+    if (listLegend) listLegend.textContent = isWhite ? '白名单：只监控这些群和联系人' : '黑名单：汇总时忽略的群和联系人';
+    const kwLegend = panel.querySelector('[data-slot="filter-kw-legend"]');
+    if (kwLegend) kwLegend.textContent = isWhite ? '按名称关键词加入白名单' : '按名称关键字忽略';
+    const kwLabel = panel.querySelector('[data-slot="filter-kw-label"]');
+    if (kwLabel) {
+      kwLabel.innerHTML = isWhite
+        ? `名称包含这些词的群或私聊也纳入监控（逗号分隔，不分大小写）<input type="text" data-f="allowKeywords" value="${esc(ignoreDraft.allowKeywords)}" placeholder="如：项目，研发，周会" style="width:280px">`
+        : `名称包含这些词的群或私聊也忽略（逗号分隔，不分大小写）<input type="text" data-f="ignoreKeywords" value="${esc(ignoreDraft.ignoreKeywords)}" placeholder="如：通知，值班，闲聊" style="width:280px">`;
+    }
+    const addBtn = panel.querySelector('[data-x="filter-add-id"]');
+    if (addBtn) addBtn.textContent = isWhite ? '加入白名单' : '加入黑名单';
+    drawIgnoreList(panel);
   }
   function ignoreTab() {
     const s = data.settings;
-    ignoreDraft = { checked: new Map((s.ignoreConversations || []).map(c => [String(c.id), c])), page: 0, query: '', kind: 'all' };
+    const restored = ignoreDraftRestore;
+    ignoreDraftRestore = null;
+    const mode = restored?.mode || effectiveFilterMode(s);
+    ignoreDraft = restored || {
+      mode,
+      allowChecked: new Map((s.allowConversations || []).map(c => [String(c.id), c])),
+      ignoreChecked: new Map((s.ignoreConversations || []).map(c => [String(c.id), c])),
+      allowKeywords: (s.allowKeywords || []).join('，'),
+      ignoreKeywords: (s.ignoreKeywords || []).join('，'),
+      custom: new Map(),
+      page: 0, query: '', kind: 'all',
+    };
     const hasConv = ignoreCandidates().length > 0;
+    const minSec = Number(s.pollIntervalMinSec || 3);
+    const intervalOpts = [3, 5, 10, 15, 30].map(v => `<option value="${v}"${minSec === v ? ' selected' : ''}>${v === 3 ? '3 秒（默认）' : v + ' 秒'}</option>`).join('');
+    const isWhite = mode === 'whitelist';
     return `<fieldset class="col"><legend>收集哪些数据（改了立即生效）</legend>
         <div class="ca-row"><label><input type="checkbox" data-f="collectMeetings"${s.collectMeetings !== false ? ' checked' : ''}>收集会议（WeLink 会议和日程）</label>
           <label><input type="checkbox" data-f="collectGroups"${s.collectGroups !== false ? ' checked' : ''}>收集 WeLink 群聊</label>
+          <label title="单次 WeLink 查询之间的最小间隔，遇 429 限流会自动逐级退避">请求间隔下限<select data-f="pollIntervalMinSec">${intervalOpts}</select></label>
           <span class="ca-note" data-slot="collect-msg" role="status"></span></div>
-        <p class="ca-note">关掉后助理不再读取对应内容，简报、提醒和提问都不看它们；私聊、邮件和「手机」页的手机对话不受影响。只想用手机和助理对话，两项都关即可。</p></fieldset>
-      <fieldset class="col"><legend>汇总时忽略的群和联系人</legend>
-        <p class="ca-note">勾上的群和私聊不再取消息：简报、定时汇总、等你回复提醒和提问时都不看它们。默认一个都不忽略。</p>
-        ${hasConv ? `<div class="ca-row"><input type="text" data-f="ignore-search" placeholder="按名称筛选" style="width:200px">
+        <p class="ca-note">关掉后助理不再读取对应内容，简报、提醒和提问都不看它们；私聊、邮件和「手机」页不受影响。遇 429 限流时自动逐级退避。</p></fieldset>
+      <fieldset class="col"><legend data-slot="filter-list-legend">${isWhite ? '白名单：只监控这些群和联系人' : '黑名单：汇总时忽略的群和联系人'}</legend>
+        <div class="ca-row ca-filter-modes" role="radiogroup" aria-label="WeLink 消息筛选模式">
+          <label><input type="radio" name="ca-filter-mode" value="all"${mode === 'all' ? ' checked' : ''}>全部会话（默认）</label>
+          <label><input type="radio" name="ca-filter-mode" value="blacklist"${mode === 'blacklist' ? ' checked' : ''}>黑名单（忽略所选）</label>
+          <label><input type="radio" name="ca-filter-mode" value="whitelist"${mode === 'whitelist' ? ' checked' : ''}>白名单（只看所选）</label>
+        </div>
+        <p class="ca-note" data-slot="filter-hint">${esc(filterModeHint(mode))}</p>
+        ${hasConv ? `<div class="ca-row"><input type="text" data-f="ignore-search" placeholder="按名称或 ID 筛选" style="width:200px">
           <select data-f="ignore-kind" aria-label="会话类型"><option value="all">群和私聊</option><option value="group">只看群</option><option value="p2p">只看私聊</option></select>
           <span class="ca-note" data-slot="ignore-count"></span></div>
         <div class="ca-ignore-grid" data-slot="ignore-list"></div>
         <div class="ca-row" data-slot="ignore-pager"></div>`
-        : `<p class="ca-note">还没有最近会话可选：先在「WeLink 与邮箱」扫码登录、取一次数据，回到这里就会列出最近的群和私聊；也可以先用下面的名称关键字。</p>${data.cliFound ? '<div class="ca-row"><button type="button" class="ca-btn small" data-ca="refresh">刷新数据</button></div>' : ''}`}</fieldset>
-      <fieldset class="col"><legend>按名称关键字忽略</legend>
-        <label>名称包含这些词的群或私聊也忽略（逗号分隔，不分大小写）<input type="text" data-f="ignoreKeywords" value="${esc((s.ignoreKeywords || []).join('，'))}" placeholder="如：通知，值班，闲聊" style="width:280px"></label></fieldset>
+        : `<p class="ca-note">还没有最近会话可选：先在「WeLink 与邮箱」扫码登录、取一次数据，回到这里就会列出最近的群和私聊；也可以直接按会话 ID 或名称关键字录入。</p>${data.cliFound ? '<div class="ca-row"><button type="button" class="ca-btn small" data-ca="refresh">刷新数据</button></div>' : ''}`}
+        <details class="ca-manual-add"><summary class="ca-note">按会话 ID 或联系人账号手动添加…</summary>
+          <div class="ca-row"><input type="text" data-f="filter-manual-id" placeholder="群 ID 或联系人账号" style="width:190px;min-width:160px">
+            <input type="text" data-f="filter-manual-name" placeholder="备注名称（可选）" style="width:150px;min-width:130px">
+            <select data-f="filter-manual-kind" aria-label="手动添加类型"><option value="group">群聊</option><option value="p2p">私聊</option></select>
+            <button type="button" class="ca-btn small" data-x="filter-add-id">${isWhite ? '加入白名单' : '加入黑名单'}</button></div></details></fieldset>
+      <fieldset class="col"><legend data-slot="filter-kw-legend">${isWhite ? '按名称关键词加入白名单' : '按名称关键字忽略'}</legend>
+        <label data-slot="filter-kw-label">${isWhite
+          ? `名称包含这些词的群或私聊也纳入监控（逗号分隔，不分大小写）<input type="text" data-f="allowKeywords" value="${esc(ignoreDraft.allowKeywords)}" placeholder="如：项目，研发，周会" style="width:280px">`
+          : `名称包含这些词的群或私聊也忽略（逗号分隔，不分大小写）<input type="text" data-f="ignoreKeywords" value="${esc(ignoreDraft.ignoreKeywords)}" placeholder="如：通知，值班，闲聊" style="width:280px">`}</label></fieldset>
       <div class="ca-row end"><span class="ca-note" data-slot="ignore-msg" role="status"></span><button type="button" class="ca-btn primary" data-x="ignore-save">保存</button></div>`;
   }
   function drawIgnoreList(panel) {
     const host = panel.querySelector('[data-slot="ignore-list"]');
     if (!host || !ignoreDraft) return;
+    const checked = activeFilterMap();
     const q = ignoreDraft.query.trim().toLowerCase();
     const all = ignoreCandidates();
     const { findDuplicateNames } = require('../core/company-assistant/identity');
     const dups = findDuplicateNames(all.filter(c => !c.group).map(c => [c.id, c.name]));
-    const rows = all.filter(c => (ignoreDraft.kind === 'all' || (ignoreDraft.kind === 'group') === c.group) && (!q || String(c.name).toLowerCase().includes(q) || (!c.group && String(c.id).toLowerCase().includes(q))));
+    const rows = all.filter(c => (ignoreDraft.kind === 'all' || (ignoreDraft.kind === 'group') === c.group) && (!q || String(c.name).toLowerCase().includes(q) || String(c.id).toLowerCase().includes(q)));
     const pages = Math.max(1, Math.ceil(rows.length / IGNORE_PAGE));
     ignoreDraft.page = Math.min(ignoreDraft.page, pages - 1);
     const shown = rows.slice(ignoreDraft.page * IGNORE_PAGE, (ignoreDraft.page + 1) * IGNORE_PAGE);
     host.innerHTML = shown.length ? shown.map(c => {
       const tip = !c.group && c.name !== c.id && (c.nameDuplicate || dups.has(c.name)) ? `${c.name}（${c.id}）` : c.name;
-      return `<label title="${esc(tip)}"><input type="checkbox" data-ignore-id="${esc(c.id)}"${ignoreDraft.checked.has(c.id) ? ' checked' : ''}><span class="ca-tag">${c.group ? '群' : '私聊'}</span><span class="ca-ignore-name">${esc(c.name)}</span></label>`;
+      return `<label title="${esc(tip)}"><input type="checkbox" data-ignore-id="${esc(c.id)}"${checked.has(c.id) ? ' checked' : ''}><span class="ca-tag">${c.group ? '群' : '私聊'}</span><span class="ca-ignore-name">${esc(c.name)}</span></label>`;
     }).join('')
       : '<p class="ca-note">没有符合筛选的会话。</p>';
-    panel.querySelector('[data-slot="ignore-count"]').textContent = `已勾选 ${ignoreDraft.checked.size} 个`;
-    panel.querySelector('[data-slot="ignore-pager"]').innerHTML = pages > 1 ? `<button type="button" class="ca-btn small" data-ignore-page="-1"${ignoreDraft.page ? '' : ' disabled'}>上一页</button><span class="ca-note">第 ${ignoreDraft.page + 1} / ${pages} 页，共 ${rows.length} 个</span><button type="button" class="ca-btn small" data-ignore-page="1"${ignoreDraft.page < pages - 1 ? '' : ' disabled'}>下一页</button>` : '';
+    const countEl = panel.querySelector('[data-slot="ignore-count"]');
+    if (countEl) countEl.textContent = `已勾选 ${checked.size} 个`;
+    const pagerEl = panel.querySelector('[data-slot="ignore-pager"]');
+    if (pagerEl) pagerEl.innerHTML = pages > 1 ? `<button type="button" class="ca-btn small" data-ignore-page="-1"${ignoreDraft.page ? '' : ' disabled'}>上一页</button><span class="ca-note">第 ${ignoreDraft.page + 1} / ${pages} 页，共 ${rows.length} 个</span><button type="button" class="ca-btn small" data-ignore-page="1"${ignoreDraft.page < pages - 1 ? '' : ' disabled'}>下一页</button>` : '';
   }
   // 收集开关勾一下就保存：保存中先禁用并写「正在保存…」，成功写清现在的状态，失败退回原勾选并说原因。
   async function saveCollect(panel, box) {
@@ -1740,34 +1825,117 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     finally { box.disabled = false; }
   }
   function mountIgnoreTab(panel) {
-    const byId = new Map(ignoreCandidates().map(c => [c.id, c]));
+    const lookupById = () => new Map(ignoreCandidates().map(c => [c.id, c]));
     drawIgnoreList(panel);
     const search = panel.querySelector('[data-f="ignore-search"]'), kind = panel.querySelector('[data-f="ignore-kind"]');
     if (search) search.oninput = () => { ignoreDraft.query = search.value; ignoreDraft.page = 0; drawIgnoreList(panel); };
     if (kind) kind.onchange = () => { ignoreDraft.kind = kind.value; ignoreDraft.page = 0; drawIgnoreList(panel); };
     const body = panel.querySelector('.ca-tab-body');
+    body.oninput = e => {
+      const f = e.target?.dataset?.f;
+      if (f === 'ignoreKeywords') {
+        ignoreDraft.ignoreKeywords = e.target.value;
+        if (ignoreDraft.mode === 'all' && e.target.value.trim()) {
+          ignoreDraft.mode = 'blacklist';
+          panel.querySelectorAll('input[name="ca-filter-mode"]').forEach(r => { r.checked = r.value === 'blacklist'; });
+          const hint = panel.querySelector('[data-slot="filter-hint"]'); if (hint) hint.textContent = filterModeHint('blacklist');
+        }
+      } else if (f === 'allowKeywords') {
+        ignoreDraft.allowKeywords = e.target.value;
+      }
+    };
     body.onchange = e => {
+      if (e.target?.name === 'ca-filter-mode') {
+        const kwIgnore = panel.querySelector('[data-f="ignoreKeywords"]');
+        const kwAllow = panel.querySelector('[data-f="allowKeywords"]');
+        if (kwIgnore) ignoreDraft.ignoreKeywords = kwIgnore.value;
+        if (kwAllow) ignoreDraft.allowKeywords = kwAllow.value;
+        ignoreDraft.mode = e.target.value;
+        syncIgnoreModeUi(panel);
+        return;
+      }
       const f = e.target?.dataset?.f;
       if (f === 'collectMeetings' || f === 'collectGroups') { void saveCollect(panel, e.target); return; }
+      if (f === 'pollIntervalMinSec') {
+        const sel = e.target, msg = panel.querySelector('[data-slot="collect-msg"]'), sec = Number(sel.value || 3);
+        sel.disabled = true; if (msg) msg.textContent = '正在保存…';
+        void call('set-settings', { pollIntervalMinSec: sec }).then(async () => {
+          await load();
+          if (msg) msg.textContent = `已设请求最小间隔为 ${sec} 秒。`;
+        }).catch(err => { if (msg) msg.textContent = '没有保存：' + err.message; }).finally(() => { sel.disabled = false; });
+        return;
+      }
       const id = e.target?.dataset?.ignoreId;
       if (!id) return;
-      if (e.target.checked) ignoreDraft.checked.set(id, byId.get(id) || { id, name: id }); else ignoreDraft.checked.delete(id);
-      const n = panel.querySelector('[data-slot="ignore-count"]'); if (n) n.textContent = `已勾选 ${ignoreDraft.checked.size} 个`;
+      if (ignoreDraft.mode === 'all' && e.target.checked) {
+        ignoreDraft.mode = 'blacklist';
+        panel.querySelectorAll('input[name="ca-filter-mode"]').forEach(r => { r.checked = r.value === 'blacklist'; });
+        const hint = panel.querySelector('[data-slot="filter-hint"]'); if (hint) hint.textContent = filterModeHint('blacklist');
+      }
+      const checked = activeFilterMap(), byId = lookupById();
+      if (e.target.checked) checked.set(id, byId.get(id) || { id, name: id }); else checked.delete(id);
+      const n = panel.querySelector('[data-slot="ignore-count"]'); if (n) n.textContent = `已勾选 ${checked.size} 个`;
     };
     body.onclick = e => {
+      if (e.target?.dataset?.x === 'filter-add-id') {
+        const idInput = panel.querySelector('[data-f="filter-manual-id"]');
+        const nameInput = panel.querySelector('[data-f="filter-manual-name"]');
+        const kindSel = panel.querySelector('[data-f="filter-manual-kind"]');
+        const msg = panel.querySelector('[data-slot="ignore-msg"]');
+        const id = String(idInput?.value || '').trim().slice(0, 120);
+        if (!id) { if (msg) msg.textContent = '请先输入群 ID 或联系人账号。'; return; }
+        const name = String(nameInput?.value || '').trim().slice(0, 60) || id;
+        const group = (kindSel?.value || 'group') === 'group';
+        const entry = { id, name, group };
+        if (ignoreDraft.mode === 'all') ignoreDraft.mode = 'blacklist';
+        ignoreDraft.custom.set(id, entry);
+        activeFilterMap().set(id, entry);
+        if (idInput) idInput.value = '';
+        if (nameInput) nameInput.value = '';
+        if (!panel.querySelector('[data-slot="ignore-list"]')) {
+          ignoreDraftRestore = {
+            ...ignoreDraft,
+            ignoreKeywords: panel.querySelector('[data-f="ignoreKeywords"]')?.value ?? ignoreDraft.ignoreKeywords,
+            allowKeywords: panel.querySelector('[data-f="allowKeywords"]')?.value ?? ignoreDraft.allowKeywords,
+          };
+          openSettings('ignore');
+          const msgAfter = panel.querySelector('[data-slot="ignore-msg"]');
+          if (msgAfter) msgAfter.textContent = `已将「${name}」加入${ignoreDraft.mode === 'whitelist' ? '白名单' : '黑名单'}，点保存生效。`;
+          return;
+        }
+        syncIgnoreModeUi(panel);
+        if (msg) msg.textContent = `已将「${name}」加入${ignoreDraft.mode === 'whitelist' ? '白名单' : '黑名单'}，点保存生效。`;
+        return;
+      }
       const step = Number(e.target?.dataset?.ignorePage || 0);
       if (!step) return;
       ignoreDraft.page = Math.max(0, ignoreDraft.page + step); drawIgnoreList(panel);
     };
     panel.querySelector('[data-x="ignore-save"]').onclick = async e => {
-      e.target.disabled = true;
       const msg = panel.querySelector('[data-slot="ignore-msg"]');
+      const kwIgnore = panel.querySelector('[data-f="ignoreKeywords"]');
+      const kwAllow = panel.querySelector('[data-f="allowKeywords"]');
+      if (kwIgnore) ignoreDraft.ignoreKeywords = kwIgnore.value;
+      if (kwAllow) ignoreDraft.allowKeywords = kwAllow.value;
+      const mode = ignoreDraft.mode;
+      if (mode === 'whitelist' && !ignoreDraft.allowChecked.size && !String(ignoreDraft.allowKeywords || '').trim()) {
+        msg.textContent = '白名单模式下请至少勾选/添加 1 个群或联系人，或填写名称关键词；如需收取全部会话，请先切回「全部会话（默认）」。';
+        return;
+      }
+      e.target.disabled = true;
       try {
-        const saved = await call('set-settings', { ignoreConversations: [...ignoreDraft.checked.values()].map(c => ({ id: c.id, name: c.name, group: !!c.group })),
-          ignoreKeywords: panel.querySelector('[data-f="ignoreKeywords"]').value });
+        const pollIntervalMinSec = Number(panel.querySelector('[data-f="pollIntervalMinSec"]')?.value || 3);
+        const saved = await call('set-settings', {
+          filterMode: mode,
+          allowConversations: [...ignoreDraft.allowChecked.values()].map(c => ({ id: c.id, name: c.name, group: !!c.group })),
+          allowKeywords: ignoreDraft.allowKeywords,
+          ignoreConversations: [...ignoreDraft.ignoreChecked.values()].map(c => ({ id: c.id, name: c.name, group: !!c.group })),
+          ignoreKeywords: ignoreDraft.ignoreKeywords,
+          pollIntervalMinSec,
+        });
         await load();
         msg.textContent = '已保存。' + ignoreSummary(saved?.settings || data.settings);
-        showMessage?.('已保存：之后的简报、定时汇总、提醒和提问都不看这些会话');
+        showMessage?.(mode === 'whitelist' ? '已保存白名单：后续仅监控所选群和联系人' : mode === 'blacklist' ? '已保存：之后的简报、定时汇总、提醒和提问都不看这些会话' : '已保存：恢复全量收取全部会话');
       } catch (error) { msg.textContent = '没有保存：' + error.message; }
       finally { e.target.disabled = false; }
     };
@@ -1784,7 +1952,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
           <label>会话个数<select data-f="maxConversations">${opts([0, 10, 20, 30], s.maxConversations, x => (Number(x) ? '最近 ' + x + ' 个' : '全部（默认）'))}</select></label></div>
         <p class="ca-note">平时更新有变化的会话、估计的置顶组并轮转核对，其余使用后台缓存；定期完整核对最近目录。即时提问只补查变化和置顶会话，并标明缓存时间。每个会话按回看时间翻页，未取全会显示原因。目录外从未发现的会话仍可能遗漏。</p>
         <p class="ca-note">${last}</p>
-        <div class="ca-row"><span class="ca-note" data-slot="ignore-summary">${esc(ignoreSummary(s))}</span><button type="button" class="ca-btn small" data-ca="settings-tab:ignore">选择要忽略的群和联系人</button></div></fieldset>
+        <div class="ca-row"><span class="ca-note" data-slot="ignore-summary">${esc(ignoreSummary(s))}</span><button type="button" class="ca-btn small" data-ca="settings-tab:ignore">设置白/黑名单与忽略</button></div></fieldset>
       <fieldset><legend>提醒</legend>
         <label>关注词（逗号分隔）<input type="text" data-f="keywords" value="${esc(s.keywords.join('，'))}"></label>
         <label>定时汇总<select data-f="digestHours">${opts([0, 1, 2, 4], s.digestHours, x => x ? '每 ' + x + ' 小时' : '关闭')}</select></label>
@@ -1797,7 +1965,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
         <label title="工作日到点请 AI 挑重点并发一条「今日简报」通知；不开时「今天」栏只按规则列清单，可随时点「重新整理」"><input type="checkbox" data-f="dailyBrief"${s.dailyBrief ? ' checked' : ''}>每日 AI 简报</label>
         <label>简报（工作日）<input type="time" data-f="briefTime" value="${esc(s.briefTime)}"></label>
         <label>下班前小结<input type="time" data-f="summaryTime" value="${esc(s.summaryTime)}"></label>
-        <label>自动取数据间隔<select data-f="refreshMinutes">${opts([5, 10, 15, 30], s.refreshMinutes, x => x + ' 分钟')}</select></label></fieldset>
+        <label>自动取数据间隔<select data-f="refreshMinutes">${opts([5, 10, 15, 30, 60], s.refreshMinutes, x => x + ' 分钟')}</select></label></fieldset>
       <fieldset class="col"><legend>助理记忆</legend><div data-slot="assistant-memory"><p class="ca-note">正在读取…</p></div></fieldset>
       <div class="ca-row end"><button type="button" class="ca-btn primary" data-x="save">保存</button></div>`;
   }

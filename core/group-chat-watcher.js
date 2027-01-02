@@ -1473,6 +1473,8 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
     if (modelCommand) {
       const deadline = Date.now() + 12000;
       const probe = {};
+      const picker = modelCommand === 'codeagent-picker' ? require('./codeagent-model-picker') : null;
+      let inputPendingSince = 0;
       while (Date.now() < deadline) {
         // CodeAgent 的菜单回执必须与 picker 使用相同的实际尺寸和有序 resize。
         // 固定 120×30 的普通运行探针会把 36 行重绘的菜单顶部滚走，误报未打开。
@@ -1481,6 +1483,19 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
         const fresh = stripAnsi(sessionManager.getSessionOutputSince?.(sid, outputMarkBefore) || '');
         if (require('./cli-model-command').modelCommandAcknowledged(modelCommand, (probe.lastLiveScreen || []).join('\n'), fresh)) {
           return { ok: true, sendStatus: 'ok', enterAttempts, acknowledgementSource: 'cli-model-command' };
+        }
+        // CodeAgent 的斜杠补全浮层可能吸收首下回车、把 /model 原样留在输入框里；
+        // 仅在实时屏连续 800ms 正向确认「菜单未打开且 /model 仍在输入框」时补发唯一一次回车，画面不明时绝不盲补。
+        if (picker && enterAttempts === 1 && Array.isArray(probe.lastLiveScreen) && probe.lastLiveScreen.length
+          && !picker.modelDialogVisible(probe.lastLiveScreen) && picker.modelCommandLeftInInput(probe.lastLiveScreen)) {
+          if (!inputPendingSince) inputPendingSince = Date.now();
+          else if (Date.now() - inputPendingSince >= 800 && !options.stopWaiting?.() && picker.userInputSeq(sid) === typedSeq) {
+            sessionManager.writeToSession(sid, '\r');
+            enterAttempts = 2;
+            inputPendingSince = 0;
+          }
+        } else {
+          inputPendingSince = 0;
         }
         if (require('./host-shell-detector').detectHostShellTakeover(sessionManager.getSessionBuffer(sid))) {
           return { ok: false, notSent: true, sendStatus: 'rejected', enterAttempts, message: 'CLI 已退出，请重启会话后再切换模型' };

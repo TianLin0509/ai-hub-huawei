@@ -181,33 +181,70 @@ function createAutoTitleManager(deps) {
       if (pin.viaSettings) modelFile = pin.args[1];
     } catch { modelFile = ''; }
     const viaFile = mode => !!modelFile && mode !== 'legacy';
-    const lineFor = mode => {
+    // 按本机能力缓存决定是否传 --effort low：缓存已知当前 CLI 不认 --effort（如 CodeAgent 1.2616.02）时直接省略；
+    // 缓存为空或旧版 1.2615.x 支持 --effort 时保持原参数一字不变。
+    let initialEffort = true;
+    try {
+      const caps = require('../core/codeagent-capabilities');
+      const help = caps.readHelp(config.command);
+      const rejected = caps.unsupportedFlagsFor?.(config.command);
+      if ((help && !caps.flagListed(help, '--effort')) || rejected?.has('--effort')) initialEffort = false;
+    } catch { /* 读取能力缓存失败时沿用原参数 */ }
+    const lineFor = (mode, { withEffort = initialEffort } = {}) => {
       const lean = mode === 'legacy'
         ? ''
         : printArgs.leanPrintArgs({ bare: mode === 'full', mcpConfigFile: mcpFile }).map(a => (a === '' ? '""' : /\s/.test(a) ? `"${a}"` : a)).join(' ');
       const model = !DEFAULT_MODEL ? '' : viaFile(mode) ? `--settings "${modelFile}"` : `--model ${DEFAULT_MODEL}`;
-      return `${head} --print --output-format text --disable-update --skip-safe-check --no-session-persistence ${lean ? lean + ' ' : ''}--effort low ${model ? model + ' ' : ''}"${ask}"`;
+      const effortPart = withEffort ? '--effort low ' : '';
+      return `${head} --print --output-format text --disable-update --skip-safe-check --no-session-persistence ${lean ? lean + ' ' : ''}${effortPart}${model ? model + ' ' : ''}"${ask}"`;
     };
-    const runMode = mode => {
+    const runMode = (mode, opts) => {
       const guard = !DEFAULT_MODEL || viaFile(mode) ? null : modelPin.guardAccountModel({ model: DEFAULT_MODEL, configDir: config.configDir, env, configDirEnv: config.configDirEnv });
-      return runTitleChild(lineFor(mode), { cwd, env, timeoutMs }).finally(() => { guard?.finish(); });
+      return runTitleChild(lineFor(mode, opts), { cwd, env, timeoutMs }).finally(() => { guard?.finish(); });
     };
     void commandHead;
     // 旧版不认精简参数或 --settings（模型文件）：都退回原参数。
     const rejectsLeanOrSettings = text => printArgs.isUnknownLeanOptionError(text) || /(?:unknown option|unrecognized[^\n]{0,20})[^\n]{0,12}--settings\b/i.test(text);
-    return runMode('full').then(r => {
-      // 旧版 CodeAgent 不认 --bare：先去掉 --bare 保留其余精简参数重试一次；若其它精简参数也不认，直接退回原参数。
+    const noteEffortRejected = () => {
+      try { require('../core/codeagent-capabilities').markUnsupportedFlag?.(config.command, '--effort'); } catch { /* 只影响后续缓存 */ }
+    };
+    const runWithEffortFallback = (mode, withEffort) => runMode(mode, { withEffort }).then(r => {
       const diag = `${r.err || ''}\n${r.out || ''}`;
+      if (r.code !== 0 && withEffort && printArgs.isUnknownEffortError(diag)) {
+        noteEffortRejected();
+        return runMode(mode, { withEffort: false });
+      }
+      return r;
+    });
+    return runMode('full', { withEffort: initialEffort }).then(r => {
+      const diag = `${r.err || ''}\n${r.out || ''}`;
+      const effortRejected = r.code !== 0 && initialEffort && printArgs.isUnknownEffortError(diag);
+      if (effortRejected) noteEffortRejected();
+      const nextEffort = effortRejected ? false : initialEffort;
+      // 旧版 CodeAgent 不认 --bare：先去掉 --bare 保留其余精简参数重试一次；若其它精简参数也不认，直接退回原参数。
       if (r.code !== 0 && printArgs.isUnknownBareError(diag)) {
-        return runMode('no-bare').then(r2 => (
+        return runWithEffortFallback('no-bare', nextEffort).then(r2 => (
           r2.code !== 0 && rejectsLeanOrSettings(`${r2.err || ''}\n${r2.out || ''}`)
-            ? runMode('legacy')
+            ? runWithEffortFallback('legacy', nextEffort && !printArgs.isUnknownEffortError(`${r2.err || ''}\n${r2.out || ''}`))
             : r2
         ));
       }
+      // 仅不认 --effort（如 CodeAgent 1.2616.02）：保留精简参数与 --settings，只去掉 --effort 重试一次。
+      if (effortRejected && !rejectsLeanOrSettings(diag)) {
+        return runMode('full', { withEffort: false }).then(r2 => {
+          const diag2 = `${r2.err || ''}\n${r2.out || ''}`;
+          if (r2.code !== 0 && printArgs.isUnknownBareError(diag2)) {
+            return runMode('no-bare', { withEffort: false }).then(r3 => (
+              r3.code !== 0 && rejectsLeanOrSettings(`${r3.err || ''}\n${r3.out || ''}`) ? runMode('legacy', { withEffort: false }) : r3
+            ));
+          }
+          if (r2.code !== 0 && rejectsLeanOrSettings(diag2)) return runMode('legacy', { withEffort: false });
+          return r2;
+        });
+      }
       // 旧版不认 --settings（模型文件）或其它精简参数：退回原参数（带 --model，跑完比对后写回账号默认模型）。
       if (r.code !== 0 && rejectsLeanOrSettings(diag)) {
-        return runMode('legacy');
+        return runWithEffortFallback('legacy', nextEffort);
       }
       return r;
     }).finally(() => { if (modelFile) try { require('fs').unlinkSync(modelFile); } catch { /* 已删 */ } }).then(({ code, out, err }) => {

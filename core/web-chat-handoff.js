@@ -5,10 +5,12 @@
 // 内部主机名（含 *.inner / *.internal 等）及本地个人路径/工号（字母前缀工号，及上下文标明工号/账号的 8 位纯数字；裸 8 位数字如日期、金额、编号不动）做基础替换。
 // 代码逻辑与中文姓名无法自动脱敏，提示语如实告知用户粘贴前务必自行检查信息安全（只复制/填草稿，绝不自动发出）。
 
-// 兼容 JSON 写法（"apiKey": "..."）与赋值写法（api_key=... / token: '...'）
-const JSON_SECRET_KV_RE = /(['"]\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|secret[_-]?key|app[_-]?secret|secret|password|passwd|pwd|token)\b['"]\s*:\s*['"])([^'"\r\n]{6,})(['"])/gi;
-const SECRET_ASSIGN_RE = /\b((?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|secret[_-]?key|app[_-]?secret|secret|password|passwd|pwd)\s*[:=]\s*['"]?)([^\s'",;<>}{]{6,})/gi;
+const JSON_SECRET_KV_RE = /(['"]\b(?:api[_-]?key|api[_-]?token|access[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|bearer[_-]?token|session[_-]?token|csrf[_-]?token|id[_-]?token|bot[_-]?token|client[_-]?secret|private[_-]?key|secret[_-]?key|app[_-]?secret|webhook[_-]?secret|signing[_-]?secret|secret|password|passwd|pwd|token)\b['"]\s*:\s*['"])([^'"\r\n]{6,})(['"])/gi;
+const SECRET_ASSIGN_RE = /\b((?:api[_-]?key|api[_-]?token|access[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|bearer[_-]?token|session[_-]?token|csrf[_-]?token|id[_-]?token|bot[_-]?token|client[_-]?secret|private[_-]?key|secret[_-]?key|app[_-]?secret|webhook[_-]?secret|signing[_-]?secret|secret|password|passwd|pwd|token)\s*[:=]\s*['"]?)([^\s'",;<>}{，。；、！？）】]{6,})/gi;
+const CN_SECRET_ASSIGN_RE = /((?:密码|口令|密钥|秘钥|令牌)(?:\s*[（(][^)）]{1,24}[)）])?\s*(?:是|为)?\s*[:：=＝]\s*['"`]?)([^\s'"`,;<>}{，。；、）】]{6,})/g;
 const BEARER_RE = /\b(Bearer\s+)([A-Za-z0-9._~+/=-]{16,})/g;
+const BASIC_AUTH_RE = /((?:\bAuthorization['"]?\s*[:=]\s*['"]?)?\bBasic\s+)([A-Za-z0-9._~+/=-]{8,})/gi;
+const BARE_TOKEN_NON_SECRET_RE = /^(?:\d+(?:[.,_]\d+)*(?:[kKmMgGbB]|万|亿|个|条)?|count|limit|usage|length|budget|window|size|empty|none|null|true|false|undefined|string|number|boolean|object)$/i;
 const SK_TOKEN_RE = /\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b/g;
 // 含 RFC1918、CGNAT 100.64/10 及企业内网 7.x.x.x 网段
 const PRIVATE_IPV4_RE = /\b(?:7\.(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){2}|10\.(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){2}|192\.168(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){2}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){2})\b/g;
@@ -41,16 +43,31 @@ function sanitizeForExternalWeb(input) {
     hits.secrets++;
     return `${prefix}<REDACTED_TOKEN>`;
   });
+  text = text.replace(BASIC_AUTH_RE, (m, prefix, val) => {
+    if (/^<REDACTED/i.test(val)) return m;
+    const hasAuthHeader = /authorization/i.test(prefix);
+    const looksBase64Cred = val.length >= 12 && (/={1,2}$/.test(val) || (/[A-Za-z]/.test(val) && /[\d+/]/.test(val)));
+    if (!hasAuthHeader && !looksBase64Cred) return m;
+    hits.secrets++;
+    return `${prefix}<REDACTED_TOKEN>`;
+  });
   text = text.replace(SK_TOKEN_RE, () => {
     hits.secrets++;
     return '<REDACTED_KEY>';
   });
   text = text.replace(JSON_SECRET_KV_RE, (m, prefix, val, suffix) => {
     if (/^<REDACTED/i.test(val)) return m;
+    if (/^['"]token['"]/i.test(prefix) && BARE_TOKEN_NON_SECRET_RE.test(val)) return m;
     hits.secrets++;
     return `${prefix}<REDACTED_SECRET>${suffix}`;
   });
   text = text.replace(SECRET_ASSIGN_RE, (m, prefix, val) => {
+    if (/^<REDACTED/i.test(val)) return m;
+    if (/^token\s*[:=]/i.test(prefix) && BARE_TOKEN_NON_SECRET_RE.test(val)) return m;
+    hits.secrets++;
+    return `${prefix}<REDACTED_SECRET>`;
+  });
+  text = text.replace(CN_SECRET_ASSIGN_RE, (m, prefix, val) => {
     if (/^<REDACTED/i.test(val)) return m;
     hits.secrets++;
     return `${prefix}<REDACTED_SECRET>`;

@@ -59,21 +59,26 @@ const Story = require('./annual-badges-story');
 const Greetings = require('./annual-badges-greetings');
 const Merits = require('./annual-badges-merits');
 const Qa = require('./annual-badges-qa');
-const localWriting = job => ['story', 'greetings', 'merits', 'qa'].includes(job.kind);
+const { AnnualBadgeIndex } = require('./annual-badges-index');
+const localWriting = job => ['story', 'greetings', 'merits', 'qa', 'regen-card', 'regen-merit'].includes(job.kind);
 const storyMatch = (p, peer) => [peer.account, ...peer.aliases].some(id => norm(p.account) === norm(id));
 const newer = (a, b) => !!a && (b.last > a.last || b.count >= a.count + 20 || (a.first && b.first && a.first - b.first > 7 * 86400000));
 
 class BadgeStudio {
-  constructor({ service: real, deskAccount = null, dataDir, emit = () => {}, createAgent, resolveAgent, analyze, enrich, now = Date.now, env = process.env, watchMs = 1000, documents, idle, drive }) {
+  constructor({ service: real, deskAccount = null, dataDir, emit = () => {}, createAgent, resolveAgent, analyze, enrich, now = Date.now, env = process.env, watchMs = 1000, documents, idle, drive, badgeIndex, sqlite, retryDelayMs = null }) {
     this.idleInfo = idle || (() => ({ seconds: 0, locked: false })); this.driveExport = drive;
     this.real = real; this.deskAccount = deskAccount;
     const service = this.viewOf(real);
-    Object.assign(this, { service, dataDir, emitRaw: emit, now, env, watchMs });
+    Object.assign(this, { service, dataDir, emitRaw: emit, now, env, watchMs, retryDelayMs });
     this.documents = documents || (() => path.join(require('node:os').homedir(), 'Documents'));
     this.createAgent = createAgent || require('./annual-badges-agent').createAgent;
     this.resolveAgent = resolveAgent || (dir => require('./annual-badges-agent').resolve(dir));
+    this.customAnalyze = typeof analyze === 'function';
     this.analyze = analyze || ((...a) => require('./annual-badges').analyze(...a));
     this.enrich = enrich || ((...a) => require('./annual-badges-model').enrich(...a));
+    this.badgeIndex = badgeIndex || new AnnualBadgeIndex({ dir: this.service.dir, now: this.now, sqlite });
+    this.qaMatCache = new Map();
+    this.recoveryNotice = null;
     this.jobs = []; this.timer = null; this.store = null;
     this.sweepExports();
   }
@@ -108,14 +113,69 @@ class BadgeStudio {
   // 逐字进展很密，最多每 250 毫秒通知页面一次。
   emit() { if (!this.timer) { this.timer = setTimeout(() => { this.timer = null; this.emitRaw(); }, 250); this.timer.unref?.(); } }
 
-  // ---- 结果存取 ----（按账号和报告年份分开存，跨年不覆盖去年的）
+  // ---- 结果存取 ----（按账号和报告年份分开存，跨年不覆盖去年的；RB-4：损坏先备份再尝试从 .bak 恢复，绝不静默清空）
   file(owner, year) { return path.join(this.service.dir, 'annual-badges', `${h16(owner)}-${year}.json`); }
+  bakFile(owner, year) { return this.file(owner, year) + '.bak'; }
+  corruptBackupPath(owner, year) {
+    const dir = path.join(this.service.dir, 'annual-badges');
+    const base = `${h16(owner)}-${year}.corrupt-${this.now()}`;
+    let candidate = path.join(dir, base + '.json');
+    let seq = 1;
+    while (fs.existsSync(candidate)) candidate = path.join(dir, `${base}-${seq++}.json`);
+    return candidate;
+  }
+  validStoreData(data, owner, year) {
+    return !!(data && typeof data === 'object' && !Array.isArray(data) && data.owner === owner && data.year === year);
+  }
   load(owner) {
     const year = season(this.now(), this.env).year;
     if (this.store?.owner === owner && this.store.year === year) return this.store;
+    const target = this.file(owner, year);
     let data = null;
-    try { data = JSON.parse(fs.readFileSync(this.file(owner, year), 'utf8')); } catch { data = null; }
-    this.store = data?.owner === owner && data.year === year ? data : { version: 1, owner, year, top: null, people: [] };
+    let raw = null;
+    let existed = false;
+    try {
+      raw = fs.readFileSync(target, 'utf8');
+      existed = true;
+      data = JSON.parse(raw);
+    } catch (e) {
+      if (e?.code !== 'ENOENT') existed = fs.existsSync(target);
+      data = null;
+    }
+    if (existed && !this.validStoreData(data, owner, year)) {
+      // RB-4：坏缓存先备份为 .corrupt-<ts>.json，再尝试从 .bak 恢复，绝不静默清空覆盖用户心血
+      const corruptPath = this.corruptBackupPath(owner, year);
+      let backedUp = false;
+      try {
+        fs.mkdirSync(path.dirname(corruptPath), { recursive: true });
+        if (typeof raw === 'string') fs.writeFileSync(corruptPath, raw, 'utf8');
+        else fs.copyFileSync(target, corruptPath);
+        backedUp = true;
+      } catch { backedUp = false; }
+      let restored = null;
+      try {
+        const bakRaw = fs.readFileSync(this.bakFile(owner, year), 'utf8');
+        const bakData = JSON.parse(bakRaw);
+        if (this.validStoreData(bakData, owner, year)) restored = bakData;
+      } catch { restored = null; }
+      if (restored) {
+        data = restored;
+        try { require('../atomic-write').writeFileAtomic(fs, target, JSON.stringify(restored)); } catch { /* 留内存恢复稿 */ }
+        this.recoveryNotice = {
+          owner, year, recovered: true, backupFile: backedUp ? path.basename(corruptPath) : '',
+          at: this.now(),
+          message: '检测到本地结果缓存损坏，已自动从最近备份恢复。' + (backedUp ? `坏文件已另存为 ${path.basename(corruptPath)}。` : ''),
+        };
+      } else {
+        data = null;
+        this.recoveryNotice = {
+          owner, year, recovered: false, backupFile: backedUp ? path.basename(corruptPath) : '',
+          at: this.now(),
+          message: '本地结果缓存文件已损坏，' + (backedUp ? `已备份为 ${path.basename(corruptPath)}，未覆盖原备份。` : '请检查本地磁盘文件。'),
+        };
+      }
+    }
+    this.store = this.validStoreData(data, owner, year) ? data : { version: 1, owner, year, top: null, people: [] };
     this.store.stories ||= [];
     this.store.greetings ||= [];
     this.store.merits ??= null;
@@ -124,21 +184,42 @@ class BadgeStudio {
   }
   save() {
     const s = this.store; if (!s) return;
-    fs.mkdirSync(path.dirname(this.file(s.owner, s.year)), { recursive: true });
-    require('../atomic-write').writeFileAtomic(fs, this.file(s.owner, s.year), JSON.stringify(s));
+    const target = this.file(s.owner, s.year);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    // 写新盘前，若旧主文件合法有效，先原子更新 .bak 快照，保障 RB-4 可回滚恢复
+    try {
+      if (fs.existsSync(target)) {
+        const prev = fs.readFileSync(target, 'utf8');
+        const parsed = JSON.parse(prev);
+        if (this.validStoreData(parsed, s.owner, s.year)) {
+          require('../atomic-write').writeFileAtomic(fs, this.bakFile(s.owner, s.year), prev);
+        }
+      }
+    } catch { /* 旧主文件已坏时不覆盖好备份 .bak */ }
+    require('../atomic-write').writeFileAtomic(fs, target, JSON.stringify(s));
+  }
+  dismissRecovery(who) {
+    const snap = this.shownBy();
+    if (!snap || (who !== undefined && who !== h16(snap.owner))) throw fail('WeLink 换了账号，请重新打开。');
+    if (this.recoveryNotice?.owner === snap.owner) this.recoveryNotice = null;
+    this.emit();
+    return { ok: true };
   }
   remove(id, who) {
     const snap = this.shownBy(); if (!snap) throw fail(UNAVAILABLE);
     if (who !== undefined && who !== h16(snap.owner)) throw fail('WeLink 换了账号，请重新打开'); // 确认框开着时换了号
     const s = this.load(snap.owner);
-    if (id === 'top') s.top = null;
-    else if (id === 'all') {
+    if (id === 'top') {
+      for (const job of this.jobs) if (job.owner === snap.owner && job.kind === 'regen-card') this.cancel(job.id);
+      s.top = null;
+      s.topCheckpoint = null;
+    } else if (id === 'all') {
       this.cancelStories(snap.owner);
-      for (const job of this.jobs) if (job.owner === snap.owner && job.kind === 'greetings') this.cancel(job.id);
+      for (const job of this.jobs) if (job.owner === snap.owner && (job.kind === 'greetings' || job.kind === 'regen-card')) this.cancel(job.id);
       this.cancelMerits(snap.owner);
       this.cancelQa(snap.owner);
       const before = { ...s };
-      s.top = null; s.people = []; s.stories = []; s.greetings = []; s.merits = null; s.qa = []; s.mbti = null;
+      s.top = null; s.topCheckpoint = null; s.people = []; s.stories = []; s.greetings = []; s.merits = null; s.qa = []; s.mbti = null;
       if (this.historyTask?.kind === 'mbti') this.historyTask.abort();
       try { this.save(); } catch { Object.assign(s, before); throw fail('删除未成功，请稍后重试。'); }
       return this.emit();
@@ -207,8 +288,10 @@ class BadgeStudio {
   state() {
     const se = season(this.now(), this.env), snap = this.shownBy();
     const { label: agent, blocked: agentIssue = '' } = this.agentNow();
-    if (!snap) { this.store = null; this.seen = null; this.todoCache = null; } // 退出或换号后内存里不留上一位的结果
+    if (!snap) { this.store = null; this.seen = null; this.todoCache = null; this.qaMatCache.clear(); this.recoveryNotice = null; this.lastStateOwner = ''; } // 退出或换号后内存里不留上一位的结果
     if (!snap || this.checking) return { ok: true, season: se, agent, agentIssue, ready: false, checking: !!this.checking, reason: this.checking ? '正在确认 WeLink 登录…' : UNAVAILABLE, top: null, people: [], stories: [], greetings: [], merits: null, qa: [], jobs: [] };
+    if (this.lastStateOwner && this.lastStateOwner !== snap.owner) this.qaMatCache.clear();
+    this.lastStateOwner = snap.owner;
     const v = this.visible(snap);
     let cover = null;
     try { const a = this.service.archive.status(snap.owner); cover = { messages: a.messages, convs: a.convs || 0, privates: this.privates(snap.owner), from: a.oldestAt, pending: a.backfillPending, job: a.job, lastRun: a.lastRun ? { at: a.lastRun.at, added: a.lastRun.added || 0, ok: !!a.lastRun.ok } : null }; this.settle(a); } catch { cover = null; }
@@ -217,7 +300,15 @@ class BadgeStudio {
     const jobs = this.jobs.filter(j => j.owner === snap.owner && (j.kind !== 'story' || shown(j)) &&
       (j.kind !== 'qa' || (j.year === se.year && j.fingerprint === snap.fingerprint && this.service.archive.owner() === j.owner)) &&
       (j.kind !== 'greetings' || j.peers.every(greetings.shown))).map(j => this.view(j));
-    return { ok: true, season: se, agent, agentIssue, ready: true, cliDown: this.cliDown(), who: h16(snap.owner), expiresIn: this.last?.sure === false ? Math.max(0, this.last.at + GRACE - this.now()) : null, cover, imports, stories, merits: this.meritsView(snap), qa: this.qaView(snap), greetings: Greetings.markSimilar(greetings.records), top: v.shownTop || this.draftOf(snap), topOff: v.topOff, people: v.shown, jobs };
+    const recovery = this.recoveryNotice?.owner === snap.owner ? { recovered: this.recoveryNotice.recovered, backupFile: this.recoveryNotice.backupFile, message: this.recoveryNotice.message, at: this.recoveryNotice.at } : null;
+    const curStore = this.load(snap.owner);
+    let topCheckpoint = null;
+    if (v.shownTop && !v.shownTop.partial && curStore.topCheckpoint?.scope === scopeOf(snap) && curStore.topCheckpoint.result?.people?.length) {
+      const doneCards = curStore.topCheckpoint.result.people.filter(p => p.relation && !p.local).length;
+      const totalCards = curStore.topCheckpoint.result.people.length;
+      if (doneCards > 0 && doneCards < totalCards) topCheckpoint = { done: doneCards, total: totalCards, at: curStore.topCheckpoint.at };
+    }
+    return { ok: true, season: se, agent, agentIssue, ready: true, cliDown: this.cliDown(), who: h16(snap.owner), expiresIn: this.last?.sure === false ? Math.max(0, this.last.at + GRACE - this.now()) : null, cover, imports, stories, merits: this.meritsView(snap), qa: this.qaView(snap), greetings: Greetings.markSimilar(greetings.records), top: v.shownTop || this.draftOf(snap), topOff: v.topOff, ...(topCheckpoint ? { topCheckpoint } : {}), people: v.shown, jobs, ...(recovery ? { recoveryNotice: recovery } : {}) };
   }
   // 有没有能统计的私聊：刚开始补档时可能只存进了群聊，那时出报告只会失败
   privates(owner) { try { return Object.values(this.service.archive.loadIndex(owner).convs).some(m => m?.group === false && m.count > 0); } catch { return false; } }
@@ -228,9 +319,9 @@ class BadgeStudio {
     setImmediate(() => { if (this.closed) return; try { const { owner } = this.need(); this.todoCache = null; if (a.lastRun?.added && this.load(owner).top?.at >= t0) this.freshen(owner); } catch { /* 换了账号、助理关了 */ } });
   }
   view(j) {
-    if (j.kind === 'merits' || j.kind === 'qa') {
+    if (j.kind === 'merits' || j.kind === 'qa' || j.kind === 'regen-card' || j.kind === 'regen-merit') {
       const { id, kind, title, state, step, chars, agent, startedAt, endedAt, error, log } = j;
-      return { id, kind, ...(kind === 'qa' ? { question: j.question } : {}), title, state, step, chars, agent, startedAt, endedAt, error, log: [...log], now: this.now() };
+      return { id, kind, ...(kind === 'qa' ? { question: j.question, ...(j.threadId ? { threadId: j.threadId } : {}) } : {}), ...(j.index !== undefined ? { index: j.index } : {}), title, state, step, chars, agent, startedAt, endedAt, error, log: [...log], now: this.now() };
     }
     if (j.kind === 'greetings') {
       const { id, kind, occasion, tone, title, state, step, done, total, current, agent, startedAt, endedAt, error, failedAccounts, log } = j;
@@ -557,23 +648,147 @@ class BadgeStudio {
     this.emitRaw({ finished: { job: job.id, kind: 'greetings', occasion, tone, title, done: okCount, total, quiet: false } });
   }
 
-  // ---- 任务 ----
-  // ---- 隐形战功：只取本机私聊，未通过整篇核验的内容不生成预览 ----
+  // ---- SQLite 全文索引同步与安全下钻辅助 ----
+  groupsAllowed() {
+    return this.service.settings().collectGroups !== false;
+  }
+  indexSettings(snap) {
+    return { ...(snap?.settings || {}), collectGroups: this.groupsAllowed() };
+  }
+  syncBadgeIndex(owner, settings, year, signal) {
+    if (!this.badgeIndex?.isSupported?.()) return { ok: false, supported: false };
+    try {
+      const eff = { ...(settings || {}), collectGroups: settings?.collectGroups !== undefined ? settings.collectGroups : this.groupsAllowed() };
+      return this.badgeIndex.sync({ archive: this.service.archive, owner, settings: eff, year, signal });
+    } catch (e) {
+      if (e?.name === 'AbortError') throw e;
+      return { ok: false, supported: true, error: e };
+    }
+  }
+  pickRefMap(refMeta, usedRefs) {
+    if (!refMeta || !(refMeta instanceof Map)) return null;
+    const out = {};
+    for (const ref of usedRefs) {
+      const m = refMeta.get(ref);
+      if (m && m.ck) out[ref] = { ck: m.ck, name: m.name || '', g: m.g ? 1 : 0, at: m.at || 0, m: m.m || 0 };
+    }
+    return Object.keys(out).length ? out : null;
+  }
+  meritGroups(who) {
+    const snap = this.importNeed(who);
+    const year = season(this.now(), this.env).year;
+    if (!this.groupsAllowed()) return { ok: true, groups: [] };
+    const effSettings = this.indexSettings(snap);
+    const synced = this.syncBadgeIndex(snap.owner, effSettings, year);
+    if (synced.ok) {
+      return { ok: true, groups: this.badgeIndex.listActiveGroups({ owner: snap.owner, year, settings: effSettings, minMine: 1, limit: 30, defaultLimit: 8, defaultMinMine: 5 }) };
+    }
+    // 降级路径：无 sqlite 时从归档/导入索引枚举未忽略群聊
+    const out = this.groupOut(snap);
+    const found = new Map();
+    const add = (id, m, count) => {
+      const name = clean(m?.name || '').replace(/[(（]\d{5,20}[)）](?:\(\d+\))?$/, '').trim() || id;
+      if (out(id, name)) return;
+      const cur = found.get(id) || { id, key: h16('g:' + id), name, total: 0, mine: 0, defaultSelected: false };
+      cur.total += count || 0;
+      found.set(id, cur);
+    };
+    try { for (const [id, m] of Object.entries(this.service.archive.loadIndex(snap.owner).convs || {})) if (m?.group === true) add(id, m, m.count || 0); } catch { /* ignore */ }
+    try { for (const [id, m] of Object.entries(this.service.archive.imports().loadIndex(snap.owner).convs || {})) if (m?.group === true) add(id, m, m.rows || 0); } catch { /* ignore */ }
+    const list = [...found.values()].filter(g => g.total > 0).sort((a, b) => b.total - a.total).slice(0, 30);
+    list.forEach((g, idx) => { g.defaultSelected = idx < 8 && g.total >= 10; });
+    return { ok: true, groups: list };
+  }
+  contextAround({ who, kind = '', id = '', at, ref = '', before = 6, after = 6 }) {
+    const snap = this.shownBy();
+    if (!snap || this.checking || who !== h16(snap.owner)) throw fail('请重新打开年度徽章，确认当前账号。');
+    if (typeof ref !== 'string' || !ref || ref.length > 32) throw fail('无效的依据标识。');
+    if (!this.valid(id, at)) throw fail('这份记录已过期或范围已变化，请刷新后再查看原文。');
+    const s = this.load(snap.owner);
+    const year = s.year;
+    let entry = null;
+    if (kind === 'merits' || String(id).startsWith('merits:')) {
+      entry = s.merits?.refMap?.[ref] || null;
+    } else if (kind === 'qa' || String(id).startsWith('qa:')) {
+      const rec = s.qa.find(p => p.id === id && p.at === at);
+      entry = rec?.refMap?.[ref] || null;
+    }
+    if (!entry || !entry.ck) throw fail('该条依据暂无可下钻的本机原文坐标，重新生成后即可查看。');
+    const effSettings = this.indexSettings(snap);
+    if (entry.g && !effSettings.collectGroups) throw fail('助理设置已关闭群聊收集，暂不展示群聊原文。');
+    const synced = this.syncBadgeIndex(snap.owner, effSettings, year);
+    if (synced.ok) {
+      const res = this.badgeIndex.getContext({ owner: snap.owner, year, settings: effSettings, convKey: entry.ck, anchorAt: entry.at, before, after });
+      if (!res.ok) throw fail(res.error || '未能读取该段原始聊天上下文。');
+      return res;
+    }
+    // 降级路径：无 sqlite 时按 convKey 匹配当前账号未忽略的本地归档/导入文件，严防路径穿越
+    const archive = this.service.archive;
+    const isGroup = !!entry.g;
+    if (isGroup && !effSettings.collectGroups) throw fail('助理设置已关闭群聊收集，暂不展示群聊原文。');
+    const exclude = require('./annual-badges').exclusion(effSettings);
+    const archIdx = (() => { try { return archive.loadIndex(snap.owner); } catch { return { convs: {}, names: {} }; } })();
+    const impStore = archive.imports?.();
+    const impIdx = (() => { try { return impStore?.loadIndex(snap.owner) || { convs: {} }; } catch { return { convs: {} }; } })();
+    let targetId = '', convName = entry.name || '';
+    for (const [cid, m] of Object.entries({ ...impIdx.convs, ...archIdx.convs })) {
+      if (!!m?.group !== isGroup) continue;
+      if (h16((isGroup ? 'g:' : 'p:') + cid) === entry.ck) {
+        targetId = cid;
+        convName = convName || archIdx.names?.[cid] || m?.name || cid;
+        break;
+      }
+    }
+    if (!targetId || !Identity.safeAccount(targetId)) throw fail('找不到对应的本地会话文件。');
+    if (isGroup ? this.groupOut(snap)(targetId, convName) : exclude({ id: targetId, name: convName, alias: archIdx.names?.[targetId] || '', group: false })) {
+      throw fail('该会话已在忽略名单中，不展示原文。');
+    }
+    const AB = require('./annual-badges');
+    const isMine = a => sameAccount(a, snap.owner) || snap.settings.extraIds?.some(x => require('../self-distill/self-ids').sameStrict(a, x)) === true;
+    const base = (() => { try { return archive.read(snap.owner, targetId); } catch { return []; } })();
+    const extra = (() => { try { return impStore ? XI().dedupe(base, impStore.read(snap.owner, targetId)) : []; } catch { return []; } })();
+    const all = [...base, ...extra].filter(r => Number.isSafeInteger(r?.at) && typeof r.t === 'string' && r.t.trim() && !AB.holdReason(r.t)).sort((a, b) => a.at - b.at);
+    if (!all.length) throw fail('未找到该时间点附近的原始消息。');
+    let best = 0, diff = Infinity;
+    for (let i = 0; i < all.length; i++) { const d = Math.abs(all[i].at - (entry.at || 0)); if (d < diff) { diff = d; best = i; } }
+    const bLim = Math.max(0, Math.min(20, Number(before) || 6)), aLim = Math.max(0, Math.min(20, Number(after) || 6));
+    const lo = Math.max(0, best - bLim), hi = Math.min(all.length, best + aLim + 1);
+    const slice = all.slice(lo, hi);
+    return {
+      ok: true, convName, isGroup, anchorIndex: best - lo,
+      rows: slice.map((r, idx) => {
+        const d = new Date(r.at + 8 * 3600000).toISOString();
+        const mine = isMine(r.a);
+        return {
+          at: r.at, date: d.slice(0, 10), time: d.slice(11, 16),
+          sender: mine ? '我' : (isGroup ? (archIdx.names?.[r.a] || r.n || '群友') : convName),
+          isMe: mine, text: AB.maskSecrets(String(r.t || '').trim()), isAnchor: lo + idx === best,
+        };
+      }),
+    };
+  }
+
+  // ---- 隐形战功：群聊+私聊融合述职证据包，保留真实同事名与可下钻原话依据 ----
   visibleMerits(snap) {
     if (this.checking || this.service.archive.owner() !== snap.owner) return null;
     const s = this.load(snap.owner), p = s.merits;
-    return p && p.id === 'merits:' + s.year && p.scope === scopeOf(snap) ? p : null;
+    if (!p || p.id !== 'merits:' + s.year || p.scope !== scopeOf(snap)) return null;
+    if (!this.groupsAllowed() && p.groupCount > 0) return null;
+    return p;
   }
   meritIndexes(owner) {
     const archive = this.service.archive;
     return [archive.loadIndex(owner), archive.imports?.().loadIndex(owner)].filter(Boolean);
   }
   meritCoverage(snap, indexes) {
-    const exclude = require('./annual-badges').exclusion(snap.settings);
+    const effSettings = this.indexSettings(snap);
+    const exclude = require('./annual-badges').exclusion(effSettings);
     const coverage = { count: 0, first: 0, last: 0 };
     for (const idx of indexes) for (const [id, m] of Object.entries(idx.convs || {})) {
-      if (m?.group !== false || sameAccount(id, snap.owner) || snap.settings.extraIds.some(x => sameAccount(id, x)) ||
-          exclude({ id, name: m.name, alias: idx.names?.[id] })) continue;
+      const isGroup = m?.group === true;
+      if (isGroup && !effSettings.collectGroups) continue;
+      if (!isGroup && (m?.group !== false || sameAccount(id, snap.owner) || snap.settings.extraIds.some(x => sameAccount(id, x)))) continue;
+      if (exclude({ id, name: m.name, alias: idx.names?.[id], group: isGroup })) continue;
       coverage.count += m.count || m.rows || 0;
       coverage.last = Math.max(coverage.last, m.newestAt || m.to || 0);
       const first = m.oldestAt || m.from;
@@ -591,7 +806,7 @@ class BadgeStudio {
     return { ...record, hasNewer };
   }
   cancelMerits(owner) {
-    for (const j of this.jobs) if (j.kind === 'merits' && j.owner === owner) this.cancel(j.id);
+    for (const j of this.jobs) if ((j.kind === 'merits' || j.kind === 'regen-merit') && j.owner === owner) this.cancel(j.id);
   }
   removeMerits({ who }) {
     const snap = this.shownBy();
@@ -602,7 +817,7 @@ class BadgeStudio {
     try { this.save(); } catch { s.merits = before; throw fail('删除未成功，请稍后重试。'); }
     this.emit();
   }
-  startMerits({ who, choice }) {
+  startMerits({ who, choice, groups }) {
     const snap = this.importNeed(who);
     if (!who || this.checking || this.shownBy()?.owner !== snap.owner) throw fail('请重新打开年度徽章，确认当前账号。');
     if (!Local.isLocal(choice) && (!choice?.model || !require('./annual-badges-agent').validChoice(choice))) throw fail('请先明确选择可用的模型。');
@@ -610,8 +825,10 @@ class BadgeStudio {
     if (this.jobs.some(j => same(j) && ['queued', 'running'].includes(j.state))) throw fail('正在整理隐形战功，请等它完成或先取消。');
     if (this.jobs.filter(j => j.state === 'queued').length >= MAX_QUEUE) throw fail('排队的任务太多，请稍后再试。');
     const year = season(this.now(), this.env).year;
+    const cleanGroups = Array.isArray(groups) ? [...new Set(groups.map(String).filter(id => Identity.safeAccount(id)))].slice(0, 20) : null;
+    for (const j of this.jobs) if (j.kind === 'regen-merit' && j.owner === snap.owner) this.cancel(j.id);
     const job = { id: randomUUID(), kind: 'merits', title: year + ' 隐形战功', year, owner: snap.owner, fingerprint: snap.fingerprint,
-      state: 'queued', step: 'queued', chars: 0, error: '', log: [], abort: new AbortController() };
+      collectGroups: this.groupsAllowed(), groups: cleanGroups, state: 'queued', step: 'queued', chars: 0, error: '', log: [], abort: new AbortController() };
     job.writer = this.writerFor(job, choice);
     if (job.writer?.blocked || (!job.writer?.local && !job.writer?.chat)) throw fail(job.writer?.blocked || '所选模型现在不可用，请重新选择。');
     job.agent = job.writer.label;
@@ -625,23 +842,45 @@ class BadgeStudio {
     const { owner, year, agent, title } = job, signal = job.abort.signal;
     const check = () => this.alive(job);
     this.step(job, 'local');
+    await Promise.resolve();
     check();
     const snap = snapshot(this.service, owner);
-    let samples = [], accounts = [], result;
-    try {
-      result = await this.analyze(this.service.archive, owner, snap.settings, { now: this.now(), signal,
-        onSamples: rows => { samples = rows; }, onAccounts: ids => { accounts = ids; } });
-    } catch (e) {
-      check();
-      if (e?.code === 'ENOENT') throw Merits.few();
-      throw fail('没能读完本机私聊档案，请稍后重试。');
-    }
+    const effSettings = this.indexSettings(snap);
+    let mat = null;
+    let scope = null;
+    let indexes = [];
+    // 优先使用本机 SQLite 索引融合私聊 + 活跃项目群（支持用户自定义勾选群聊）
+    const synced = !this.customAnalyze ? this.syncBadgeIndex(owner, effSettings, year, signal) : { ok: false };
     check();
-    if (result.empty) throw Merits.few();
-    const indexes = this.meritIndexes(owner), coverage = this.meritCoverage(snap, indexes);
-    const mat = Merits.prepareMaterial(samples, { people: result.people, accounts, indexes, ignored: snap.settings.ignoreConversations });
-    const { scope } = result;
-    this.note(job, '本机选取 ' + mat.peerCount + ' 位伙伴的 ' + mat.refMonths.size + ' 段工作私聊。');
+    if (synced.ok) {
+      try {
+        const idxMat = this.badgeIndex.meritMaterial({ owner, year, settings: effSettings, groups: job.groups });
+        if (idxMat && idxMat.refMonths.size >= 2 && idxMat.chars >= 80) {
+          mat = idxMat;
+          scope = { from: idxMat.scopeFrom, to: idxMat.scopeTo, messages: idxMat.msgCount, imported: idxMat.usedImports ? { messages: 1 } : null };
+          indexes = this.meritIndexes(owner);
+        }
+      } catch { mat = null; }
+    }
+    if (!mat) {
+      let samples = [], accounts = [], result;
+      try {
+        result = await this.analyze(this.service.archive, owner, snap.settings, { now: this.now(), signal,
+          onSamples: rows => { samples = rows; }, onAccounts: ids => { accounts = ids; } });
+      } catch (e) {
+        check();
+        if (e?.code === 'ENOENT') throw Merits.few();
+        throw fail('没能读完本机私聊档案，请稍后重试。');
+      }
+      check();
+      if (result.empty) throw Merits.few();
+      indexes = this.meritIndexes(owner);
+      mat = Merits.prepareMaterial(samples, { people: result.people, accounts, indexes, ignored: snap.settings.ignoreConversations });
+      scope = result.scope;
+    }
+    const coverage = this.meritCoverage(snap, indexes);
+    const groupNote = mat.groupCount ? `（含 ${mat.groupCount} 个项目群）` : '';
+    this.note(job, '本机选取 ' + mat.peerCount + ' 个会话' + groupNote + '的 ' + mat.refMonths.size + ' 段工作记录。');
     if (!job.writer.local) this.step(job, 'model');
     const draft = job.writer.local ? Local.merits(mat) : await Merits.writeMerits({ year }, mat, { writer: job.writer, signal, check,
       onText: t => { if (!signal.aborted) { job.chars += String(t || '').length; this.emit(); } },
@@ -649,9 +888,16 @@ class BadgeStudio {
     check();
     const s = this.load(owner), before = s.merits, previousAt = s.lastMeritsAt;
     const id = 'merits:' + year, at = Math.max(this.now(), (previousAt || 0) + 1, (this.lastMeritsAt || 0) + 1);
+    const usedRefs = new Set((draft.items || []).flatMap(it => it.refs || []));
+    const refMap = this.pickRefMap(mat.refMeta, usedRefs);
+    const caveat = mat.groupCount
+      ? `基于 ${mat.privateCount || 0} 位伙伴私聊与 ${mat.groupCount} 个活跃项目群整理，可按需核对补充最终版本与指标。`
+      : '基于 ' + mat.peerCount + ' 位伙伴的工作私聊整理，可按需核对补充最终版本与指标。';
     s.merits = { id, at, agent, scope: scopeOf(snap), coverage, scopeFrom: scope.from, scopeTo: scope.to,
-      usedImports: !!scope.imported, peerCount: mat.peerCount, msgCount: scope.messages,
-      caveat: '基于最常聊的伙伴中 ' + mat.peerCount + ' 位的工作私聊抽样整理，仅覆盖部分对话记录，供个人年终复盘核对。', ...draft };
+      usedImports: !!scope.imported, peerCount: mat.peerCount,
+      ...(mat.groupCount ? { groupCount: mat.groupCount, groupNames: mat.groupNames || [] } : {}),
+      ...(refMap ? { refMap } : {}),
+      msgCount: scope.messages, caveat, ...draft };
     s.lastMeritsAt = at;
     try { this.save(); } catch { s.merits = before; s.lastMeritsAt = previousAt; throw fail('述职素材没能保存，请检查磁盘空间后重试。'); }
     this.lastMeritsAt = at;
@@ -660,11 +906,14 @@ class BadgeStudio {
     this.emitRaw({ finished: { job: job.id, kind: 'merits', title, id, quiet: false } });
   }
 
-  // ---- 问问这一年 ----
+  // ---- 问问这一年（多轮全年记忆搜索引擎 + FTS5 全文索引 + 群聊接入 + 原文下钻） ----
   qaView(snap) {
     if (this.checking || this.service.archive.owner() !== snap.owner) return [];
-    const scope = scopeOf(snap);
-    return this.load(snap.owner).qa.filter(p => p.scope === scope).slice(0, 10).map(({ scope, ...p }) => p);
+    const scope = scopeOf(snap), allowGroups = this.groupsAllowed();
+    return this.load(snap.owner).qa
+      .filter(p => p.scope === scope && (allowGroups || !(p.hitGroups > 0)))
+      .slice(0, 10)
+      .map(({ scope, ...p }) => p);
   }
   qaNeed(who) {
     const snap = this.importNeed(who);
@@ -685,10 +934,55 @@ class BadgeStudio {
     try { this.save(); } catch { s.qa = before; throw fail('删除未成功，请稍后重试。'); }
     this.emit();
   }
+  qaHistoryFor(owner, threadId, explicitHistory, currentScope = '') {
+    if (Array.isArray(explicitHistory) && explicitHistory.length) {
+      return explicitHistory.slice(-4).map(h => ({ question: clean(h?.question).slice(0, 300), answer: clean(h?.answer).slice(0, 500) })).filter(h => h.question && h.answer);
+    }
+    if (!threadId || typeof threadId !== 'string') return [];
+    const s = this.load(owner);
+    const allowGroups = this.groupsAllowed();
+    return (s.qa || [])
+      .filter(p => (!currentScope || p.scope === currentScope) && (allowGroups || !(p.hitGroups > 0)) && (p.threadId === threadId || p.id === threadId))
+      .sort((a, b) => a.at - b.at)
+      .slice(-4)
+      .map(p => ({ question: p.question, answer: p.answer }));
+  }
+  normalizeQaFilter({ scope = 'all', month = 0, peer = '', groups = null } = {}) {
+    const safeScope = ['all', 'private', 'group'].includes(scope) ? scope : 'all';
+    const m = Number(month);
+    const safeMonth = Number.isInteger(m) && m >= 1 && m <= 12 ? m : 0;
+    const safePeer = clean(peer).slice(0, 40);
+    const safeGroups = Array.isArray(groups) ? [...new Set(groups.map(String).filter(id => Identity.safeAccount(id)))].slice(0, 20) : null;
+    return { scope: safeScope, month: safeMonth, peer: safePeer, groups: safeGroups };
+  }
   async qaMaterial(job) {
     this.alive(job);
-    const { owner, question } = job, signal = job.abort.signal, now = this.now();
-    const { settings } = snapshot(this.service, owner);
+    const { owner, question, year } = job, signal = job.abort.signal, now = this.now();
+    const snap = snapshot(this.service, owner);
+    const { settings } = snap;
+    const effSettings = this.indexSettings(snap);
+    const filter = this.normalizeQaFilter(job);
+    const history = Array.isArray(job.history) ? job.history : [];
+
+    // RB-1 优先走本机 SQLite FTS5 全文索引，并缓存检索结果让 previewQa 与 runQa 复用同一次查询
+    if (!this.customAnalyze && this.badgeIndex?.isSupported?.()) {
+      const synced = this.syncBadgeIndex(owner, effSettings, year, signal);
+      this.alive(job);
+      if (synced.ok) {
+        const cacheKey = h16(JSON.stringify([owner, year, job.fingerprint, effSettings.collectGroups, synced.syncSig, question, filter, history.map(h => h.question)]));
+        const cached = this.qaMatCache.get(cacheKey);
+        if (cached) return cached;
+        const mat = this.badgeIndex.searchQa({
+          owner, year, settings: effSettings, question,
+          scope: filter.scope, month: filter.month, peer: filter.peer, groups: filter.groups, history,
+        });
+        if (this.qaMatCache.size >= 16) this.qaMatCache.delete(this.qaMatCache.keys().next().value);
+        this.qaMatCache.set(cacheKey, mat);
+        return mat;
+      }
+    }
+
+    // 优雅降级路径（node:sqlite 不可用或测试注入自定义 analyze 时）
     const people = [], accounts = [], samples = [], seen = new Set();
     let usedImports = false;
     const archive = this.service.archive;
@@ -710,76 +1004,83 @@ class BadgeStudio {
     let indexes;
     try {
       indexes = this.meritIndexes(owner);
-      const eligible = await collect('');
-      // 年度总览仅返回前十位的片段。其余私聊排除本人/系统号/忽略/同号重复导入后，优先补查问题点名伙伴与高频前 30 位。
-      if (eligible > seen.size) {
-        const imports = archive.imports?.(), imported = Object.entries(indexes[1]?.convs || {});
-        const exclude = require('./annual-badges').exclusion(settings);
-        const qLower = question.normalize('NFKC').toLowerCase();
-        const extra = new Map();
-        const seenList = () => [...seen];
-        for (const idx of indexes) {
-          for (const [id, m] of Object.entries(idx.convs || {})) {
-            if (m?.group !== false || seen.has(id) || sameAccount(id, owner) ||
-                settings.extraIds?.some(x => sameAccount(id, x)) ||
-                exclude({ id, name: m.name, alias: idx.names?.[id] }) ||
-                seenList().some(k => sameId(k, id))) continue;
-            const prev = extra.get(id) || { id, count: 0, named: false };
-            prev.count += m.count || m.rows || 0;
-            const names = [m.name, idx.names?.[id], ...(m.names || [])].filter(Boolean);
-            const matched = names.some(n => {
-              const raw = String(n).normalize('NFKC').trim().toLowerCase();
-              const short = Identity.cleanSeedName(raw, id).split(/[（(【]/)[0].trim();
-              return [raw, short].some(t => Array.from(t).length >= 2 && qLower.includes(t));
-            });
-            if (matched) prev.named = true;
-            extra.set(id, prev);
+      if (filter.scope !== 'group') {
+        const eligible = await collect('');
+        if (eligible > seen.size) {
+          const imports = archive.imports?.(), imported = Object.entries(indexes[1]?.convs || {});
+          const exclude = require('./annual-badges').exclusion(settings);
+          const qLower = question.normalize('NFKC').toLowerCase();
+          const extra = new Map();
+          const seenList = () => [...seen];
+          for (const idx of indexes) {
+            for (const [id, m] of Object.entries(idx.convs || {})) {
+              if (m?.group !== false || seen.has(id) || sameAccount(id, owner) ||
+                  settings.extraIds?.some(x => sameAccount(id, x)) ||
+                  exclude({ id, name: m.name, alias: idx.names?.[id] }) ||
+                  seenList().some(k => sameId(k, id))) continue;
+              const prev = extra.get(id) || { id, count: 0, named: false };
+              prev.count += m.count || m.rows || 0;
+              const names = [m.name, idx.names?.[id], ...(m.names || [])].filter(Boolean);
+              const matched = names.some(n => {
+                const raw = String(n).normalize('NFKC').trim().toLowerCase();
+                const short = Identity.cleanSeedName(raw, id).split(/[（(【]/)[0].trim();
+                return [raw, short].some(t => Array.from(t).length >= 2 && qLower.includes(t));
+              });
+              if (matched) prev.named = true;
+              extra.set(id, prev);
+            }
           }
-        }
-        const ranked = [...extra.values()].sort((a, b) => Number(b.named) - Number(a.named) || b.count - a.count);
-        let extraDone = 0, attempts = 0;
-        for (const item of ranked) {
-          if (seen.size >= eligible) break;
-          if (!item.named && (extraDone >= 30 || attempts >= 60)) break;
-          if (seen.has(item.id) || seenList().some(k => sameId(k, item.id))) continue;
-          const id = item.id, before = seen.size;
-          attempts++;
-          // 单人补查只传可能同号的导入索引，避免逐人反复合并整张导入表。最终归属仍由分析器核对。
-          if (!imported.length) { await collect(id); }
-          else {
-            const convs = Object.fromEntries(imported.filter(([key]) => sameId(key, id)));
-            const subset = Object.create(imports, { loadIndex: { value: () => ({ ...indexes[1], convs }) } });
-            await collect(id, Object.create(archive, { imports: { value: () => subset } }));
+          const ranked = [...extra.values()].sort((a, b) => Number(b.named) - Number(a.named) || b.count - a.count);
+          let extraDone = 0, attempts = 0;
+          for (const item of ranked) {
+            if (seen.size >= eligible) break;
+            if (!item.named && (extraDone >= 30 || attempts >= 60)) break;
+            if (seen.has(item.id) || seenList().some(k => sameId(k, item.id))) continue;
+            const id = item.id, before = seen.size;
+            attempts++;
+            if (!imported.length) { await collect(id); }
+            else {
+              const convs = Object.fromEntries(imported.filter(([key]) => sameId(key, id)));
+              const subset = Object.create(imports, { loadIndex: { value: () => ({ ...indexes[1], convs }) } });
+              await collect(id, Object.create(archive, { imports: { value: () => subset } }));
+            }
+            if (seen.size > before) extraDone++;
           }
-          if (seen.size > before) extraDone++;
         }
       }
     } catch (e) {
       this.alive(job);
       if (e?.code !== 'ENOENT' || seen.size) throw fail('没能读完本机私聊档案，请稍后重试。');
     }
-    const mat = Qa.searchMaterial(samples, question, { people, accounts, indexes, ignored: settings.ignoreConversations });
+    const mat = Qa.searchMaterial(samples, question, { people, accounts, indexes, ignored: settings.ignoreConversations, month: filter.month, peer: filter.peer, history });
     return { ...mat, usedImports };
   }
-  async previewQa({ who, question }) {
-    const { owner, fingerprint } = this.qaNeed(who), year = season(this.now(), this.env).year;
+  async previewQa({ who, question, scope, month, peer, groups, threadId, history }) {
+    const snap = this.qaNeed(who), { owner, fingerprint } = snap, year = season(this.now(), this.env).year;
     const q = Qa.checkQuestion(question);
-    const { hitSegs, hitPeers, chars, usedImports, text } = await this.qaMaterial({
-      kind: 'qa', owner, fingerprint, year, question: q, abort: new AbortController(),
+    const filter = this.normalizeQaFilter({ scope, month, peer, groups });
+    const hist = this.qaHistoryFor(owner, threadId, history, scopeOf(snap));
+    const { hitSegs, hitPeers, hitGroups = 0, chars, usedImports, text } = await this.qaMaterial({
+      kind: 'qa', owner, fingerprint, year, collectGroups: this.groupsAllowed(), question: q, ...filter, history: hist, abort: new AbortController(),
     });
     // 不缓存原文。模型确认框打开期间范围若变化，不把新片段当成已确认的内容发出。
-    this.qaPreview = { key: h16([owner, q]), digest: h16([year, fingerprint, usedImports, text]) };
-    return { ok: true, hitSegs, hitPeers, chars, usedImports };
+    this.qaPreview = { key: h16(JSON.stringify([owner, q, filter, threadId || ''])), digest: h16([year, fingerprint, usedImports, text]) };
+    return { ok: true, hitSegs, hitPeers, ...(hitGroups ? { hitGroups } : {}), chars, usedImports };
   }
-  startQa({ who, question, choice }) {
-    const { owner, fingerprint } = this.qaNeed(who), q = Qa.checkQuestion(question);
+  startQa({ who, question, choice, scope, month, peer, groups, threadId = '', history }) {
+    const snap = this.qaNeed(who), { owner, fingerprint } = snap, q = Qa.checkQuestion(question);
     if (!Local.isLocal(choice) && (!choice?.model || !require('./annual-badges-agent').validChoice(choice))) throw fail('请先明确选择可用的模型。');
     const same = j => j.kind === 'qa' && j.owner === owner;
     if (this.jobs.some(j => same(j) && ['queued', 'running'].includes(j.state))) throw fail('正在回答上一个问题，请等它完成或先取消。');
     if (this.jobs.filter(j => j.state === 'queued').length >= MAX_QUEUE) throw fail('排队的任务太多，请稍后再试。');
+    const filter = this.normalizeQaFilter({ scope, month, peer, groups });
+    const safeThread = typeof threadId === 'string' && threadId.trim() ? clean(threadId).slice(0, 48) : 't:' + randomUUID().slice(0, 8);
+    const hist = this.qaHistoryFor(owner, typeof threadId === 'string' ? threadId.trim() : '', history, scopeOf(snap));
     const job = { id: randomUUID(), kind: 'qa', title: '问问这一年', question: q, owner, fingerprint,
+      collectGroups: this.groupsAllowed(), ...filter, threadId: safeThread, history: hist,
       year: season(this.now(), this.env).year, state: 'queued', step: 'queued', chars: 0, error: '', log: [], abort: new AbortController() };
-    if (this.qaPreview?.key === h16([owner, q])) job.digest = this.qaPreview.digest;
+    const prevKey = h16(JSON.stringify([owner, q, filter, typeof threadId === 'string' ? threadId.trim() : '']));
+    if (this.qaPreview?.key === prevKey) job.digest = this.qaPreview.digest;
     job.writer = this.writerFor(job, choice);
     if (job.writer?.blocked || (!job.writer?.local && !job.writer?.chat)) throw fail(job.writer?.blocked || '所选模型现在不可用，请重新选择。');
     job.agent = job.writer.label;
@@ -793,21 +1094,30 @@ class BadgeStudio {
     const { owner, year, question, agent, title } = job, signal = job.abort.signal;
     const check = () => this.alive(job);
     this.step(job, 'local');
+    await Promise.resolve();
     const mat = await this.qaMaterial(job);
     check();
-    const { hitSegs, hitPeers, usedImports } = mat;
+    const { hitSegs, hitPeers, hitGroups = 0, usedImports } = mat;
     if (!hitSegs) throw fail('本机记录里暂未找到相关片段，换个关键词再试。');
     if (job.digest && job.digest !== h16([year, job.fingerprint, usedImports, mat.text]))
       throw fail('本机记录有变化，请重新确认发送范围。');
-    this.note(job, '本机选取 ' + hitPeers + ' 位伙伴的 ' + hitSegs + ' 段私聊。');
+    this.note(job, '本机选取 ' + hitPeers + ' 个会话' + (hitGroups ? `（含 ${hitGroups} 个群聊）` : '') + '的 ' + hitSegs + ' 段记录。');
     if (!job.writer.local) this.step(job, 'model');
-    const draft = job.writer.local ? Local.qa(mat) : await Qa.writeQa({ year, question }, mat, { writer: job.writer, signal, check,
+    const draft = job.writer.local ? Local.qa(mat) : await Qa.writeQa({ year, question, history: job.history }, mat, { writer: job.writer, signal, check,
       onText: t => { if (!signal.aborted) { job.chars += String(t || '').length; this.emit(); } },
       verify: () => this.step(job, 'verify') });
     check();
     const s = this.load(owner), before = s.qa, id = 'qa:' + randomUUID(), at = this.now();
-    const record = { id, at, question, agent, scope: scopeOf(snapshot(this.service, owner)), usedImports, hitSegs, hitPeers, ...draft,
-      caveat: '仅基于本机命中的 ' + hitSegs + ' 段私聊抽样回答，未覆盖全部对话与群聊。' };
+    const usedRefs = new Set((draft.points || []).flatMap(pt => pt.refs || []));
+    const refMap = this.pickRefMap(mat.refMeta, usedRefs);
+    const caveat = hitGroups
+      ? `基于本机命中的 ${hitSegs} 段记录（含 ${hitGroups} 个群聊）回答。`
+      : '基于本机命中的 ' + hitSegs + ' 段私聊记录回答。';
+    const record = { id, at, question, agent, scope: scopeOf(snapshot(this.service, owner)), usedImports, hitSegs, hitPeers,
+      ...(hitGroups ? { hitGroups } : {}),
+      ...(job.threadId ? { threadId: job.threadId } : {}),
+      ...(refMap ? { refMap } : {}),
+      ...draft, caveat };
     s.qa = [record, ...before].sort((a, b) => b.at - a.at).slice(0, 10);
     try { this.save(); } catch { s.qa = before; throw fail('回答没能保存，请检查磁盘空间后重试。'); }
     this.step(job, 'done');
@@ -815,7 +1125,7 @@ class BadgeStudio {
     this.emitRaw({ finished: { job: job.id, kind: 'qa', title, id, quiet: false } });
   }
 
-  start({ kind = 'top', account = '', name = '', group = false, model = true, choice, showDept = true, keep = false, full = false, quiet = false, localOnly = false, who } = {}) {
+  start({ kind = 'top', account = '', name = '', group = false, model = true, choice, showDept = true, keep = false, full = false, quiet = false, localOnly = false, resume = false, aiGroup = false, who } = {}) {
     if (Local.isLocal(choice)) { localOnly = true; full = false; showDept = false; keep = false; }
     else if (localOnly) { model = false; full = false; showDept = false; }
     if (kind === 'qa') throw fail('请从「问问这一年」提问。');
@@ -827,13 +1137,15 @@ class BadgeStudio {
       if (!Identity.safeAccount(account)) throw fail('没认出这个人，请从搜索结果里选一位');
       if (!group && sameAccount(account, snap.owner)) throw fail('这是你自己。想看自己，去「我的画像」');
     }
+    // 放开群聊 AI 分析：显式传了模型选择（choice）或 aiGroup=true 时允许群聊走 AI 总结；未指定时保持轻量本机统计
+    const useModel = group ? (kind === 'person' && !!model && !Local.isLocal(choice) && (choice !== undefined || aiGroup === true)) : !!model;
     const live = this.jobs.find(j => ['queued', 'running'].includes(j.state) && j.owner === snap.owner && j.kind === kind && (kind === 'top' || (!!j.group === !!group && (group ? j.account === account : sameAccount(j.account, account)))));
     if (live) {
-      if (choice !== undefined && model && !group) throw fail('这份分析正在进行。等它结束，或先取消，再用所选模型生成。');
+      if (choice !== undefined && useModel) throw fail('这份分析正在进行。等它结束，或先取消，再用所选模型生成。');
       return this.view(live);
     }
     if (this.jobs.filter(j => j.state === 'queued').length >= MAX_QUEUE) throw fail('排队的已经有 ' + MAX_QUEUE + ' 位，等前面的做完再加');
-    const job = { id: randomUUID(), kind, account, name: clean(name), title, localOnly, group: kind === 'person' && !!group, model: model && !group, // 群聊只在本机数，不发给模型
+    const job = { id: randomUUID(), kind, account, name: clean(name), title, localOnly, group: kind === 'person' && !!group, collectGroups: this.groupsAllowed(), model: useModel, resume: kind === 'top' && !!resume,
       showDept, keep, quiet, full: kind === 'person' && full && this.autoExportOn() && (!group || this.groupOn()), owner: snap.owner, fingerprint: snap.fingerprint, state: 'queued', step: 'queued',
       done: 0, total: 0, people: [], log: [], createdAt: this.now(), abort: new AbortController() };
     if (job.model && choice !== undefined) {
@@ -863,7 +1175,7 @@ class BadgeStudio {
     this.jobs = this.jobs.filter(j => j !== job);
     this.emit();
   }
-  close() { this.closed = true; this.historyTask?.abort(); for (const j of this.jobs) j.abort.abort(); clearTimeout(this.timer); this.exporter?.close(); this.letter?.close(); }
+  close() { this.closed = true; this.historyTask?.abort(); for (const j of this.jobs) j.abort.abort(); clearTimeout(this.timer); this.exporter?.close(); this.letter?.close(); this.badgeIndex?.closeAll?.(); }
   note(job, text) { job.log.push({ at: this.now(), text }); if (job.log.length > 40) job.log.shift(); this.emit(); }
   writerFor(job, choice) {
     if (Local.isLocal(choice)) return Local.local;
@@ -878,10 +1190,13 @@ class BadgeStudio {
     if (!owner) throw fail('WeLink 一直没连上，分析先停下了，连上后再试');
     if (owner !== job.owner) throw fail('WeLink 换了账号，这次分析已停下');
     if (localWriting(job)) {
-      if (this.service.archive.owner() !== owner || !this.relayOwnerOk(owner)) throw fail('WeLink 换了账号，已停止' + ({ merits: '整理', story: '写故事', greetings: '写祝福', qa: '回答' })[job.kind] + '。');
+      if (this.service.archive.owner() !== owner || !this.relayOwnerOk(owner)) throw fail('WeLink 换了账号，已停止' + ({ merits: '整理', story: '写故事', greetings: '写祝福', qa: '回答', 'regen-card': '重生成', 'regen-merit': '重写战功' })[job.kind] + '。');
       if (season(this.now(), this.env).year !== job.year) throw fail('年度已变化，请重新生成。');
     }
     if (snapshot(this.service, job.owner)?.fingerprint !== job.fingerprint) throw fail('忽略名单或归档设置刚改过，请重新生成');
+    if ((job.kind === 'merits' || job.kind === 'qa' || job.kind === 'regen-merit' || job.group) && job.collectGroups && !this.groupsAllowed()) {
+      throw fail('助理设置已关闭群聊收集，本次分析已停下。');
+    }
   }
   async pump() {
     if (this.running) return;
@@ -912,6 +1227,8 @@ class BadgeStudio {
     if (job.kind === 'merits') return this.runMerits(job);
     if (job.kind === 'story') return this.runStory(job);
     if (job.kind === 'greetings') return this.runGreetings(job);
+    if (job.kind === 'regen-card') return this.runRegenCard(job);
+    if (job.kind === 'regen-merit') return this.runRegenMerit(job);
     const { archive } = this.service, signal = job.abort.signal, single = job.kind === 'person';
     let only = '';
     this.alive(job); // 排队期间可能已换号、退出或改了忽略名单
@@ -931,7 +1248,7 @@ class BadgeStudio {
     this.alive(job);
     let materials = [], accounts = [];
     const { settings } = snapshot(this.service, job.owner);
-    const result = job.group ? await require('./annual-badges-group').analyzeGroup(archive, job.owner, settings, { id: only, name: job.name === only ? '' : job.name, now: this.now(), signal, onProgress: (n, total, messages) => { Object.assign(job, { conv: n, convs: total, messages }); this.emit(); } })
+    const result = job.group ? await require('./annual-badges-group').analyzeGroup(archive, job.owner, settings, { id: only, name: job.name === only ? '' : job.name, now: this.now(), signal, onSamples: job.model ? rows => { materials = rows; } : undefined, onProgress: (n, total, messages) => { Object.assign(job, { conv: n, convs: total, messages }); this.emit(); } })
       : await this.analyze(archive, job.owner, settings, { now: this.now(), signal, only,
       onSamples: job.model ? rows => { materials = rows; } : undefined, onAccounts: ids => { accounts = ids; },
       onProgress: (n, total, messages) => { Object.assign(job, { conv: n, convs: total, messages }); this.emit(); } });
@@ -940,7 +1257,7 @@ class BadgeStudio {
     if (result.empty) throw fail(single ? (result.excluded?.ignored ? `${job.title} 在你的忽略名单里，去助理设置里取消忽略后再试`
       : job.group ? `本机没有「${job.title}」今年的记录${job.yearWhy ? '，全年的也没取到：' + job.yearWhy : ''}` : job.yearWhy ? `近几个月和 ${job.title} 没有私聊，全年的也没取到：${job.yearWhy}` : `今年和 ${job.title} 还没有能统计的私聊`) : '今年还没有能统计的私聊。请点「一键获取全年记录」或「手动导入」，也可以检查忽略名单。');
     this.note(job, single ? `读到 ${result.scope.messages.toLocaleString('en-US')} 条${job.group ? '群消息' : '私聊'}` : `读完 ${result.scope.convs} 个私聊、${result.scope.messages.toLocaleString('en-US')} 条消息，选出最常聊的 ${result.people.length} 位`);
-    job.people = result.people.map((p, i) => ({ i, name: p.name || (single ? job.title : ''), n: p.n, tag: '', state: job.model ? 'queued' : 'local' }));
+    job.people = result.people.map((p, i) => ({ i, name: p.name || (single ? job.title : ''), n: p.n, tag: '', relation: '', state: job.model ? 'queued' : 'local' }));
     if (job.group) { accounts = [only]; if (result.group.title) job.title = result.group.title.slice(0, 24); }
     // 部门与级别只在本机合并，不交给模型。
     const dept = job.showDept && !job.group && typeof this.service.welink === 'function'
@@ -956,16 +1273,67 @@ class BadgeStudio {
       job.agent = agent.label;
       this.step(job, 'model');
       const issues = new Set();
+      // RB-2 断点续跑：resume=true 时，从本机已落盘的 partial/checkpoint 中恢复同一账号顺序下已完成的伙伴卡，跳过重复调用
+      const storeBefore = this.load(job.owner);
+      const currentScope = scopeOf(snapshot(this.service, job.owner));
+      const low = a => String(a || '').toLowerCase();
+      const hadCompleteTop = !single && !!(storeBefore.top && !storeBefore.top.partial && storeBefore.top.agent && !storeBefore.top.result?.retryableCount);
+      let existingCards = null;
+      if (!single && job.resume) {
+        const srcTop = (storeBefore.topCheckpoint?.scope === currentScope ? storeBefore.topCheckpoint : null) ||
+          (storeBefore.top?.scope === currentScope ? storeBefore.top : null);
+        if (srcTop?.accounts?.length && srcTop.result?.people?.length) {
+          const byId = new Map(srcTop.accounts.map((a, idx) => [low(a), srcTop.result.people[idx]]));
+          const matched = accounts.map(a => {
+            const c = byId.get(low(a));
+            return c && c.relation && !c.local ? c : null;
+          });
+          if (matched.some(Boolean)) existingCards = matched;
+        }
+      }
+      const checkpointResult = !single ? structuredClone(result) : null;
+      if (checkpointResult && existingCards) {
+        existingCards.forEach((c, idx) => {
+          if (c) checkpointResult.people[idx] = { ...checkpointResult.people[idx], ...c, tag: c.tag || checkpointResult.people[idx].tag, story: c.relation };
+        });
+      }
+      const persistCardProgress = (k, card) => {
+        if (single || !checkpointResult || !card || card.local || !card.relation) return;
+        try {
+          this.alive(job);
+          const mergedPerson = { ...checkpointResult.people[k], ...card, tag: card.tag || checkpointResult.people[k].tag, story: card.relation };
+          delete mergedPerson.local;
+          delete mergedPerson.retryable;
+          delete mergedPerson.retryReason;
+          checkpointResult.people[k] = mergedPerson;
+          if (job.draft?.result?.people?.[k]) job.draft.result.people[k] = structuredClone(mergedPerson);
+          const st = this.load(job.owner);
+          const snapshotObj = {
+            at: this.now(), agent: job.agent || agent.label, accounts: [...accounts], scope: currentScope,
+            partial: true, result: structuredClone(checkpointResult),
+          };
+          if (hadCompleteTop) st.topCheckpoint = snapshotObj;
+          else st.top = snapshotObj;
+          this.save();
+        } catch { /* 账号变化或写盘失败交由主流程兜底 */ }
+      };
       const extra = await this.enrich(result, materials, { signal, issues, chat: agent.chat, limits: agent.limits, agent: agent.label === 'CodeAgent' ? undefined : agent.label, self: !single,
+        existingCards, retryDelayMs: this.retryDelayMs,
         check: () => this.alive(job),
         progress: (step, done, total) => { if (total) Object.assign(job, { done, total }); this.step(job, step === 'self' ? 'self' : 'model'); this.emit(); },
         onPerson: (k, x) => {
           const row = job.people[k]; if (!row) return;
           const before = row.state;
           row.state = x.state; if (x.chars != null) row.chars = x.chars;
+          if (x.retrying) row.retrying = x.retrying; else delete row.retrying;
           if (x.card?.tag) row.tag = x.card.tag;
+          if (x.card?.relation) row.relation = x.card.relation;
           if (x.state === 'running' && before !== 'running') this.note(job, `正在读和${row.name || '第 ' + (k + 1) + ' 位伙伴'}的 ${materials[k]?.segs?.length || 0} 段对话`);
-          if (x.state === 'done') this.note(job, `${row.name || '第 ' + (k + 1) + ' 位伙伴'}：${row.tag ? '「' + row.tag + '」' : '写好了'}`);
+          if (x.retrying) this.note(job, `${row.name || '第 ' + (k + 1) + ' 位伙伴'}遇${x.retrying === 'rate' ? '限流' : '超时'}，退避重试中`);
+          if (x.state === 'done') {
+            this.note(job, `${row.name || '第 ' + (k + 1) + ' 位伙伴'}：${row.tag ? '「' + row.tag + '」' : '写好了'}${x.resumed ? '（断点复用）' : ''}`);
+            if (!x.resumed) persistCardProgress(k, x.card);
+          }
           this.emit();
         } });
       this.alive(job);
@@ -997,12 +1365,372 @@ class BadgeStudio {
       result.people.forEach((p, i) => { const o = byId.get(low(accounts[i])); if (!o?.relation) return; moved++; for (const k of WRITTEN) if (o[k] !== undefined) p[k] = o[k]; });
       // 画像里的依据按名次指人：名次一个没变才能留
       if (moved && old.result.self && accounts.length === old.accounts.length && accounts.every((a, i) => low(a) === low(old.accounts[i]))) result.self = old.result.self;
-      s.top = { at, agent: job.agent || (moved ? old.agent : ''), accounts, scope: scopeOf(snapshot(this.service, job.owner)), result };
+      const stillPartial = !!(result.retryableCount > 0 || (job.model && result.people.some(p => p.local) && result.people.some(p => !p.local)));
+      delete s.topCheckpoint;
+      s.top = { at, agent: job.agent || (moved ? old.agent : ''), accounts, scope: scopeOf(snapshot(this.service, job.owner)), ...(stillPartial ? { partial: true } : {}), result };
     }
     this.save();
     this.step(job, 'done');
     this.jobs = this.jobs.filter(j => j !== job); // 做完就看结果，进展明细不留
     this.emitRaw({ finished: { job: job.id, kind: job.kind, title: job.title, id: job.resultId || 'top', fallback: result.fallback || '', quiet: !!job.quiet } });
+  }
+
+  // ---- UI-4：行内编辑 + 单卡独立重生成 ----
+  editItem({ who, kind, id = '', index = -1, account = '', style = '', occasion = '', tone = '', patch = {} } = {}) {
+    const snap = this.importNeed(who);
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw fail('请提供要修改的内容。');
+    const AB = require('./annual-badges');
+    const sanitize = (v, max) => {
+      if (typeof v !== 'string') return undefined;
+      const cleaned = AB.maskSecrets(v.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u202a-\u202e\u2066-\u2069]/g, '').trim());
+      return Array.from(cleaned).slice(0, max).join('');
+    };
+    const s = this.load(snap.owner);
+    const snapshotBefore = structuredClone(s);
+    const bumpAt = prev => Math.max(this.now(), (prev || 0) + 1);
+    let nextAt = this.now();
+
+    if (kind === 'top-person') {
+      const idx = Number(index);
+      const p = s.top?.result?.people?.[idx];
+      if (!p) throw fail('找不到对应的十佳伙伴卡。');
+      const tag = sanitize(patch.tag, 20);
+      const story = sanitize(patch.story ?? patch.relation, 120);
+      const pattern = sanitize(patch.pattern, 120);
+      const moment = sanitize(patch.moment, 160);
+      if (tag) p.tag = tag;
+      if (story) { p.story = story; if (p.relation !== undefined || patch.relation !== undefined) p.relation = story; }
+      if (pattern !== undefined) p.pattern = pattern;
+      if (moment !== undefined) p.moment = moment ? { ...(typeof p.moment === 'object' ? p.moment : {}), retell: moment } : undefined;
+      p.edited = true;
+      nextAt = s.top.at = bumpAt(s.top.at);
+    } else if (kind === 'person') {
+      const entry = s.people.find(x => x.id === id);
+      const p = entry?.result?.people?.[0];
+      if (!p) throw fail('找不到对应的伙伴卡片。');
+      const tag = sanitize(patch.tag, 20);
+      const story = sanitize(patch.story ?? patch.relation, 120);
+      const pattern = sanitize(patch.pattern, 120);
+      const moment = sanitize(patch.moment, 160);
+      if (tag) p.tag = tag;
+      if (story) { p.story = story; if (p.relation !== undefined || patch.relation !== undefined) p.relation = story; }
+      if (pattern !== undefined) p.pattern = pattern;
+      if (moment !== undefined) p.moment = moment ? { ...(typeof p.moment === 'object' ? p.moment : {}), retell: moment } : undefined;
+      p.edited = true;
+      nextAt = entry.at = bumpAt(entry.at);
+    } else if (kind === 'merits') {
+      if (!s.merits) throw fail('还没有已保存的述职素材。');
+      if (patch.summary !== undefined) {
+        const sum = sanitize(patch.summary, 600);
+        if (!sum) throw fail('年度亮点总述不能为空。');
+        s.merits.summary = sum;
+      }
+      if (index !== undefined && index !== null && Number(index) >= 0) {
+        const item = s.merits.items?.[Number(index)];
+        if (!item) throw fail('找不到对应的述职条目。');
+        const title = sanitize(patch.title, 80);
+        const context = sanitize(patch.context, 400);
+        const action = sanitize(patch.action, 500);
+        const evidence = sanitize(patch.evidence, 400);
+        const verifyNote = sanitize(patch.verifyNote, 200);
+        if (title !== undefined) { if (!title) throw fail('标题不能为空。'); item.title = title; }
+        if (context !== undefined) item.context = context;
+        if (action !== undefined) { if (!action) throw fail('动作描述不能为空。'); item.action = action; }
+        if (evidence !== undefined) item.evidence = evidence;
+        if (verifyNote !== undefined) item.verifyNote = verifyNote;
+        if (patch.category && ['breakthrough', 'expertise', 'enablement'].includes(patch.category)) item.category = patch.category;
+        item.edited = true;
+      }
+      nextAt = s.merits.at = bumpAt(s.merits.at);
+      s.lastMeritsAt = nextAt;
+    } else if (kind === 'story') {
+      const target = s.stories.find(st => (id && st.id === id) || (norm(st.account) === norm(account) && st.style === style));
+      if (!target) throw fail('找不到对应的双人故事。');
+      const title = sanitize(patch.title, 50);
+      if (title !== undefined) { if (!title) throw fail('故事标题不能为空。'); target.title = title; }
+      if (Array.isArray(patch.paragraphs) && patch.paragraphs.length) {
+        target.paragraphs = target.paragraphs.map((p, i) => {
+          const text = sanitize(patch.paragraphs[i], 1400);
+          return text ? { ...p, text } : p;
+        });
+      }
+      if (patch.awardTitle !== undefined || patch.awardText !== undefined) {
+        const atTitle = sanitize(patch.awardTitle ?? target.award?.title, 30);
+        const atText = sanitize(patch.awardText ?? target.award?.text, 140);
+        if (atTitle && atText) target.award = { title: atTitle, text: atText };
+      }
+      if (patch.wish !== undefined) {
+        const wish = sanitize(patch.wish, 300);
+        target.wish = wish || null;
+      }
+      target.edited = true;
+      nextAt = target.at = bumpAt(target.at);
+      s.lastStoryAt = nextAt;
+    } else if (kind === 'greeting') {
+      const target = s.greetings.find(g => (id && g.id === id) || (norm(g.account) === norm(account) && g.occasion === occasion && g.tone === tone));
+      if (!target) throw fail('找不到对应的祝福卡片。');
+      const hook = sanitize(patch.hook, 48);
+      const text = sanitize(patch.text, 360);
+      if (hook !== undefined) target.hook = hook;
+      if (text !== undefined) { if (Array.from(text).length < 6) throw fail('祝福正文太短。'); target.text = text; }
+      target.edited = true;
+      nextAt = target.at = bumpAt(target.at);
+      s.lastGreetingAt = nextAt;
+    } else {
+      throw fail('不支持编辑这种卡片类型。');
+    }
+
+    try { this.save(); } catch { Object.assign(s, snapshotBefore); throw fail('保存修改失败，请检查磁盘空间后重试。'); }
+    this.seen = null;
+    this.emit();
+    return { ok: true, at: nextAt };
+  }
+
+  regenerateTopCard({ who, index, choice }) {
+    const snap = this.importNeed(who);
+    const s = this.load(snap.owner);
+    const idx = Number(index);
+    if (!s.top || !Number.isInteger(idx) || idx < 0 || idx >= (s.top.result?.people?.length || 0)) {
+      throw fail('找不到要重生成的十佳伙伴卡。');
+    }
+    const account = s.top.accounts?.[idx];
+    if (!account || !Identity.safeAccount(account)) throw fail('该卡片缺少账号信息，请先重新统计十佳。');
+    if (!Local.isLocal(choice) && choice !== undefined && (!choice?.model || !require('./annual-badges-agent').validChoice(choice))) {
+      throw fail('请先明确选择可用的模型。');
+    }
+    const same = j => j.kind === 'regen-card' && j.owner === snap.owner && j.index === idx;
+    if (this.jobs.some(j => same(j) && ['queued', 'running'].includes(j.state))) throw fail('正在重生成这张伙伴卡，请稍候。');
+    if (this.jobs.filter(j => j.state === 'queued').length >= MAX_QUEUE) throw fail('排队的任务太多，请稍后再试。');
+    const personName = s.top.result.people[idx]?.name || account;
+    const job = { id: randomUUID(), kind: 'regen-card', index: idx, account, title: '重生成：' + personName,
+      owner: snap.owner, year: season(this.now(), this.env).year, fingerprint: snap.fingerprint,
+      state: 'queued', step: 'queued', chars: 0, error: '', log: [], abort: new AbortController() };
+    job.writer = this.writerFor(job, choice);
+    if (job.writer?.blocked || (!job.writer?.local && !job.writer?.chat)) throw fail(job.writer?.blocked || '所选模型现在不可用，请重新选择。');
+    job.agent = job.writer.label;
+    this.jobs = this.jobs.filter(j => !same(j));
+    this.jobs.push(job); this.emit();
+    const queued = this.view(job);
+    void this.pump();
+    return queued;
+  }
+
+  async runRegenCard(job) {
+    const { owner, index, account, agent, title } = job, signal = job.abort.signal;
+    const check = () => this.alive(job);
+    this.step(job, 'local');
+    check();
+    const { settings } = snapshot(this.service, owner);
+    let samples = [];
+    const result = await this.analyze(this.service.archive, owner, settings, { now: this.now(), signal, only: account,
+      onSamples: rows => { samples = rows; } });
+    check();
+    if (result.empty || !samples?.length) throw fail('该伙伴本机对话太少，暂时无法重生成。');
+    if (job.writer.local) {
+      Local.cards(result, samples, false);
+    } else {
+      this.step(job, 'model');
+      const issues = new Set();
+      const extra = await this.enrich(result, samples, {
+        signal, issues, chat: job.writer.chat, limits: job.writer.limits,
+        agent: job.writer.label === 'CodeAgent' ? undefined : job.writer.label,
+        self: false, retryDelayMs: this.retryDelayMs, check,
+        progress: () => {},
+        onPerson: (_k, x) => { if (x.chars != null) { job.chars = x.chars; this.emit(); } },
+      });
+      check();
+      if (extra.fallback) throw fail(extra.fallback);
+      Object.assign(result, extra);
+    }
+    const updated = result.people?.[0];
+    if (!updated) throw fail('单卡重生成未返回有效内容，原卡片已保留。');
+    const s = this.load(owner);
+    if (!s.top?.result?.people?.[index] || norm(s.top.accounts?.[index]) !== norm(account)) {
+      throw fail('十佳榜单已变化，请刷新后重试。');
+    }
+    const prev = s.top.result.people[index];
+    const nextCard = { ...prev, ...updated, i: prev.i, ...(prev.dept ? { dept: prev.dept } : {}), ...(prev.level ? { level: prev.level } : {}) };
+    delete nextCard.edited;
+    if (!updated.local) { delete nextCard.local; delete nextCard.retryable; delete nextCard.retryReason; }
+    const beforePeople = [...s.top.result.people];
+    const beforeAt = s.top.at;
+    const beforePartial = s.top.partial;
+    const beforeRetryableCount = s.top.result.retryableCount;
+    s.top.result.people[index] = nextCard;
+    const retryableLeft = s.top.result.people.filter(p => p.retryable).length;
+    const incomplete = s.top.result.people.some(p => !p.relation || p.local || p.retryable) || !s.top.result.self;
+    if (!incomplete) delete s.top.partial;
+    else if (beforePartial) s.top.partial = true;
+    if (retryableLeft > 0) s.top.result.retryableCount = retryableLeft;
+    else delete s.top.result.retryableCount;
+    s.top.agent = agent || s.top.agent;
+    s.top.at = Math.max(this.now(), (s.top.at || 0) + 1);
+    try { this.save(); } catch {
+      s.top.result.people = beforePeople; s.top.at = beforeAt;
+      if (beforePartial) s.top.partial = beforePartial; else delete s.top.partial;
+      if (beforeRetryableCount) s.top.result.retryableCount = beforeRetryableCount; else delete s.top.result.retryableCount;
+      throw fail('保存单卡失败，请检查磁盘空间后重试。');
+    }
+    this.seen = null;
+    this.step(job, 'done');
+    this.jobs = this.jobs.filter(j => j !== job);
+    this.emitRaw({ finished: { job: job.id, kind: 'regen-card', title, index, id: 'top', quiet: false } });
+  }
+
+  regenerateMeritItem({ who, index, choice }) {
+    const snap = this.importNeed(who);
+    const s = this.load(snap.owner);
+    const idx = Number(index);
+    const item = s.merits?.items?.[idx];
+    if (!item) throw fail('找不到要重写的述职条目。');
+    if (Local.isLocal(choice) || !choice?.model || !require('./annual-badges-agent').validChoice(choice)) {
+      throw fail('单条战功重写请选择可用的 AI 模型。');
+    }
+    const same = j => j.kind === 'regen-merit' && j.owner === snap.owner && j.index === idx;
+    if (this.jobs.some(j => same(j) && ['queued', 'running'].includes(j.state))) throw fail('正在重写这条战功，请稍候。');
+    if (this.jobs.filter(j => j.state === 'queued').length >= MAX_QUEUE) throw fail('排队的任务太多，请稍后再试。');
+    const job = { id: randomUUID(), kind: 'regen-merit', index: idx, title: '重写战功：' + item.title,
+      owner: snap.owner, year: season(this.now(), this.env).year, fingerprint: snap.fingerprint,
+      collectGroups: this.groupsAllowed(), state: 'queued', step: 'queued', chars: 0, error: '', log: [], abort: new AbortController() };
+    job.writer = this.writerFor(job, choice);
+    if (job.writer?.blocked || !job.writer?.chat) throw fail(job.writer?.blocked || '所选模型现在不可用，请重新选择。');
+    job.agent = job.writer.label;
+    this.jobs = this.jobs.filter(j => !same(j));
+    this.jobs.push(job); this.emit();
+    const queued = this.view(job);
+    void this.pump();
+    return queued;
+  }
+
+  async runRegenMerit(job) {
+    const { owner, year, index, title } = job, signal = job.abort.signal;
+    const check = () => this.alive(job);
+    this.step(job, 'model');
+    check();
+    const snap = snapshot(this.service, owner);
+    const effSettings = this.indexSettings(snap);
+    const s = this.load(owner);
+    const item = s.merits?.items?.[index];
+    if (!item) throw fail('述职稿已变化，请刷新后重试。');
+    let contextText = '';
+    const refMap = s.merits?.refMap;
+    if (refMap && Array.isArray(item.refs) && this.badgeIndex?.isSupported?.()) {
+      const synced = this.syncBadgeIndex(owner, effSettings, year, signal);
+      if (synced.ok) {
+        const blocks = [];
+        for (const ref of item.refs.slice(0, 3)) {
+          const m = refMap[ref];
+          if (!m?.ck) continue;
+          const ctx = this.badgeIndex.getContext({ owner, year, settings: effSettings, convKey: m.ck, anchorAt: m.at, before: 4, after: 4 });
+          if (ctx.ok && ctx.rows?.length) {
+            blocks.push(`[${ctx.isGroup ? '群聊 ' : ''}${ctx.convName}]\n` + ctx.rows.map(r => `${r.date} ${r.time} ${r.sender}｜${r.text}`).join('\n'));
+          }
+        }
+        contextText = blocks.join('\n\n').slice(0, 3000);
+      }
+    }
+    const rewritten = await Merits.rewriteMeritItem({ year, item, contextText }, {
+      writer: job.writer, signal, check,
+      onText: t => { if (!signal.aborted) { job.chars += String(t || '').length; this.emit(); } },
+    });
+    check();
+    const beforeItems = [...s.merits.items];
+    const beforeAt = s.merits.at;
+    s.merits.items[index] = rewritten;
+    s.merits.at = Math.max(this.now(), (s.merits.at || 0) + 1);
+    s.lastMeritsAt = s.merits.at;
+    try { this.save(); } catch { s.merits.items = beforeItems; s.merits.at = beforeAt; throw fail('保存重写结果失败，请重试。'); }
+    this.step(job, 'done');
+    this.jobs = this.jobs.filter(j => j !== job);
+    this.emitRaw({ finished: { job: job.id, kind: 'regen-merit', title, index, id: s.merits.id, quiet: false } });
+  }
+
+  // ---- #3576：本机导入历史与缓存体积统计 + 一键清理旧导入缓存（严格按当前账号隔离，绝不删原归档及其他账号） ----
+  dirStats(dirPath) {
+    let bytes = 0, files = 0;
+    const walk = p => {
+      let entries;
+      try { entries = fs.readdirSync(p, { withFileTypes: true }); } catch { return; }
+      for (const e of entries) {
+        const full = path.join(p, e.name);
+        if (e.isSymbolicLink()) continue;
+        if (e.isDirectory()) walk(full);
+        else if (e.isFile()) {
+          try { bytes += fs.statSync(full).size; files++; } catch { /* ignore */ }
+        }
+      }
+    };
+    walk(dirPath);
+    return { bytes, files };
+  }
+  cacheStats(who) {
+    const snap = this.importNeed(who);
+    const owner = snap.owner;
+    const prefix = h16(owner) + '-';
+    const imp = this.dirStats(this.importDir(owner));
+    const inbox = this.dirStats(this.exportInbox(owner));
+    let indexBytes = 0, indexFiles = 0, backupBytes = 0, backupFiles = 0, resultsBytes = 0, resultsFiles = 0;
+    const badgeDir = path.join(this.service.dir, 'annual-badges');
+    try {
+      for (const name of fs.readdirSync(badgeDir)) {
+        if (!name.startsWith(prefix)) continue;
+        const full = path.join(badgeDir, name);
+        let st;
+        try { st = fs.statSync(full); } catch { continue; }
+        if (!st.isFile()) continue;
+        if (/\.index\.sqlite(?:-wal|-shm)?$/.test(name)) { indexBytes += st.size; indexFiles++; }
+        else if (/\.corrupt-.*\.json$/.test(name)) { backupBytes += st.size; backupFiles++; }
+        else if (/\.json(?:\.bak)?$/.test(name)) { resultsBytes += st.size; resultsFiles++; }
+      }
+    } catch { /* 目录未建 */ }
+    const cleanableBytes = imp.bytes + inbox.bytes + indexBytes + backupBytes;
+    const cleanableFiles = imp.files + inbox.files + indexFiles + backupFiles;
+    return {
+      ok: true,
+      importsBytes: imp.bytes, importsFiles: imp.files,
+      inboxBytes: inbox.bytes, inboxFiles: inbox.files,
+      indexBytes, indexFiles,
+      backupBytes, backupFiles,
+      resultsBytes, resultsFiles,
+      cleanableBytes, cleanableFiles,
+      totalBytes: cleanableBytes + resultsBytes,
+    };
+  }
+  cleanImportCache(who) {
+    const snap = this.importNeed(who);
+    const exportBusy = ['waiting', 'running', 'paused', 'stopping'].includes(this.exporter?.job?.state);
+    if (this.importing || this.driving || exportBusy || this.historyTask || this.jobs.some(j => j.owner === snap.owner && ['queued', 'running'].includes(j.state))) {
+      throw fail('还有正在进行的导入、导出或分析任务，请等完成或停止后再清理缓存。');
+    }
+    const before = this.cacheStats(who);
+    const owner = snap.owner;
+    const prefix = h16(owner) + '-';
+    // 1. 清理导入记录缓存（复用 importUndo 的安全级联清理，保留原长期档案 msgs/）
+    if (fs.existsSync(this.importDir(owner))) {
+      this.importUndo(who);
+    }
+    try { fs.rmSync(this.exportInbox(owner), { recursive: true, force: true }); } catch { /* ignore */ }
+    // 3. 关闭并清理当前账号的 SQLite 全文索引（下次查询毫秒级自动重建）
+    this.badgeIndex?.dropOwner?.(owner);
+    // 4. 清理当前账号的损坏备份文件（不删当前有效的年度结果 .json）
+    const badgeDir = path.join(this.service.dir, 'annual-badges');
+    try {
+      for (const name of fs.readdirSync(badgeDir)) {
+        if (name.startsWith(prefix) && /\.corrupt-.*\.json$/.test(name)) {
+          fs.rmSync(path.join(badgeDir, name), { force: true });
+        }
+      }
+    } catch { /* ignore */ }
+    this.qaMatCache.clear();
+    if (this.recoveryNotice?.owner === owner) this.recoveryNotice = null;
+    const after = this.cacheStats(who);
+    this.emit();
+    return {
+      ok: true,
+      freedBytes: Math.max(0, before.cleanableBytes - after.cleanableBytes),
+      removedFiles: Math.max(0, before.cleanableFiles - after.cleanableFiles),
+      stats: after,
+    };
   }
 
   // 只在导出补的记录里有的这一位，按导出里的写法找；索引读不出来就当没有
@@ -1418,7 +2146,11 @@ Object.assign(BadgeStudio.prototype, {
       run.failed = Object.entries(run.failed).map(([k, n]) => ({ why: REASON[k] || '没能导入', n }));
       run.codeList = [...run.codes]; delete run.codes; this.seen = null; this.emit();
     }
-    if (run.added) this.freshen(snap.owner);
+    if (run.added) {
+      this.qaMatCache.clear();
+      try { this.syncBadgeIndex(snap.owner, snap.settings, season(this.now(), this.env).year); } catch { /* 下次查询再同步 */ }
+      this.freshen(snap.owner);
+    }
     return { ok: true, added: run.added, convs: run.convs, ids, failed: run.failed, codes: run.codeList, stopped: run.stopped, skipped: run.skipped };
   },
   // 授权后自动认领：文档下 HistoryRecord 目录里、授权之后才出现或改过的 TXT（授权前的旧文件分不清是谁导出的，请手动选）。
@@ -1490,12 +2222,13 @@ Object.assign(BadgeStudio.prototype, {
     for (const j of this.jobs) if (j.state === 'running' && j.owner === snap.owner) { j.draft = null; j.stopped = fail('刚撤销了导入的记录，请重新生成'); j.abort.abort(); }
     // 数字里算进了这些记录的结果一起收走，重新统计只要几秒
     const s = this.load(snap.owner), used = x => !!x?.result?.scope?.imported;
-    if (s.mbti?.usedImports || used(s.top) || s.people.some(used) || s.stories.some(p => p.usedImports) || s.greetings.some(p => p.usedImports) || s.merits?.usedImports || s.qa.some(p => p.usedImports)) {
+    if (s.mbti?.usedImports || used(s.top) || used(s.topCheckpoint) || s.people.some(used) || s.stories.some(p => p.usedImports) || s.greetings.some(p => p.usedImports) || s.merits?.usedImports || s.qa.some(p => p.usedImports)) {
       const before = { ...s };
       if (s.mbti?.usedImports) s.mbti = null;
       s.qa = s.qa.filter(p => !p.usedImports);
       if (s.merits?.usedImports) s.merits = null;
       if (used(s.top)) s.top = null;
+      if (used(s.topCheckpoint)) delete s.topCheckpoint;
       s.people = s.people.filter(p => !used(p));
       s.stories = s.stories.filter(p => !p.usedImports);
       s.greetings = s.greetings.filter(p => !p.usedImports);
@@ -1505,7 +2238,9 @@ Object.assign(BadgeStudio.prototype, {
     try {
       require('./annual-badges-mbti').forgetPast(this, snap.owner, s.year);
       this.service.archive.imports().clear(snap.owner);
+      this.badgeIndex?.dropOwner?.(snap.owner);
     } catch (e) { console.warn('[annual-badges] import-undo', e.code || ''); throw fail('没能删干净，可能有文件被占用，请稍后再点一次'); }
+    this.qaMatCache.clear();
     this.importRun = null; this.seen = null; this.todoCache = null; this.emit();
   },
 });

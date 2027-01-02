@@ -92,6 +92,7 @@ function installRailCategories(doc = globalThis.document, { target = require('..
     const rest = [...list.querySelectorAll('.btn-shell-nav[id]')].map(b => b.id).filter(id => !known.has(id) && !SKIP.has(id));
     return CATS.map(c => {
       const ids = sortItems([...c.items, ...(c.rest ? rest : [])], state.order);
+      if (c.id === 'chat' && root.dataset.paperPage && button('paper-sessions')) ids.push('paper-sessions');
       return { ...c, buttons: availableEntries(doc, ids.map(button).filter(Boolean)) };
     }).filter(c => c.buttons.length);
   }
@@ -188,6 +189,7 @@ function installRailCategories(doc = globalThis.document, { target = require('..
     if (!cat) return;
     // 各页面都在监听「点了左栏别的按钮就收起自己」。这一下不能冒上去，否则刚打开的页面又被它关掉。
     event.stopPropagation(); closeMenu();
+    if (cat.id === 'chat' && cat.buttons.some(b => b.id === 'paper-sessions')) { go('paper-sessions'); return; }
     if (cat.id !== 'chat' && cat.buttons.some(b => b.id === current)) { go(current); return; }
     go((cat.buttons.find(b => b.id === state.last[cat.id]) || cat.buttons[0]).id);
   });
@@ -274,7 +276,7 @@ function installRailCategories(doc = globalThis.document, { target = require('..
     if (!on) { watch.disconnect(); return; }
     watch.observe(list, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'style', 'class', 'title'] });
     if (tools) watch.observe(tools, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'class', 'title'] });
-    watch.observe(root, { attributes: true, attributeFilter: ['data-of-nav-hidden'] });
+    watch.observe(root, { attributes: true, attributeFilter: ['data-of-nav-hidden', 'data-paper-page'] });
   }
   // 6 大类只作为「设置 → 界面与侧栏」中的单选可选项保留，不再默认开启、不再弹 403 提示、不再挂进旧菜单。
   // 非分组模式（精简/完整侧栏）下暂停观察与重绘，切回分组模式当帧立即完整重算。

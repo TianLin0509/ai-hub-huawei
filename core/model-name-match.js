@@ -105,6 +105,67 @@ function similarity(want, candidate) {
   return score;
 }
 
+// 模型名里的 4 / 6 / 8 位纯数字构建/日期戳（如 deepseek-v4.1-flash-1017 → 1017，maas-glm-5-3-260814 → 260814，20270102 → 20270102）。
+const DATE_TAG_RE = /^(?:\d{4}|\d{6}|\d{8})$/;
+function extractDateTag(value) {
+  const list = Array.isArray(value) ? value : tokens(value);
+  let tag = '';
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (DATE_TAG_RE.test(list[i])) { tag = list[i]; break; }
+  }
+  if (!tag) return null;
+  // 6 位 YYMMDD 归一为 YYYYMMDD（20000000 + YYMMDD），8 位保持 YYYYMMDD；跨年（如 261214 vs 270102 / 20261214 vs 20270102）保留年份比较。
+  const hasYear = tag.length === 6 || tag.length === 8;
+  const ymd = tag.length === 8 ? Number(tag) : tag.length === 6 ? 20000000 + Number(tag) : 0;
+  const mmdd = tag.length === 4 ? Number(tag) : Number(tag) % 10000;
+  const coreTokens = list.filter(token => token !== tag);
+  return { raw: tag, hasYear, ymd, mmdd, coreTokens };
+}
+
+function compareDateTags(a, b) {
+  if (a.hasYear && b.hasYear) return a.ymd - b.ymd;
+  return a.mmdd - b.mmdd;
+}
+
+// 已下线构建戳模型（如 deepseek-v4.1-flash-1017）的唯一同规格继任者（如 deepseek-v4.1-flash-1214）：
+// 仅在 want 本身不在候选列表里、带 4/6/8 位构建戳、且候选与 want 的全部非日期词元（家族、主小版本、flash/pro 档位、Auto）完全一致时生效；
+// 多个同规格构建并存时取构建戳最新的那一个；多供应商返回相同模型 ID 时先按精确小写名去重，不同线路前缀并列最高构建戳仍返回空串（绝不跨线路乱猜）。
+function findRetiredBuildSuccessor(want, candidates) {
+  const target = clean(want);
+  const rawList = (Array.isArray(candidates) ? candidates : []).map(clean).filter(Boolean);
+  if (!target || !rawList.length) return '';
+  const list = [];
+  const seenLower = new Set();
+  for (const name of rawList) {
+    const key = name.toLowerCase();
+    if (seenLower.has(key)) continue;
+    seenLower.add(key);
+    list.push(name);
+  }
+  if (list.some(name => sameModel(target, name))) return '';
+  const wantTag = extractDateTag(target);
+  if (!wantTag || !wantTag.coreTokens.length) return '';
+  const wantFamily = familyOf(wantTag.coreTokens);
+  const wantVer = versionOf(wantTag.coreTokens);
+  if (!wantFamily) return '';
+  const matches = [];
+  for (const name of list) {
+    if (/(?:…|\.\.\.)$/.test(name)) continue;
+    const candTag = extractDateTag(name);
+    if (!candTag) continue;
+    if (familyOf(candTag.coreTokens) !== wantFamily) continue;
+    if (wantVer && versionOf(candTag.coreTokens) !== wantVer) continue;
+    if (hasAuto(wantTag.coreTokens) !== hasAuto(candTag.coreTokens)) continue;
+    if (!tokensEquivalent(wantTag.coreTokens, candTag.coreTokens)) continue;
+    matches.push({ name, tag: candTag });
+  }
+  if (!matches.length) return '';
+  const cmp = (a, b) => compareDateTags(b.tag, a.tag);
+  matches.sort(cmp);
+  if (matches.length > 1 && cmp(matches[0], matches[1]) === 0) return '';
+  return matches[0].name;
+}
+
 // 在 candidates（字符串数组）里找 want。返回：
 //   { index, name, kind: 'exact' | 'normalized' | 'catalog' | 'equivalent' | 'similar' }，或
 //   { index: -1, name: '', kind: 'none', options }（options 是可选项，报错时列出来）。
@@ -141,7 +202,15 @@ function resolveName(want, candidates, { catalog = [], allowSimilar = false } = 
     if (score > bestScore) { best = [i]; bestScore = score; } else if (score === bestScore) best.push(i);
   });
   if (best.length === 1) return hit(best[0], 'similar');
-  if (best.length > 1) return { index: -1, name: '', kind: 'ambiguous', candidates: best.map(i => list[i]), options: none.options, sameFamily };
+  if (best.length > 1) {
+    // 并列候选仅差在构建/日期戳（如 1201 与 1214）时，优先取最新构建戳；不同线路并列仍返回 ambiguous。
+    const successor = findRetiredBuildSuccessor(target, best.map(i => list[i]));
+    if (successor) {
+      const winner = best.find(i => list[i] === successor);
+      if (winner !== undefined) return hit(winner, 'similar');
+    }
+    return { index: -1, name: '', kind: 'ambiguous', candidates: best.map(i => list[i]), options: none.options, sameFamily };
+  }
   return { ...none, sameFamily };
 }
 
@@ -158,4 +227,4 @@ function fallbackNote(from, resolved) {
   return `模型菜单里没有 ${from}${others.length ? `（同家族只有 ${others.join('、')}，版本或 Auto 不同，不自动替换）` : ''}，沿用账号默认模型`;
 }
 
-module.exports = { normalizeName, compactKey, tokens, familyOf, sameModel, spellings, similarity, resolveName, findSame, substitutionNote, fallbackNote };
+module.exports = { normalizeName, compactKey, tokens, familyOf, sameModel, spellings, similarity, extractDateTag, findRetiredBuildSuccessor, resolveName, findSame, substitutionNote, fallbackNote };

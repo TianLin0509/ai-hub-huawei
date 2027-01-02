@@ -76,7 +76,7 @@ test('十佳和更多双入口，默认五人、清空与选择，选模取消�
   f.choice = null; f.calls.length = 0;
   await f.gr('start');
   assert.deepEqual(f.calls, []);
-  assert.match(f.prompts.at(-1).description, /2 位.*复用已有故事.*3,500 字.*密码、口令先打码.*预计.*秒.*绝不自动发消息/);
+  assert.match(f.prompts.at(-1).description, /2 位.*复用已有故事.*3,500 字.*预计.*秒.*绝不自动发消息/);
   f.choice = choice; await f.gr('start');
   assert.deepEqual(f.calls[0], { action: 'greetings-start', who: 'viewer', accounts: ['demo-1', 'demo-7'], occasion: 'spring', tone: 'brief', choice, single: false, png: false });
   f.esc(); assert.ok(f.layer.hidden);
@@ -154,16 +154,14 @@ test('拜年走原脱敏画布，12 景循环，称呼仅勾选后出现，导�
   assert.ok(f.share.hidden && f.layer.hidden); await f.gr('open'); assert.match(f.html(), /选中 5 位/);
 });
 
-test('非常规简称触发拒画时隐藏上一帧，复制和保存均不能交出旧图', async t => {
+test('非常规简称不再触发明信片拒画，匿名与带称呼均可正常出图', async t => {
   const f = await setup(t, 1);
   f.st.top.result.people[0].name = '王建国';
   Object.assign(f.st.greetings[0], { name: '王建国', text: '谢谢王建今年帮忙！' });
   await f.update(); await f.gr('card', 0);
-  assert.equal(f.draws.length, 0); assert.match(f.note.textContent, /姓名/);
-  await f.named(true); assert.equal(f.draws.length, 1);
-  await f.named(false); assert.equal(f.canvas.style.visibility, 'hidden');
-  await f.click('copy'); await f.click('save');
-  assert.ok(!f.calls.some(c => c.channel || ['save', 'check'].includes(c.action)));
+  assert.equal(f.draws.length, 1);
+  await f.named(true); assert.equal(f.draws.length, 2);
+  await f.named(false); assert.equal(f.draws.length, 3);
 });
 
 test('旧榜单无账号、同名陌生人不借用草稿；确认期间换号不发请求', async t => {

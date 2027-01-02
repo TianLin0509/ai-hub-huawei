@@ -105,11 +105,12 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
   const fresh = () => ({ off: new Map(), all: false, manual: false });
   let im = fresh(), done = 0, seen = 0, cliWasSyncing = false, cliStripKey = '';
   let page = null, st = null, tab = 'report', slide = 0, slideDir = 'next', drawn = '', pick = -1, personId = '', found = null, finding = false, query = '', error = '', ticker = null, share = null, wantDraft = 0, focus = '', shown = '', auto = null, picked = '', filling = '', turnedAt = 0, wheelAt = 0, who, lastRaw = '', lastDay = '';
+  let contextView = null, ctxSeq = 0, personEdit = null, storyEdit = false, meritEdit = null, meritGroups = null, cacheInfo = null, lastMainSig = '', lastPersonSideSig = '', editingGuardSig = '';
   const call = (action, extra) => ipcRenderer.invoke('annual-badges', { action, ...extra });
   const modal = createBadgeModal({ document });
   const drawer = {
-    root: () => page, state: () => st, esc, took, modal, pickModel, need, load, showMessage,
-    remember: rememberModel,
+    root: () => page, state: () => st, esc, took, modal, pickModel, resolveModel: resolveModelChoice, withModelFallback, need, load, showMessage,
+    remember: rememberModel, showContext,
     copy: text => ipcRenderer.invoke('clipboard:write-text', text),
   };
   const qa = QA.createQA(drawer);
@@ -159,7 +160,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     page.id = 'annual-badges-page'; page.className = 'annual-badges-page ab-page'; page.hidden = true; page.setAttribute('aria-label', '年度徽章');
     page.innerHTML = `<header class="ab-head"><div class="ab-brand"><b data-ab-year></b><div><h1>年度徽章</h1><small>练秋湖畔 · 岁序年鉴</small></div><span class="ab-season" data-ab-season></span></div>
       <div class="ab-tabs" role="tablist" aria-label="年度徽章页签">${TABS.map(([k, t]) => `<button type="button" role="tab" data-ab="tab" data-tab="${k}">${t}</button>`).join('')}</div>
-      <div class="ab-right" data-ab-right></div></header><div class="ab-cli-strip" data-ab-cli-strip role="status" hidden></div><main class="ab-main" data-ab-main></main><div class="ab-share" data-ab-qa hidden tabindex="-1"></div><div class="ab-share" data-ab-greetings hidden></div><div class="ab-share" data-ab-share hidden></div><div class="ab-share" data-ab-import hidden></div>`;
+      <div class="ab-right" data-ab-right></div></header><div class="ab-cli-strip" data-ab-cli-strip role="status" hidden></div><main class="ab-main" data-ab-main></main><div class="ab-share" data-ab-qa hidden tabindex="-1"></div><div class="ab-share" data-ab-greetings hidden></div><div class="ab-share" data-ab-context hidden tabindex="-1"></div><div class="ab-share" data-ab-share hidden></div><div class="ab-share" data-ab-import hidden></div>`;
     document.body.append(page);
     page.addEventListener('click', e => {
       const b = e.target.closest('[data-ab]'); if (b) { if (!b.disabled) void act(b.dataset.ab, b).catch(err => { b.disabled = false; showMessage(err.message); }); return; }
@@ -174,6 +175,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
       turnedAt = t; turn(slide + (e.deltaY > 0 ? 1 : -1));
     }, { passive: true });
     page.addEventListener('keydown', e => {
+      if (contextView && e.key === 'Escape') { closeContext(); e.stopPropagation(); return; }
       if (qa.isOpen()) {
         if (e.isComposing || e.keyCode === 229) return;
         if (e.key === 'Escape') { qa.close(); e.stopPropagation(); }
@@ -239,7 +241,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
       <p class="ab-lead">${top ? '按私聊条数选出十位伙伴，点开徽章看你们的故事。' : '从最晚的一条消息，到和你并肩最多的十位伙伴。'}</p>
       ${st.ready ? `${st.cover?.privates || st.imports?.rows ? '<div class="ab-cta"><button type="button" class="ab-btn gold" data-ab="start-local">打开我的年度报告</button><button type="button" class="ab-btn ghost" data-ab="start-top">写徽章故事</button></div>' : coverLine()}
       ${Guide.cover()}${st.topOff ? '<p class="ab-cover-line warn">你改过忽略名单，原来的十佳里有人不该再出现，请重新颁发</p>' : ''}
-      <details class="ab-privacy"><summary>会用到哪些内容</summary><p>古法只用本机。确认使用 Agent 后，才会把伙伴姓名、统计和每位最多约 1.5 万字的私聊样本交给所选模型。密码、口令先打码，结果保存在本机，随时可以删除。</p></details>`
+      <details class="ab-privacy"><summary>会用到哪些内容</summary><p>古法只用本机统计；选择 Agent 后，会把伙伴姓名、统计和私聊样本交给所选本地或内部模型生成故事与分析。结果保存在本机，随时可重写或删除。</p></details>`
     : st.checking ? `<p class="ab-cover-line"><i class="ab-spin"></i>${esc(st.reason)}</p>` : `<p class="ab-cover-line warn">${esc(st.reason)}</p><div class="ab-cta"><button type="button" class="ab-btn gold" data-ab="recheck-login">重新检测</button><button type="button" class="ab-btn ghost" data-ab="assistant">检查助理设置</button></div>`}</div>
       <div class="ab-fan" aria-hidden="true">${fan.map(([i, a, y]) => `<span style="--a:${a}deg;--y:${y}px">${Art.medalSvg(i)}</span>`).join('')}</div>${Guide.location('top')}</section>`;
   }
@@ -247,16 +249,59 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     const steps = STEPS[j.kind].filter(([k]) => (j.model !== false || !['model', 'self'].includes(k)) && (k !== 'export' || j.full) && (k !== 'fetch' || !j.full || j.step === 'fetch')), at = steps.findIndex(([k]) => k === j.step);
     const share01 = j.total ? j.done / j.total : 0;
     const ratio = j.step === 'local' && j.convs ? .1 * (j.conv / j.convs) : j.step === 'fetch' ? .04 : ['model', 'self'].includes(j.step) ? .1 + .9 * share01 : 0;
+    const pctVal = Math.max(0, Math.min(100, Math.round(ratio * 100)));
     const used = j.startedAt ? j.now - j.startedAt : 0;
     const left = share01 > .15 && share01 < 1 ? Math.max(1, Math.round(used * (1 - share01) / share01 / 60000)) : 0;
-    const detail = { queued: '前面还有一项在跑，排队中', export: '约半分钟，WeLink 旁边的小条上能看进度、随时停', fetch: j.messages ? `已取到 ${num(j.messages)} 条新消息` : '正在向 WeLink 取记录', local: j.convs ? `第 ${Math.min(j.conv + 1, j.convs)} / ${j.convs} 个私聊，${num(j.messages)} 条` : '正在打开本机记录', model: j.total ? `已完成 ${j.done} / ${j.total}` : `正在连接 ${esc(j.agent || st.agent)}`, self: '正在归纳你的画像' }[j.step] || '';
-    return `<section class="ab-run"><div class="ab-run-left">${Art.confettiSvg(420, 640, 24)}<div class="ab-ring" style="--p:${Math.round(ratio * 100)}">${Art.medalSvg(j.kind === 'person' ? 4 : j.done % 10)}</div>
+    const detail = { queued: '前面还有一项在跑，排队中', export: '约半分钟，WeLink 旁边的小条上能看进度、随时停', fetch: j.messages ? `已取到 ${num(j.messages)} 条新消息` : '正在向 WeLink 取记录', local: j.convs ? `第 ${Math.min(j.conv + 1, j.convs)} / ${j.convs} 个私聊，${num(j.messages)} 条` : '正在打开本机记录', model: j.total ? `已完成 ${j.done} / ${j.total}（${pctVal}%）` : `正在连接 ${esc(j.agent || st.agent)}`, self: `正在归纳你的画像（${pctVal}%）` }[j.step] || '';
+    const slotHtml = p => `<div class="ab-slot ${p.state}${p.state === 'done' ? ' flipped' : ''}" data-slot-i="${p.i}">${Art.medalSvg(p.i, { blank: p.state !== 'done' })}<b>${esc(p.tag || nameOf(p))}</b><small>${p.tag ? esc(nameOf(p)) : p.retrying ? (p.retrying === 'rate' ? '限流退避重试中' : '超时重试中') : p.state === 'running' ? (p.chars ? `已写 ${p.chars} 字` : '正在读对话') : p.state === 'queued' ? '等候' : '本机统计'}</small>${p.relation ? `<em class="ab-slot-rel" title="${esc(p.relation)}">${esc(p.relation)}</em>` : ''}</div>`;
+    return `<section class="ab-run" data-ab-progress-job="${esc(j.id)}"><div class="ab-run-left">${Art.confettiSvg(420, 640, 24)}<div class="ab-ring" data-ab-ring style="--p:${pctVal}">${Art.medalSvg(j.kind === 'person' ? 4 : j.done % 10)}</div>
       <h2>${j.kind === 'person' ? `正在看${j.group ? '' : '和'}${esc(j.title)}的这一年` : '正在颁发年度徽章'}</h2><p class="ab-run-now" role="status">${detail}</p>
       <p class="ab-run-time">${j.agent ? esc(j.agent) + ' · ' : ''}<span data-ab-elapsed="${j.startedAt || ''}">已用 ${took(used)}</span>${left ? `，大约还要 ${left} 分钟` : ''}</p>
       <div class="ab-cta"><button type="button" class="ab-btn ghost" data-ab="cancel" data-id="${j.id}">取消</button></div></div>
       <div class="ab-run-right"><ol class="ab-steps">${steps.map(([k, t], n) => `<li class="${n < at ? 'done' : n === at ? 'on' : ''}">${t}</li>`).join('')}</ol>
-      ${j.people.length ? `<div class="ab-slots${j.people.length === 1 ? ' one' : ''}">${j.people.map(p => `<div class="ab-slot ${p.state}">${Art.medalSvg(p.i, { blank: p.state !== 'done' })}<b>${esc(p.tag || nameOf(p))}</b><small>${p.tag ? esc(nameOf(p)) : p.state === 'running' ? (p.chars ? `已写 ${p.chars} 字` : '正在读对话') : p.state === 'queued' ? '等候' : '本机统计'}</small></div>`).join('')}</div>` : ''}
+      ${j.people.length ? `<div class="ab-slots${j.people.length === 1 ? ' one' : ''}">${j.people.map(slotHtml).join('')}</div>` : ''}
       <ul class="ab-log">${j.log.slice(-5).reverse().map(x => `<li>${esc(x.text)}</li>`).join('')}</ul></div></section>`;
+  }
+  // UI-2 & UI-3：任务运行期间局部更新进度环、翻牌槽位与日志，避免每 250ms 推倒整页重绘导致闪烁。
+  function patchProgress(main, j) {
+    const host = main?.querySelector?.(`[data-ab-progress-job="${j.id}"]`);
+    if (!host) return false;
+    const steps = STEPS[j.kind].filter(([k]) => (j.model !== false || !['model', 'self'].includes(k)) && (k !== 'export' || j.full) && (k !== 'fetch' || !j.full || j.step === 'fetch'));
+    const stepEls = host.querySelectorAll?.('.ab-steps li');
+    if (!stepEls || stepEls.length !== steps.length) return false; // 步骤数变化（如单人全量导出切入 fetch）走重建
+    const at = steps.findIndex(([k]) => k === j.step);
+    const share01 = j.total ? j.done / j.total : 0;
+    const ratio = j.step === 'local' && j.convs ? .1 * (j.conv / j.convs) : j.step === 'fetch' ? .04 : ['model', 'self'].includes(j.step) ? .1 + .9 * share01 : 0;
+    const pctVal = Math.max(0, Math.min(100, Math.round(ratio * 100)));
+    const used = j.startedAt ? j.now - j.startedAt : 0;
+    const left = share01 > .15 && share01 < 1 ? Math.max(1, Math.round(used * (1 - share01) / share01 / 60000)) : 0;
+    const ring = host.querySelector?.('[data-ab-ring]');
+    if (ring?.style?.setProperty) ring.style.setProperty('--p', String(pctVal));
+    const titleEl = host.querySelector?.('h2');
+    if (titleEl) titleEl.textContent = j.kind === 'person' ? `正在看${j.group ? '' : '和'}${j.title}的这一年` : '正在颁发年度徽章';
+    const detail = { queued: '前面还有一项在跑，排队中', export: '约半分钟，WeLink 旁边的小条上能看进度、随时停', fetch: j.messages ? `已取到 ${num(j.messages)} 条新消息` : '正在向 WeLink 取记录', local: j.convs ? `第 ${Math.min(j.conv + 1, j.convs)} / ${j.convs} 个私聊，${num(j.messages)} 条` : '正在打开本机记录', model: j.total ? `已完成 ${j.done} / ${j.total}（${pctVal}%）` : `正在连接 ${j.agent || st.agent}`, self: `正在归纳你的画像（${pctVal}%）` }[j.step] || '';
+    const nowEl = host.querySelector?.('.ab-run-now');
+    if (nowEl) nowEl.textContent = detail;
+    const timeEl = host.querySelector?.('.ab-run-time');
+    if (timeEl) timeEl.innerHTML = `${j.agent ? esc(j.agent) + ' · ' : ''}<span data-ab-elapsed="${j.startedAt || ''}">已用 ${took(used)}</span>${left ? `，大约还要 ${left} 分钟` : ''}`;
+    stepEls.forEach((li, n) => { li.className = n < at ? 'done' : n === at ? 'on' : ''; });
+    const slotsEl = host.querySelector?.('.ab-slots');
+    if (j.people.length && !slotsEl) return false; // 从 0 人变为有人时走全量建槽位
+    if (slotsEl) {
+      for (const p of j.people) {
+        const slot = slotsEl.querySelector?.(`[data-slot-i="${p.i}"]`);
+        if (!slot) continue;
+        const nextCls = `ab-slot ${p.state}${p.state === 'done' ? ' flipped' : ''}`;
+        const nextKey = `${nextCls}|${p.tag}|${p.chars || 0}|${p.relation || ''}|${p.retrying || ''}`;
+        if (slot.dataset.slotKey === nextKey) continue;
+        slot.dataset.slotKey = nextKey;
+        slot.className = nextCls;
+        slot.innerHTML = `${Art.medalSvg(p.i, { blank: p.state !== 'done' })}<b>${esc(p.tag || nameOf(p))}</b><small>${p.tag ? esc(nameOf(p)) : p.retrying ? (p.retrying === 'rate' ? '限流退避重试中' : '超时重试中') : p.state === 'running' ? (p.chars ? `已写 ${p.chars} 字` : '正在读对话') : p.state === 'queued' ? '等候' : '本机统计'}</small>${p.relation ? `<em class="ab-slot-rel" title="${esc(p.relation)}">${esc(p.relation)}</em>` : ''}`;
+      }
+    }
+    const logEl = host.querySelector?.('.ab-log');
+    if (logEl) logEl.innerHTML = j.log.slice(-5).reverse().map(x => `<li>${esc(x.text)}</li>`).join('');
+    return true;
   }
   function failed(j) {
     return `<section class="ab-failed"><h2>这次没做完</h2><p>${esc(j.error)}</p><div class="ab-cta"><button type="button" class="ab-btn pine" data-ab="retry" data-id="${j.id}">重试</button>${j.kind === 'person' && !j.full && st.imports?.autoAvailable ? `<button type="button" class="ab-btn" data-ab="retry-full" data-id="${j.id}" title="WeLink 会切到和 TA 的聊天，未读会变成已读；不发消息">从 WeLink 取全年（约半分钟，未读会变已读）</button>` : ''}${j.kind === 'person' && j.full ? '<button type="button" class="ab-btn" data-ab="import-manual">手动选 TXT 导入</button>' : ''}<button type="button" class="ab-btn" data-ab="cancel" data-id="${j.id}">关闭</button></div></section>`;
@@ -264,10 +309,22 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
   const fallbackBar = (r, again) => (r.fallback ? `<div class="ab-bar">${esc(r.fallback)}，先显示本机统计<button type="button" class="ab-link" data-ab="${again}">重新分析</button></div>` : '');
   // 单独看一个人：没拿到全年的，说清楚只含哪天以来的，给一个入口
   const yearBar = (r, group) => { const from = r.scope?.from || r.first; return st.imports?.autoAvailable && (!group || st.imports.autoGroup) && from && (r.yearWhy || !/-01-0[1-9]$/.test(from) && !r.scope?.imported && !r.people?.[0]?.whole) ? `<div class="ab-bar">${r.yearWhy ? `${/-01-0[1-9]$/.test(from) ? '没能更新到最新' : '没能取到全年'}：${esc(r.yearWhy)}。` : ''}这里只含 ${md(from)}${/-01-0[1-9]$/.test(from) && r.last ? '到 ' + md(r.last) : '以来'}的聊天 <button type="button" class="ab-link" data-ab="again-person" data-full="1" title="WeLink 会切到${group ? '这个群' : '和 TA 的聊天'}，弹一下文件夹窗口再关掉；不发消息">${r.yearWhy ? (group ? '重试' : '再试一次') : '从 WeLink 取全年（约半分钟，未读会变已读）'}</button>${r.yearWhy ? '<button type="button" class="ab-link" data-ab="import-manual">手动选 TXT 导入</button>' : ''}</div>` : ''; };
+  function recoveryBar() {
+    const n = st?.recoveryNotice;
+    return n ? `<div class="ab-bar ab-recovery-bar" role="status">${esc(n.message)}<button type="button" class="ab-link" data-ab="dismiss-recovery">知道了</button></div>` : '';
+  }
   function wall() {
     const r = st.top.result, total = r.people.reduce((t, p) => t + p.n, 0), s = r.scope || {}, full = r.people.filter(p => p.whole).length; // 这一行只说榜上这几位，全部私聊的数在年度报告里
-    return `${fallbackBar(r, 'start-top')}<section class="ab-wall">${Art.confettiSvg(1200, 640, 28)}<div class="ab-wall-head"><h2>${r.year || st.season.year}，和你并肩最多的 ${r.people.length} 位</h2><p>这 ${r.people.length} 位共 ${num(total)} 条私聊，${md(s.from || r.first)} — ${md(s.to || r.last)}${s.part && full < r.people.length ? `；${full ? `其中 ${full} 位有全年记录，其余` : ''}从 ${md(s.part.from)}算起` : ''}${s.failing ? '（记录同步停过，可能不全）' : ''}</p></div>
-      <div class="ab-grid">${r.people.map((p, k) => `<button type="button" class="ab-card" data-ab="pick" data-i="${k}"><em>${k + 1}</em>${Art.medalSvg(p.i)}<b title="${esc(p.tag)}">${esc(p.tag)}</b><span>${esc(nameOf(p))}</span><small>${s.part && !p.whole ? '至少 ' : ''}${num(p.n)} 条</small></button>`).join('')}</div></section>`;
+    const doneCards = r.people.filter(p => p.relation && !p.local).length;
+    const pendingCards = r.people.length - doneCards;
+    const cp = st.topCheckpoint;
+    const resumeBar = st.top.partial && pendingCards > 0
+      ? `<div class="ab-bar ab-resume-bar">已完成 ${doneCards} / ${r.people.length} 张 AI 伙伴卡，其余 ${pendingCards} 张待补全<button type="button" class="ab-link" data-ab="resume-top">一键续跑剩余卡片</button></div>`
+      : cp && cp.done > 0 && cp.done < cp.total
+        ? `<div class="ab-bar ab-resume-bar">上次重写已完成 ${cp.done} / ${cp.total} 张卡片断点<button type="button" class="ab-link" data-ab="resume-top">一键续跑剩余卡片</button></div>`
+        : '';
+    return `${resumeBar}${fallbackBar(r, 'start-top')}<section class="ab-wall">${Art.confettiSvg(1200, 640, 28)}<div class="ab-wall-head"><h2>${r.year || st.season.year}，和你并肩最多的 ${r.people.length} 位</h2><p>这 ${r.people.length} 位共 ${num(total)} 条私聊，${md(s.from || r.first)} — ${md(s.to || r.last)}${s.part && full < r.people.length ? `；${full ? `其中 ${full} 位有全年记录，其余` : ''}从 ${md(s.part.from)}算起` : ''}${s.failing ? '（记录同步停过，可能不全）' : ''}</p></div>
+      <div class="ab-grid">${r.people.map((p, k) => `<button type="button" class="ab-card${p.retryable ? ' retryable' : ''}" data-ab="pick" data-i="${k}"><em>${k + 1}</em>${Art.medalSvg(p.i)}<b title="${esc(p.tag)}">${esc(p.tag)}</b><span>${esc(nameOf(p))}</span><small>${p.retryable ? '待重试 · ' : ''}${s.part && !p.whole ? '至少 ' : ''}${num(p.n)} 条</small></button>`).join('')}</div></section>`;
   }
   // 两个人的有记录月份，和几个趣味数；都来自本机统计（最少 1 个月，最多 12 个月）
   function funBox(p) {
@@ -288,29 +345,43 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     const bad = st.jobs.find(x => x.kind === 'person' && x.account === account && x.full && x.state === 'failed');
     return `<p class="ab-hint">${bad ? esc(bad.error) + '。' : ''}这里只含 ${md(from)}以来的聊天。<button type="button" class="ab-link" data-ab="fill-person" data-id="${esc(account)}" title="WeLink 会切到和 TA 的聊天，未读会变成已读；不发消息">补齐和 TA 的全年（约半分钟，未读会变已读）</button>${bad ? '<button type="button" class="ab-link" data-ab="import-manual">手动选 TXT 导入</button>' : ''}</p>`;
   }
-  // 一位伙伴的完整卡片：十佳点开、单独分析共用。
+  // 一位伙伴的完整卡片：十佳点开、单独分析共用（支持 UI-4 行内编辑与单卡独立重生成）。
   function personCard(p, r, title, { back = false, id = '', account = '', write = false, agent = '' } = {}) {
     const name = nameOf(p, title), view = Story.resolve(st, account, selection);
     visiblePair = account ? { ...view, name, who: st.who } : null;
-    const pair = Story.card(view, { esc, num, took, name, year: st.season.year, count: p.n, info: pairInfo?.account === account ? pairInfo : null });
+    const isStoryEditing = storyEdit && view.reading && view.story;
+    const pair = Story.card(view, { esc, num, took, name, year: st.season.year, count: p.n, info: pairInfo?.account === account ? pairInfo : null, editing: isStoryEditing });
     const calls = [p.callMe?.[0] ? `对方叫你「${esc(p.callMe[0].word)}」${num(p.callMe[0].n)} 次` : '', p.callThem?.[0] ? `你叫对方「${esc(p.callThem[0].word)}」${num(p.callThem[0].n)} 次` : ''].filter(Boolean).join('，');
     const row = (k, v) => (v ? `<div><dt>${k}</dt><dd>${v}</dd></div>` : ''), s = p.split;
+    const editKey = back ? `top:${pick}` : `person:${id}`;
+    const editingCard = personEdit === editKey && !view.reading;
+    const regenJob = back ? (st.jobs || []).find(j => j.kind === 'regen-card' && j.index === pick && live(j)) : null;
+    const cardEditHtml = editingCard ? `<div class="ab-edit-form" data-person-edit="${esc(editKey)}">
+      <div class="ab-edit-row"><label>徽章称号<input type="text" data-edit-field="tag" maxlength="20" value="${esc(p.tag)}"></label></div>
+      <label>关系点评<textarea rows="2" data-edit-field="story">${esc(p.story)}</textarea></label>
+      <label>相处模式<textarea rows="2" data-edit-field="pattern">${esc(p.pattern || '')}</textarea></label>
+      <label>代表瞬间<textarea rows="2" data-edit-field="moment">${esc(momentOf(p))}</textarea></label>
+      <div class="ab-edit-actions"><button type="button" class="ab-btn pine" data-ab="person-save-edit" data-kind="${back ? 'top-person' : 'person'}" data-id="${esc(id)}" data-i="${back ? pick : 0}">保存修改</button>
+        <button type="button" class="ab-btn" data-ab="person-cancel-edit">取消</button></div>
+    </div>` : '';
+    const cardTools = !view.reading ? `<div class="ab-card-inline-tools"><button type="button" class="ab-link" data-ab="person-edit" data-key="${esc(editKey)}">编辑文案</button>${back ? `<button type="button" class="ab-link" data-ab="regen-top-card" data-i="${pick}"${regenJob ? ' disabled' : ''}>${regenJob ? '正在重生成此卡…' : '重生成这张卡'}</button>` : ''}</div>` : '';
     return `<section class="ab-person"><div class="ab-person-left">${Art.confettiSvg(460, 640, 20)}${back ? '<button type="button" class="ab-back" data-ab="back">‹ 全部徽章</button>' : ''}
       ${Art.medalSvg(p.i)}<h2>${esc(p.tag)}</h2><h3>${esc(nameOf(p, title))}</h3>${orgOf(p) ? `<p class="ab-org">${esc(orgOf(p))}</p>` : ''}
       <div class="ab-cta ab-pair-actions">${pair.main}<button type="button" class="ab-btn ${pair.main ? 'ghost' : 'gold'}" data-ab="share-person" data-id="${id}">分享这枚徽章</button>${write ? `<button type="button" class="ab-pair-short" data-ab="again-person" data-story="1">${agent && p.relation ? '重写' : '写'}和 TA 的故事（短徽章）</button>` : ''}</div>${agent && p.relation ? `<p class="ab-org">由 ${esc(agent)} 写成</p>` : ''}
       ${back ? `<div class="ab-step"><button type="button" data-ab="prev" aria-label="上一位"${pick ? '' : ' disabled'}>‹</button><span>${pick + 1} / ${r.people.length}</span><button type="button" data-ab="next" aria-label="下一位"${pick < r.people.length - 1 ? '' : ' disabled'}>›</button></div>` : ''}</div>
-      <div class="ab-person-right ab-pair-right" data-reader="${esc(JSON.stringify([account, view.reading, view.style, view.story?.at]))}">${pair.head}${pair.body || `${!back && r.partial ? '<p class="ab-hint warn">这段聊天还没补全，数字可能偏少 <button type="button" class="ab-link" data-ab="again-person">继续补并重新分析</button></p>' : ''}${back ? fillBar(p, r, account) : ''}<p class="ab-story">${esc(p.story)}</p>${p.pattern ? `<p class="ab-pattern">${esc(p.pattern)}</p>` : ''}
+      <div class="ab-person-right ab-pair-right" data-reader="${esc(JSON.stringify([account, view.reading, view.style, view.story?.at, editingCard, isStoryEditing]))}">${pair.head}${pair.body || `${!back && r.partial ? '<p class="ab-hint warn">这段聊天还没补全，数字可能偏少 <button type="button" class="ab-link" data-ab="again-person">继续补并重新分析</button></p>' : ''}${back ? fillBar(p, r, account) : ''}${cardTools}${cardEditHtml || `<p class="ab-story">${esc(p.story)}</p>${p.pattern ? `<p class="ab-pattern">${esc(p.pattern)}</p>` : ''}`}
       <div class="ab-tiles">${tilesOf(p).map(([k, v]) => `<div><b>${esc(v)}</b><span>${esc(k)}</span></div>`).join('')}</div>
-      ${momentOf(p) ? `<blockquote><small>这一年的一个瞬间</small>${esc(momentOf(p))}</blockquote>` : ''}
+      ${!editingCard && momentOf(p) ? `<blockquote><small>这一年的一个瞬间</small>${esc(momentOf(p))}</blockquote>` : ''}
       ${funBox(p)}<dl>${row('常聊', (p.topics || []).map(t => esc(t.t || t)).join('、'))}${row('称呼', calls)}${row('谁先开口', `你 ${num(p.openMe)} 次，对方 ${num(p.openThem)} 次`)}${row('谁说得多', `你 ${num(p.m)} 条，对方 ${num(p.r)} 条`)}${s?.sampled && known(p) ? row('工作和生活', `<i class="ab-split"><i style="width:${pct(s.work, s.sampled)}%"></i><i class="life" style="width:${pct(s.life, s.sampled)}%"></i></i>工作 ${pct(s.work, s.sampled)}%，生活 ${pct(s.life, s.sampled)}%`) : ''}</dl>`}</div></section>`;
   }
-  // 一个群的这一年：只在本机数，不发给模型，也不出分享图（有别人的名字和发言排名）
+  // 一个群的这一年：展示本机统计，同时支持用户主动生成群聊年度总结。
   function groupCard(cur) {
     const g = cur.result.group, p = cur.result.people[0], months = g.months, max = Math.max(...months, 1), row = (k, v) => (v ? `<div><dt>${k}</dt><dd>${v}</dd></div>` : '');
-    const story = g.m ? `${num(g.speakers)} 个人说了 ${num(g.n)} 条，你说了 ${num(g.m)} 条，排第 ${g.rank}` : `${num(g.speakers)} 个人说了 ${num(g.n)} 条，你一直在听`;
+    const story = p.relation || (g.m ? `${num(g.speakers)} 个人说了 ${num(g.n)} 条，你说了 ${num(g.m)} 条，排第 ${g.rank}` : `${num(g.speakers)} 个人说了 ${num(g.n)} 条，你一直在听`);
     const bits = [`最热闹的一天是 ${md(g.topDay.date)}，${num(g.topDay.n)} 条`, `${g.peak} 点到 ${g.peak + 1} 点话最多`, g.haha >= 5 ? `${num(g.haha)} 条在「哈哈」` : '', g.image >= 5 ? `${num(g.image)} 张图片` : ''].filter(Boolean);
-    return `<section class="ab-person"><div class="ab-person-left">${Art.confettiSvg(460, 640, 20)}${Art.medalSvg(faceOf(cur))}<h2>${esc(p.tag)}</h2><h3>${esc(g.title)}</h3><p class="ab-org">${md(cur.result.first)} — ${md(cur.result.last)}</p></div>
-      <div class="ab-person-right"><p class="ab-story">${story}</p>
+    return `<section class="ab-person"><div class="ab-person-left">${Art.confettiSvg(460, 640, 20)}${Art.medalSvg(faceOf(cur))}<h2>${esc(p.tag)}</h2><h3>${esc(g.title)}</h3><p class="ab-org">${md(cur.result.first)} — ${md(cur.result.last)}</p>
+      <div class="ab-cta"><button type="button" class="ab-btn gold" data-ab="again-group-ai">${p.relation ? '重写群聊总结' : '生成群聊年度总结'}</button></div>${cur.agent && p.relation ? `<p class="ab-org">由 ${esc(cur.agent)} 写成</p>` : ''}</div>
+      <div class="ab-person-right"><p class="ab-story">${esc(story)}</p>${p.pattern ? `<p class="ab-pattern">${esc(p.pattern)}</p>` : ''}
       <div class="ab-tiles">${[['群消息', num(g.n)], ['我说的', num(g.m)], ['有消息的天数', num(g.days)], g.atMe ? ['@ 我', num(g.atMe)] : ['说过话的人', num(g.speakers)]].map(([k, v]) => `<div><b>${v}</b><span>${k}</span></div>`).join('')}</div>
       <div class="ab-year"><div class="ab-year-bars" aria-label="每月条数">${months.map((n, i) => `<i style="--h:${n / max}" class="${n === max ? 'hot' : ''}" title="${i + 1} 月 ${num(n)} 条"><b></b><span>${i + 1}</span></i>`).join('')}</div><ul>${bits.map(t => `<li>${t}</li>`).join('')}</ul></div>
       <dl>${row('说得最多', g.others.map(x => `${esc(x.name)} ${num(x.n)}`).join('，'))}${row('常聊', g.words.slice(0, 8).map(x => esc(x.w)).join('、'))}</dl></div></section>`;
@@ -318,7 +389,10 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
   function selfView() {
     const r = st.top?.result, s = r?.self;
     if (readingType && st.ready) return require('./annual-badges-mbti').view(st, outline?.error && !outline.forMbti ? null : outline, typeRequest, typeError, { esc, num });
-    if (readingMerits && st.ready) return Merits.view(st, jobOf('merits'), meritFilter, { esc, num, took, live });
+    if (readingMerits && st.ready) {
+      const regenJob = (st.jobs || []).find(j => j.kind === 'regen-merit' && live(j));
+      return Merits.view(st, jobOf('merits'), meritFilter, { esc, num, took, live }, { editing: meritEdit, groupState: meritGroups, regenJob });
+    }
     if (!s?.strengths?.length && r?.report?.persona) return localSelf(r);
     if (!s?.strengths?.length) return (st.ready ? Merits.switcher(false) : '') + Guide.self(st);
     // 依据段号换成人名，段号留在悬停提示里。
@@ -397,11 +471,13 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     const menuItem = canAsk ? '<button type="button" data-ab="qa-open">问问这一年</button>' : '';
     const more = '<button type="button" class="ab-btn" data-ab="menu" aria-haspopup="true">更多</button><div class="ab-menu" data-ab-menu hidden>' + menuItem;
     const askMenu = canAsk && has ? more + '</div>' : '';
+    const savedModel = getSavedModel();
+    const modelPill = canAsk ? `<button type="button" class="ab-btn ab-model-pill" data-ab="model-switch" title="点击切换默认分析模型，之后生成一键直达">${esc(savedModel ? modelPillText(savedModel) : '选默认模型')}</button>` : '';
     const letterTools = tab === 'letter' && Letter.tools(st);
     const tools = tab === 'letter' || tab === 'person' ? askMenu : live(j) && has ? `<button type="button" class="ab-btn" data-ab="tab" data-tab="top"><i class="ab-spin"></i>${j.model === false ? '正在统计' : `${esc(j.agent || st.agent)} 正在写故事`} ${j.total ? `${j.done}/${j.total}` : ''}</button>`
-      : has ? `${tab === 'top' && pick < 0 && (!st.top.agent || st.top.result.people.some(p => !p.relation)) ? `<button type="button" class="ab-btn" data-ab="start-top">${st.top.agent ? '重写' : '写'}故事</button>` : ''}${tab === 'top' && pick < 0 ? '<button type="button" class="ab-btn ab-gr-open" data-ab="greetings-open">给老搭档拜个年</button><button type="button" class="ab-btn pine" data-ab="share-top">分享榜单</button>' : ''}${more}<button type="button" data-ab="greetings-open">给老搭档拜个年</button><button type="button" data-ab="start-report">重新统计</button><button type="button" data-ab="start-top">重写十佳故事与画像</button><button type="button" data-ab="dept">${showDept() ? '不显示部门和级别' : '显示部门和级别'}</button><button type="button" data-ab="import-manual">手动导入与撤销</button><button type="button" data-ab="import">一键获取全年记录</button><button type="button" data-ab="clear">删除全部结果</button><p>${day(st.top.at)}生成${st.top.agent ? '，' + esc(st.top.agent) + ' 分析' : '，本机统计'}</p></div>` : '';
+      : has ? `${tab === 'top' && pick < 0 && (!st.top.agent || st.top.result.people.some(p => !p.relation)) ? `<button type="button" class="ab-btn" data-ab="start-top">${st.top.agent ? '重写' : '写'}故事</button>` : ''}${tab === 'top' && pick < 0 ? '<button type="button" class="ab-btn ab-gr-open" data-ab="greetings-open">给老搭档拜个年</button><button type="button" class="ab-btn pine" data-ab="share-top">分享榜单</button>' : ''}${more}<button type="button" data-ab="greetings-open">给老搭档拜个年</button><button type="button" data-ab="start-report">重新统计</button><button type="button" data-ab="start-top">重写十佳故事与画像</button><button type="button" data-ab="dept">${showDept() ? '不显示部门和级别' : '显示部门和级别'}</button><button type="button" data-ab="import-manual">手动导入与撤销</button><button type="button" data-ab="import">一键获取全年记录</button><button type="button" data-ab="cache-clean">清理旧导入缓存</button><button type="button" data-ab="clear">删除全部结果</button><p>${day(st.top.at)}生成${st.top.agent ? '，' + esc(st.top.agent) + ' 分析' : '，本机统计'}</p></div>` : '';
     const right = page.querySelector('[data-ab-right]');
-    right.innerHTML = groups ? '' : letterTools || ask + tools;
+    right.innerHTML = groups ? '' : (letterTools ? modelPill + letterTools : modelPill + ask + tools);
     if (letterTools && canAsk) right.querySelector('[data-ab-menu]')?.insertAdjacentHTML('afterbegin', menuItem);
     const stripEl = page.querySelector('[data-ab-cli-strip]');
     if (stripEl) {
@@ -418,9 +494,56 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     main.className = 'ab-main ab-main-' + tab;
     const sheetTop = page.querySelector('.ab-letter-scroll')?.scrollTop || 0;
     const previous = page.querySelector('[data-reader]');
-    visiblePair = null;
-    main.innerHTML = groups ? Ranks.render(rank, esc, num) : tab === 'letter' ? Letter.view(st, outline?.forMbti ? null : outline) : tab === 'person' ? personTab() : tab === 'report' && has && j?.state !== 'failed' ? reportView() : live(j) ? progress(j) : j?.state === 'failed' ? failed(j)
-      : tab === 'self' ? selfView() : !has ? cover() : pick >= 0 && st.top.result.people[pick] ? personCard(st.top.result.people[pick], st.top.result, '', { back: true, account: st.top.accounts?.[pick] || '' }) : wall();
+    const prevVisiblePair = visiblePair;
+    // UI-2：十佳/单人运行页优先原地增量更新进度和翻牌槽位，避免每 250ms 整页 innerHTML 闪烁。
+    const showingTopProgress = !groups && tab !== 'letter' && tab !== 'person' && !(tab === 'report' && has && j?.state !== 'failed') && live(j);
+    const pJob = tab === 'person' ? jobOf('person') : null;
+    const personSideSig = tab === 'person'
+      ? JSON.stringify([st.who, query, finding, error, found?.q, found?.remote, found?.people?.length, (st.people || []).map(p => [p.id, p.at])])
+      : '';
+    const showingPersonProgress = tab === 'person' && live(pJob) && !st.people.find(p => p.id === personId) && personSideSig === lastPersonSideSig;
+    const mj = jobOf('merits'), rj = (st.jobs || []).find(x => x.kind === 'regen-merit' && live(x));
+    const meritsSig = tab === 'self' && readingMerits && st.ready
+      ? JSON.stringify(['merits', st.who, st.merits?.id, st.merits?.at, st.merits?.items?.length, !!st.merits?.hasNewer, meritFilter, meritEdit, !!live(mj), !!live(rj), rj?.index ?? -1, !!meritGroups?.loading, meritGroups?.list?.length || 0, !!meritGroups?.open, meritGroups?.selected ? [...meritGroups.selected] : null])
+      : '';
+    const meritsStatusHost = meritsSig && meritsSig === lastMainSig ? main.querySelector?.('.ab-merits-status-host') : null;
+    // A-13：行内编辑态且目标记录/账号未变化时，跳过被动重绘，保护用户正在输入的表单焦点与草稿
+    const activeEditSig = (() => {
+      if (groups || !st.ready) return '';
+      if (tab === 'top' && pick >= 0 && personEdit === `top:${pick}` && st.top?.result?.people?.[pick]) {
+        return JSON.stringify(['edit-top', st.who, st.top.at, pick, personEdit]);
+      }
+      if (tab === 'person' && personId && personEdit === `person:${personId}`) {
+        const cur = st.people.find(p => p.id === personId);
+        if (cur) return JSON.stringify(['edit-person', st.who, cur.id, cur.at, personEdit]);
+      }
+      if (storyEdit && prevVisiblePair?.who === st.who && prevVisiblePair?.story && entryOf(prevVisiblePair.story.id, prevVisiblePair.story.at)) {
+        return JSON.stringify(['edit-story', st.who, prevVisiblePair.story.id, prevVisiblePair.story.at, tab, pick, personId]);
+      }
+      if (tab === 'self' && readingMerits && meritEdit && st.merits) {
+        return JSON.stringify(['edit-merits', st.who, st.merits.id, st.merits.at, meritEdit]);
+      }
+      return '';
+    })();
+    const keepEditingDom = !!(activeEditSig && activeEditSig === editingGuardSig && main.querySelector?.('.ab-edit-form'));
+    if (!keepEditingDom) visiblePair = null;
+    if (keepEditingDom) {
+      // 保持编辑框与未保存草稿不被后台同步心跳冲掉
+    } else if (showingTopProgress && patchProgress(main, j)) {
+      editingGuardSig = '';
+    } else if (showingPersonProgress && patchProgress(main, pJob)) {
+      editingGuardSig = '';
+    } else if (meritsStatusHost) {
+      editingGuardSig = '';
+      meritsStatusHost.innerHTML = Merits.progress(mj, st.merits, { esc, num, took, live }) + (live(rj) ? `<div class="ab-pair-status" role="status"><i class="ab-spin"></i><span>正在重写单条战功……</span><button type="button" class="ab-btn" data-ab="cancel" data-id="${esc(rj.id)}">取消</button></div>` : '');
+    } else {
+      lastMainSig = meritsSig;
+      lastPersonSideSig = personSideSig;
+      editingGuardSig = activeEditSig;
+      const bodyHtml = groups ? Ranks.render(rank, esc, num) : tab === 'letter' ? Letter.view(st, outline?.forMbti ? null : outline) : tab === 'person' ? personTab() : tab === 'report' && has && j?.state !== 'failed' ? reportView() : live(j) ? progress(j) : j?.state === 'failed' ? failed(j)
+        : tab === 'self' ? selfView() : !has ? cover() : pick >= 0 && st.top.result.people[pick] ? personCard(st.top.result.people[pick], st.top.result, '', { back: true, account: st.top.accounts?.[pick] || '' }) : wall();
+      main.innerHTML = (groups || tab === 'letter' ? '' : recoveryBar()) + bodyHtml;
+    }
     for (const button of page.querySelectorAll('[data-ab="import"]')) button.title = '将操作 WeLink 电脑版，约需几分钟，可随时停止';
     greetings.render();
     qa.render();
@@ -487,6 +610,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     if (rank && (!st.ready || rank.scope !== st.imports?.historyScope || rank.who !== st.who || st.imports?.run?.running)) rank = null;
     if (pairInfo && (!st.ready || pairInfo.scope !== st.imports?.historyScope || pairInfo.who !== st.who || st.imports?.run?.running)) pairInfo = null;
     if (outline && (!st.ready || outline.scope !== st.imports?.historyScope || outline.who !== st.who || outline.token !== st.letter?.welink || st.imports?.run?.running)) outline = null;
+    if (typeof meritGroups !== 'undefined' && meritGroups && (!st.ready || meritGroups.scope !== st.imports?.historyScope || meritGroups.who !== st.who || st.imports?.run?.running)) meritGroups = null;
     if (quiet && same) return;
     // 菜单开着、正在分享时不重画，免得点到一半内容跳走。
     if (!page?.querySelector('[data-ab-menu]:not([hidden])')) render(); else { lastRaw = ''; syncNav(); }
@@ -509,32 +633,165 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     finally { if (mine === wantDraft) { finding = false; render(); } }
   }
   const entryOf = (id, at) => { const e = id === 'letter' ? st?.letter?.letter : id === 'top' ? st?.top : id === st?.merits?.id ? st?.merits : (st?.people?.find(p => p.id === id) || st?.stories?.find(p => p.id === id) || st?.greetings?.find(p => p.id === id) || st?.qa?.find(p => p.id === id)); return e && (at === undefined || e.at === at) ? e : null; };
+  function getSavedModel() {
+    try {
+      const raw = store.get(MODEL_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && (parsed.mode === 'local' || parsed.mode === 'print' || (typeof parsed.model === 'string' && parsed.model))) {
+        return parsed;
+      }
+      return null;
+    } catch { return null; }
+  }
+  function modelPillText(choice) {
+    if (!choice) return '选默认模型';
+    if (choice.mode === 'local') return '默认：古法撰写';
+    const name = String(choice.label || choice.model || (choice.mode === 'print' ? '命令行默认' : '')).slice(0, 18);
+    return '模型：' + name;
+  }
   function rememberModel(choice) {
-    if (choice?.model) store.set(MODEL_KEY, JSON.stringify(choice));
+    if (choice && (choice.model || choice.mode === 'local' || choice.mode === 'print')) store.set(MODEL_KEY, JSON.stringify(choice));
+  }
+  function clearSavedModel() {
+    store.set(MODEL_KEY, '');
+  }
+  const isModelStaleError = err => /所选模型或来源已经变化|请先明确选择可用的模型|模型.{0,6}(?:不可用|已停用|已下线|未开启)|来源.{0,6}(?:不可用|已停用|变化)|局域网共享|请重新选择/.test(String(err?.message || ''));
+  // UI-1：记住默认模型后点击生成一键直达，仅在未选默认模型、需要 AI 但默认是古法、或主动点切换时才弹窗。
+  async function resolveModelChoice(kind, opener, options = false, { forcePick = false, allowLocal = true } = {}) {
+    if (!forcePick) {
+      const saved = getSavedModel();
+      if (saved && (allowLocal || saved.mode !== 'local')) return saved;
+    }
+    const chosen = await pickModel(kind, opener, options, { allowLocal });
+    if (chosen) rememberModel(chosen);
+    return chosen;
+  }
+  // 统一默认模型失效自动回退：直达提交若遇旧模型停用/下线/失效，自动清缓存并弹一次选模确认框重试。
+  async function withModelFallback({ kind, opener, options = false, allowLocal = true, valid = () => true, run }) {
+    const savedBefore = getSavedModel();
+    const usedSaved = !!(savedBefore && (allowLocal || savedBefore.mode !== 'local'));
+    let choice = await resolveModelChoice(kind, opener, options, { allowLocal });
+    if (!choice || !valid()) return { canceled: true };
+    try {
+      const res = await run(choice);
+      if (valid()) rememberModel(choice);
+      return { ok: true, choice, res };
+    } catch (e) {
+      if (usedSaved && isModelStaleError(e) && valid()) {
+        clearSavedModel();
+        choice = await pickModel(kind, opener, options, { allowLocal });
+        if (!choice || !valid()) return { canceled: true };
+        const res = await run(choice);
+        if (valid()) rememberModel(choice);
+        return { ok: true, choice, res };
+      }
+      throw e;
+    }
+  }
+  async function switchDefaultModel(opener) {
+    const choice = await modal.pick({
+      localHint: '切换默认模式为本机古法撰写，之后点击生成无需重复选模型',
+      title: '切换默认分析模型',
+      description: '选定后将记住为本页默认模型，之后点击十佳、述职、故事、祝福、问答、MBTI 与年度信均直接执行；随时可再切换。',
+      opener,
+      lastChoice: getSavedModel(),
+      loadChoices: () => need('model-choices'),
+      onSettings: configureModels,
+    });
+    if (choice) {
+      rememberModel(choice);
+      showMessage(`已将默认模型设为「${choice.mode === 'local' ? '古法撰写' : (choice.label || choice.model || '命令行默认')}」`);
+      render();
+    }
+  }
+  function closeContext() {
+    ctxSeq++;
+    contextView = null;
+    const el = page?.querySelector?.('[data-ab-context]');
+    if (el) { el.hidden = true; el.replaceChildren(); }
+  }
+  async function showContext({ kind, id, at, ref }) {
+    const owner = st?.who;
+    if (!owner) return;
+    const el = page?.querySelector?.('[data-ab-context]');
+    if (!el) return;
+    const seq = ++ctxSeq;
+    contextView = { owner, kind, id, at, ref, rows: [] };
+    el.hidden = false;
+    el.innerHTML = `<section class="ab-dialog ab-context-dialog" role="dialog" aria-modal="true" aria-label="原始聊天上下文" tabindex="-1">
+      <header><div><h2>正在读取原始聊天上下文…</h2></div><button type="button" class="ab-gr-close" data-ab="context-close" aria-label="关闭">×</button></header></section>`;
+    try {
+      const r = await need('context-around', { who: owner, kind, id, at, ref, before: 8, after: 8 });
+      if (seq !== ctxSeq || !contextView || contextView.owner !== st?.who) return;
+      contextView.rows = r.rows || [];
+      contextView.convName = r.convName || '';
+      const rowsHtml = contextView.rows.map(row =>
+        `<div class="ab-ctx-row${row.isMe ? ' mine' : ''}${row.isAnchor ? ' anchor' : ''}">
+          <div class="ab-ctx-meta"><b>${esc(row.sender)}</b><span>${esc(row.date)} ${esc(row.time)}</span>${row.isAnchor ? '<em>命中原话</em>' : ''}</div>
+          <p>${esc(row.text)}</p>
+        </div>`).join('');
+      el.innerHTML = `<section class="ab-dialog ab-context-dialog" role="dialog" aria-modal="true" aria-label="原始聊天上下文" tabindex="-1">
+        <header><div><h2>${r.isGroup ? '[群聊] ' : ''}${esc(r.convName)}</h2><p>前后共 ${contextView.rows.length} 条本机原始对话（敏感凭据已打码）</p></div>
+          <button type="button" class="ab-gr-close" data-ab="context-close" aria-label="关闭">×</button></header>
+        <div class="ab-ctx-list">${rowsHtml || '<p class="ab-hint">暂无消息</p>'}</div>
+        <footer><button type="button" class="ab-btn pine" data-ab="context-copy">复制这段原话</button>
+          <button type="button" class="ab-btn" data-ab="context-close">关闭</button></footer>
+      </section>`;
+    } catch (e) {
+      if (seq !== ctxSeq || !contextView || contextView.owner !== st?.who) return;
+      el.innerHTML = `<section class="ab-dialog ab-context-dialog" role="dialog" aria-modal="true" aria-label="原始聊天上下文" tabindex="-1">
+        <header><div><h2>无法查看原始上下文</h2></div><button type="button" class="ab-gr-close" data-ab="context-close" aria-label="关闭">×</button></header>
+        <p class="ab-hint warn">${esc(e.message)}</p>
+        <footer><button type="button" class="ab-btn" data-ab="context-close">关闭</button></footer></section>`;
+    }
+  }
+  async function loadMeritGroups() {
+    const owner = st?.who, scope = st?.imports?.historyScope || '';
+    if (!owner || (meritGroups?.who === owner && meritGroups?.scope === scope)) return;
+    meritGroups = { owner, who: owner, scope, loading: true, list: [], selected: new Set(), touched: false, open: false };
+    render();
+    try {
+      const r = await call('merits-groups', { who: owner });
+      if (meritGroups?.who !== owner || meritGroups?.scope !== scope || st?.who !== owner || (st?.imports?.historyScope || '') !== scope) return;
+      const list = Array.isArray(r?.groups) ? r.groups : [];
+      meritGroups = { owner, who: owner, scope, loading: false, list, selected: new Set(list.filter(g => g.defaultSelected).map(g => g.id)), touched: false, open: false };
+    } catch {
+      if (meritGroups?.who === owner && meritGroups?.scope === scope) meritGroups = { owner, who: owner, scope, loading: false, list: [], selected: new Set(), touched: false, open: false };
+    }
+    if (tab === 'self' && readingMerits) render();
+  }
+  async function loadCacheStats() {
+    const owner = st?.who;
+    if (!owner) return;
+    try {
+      const r = await call('cache-stats', { who: owner });
+      if (r?.ok && st?.who === owner) { cacheInfo = r; if (importOpen) renderImport(); }
+    } catch { /* ignore */ }
   }
   function configureModels() {
     close();
     if (typeof window.__hubTokenOpen === 'function') return window.__hubTokenOpen('overview');
     (document.getElementById('btn-rail-accounts') || document.getElementById('btn-company-assistant'))?.click();
   }
-  function pickModel(kind, opener, options = false) {
+  function pickModel(kind, opener, options = false, { allowLocal = true } = {}) {
     const rewrite = kind === 'story' || kind === 'merits' ? options.rewrite : options;
     let lastChoice;
     try { lastChoice = JSON.parse(store.get(MODEL_KEY)); } catch { /* 旧选择读不到时按可用模型推荐 */ }
     const info = {
-      mbti: ['分析我的职场 MBTI', '只发送你自己在 WeLink 私聊中的发言，按月抽取最多 1.2 万字。过滤忽略名单、已知同事姓名和密码口令，不发送群聊和对方发言。模型会解读你的沟通偏好，结果仅保存在本机。通常需几十秒。' + (rewrite ? '成功后替换旧分析。' : '')],
-      top: ['写十佳故事与画像', '发送十佳伙伴的姓名、统计和每人最多约 1.5 万字的私聊样本。密码、口令先打码。接口预计 1–2 分钟。'],
-      qa: ['问问这一年', `本机先检索到 ${options.hitSegs} 段相关私聊（来自 ${options.hitPeers} 位伙伴，约 ${options.chars} 字），同事姓名已脱敏、密码口令先打码，仅本机私密保存不生成公开图。确认后将问题和抽样片段发给所选模型。`],
+      mbti: ['分析我的职场 MBTI', '按月抽取 WeLink 私聊记录（最多 1.2 万字）交由所选模型解读你的沟通风格与职场 MBTI，通常需几十秒。' + (rewrite ? '成功后替换旧分析。' : '')],
+      top: ['写十佳故事与画像', '发送十佳伙伴的姓名、统计和每人最多约 1.5 万字的私聊样本。接口预计 1–2 分钟。'],
+      qa: ['问问这一年', `本机检索到 ${options.hitSegs} 段相关${options.hitGroups ? '记录' : '私聊'}（来自 ${options.hitPeers} 位伙伴${options.hitGroups ? `与 ${options.hitGroups} 个群聊` : ''}，约 ${options.chars} 字），确认后将问题和完整片段发给所选模型直接回答。`],
       merits: [`${rewrite ? '重新整理' : '整理'} ${st.season.year} 隐形战功`,
-        '从最常聊的前 10 位伙伴中抽取工作私聊，发送给所选模型，合计最多 1 万字。同事姓名已脱敏，密码、口令先打码。草稿仅本机私密保存，不生成公开海报。' + (rewrite ? '新稿整理成功后才会替换旧稿。' : '')],
-      person: ['写和 TA 的故事', '发送这位伙伴的姓名、统计和最多约 1.5 万字的私聊样本。密码、口令先打码。接口预计 20–40 秒。'],
+        `从最常聊的前 10 位伙伴私聊${options?.groups?.length ? `及所选 ${options.groups.length} 个项目群聊` : ''}中抽取工作记录（合计最多 1.2 万字），交由所选模型提炼年终述职素材。` + (rewrite ? '新稿整理成功后才会替换旧稿。' : '')],
+      person: ['写和 TA 的故事', '发送这位伙伴的姓名、统计和最多约 1.5 万字的私聊样本。接口预计 20–40 秒。'],
       story: [`${rewrite ? '重写' : '写'}《你与 ${options.name} 的 ${st.season.year}》`,
-        '只用这位伙伴的私聊。长对话先给模型看月份、日期和几句线索，再由它点选最多 12 处细读。发送姓名、统计、最多 3,600 字目录和 2 万字片段，密码和口令先打码。选材会多用一次模型。' + (rewrite ? '新稿写好后再替换旧稿。' : '')],
-      letter: [rewrite ? '重写年度来信' : '写年度来信', '只发送你对 Agent 说过的话，按月抽取约 2 万字（上限 2.6 万字），密码、口令先打码。接口预计 30–60 秒。' + (rewrite ? '写好后替换本年度的纯 Agent 来信。结合 WeLink 的来信分开保存。' : '')],
-      combined: [rewrite ? '重写年度来信' : '写年度来信', (st.letter?.available ? '会发送你对 Agent 说过的话（最多 1.4 万字）和' : '会发送') + '你在 WeLink 私聊中发出的文字（最多 1.2 万字）。不取对方发言和群聊，按月抽取并隐藏已知同事姓名、口令和链接。确认后交给所选模型。' + (st.letter?.available ? '若 Agent 对话不足 12 句或索引尚未就绪，只用 WeLink 写信。' : '') + (rewrite ? '写好后替换本年度这个账号的 WeLink 来信。纯 Agent 来信分开保存。' : '')],
+        '只用这位伙伴的私聊。长对话先给模型看月份、日期和几句线索，再由它点选最多 12 处细读。发送姓名、统计、最多 3,600 字目录和 2 万字片段。选材会多用一次模型。' + (rewrite ? '新稿写好后再替换旧稿。' : '')],
+      letter: [rewrite ? '重写年度来信' : '写年度来信', '发送你对 Agent 说过的话，按月抽取约 2 万字（上限 2.6 万字）。接口预计 30–60 秒。' + (rewrite ? '写好后替换本年度的纯 Agent 来信。结合 WeLink 的来信分开保存。' : '')],
+      combined: [rewrite ? '重写年度来信' : '写年度来信', (st.letter?.available ? '会发送你对 Agent 说过的话（最多 1.4 万字）和' : '会发送') + '你在 WeLink 私聊中的文字（最多 1.2 万字），按月抽取交由所选模型写信。' + (st.letter?.available ? '若 Agent 对话不足 12 句或索引尚未就绪，只用 WeLink 写信。' : '') + (rewrite ? '写好后替换本年度这个账号的 WeLink 来信。纯 Agent 来信分开保存。' : '')],
     };
     const [title, description] = kind === 'greetings' ? Greetings.disclosure(options) : info[kind];
-    const reading = kind === 'story' ? { quick: '按月抽样，仅发送这位伙伴的姓名、统计和约 1 万字私聊样本。密码和口令先打码。', change: on => { options.readYear = on; } } : undefined;
+    const reading = kind === 'story' ? { quick: '按月抽样，仅发送这位伙伴的姓名、统计和约 1 万字私聊样本。', change: on => { options.readYear = on; } } : undefined;
     const hints = {
       combined: st.letter?.available ? '按月整理本人私聊发言，参考已有的本机 Agent 对话' : '按月整理你在 WeLink 私聊中的发言',
       letter: '只统计你在本机 Agent 对话中的发言',
@@ -548,19 +805,25 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     };
     const replace = (kind === 'letter' || kind === 'combined' || kind === 'mbti' || kind === 'merits' || kind === 'story') && rewrite;
     const localHint = hints[kind] + (replace ? '。写好后替换同一份旧稿' : '');
-    return modal.pick({ localHint, title, description, opener, reading, lastChoice, loadChoices: () => need('model-choices'), onSettings: configureModels });
+    return modal.pick({ localHint, allowLocal, title, description, opener, reading, lastChoice, loadChoices: () => need('model-choices'), onSettings: configureModels });
   }
   async function startAnalysis(request, opener) {
-    const who = st?.who, choice = request.model && !request.group ? await pickModel(request.kind, opener) : undefined;
-    if (choice === null) return null;
-    const r = await need('start', { ...request, who, choice, showDept: showDept() });
-    if (choice) rememberModel(choice);
-    return r.job;
+    const who = st?.who, needPick = request.model && (!request.group || request.aiGroup);
+    if (!needPick) {
+      const r = await need('start', { ...request, who, showDept: showDept() });
+      return r.job;
+    }
+    const out = await withModelFallback({
+      kind: request.kind, opener, allowLocal: !request.aiGroup,
+      valid: () => !who || st?.who === who,
+      run: choice => need('start', { ...request, who, choice, showDept: showDept() }),
+    });
+    return out.ok ? out.res.job : null;
   }
-  const startTop = (model, opener) => startAnalysis({ kind: 'top', model }, opener);
-  async function startPerson(account, name, full, model, group, opener) {
+  const startTop = (model, opener, resume = false) => startAnalysis({ kind: 'top', model, ...(resume ? { resume: true } : {}) }, opener);
+  async function startPerson(account, name, full, model, group, opener, aiGroup = false) {
     const owner = st?.who;
-    const job = await startAnalysis({ kind: 'person', account, name, group, full, model }, opener);
+    const job = await startAnalysis({ kind: 'person', account, name, group, full, model, ...(aiGroup ? { aiGroup: true } : {}) }, opener);
     if (job && owner === st?.who) focus = job.id;
     return job;
   }
@@ -576,26 +839,43 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
       await need(action,{who,token,at}); typeError = ''; return load();
     }
     if (action !== 'mbti-start') return;
-    const choice = await pickModel('mbti', opener, at != null);
-    if (!choice || !same() || !readingType || tab !== 'self' || typeRequest) return;
-    const current = typeRequest = { who, token }; typeError = ''; render();
+    const canSubmit = () => same() && readingType && tab === 'self' && !typeRequest;
+    let current = null;
     try {
-      await need(action, { who, token, at, choice });
-      if (same()) { rememberModel(choice); if (!readingType) showMessage('职场 MBTI 已写好，在「我的画像」查看。'); }
-    } catch (e) { if (same() && current === typeRequest) typeError = e.message; }
+      const out = await withModelFallback({
+        kind: 'mbti', opener, options: at != null,
+        valid: canSubmit,
+        run: async choice => {
+          current = typeRequest = { who, token }; typeError = ''; render();
+          try { return await need(action, { who, token, at, choice }); }
+          finally { if (typeRequest === current) typeRequest = null; }
+        },
+      });
+      if (out.ok && same() && !readingType) showMessage('职场 MBTI 已写好，在「我的画像」查看。');
+    } catch (e) { if (same()) typeError = e.message; }
     finally { if (typeRequest === current) typeRequest = null; if (isOpen()) await load(); }
   }
 
   async function meritsAction(action, opener) {
     if (!isOpen() || tab !== 'self' || !st.ready || share) return;
-    const { view, category, i, id, at } = opener.dataset;
+    const { view, category, i, id, at, ref } = opener.dataset;
     if (action === 'merits-view') {
       readingMerits = view === 'merits';
       readingType = view === 'mbti';
+      meritEdit = null;
+      if (readingMerits) void loadMeritGroups();
       return render();
     }
     if (!readingMerits) return;
-    if (action === 'merits-filter') { meritFilter = category; return render(); }
+    if (action === 'merits-filter') { meritFilter = category; meritEdit = null; return render(); }
+    if (action === 'merits-group-toggle' && meritGroups && id) {
+      meritGroups.touched = true;
+      meritGroups.open = true;
+      if (meritGroups.selected.has(id)) meritGroups.selected.delete(id);
+      else meritGroups.selected.add(id);
+      return render();
+    }
+    if (action === 'merits-cancel-edit') { meritEdit = null; return render(); }
     const owner = st.who, draft = st.merits, year = st.season.year;
     // 弹窗或核对期间可能换号、跨年、撤销导入，不能将旧按钮作用到新稿。
     const same = () => isOpen() && tab === 'self' && readingMerits && st.ready && st.who === owner && st.season.year === year
@@ -603,18 +883,63 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     if (draft ? id !== draft.id || at !== String(draft.at) : id) return;
     if (action === 'merits-start') {
       if (live(jobOf('merits'))) return;
-      const choice = await pickModel('merits', opener, { rewrite: !!draft });
-      if (!choice || !same() || live(jobOf('merits'))) return;
-      opener.disabled = true;
-      await need('merits-start', { who: owner, choice });
-      rememberModel(choice);
+      const out = await withModelFallback({
+        kind: 'merits', opener, options: { rewrite: !!draft },
+        valid: () => same() && !live(jobOf('merits')),
+        run: async choice => {
+          opener.disabled = true;
+          const req = { who: owner, choice };
+          if (meritGroups?.touched) req.groups = [...meritGroups.selected];
+          try { return await need('merits-start', req); }
+          finally { opener.disabled = false; }
+        },
+      });
+      if (!out.ok) return;
+      meritEdit = null;
       return load();
     }
     if (!draft) return;
+    if (action === 'merits-context' && ref) return showContext({ kind: 'merits', id: draft.id, at: draft.at, ref });
+    if (action === 'merits-edit-summary') { meritEdit = { kind: 'summary' }; return render(); }
+    if (action === 'merits-edit' && i !== undefined) { meritEdit = { kind: 'item', index: Number(i) }; return render(); }
+    if (action === 'merits-save-summary') {
+      const box = page.querySelector('[data-merit-edit="summary"]');
+      const summary = box?.querySelector?.('[data-edit-field="summary"]')?.value ?? draft.summary;
+      await need('edit-item', { who: owner, kind: 'merits', patch: { summary } });
+      meritEdit = null;
+      showMessage('已保存年度亮点总述');
+      return load();
+    }
+    if (action === 'merits-save-edit' && i !== undefined) {
+      const idx = Number(i);
+      const box = page.querySelector(`[data-merit-edit="${idx}"]`);
+      const val = k => box?.querySelector?.(`[data-edit-field="${k}"]`)?.value;
+      await need('edit-item', { who: owner, kind: 'merits', index: idx, patch: { category: val('category'), title: val('title'), context: val('context'), action: val('action'), evidence: val('evidence'), verifyNote: val('verifyNote') } });
+      meritEdit = null;
+      showMessage('已保存战功修改');
+      return load();
+    }
+    if (action === 'merits-regen' && i !== undefined) {
+      const idx = Number(i);
+      const out = await withModelFallback({
+        kind: 'merits', opener, options: { rewrite: true }, allowLocal: false,
+        valid: same,
+        run: choice => need('merits-regen-item', { who: owner, index: idx, choice }),
+      });
+      if (!out.ok) return;
+      return load();
+    }
     if (action === 'merits-remove') {
       if (!await modal.confirm({ title: '删除隐形战功？', description: '将删除本机这份述职草稿，并停止正在进行的整理。聊天记录会保留。', action: '删除', opener }) || !same()) return;
       await need('merits-remove', { who: owner });
+      meritEdit = null;
       return load();
+    }
+    if (action === 'merits-export-md') {
+      const mdText = Merits.markdown(draft, year);
+      const r = await need('merits-export-md', { id: draft.id, at: draft.at, name: `${year}年度述职证据包`, markdown: mdText });
+      if (!r.canceled) showMessage('已导出 Markdown 述职文档');
+      return;
     }
     if (action === 'merits-copy') {
       if (i !== undefined && !draft.items[Number(i)]) return;
@@ -650,16 +975,39 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     if (action === 'story-open' || action === 'story-style' || action === 'story-rewrite') {
       if (active) return showMessage('这一篇还在写，请等写好或取消后再试');
       const options = { name, rewrite: !!cached, readYear: true };
-      const choice = await pickModel('story', opener, options);
-      if (!choice || !same()) return;
-      const latest = Story.resolve(st, account, { account, style });
-      const latestDraft = latest.style === style ? latest.story : undefined;
-      if (latest.active || latestDraft?.id !== cached?.id || latestDraft?.at !== cached?.at) return showMessage('故事已经变化，请重新选择');
-      await need('story-start', { who: owner, account, name, style, choice, readYear: options.readYear });
-      if (same()) { selection = { account, style }; rememberModel(choice); }
+      let drifted = false;
+      const validStory = () => {
+        if (!same()) return false;
+        const latest = Story.resolve(st, account, { account, style });
+        const latestDraft = latest.style === style ? latest.story : undefined;
+        if (latest.active || latestDraft?.id !== cached?.id || latestDraft?.at !== cached?.at) { drifted = true; return false; }
+        return true;
+      };
+      const out = await withModelFallback({
+        kind: 'story', opener, options,
+        valid: validStory,
+        run: choice => need('story-start', { who: owner, account, name, style, choice, readYear: options.readYear }),
+      });
+      if (drifted) return showMessage('故事已经变化，请重新选择');
+      if (!out.ok) return;
+      if (same()) { selection = { account, style }; storyEdit = false; }
       return load();
     }
     if (!story || !entryOf(story.id, story.at)) return;
+    if (action === 'story-edit') { storyEdit = true; return render(); }
+    if (action === 'story-cancel-edit') { storyEdit = false; return render(); }
+    if (action === 'story-save-edit') {
+      const box = page.querySelector(`[data-story-edit="${story.id}"]`);
+      const titleVal = box?.querySelector?.('[data-edit-field="title"]')?.value ?? story.title;
+      const paragraphs = story.paragraphs.map((p, idx) => box?.querySelector?.(`[data-edit-para="${idx}"]`)?.value ?? p.text);
+      const awardTitle = box?.querySelector?.('[data-edit-field="awardTitle"]')?.value;
+      const awardText = box?.querySelector?.('[data-edit-field="awardText"]')?.value;
+      const wish = box?.querySelector?.('[data-edit-field="wish"]')?.value ?? story.wish;
+      await need('edit-item', { who: owner, kind: 'story', id: story.id, account, style, patch: { title: titleVal, paragraphs, awardTitle, awardText, wish } });
+      storyEdit = false;
+      showMessage('故事修改已保存');
+      return load();
+    }
     if (action === 'story-remove') {
       if (active) return;
       if (!await modal.confirm({ title: '删除这篇故事？', description: `将删除你与 ${name} 的「${Story.styles[style]}」故事、奖项和寄语，其他风格会保留。`, action: '删除这篇', opener })) return;
@@ -761,7 +1109,64 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
       else share.index = (share.index + 1) % Postcard.scenes.length;
       return paint();
     }
-    if (['tab', 'pick', 'prev', 'next', 'back', 'show-person'].includes(name)) selection = {};
+    if (name === 'model-switch') return switchDefaultModel(opener);
+    if (name === 'context-close') return closeContext();
+    if (name === 'context-copy' && contextView?.rows?.length) {
+      const text = contextView.rows.map(r => `${r.date} ${r.time} ${r.sender}：${r.text}`).join('\n');
+      const r = await ipcRenderer.invoke('clipboard:write-text', text);
+      return showMessage(r?.ok ? '原始对话已复制' : '复制失败，请重试');
+    }
+    if (name === 'dismiss-recovery') { await need('dismiss-recovery', { who: st?.who }); return load(); }
+    if (name === 'resume-top') {
+      if (!await startTop(true, opener, true)) return;
+      tab = 'top'; pick = -1;
+      return load();
+    }
+    if (name === 'person-edit') { personEdit = b.dataset.key || null; return render(); }
+    if (name === 'person-cancel-edit') { personEdit = null; return render(); }
+    if (name === 'person-save-edit') {
+      const box = page.querySelector(`[data-person-edit="${personEdit}"]`);
+      const val = k => box?.querySelector?.(`[data-edit-field="${k}"]`)?.value;
+      await need('edit-item', { who: st?.who, kind: b.dataset.kind, id: b.dataset.id || '', index: Number(b.dataset.i), patch: { tag: val('tag'), story: val('story'), relation: val('story'), pattern: val('pattern'), moment: val('moment') } });
+      personEdit = null;
+      showMessage('伙伴卡文案已保存');
+      return load();
+    }
+    if (name === 'regen-top-card') {
+      const idx = Number(b.dataset.i);
+      const owner = st?.who, topAt = st?.top?.at;
+      const sameTop = () => isOpen() && !!owner && st?.who === owner && st?.top?.at === topAt;
+      const out = await withModelFallback({
+        kind: 'person', opener,
+        valid: sameTop,
+        run: choice => need('regenerate-card', { who: owner, index: idx, choice }),
+      });
+      if (!out.ok) return;
+      personEdit = null;
+      return load();
+    }
+    if (name === 'again-group-ai') {
+      const p = st.people.find(x => x.id === personId);
+      if (!p || !p.group) return;
+      if (await startPerson(p.account, p.result.group?.title || nameOf(p.result.people[0]), false, true, true, opener, true)) { personId = ''; return load(); }
+      return;
+    }
+    if (name === 'cache-clean') {
+      const who = st?.who;
+      const stats = await call('cache-stats', { who }).catch(() => null);
+      const mb = stats?.ok ? (stats.cleanableBytes / (1024 * 1024)).toFixed(2) + ' MB' : '全部旧导入缓存';
+      const hasImports = !!(stats?.ok && stats.importsBytes > 0);
+      const desc = hasImports
+        ? `将清理当前账号的本机导入记录、导出临时文件、可重建全文索引与损坏备份（共约 ${mb}）；依赖导入生成的年度结果将同步清除，原始 WeLink 自动归档与其他账号数据完全保留。`
+        : `将仅清理当前账号的可重建全文索引、导出临时文件与损坏备份（共约 ${mb}），保留全部原始归档、已生成结果及其他账号数据。`;
+      if (!await modal.confirm({ title: '清理本机旧导入缓存？', description: desc, action: '确认清理', opener })) return;
+      if (st?.who !== who) return;
+      const r = await need('cache-clean', { who });
+      cacheInfo = r.stats || null;
+      showMessage(`清理完成，已释放 ${(Number(r.freedBytes || 0) / (1024 * 1024)).toFixed(2)} MB`);
+      return load();
+    }
+    if (['tab', 'pick', 'prev', 'next', 'back', 'show-person'].includes(name)) { selection = {}; personEdit = null; storyEdit = false; }
     if (name.startsWith('rank-')) return rankAction(name, b);
     if (name === 'configure-models') return configureModels();
     if (name === 'letter-outline') return readOutline();
@@ -809,7 +1214,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
       if (j.kind === 'top' && j.keep) await need('refresh-report', { showDept: showDept() });
       else {
         const job = j.kind === 'top' ? await startTop(j.model !== false, opener)
-          : await startPerson(j.account, j.title, name === 'retry-full' || !!j.full, j.model !== false, !!j.group, opener);
+          : await startPerson(j.account, j.title, name === 'retry-full' || !!j.full, j.model !== false, !!j.group, opener, !!(j.group && j.model));
         if (!job) return;
       }
       return load();
@@ -852,7 +1257,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
         return handleHistory('history-export', b);
       }
       importOpen = true; im.manual = true; importNote = exportIssue; exportIssue = ''; historyResult = null;
-      renderImport(); void call('scan').catch(() => {}); return;
+      renderImport(); void loadCacheStats(); void call('scan').catch(() => {}); return;
     }
     if (name === 'import-close') return closeImport();
     if (name.startsWith('im-')) return pickAct(name, b);
@@ -874,9 +1279,14 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     if (name === 'letter-start' || name === 'letter-combined') {
       const combined = name === 'letter-combined', owner = st.who, token = st.letter?.welink;
       if (combined && (!owner || !token)) throw new Error('请重新打开，确认 WeLink 账号');
-      const at = st.letter?.letter?.at ?? null, choice = await pickModel(combined ? 'combined' : 'letter', opener, at !== null);
-      if (!choice || combined && (st.who !== owner || token !== st.letter?.welink)) return;
-      await need('letter-start', { choice, at, ...(combined ? { who: owner, welink: token } : {}) }); rememberModel(choice); return load();
+      const at = st.letter?.letter?.at ?? null;
+      const out = await withModelFallback({
+        kind: combined ? 'combined' : 'letter', opener, options: at !== null,
+        valid: () => !combined || (st.who === owner && token === st.letter?.welink),
+        run: choice => need('letter-start', { choice, at, ...(combined ? { who: owner, welink: token } : {}) }),
+      });
+      if (!out.ok) return;
+      return load();
     }
     if (name === 'letter-cancel') { b.disabled = true; await need('letter-cancel'); return load(); }
     if (name === 'letter-remove') {
@@ -905,7 +1315,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     const l = st.letter?.letter; if (!l) return;
     share = { kind: 'letter', id: 'letter', at: l.at, letter: l, busy: false };
     const layer = page.querySelector('[data-ab-share]');
-    layer.innerHTML = `<div class="ab-dialog" role="dialog" aria-modal="true" aria-label="分享图片"><div class="ab-preview ab-preview-long"><canvas data-ab-canvas></canvas></div><div class="ab-share-side"><h2>分享图片</h2><p class="ab-hint">信里会引用你说过的话，发出去前从头看一遍</p>
+    layer.innerHTML = `<div class="ab-dialog" role="dialog" aria-modal="true" aria-label="分享图片"><div class="ab-preview ab-preview-long"><canvas data-ab-canvas></canvas></div><div class="ab-share-side"><h2>分享图片</h2>
       <button type="button" class="ab-btn gold" data-ab="copy">复制图片</button><button type="button" class="ab-btn" data-ab="save">保存到本机</button><p class="ab-hint" data-ab-note role="status"></p><button type="button" class="ab-link" data-ab="copy-link" hidden>再复制一行安装链接，贴在图后面</button><button type="button" class="ab-link" data-ab="share-close">关闭</button></div></div>`;
     layer.hidden = false; layer.querySelector('[data-ab="copy"]').focus();
     try { const c = await ipcRenderer.invoke('hub-share:get-config', { cachedOnly: true }); if (share) share.url = (c?.config || c)?.downloadUrl || ''; } catch { /* 没有地址就不给链接 */ }
@@ -920,7 +1330,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     share = { kind, page: page1, id: id || 'top', at: entry.at, r, person, name: false, story: false, org: false, busy: false };
     const layer = page.querySelector('[data-ab-share]'), opt = (k, t) => `<label><input type="checkbox" data-ab-opt="${k}"${share[k] ? ' checked' : ''}>${t}</label>`;
     layer.innerHTML = `<div class="ab-dialog" role="dialog" aria-modal="true" aria-label="分享图片"><div class="ab-preview"><canvas data-ab-canvas></canvas></div><div class="ab-share-side"><h2>分享图片</h2>
-      ${kind === 'self' || (page1 && !page1.names) ? '' : opt('name', kind === 'person' ? '发给 TA 本人（带姓名，颁奖口吻）' : '显示伙伴姓名')}${page1?.words ? '<p class="ab-hint">点一下词就不画进图里</p><div class="ab-chips" data-ab-words></div>' : ''}${written && (kind === 'top' || kind === 'person' || page1?.names) ? '<p class="ab-hint">徽章名是 Agent 写的，发出去前看一眼有没有不想公开的人名或项目</p>' : ''}${person && momentOf(person) ? opt('story', '带上「一个瞬间」') : ''}${person && orgOf(person) ? opt('org', '带上部门和级别') : ''}
+      ${kind === 'self' || (page1 && !page1.names) ? '' : opt('name', kind === 'person' ? '发给 TA 本人（带姓名，颁奖口吻）' : '显示伙伴姓名')}${page1?.words ? '<p class="ab-hint">点一下词就不画进图里</p><div class="ab-chips" data-ab-words></div>' : ''}${person && momentOf(person) ? opt('story', '带上「一个瞬间」') : ''}${person && orgOf(person) ? opt('org', '带上部门和级别') : ''}
       <button type="button" class="ab-btn gold" data-ab="copy">复制图片</button><button type="button" class="ab-btn" data-ab="save">保存到本机</button><p class="ab-hint" data-ab-note role="status"></p><button type="button" class="ab-link" data-ab="copy-link" hidden>再复制一行安装链接，贴在图后面</button><button type="button" class="ab-link" data-ab="share-close">关闭</button></div></div>`;
     layer.hidden = false; layer.querySelector('[data-ab="copy"]').focus(); shareWords();
     if (!share.url) { try { const c = await ipcRenderer.invoke('hub-share:get-config', { cachedOnly: true }); if (share) share.url = (c?.config || c)?.downloadUrl || ''; } catch { /* 没有地址就只写名称 */ } }
@@ -1140,7 +1550,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
       <div class="ab-im-foot">${a.done || a.added ? btn('im-restat', st.top ? '看年度报告' : '出年度报告', { main: true }) : ''}${again.length ? btn('export-start', `只补没导的 ${again.length} 位`, { data: ' data-mode="again"' }) : ''}${btn('im-again', '重新选人', { main: !a.done && !a.added })}${miss || v.why ? '<button type="button" class="ab-link" data-ab="im-manual">手动选 TXT 导入</button>' : ''}</div>`;
   }
   function manualView(run) {
-    return require('./annual-badges-history').view({ st, run, history, result: historyResult, notice: importNote, busy: busyHistory, esc, num, btn });
+    return require('./annual-badges-history').view({ st, run, history, result: historyResult, notice: importNote, busy: busyHistory, esc, num, btn, cacheStats: cacheInfo });
   }
   let importHtml = '';
   function renderImport() {
@@ -1163,7 +1573,7 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
     share = null;
     const l = page?.querySelector('[data-ab-share]');
     if (l) { l.hidden = true; l.replaceChildren(); }
-    if (reset) { greetings.close(); qa.close(); }
+    if (reset) { greetings.close(); qa.close(); closeContext(); personEdit = null; storyEdit = false; meritEdit = null; meritGroups = null; cacheInfo = null; lastMainSig = ''; }
     else if (greetings.isOpen()) {
       const layer = page.querySelector('[data-ab-greetings]');
       layer.hidden = false;
@@ -1188,8 +1598,8 @@ function createAnnualBadgesPage({ document, window, ipcRenderer, closeOtherPanel
   }
   function close() {
     if (!isOpen()) return;
-    rank = null; outline = null; pairInfo = null; readingType = false; typeError = '';
-    modal.close(); closeShare({ reset: true }); closeImport(); readingMerits = false; page.hidden = true; document.body.classList.remove('annual-badges-page-open');
+    rank = null; outline = null; pairInfo = null; readingType = false; typeError = ''; personEdit = null; storyEdit = false; meritEdit = null; meritGroups = null;
+    modal.close(); closeContext(); closeShare({ reset: true }); closeImport(); readingMerits = false; page.hidden = true; document.body.classList.remove('annual-badges-page-open');
     window.removeEventListener('resize', place); clearInterval(ticker); ticker = null;
   }
   // 6 大类和头像按钮（.rail-cat）自己不换页，换页时会再点对应的原按钮；固定、主题、设置、更多等也不关页。

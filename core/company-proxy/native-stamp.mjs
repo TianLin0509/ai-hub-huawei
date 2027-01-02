@@ -599,25 +599,36 @@ async function probeNativeStampOnce({ cliExe, configDir, expectedVersion, workRo
     return !!parsed.stamp;
   };
   const deadline = started + timeoutMs;
+  const loadedSeenSet = new Set();
+  const mergeSeen = files => {
+    for (const file of Array.isArray(files) ? files : []) {
+      if (typeof file === 'string' && file) loadedSeenSet.add(file);
+    }
+  };
+  const currentSeen = () => [...loadedSeenSet];
+  const computeLogVersionStatus = () => (parsed?.logVersion
+    ? (baseVersion(parsed.logVersion) === baseVersion(expectedVersion) ? 'matched' : 'mismatch')
+    : 'unknown');
   const makeInstallTempProbe = () => ({
     beforeSnapshot: beforeInstallTemp,
     expectedVersion,
-    logVersionMatched: report.logVersionStatus === 'matched',
-    getLoadedSeen: () => loadedSeen,
+    logVersionMatched: computeLogVersionStatus() === 'matched',
+    getLoadedSeen: () => currentSeen(),
   });
   const onRetained = info => { if (info?.retainedFrom) report.retainedFrom = info.retainedFrom; };
   // 查询超时不超过剩余预算（至少 1 秒），超时后不会再拖 8 秒（C25 P2-1）。
   const retain = (versionOwn = '', installTempProbe = null) => retainNativeRuntime(temp, nativeRuntimeDir, { codeagentDir: installRoot, versionOwn, fallbackFfi, expectedVersion, installTempProbe, onRetained,
-    loadRuntime: async () => (await queryLoadedRuntime({ pid: cliPid, cliExe, spawnImpl, onSeen: files => { loadedSeen = files; }, timeoutMs: Math.min(8000, Math.max(1000, deadline - now())) })) || (loadedSeen.length ? { seen: loadedSeen } : null) });
-  let retainTriedAt = -Infinity, loadedSeen = [];
+    loadRuntime: async () => (await queryLoadedRuntime({ pid: cliPid, cliExe, spawnImpl, onSeen: mergeSeen, timeoutMs: Math.min(8000, Math.max(1000, deadline - now())) })) || (loadedSeenSet.size ? { seen: currentSeen() } : null) });
+  let retainTriedAt = -Infinity;
   while (true) {
     if (await check()) {
       // 公共日志里的签名行可能是别的同版本 CodeAgent 写的，而签名运行库要从自己起的 CLI 身上取：
       // 等自己的 CLI 起来、运行库取到了再停；取不到就接着等，直到 CLI 退出或超时（审查 P1-1）。
       if (report.logSource !== 'install-temp' || !nativeRuntimeDir) { report.stoppedBy = 'stamp'; break; }
       // 节流 500 ms、从上次查询结束算：CLI 加载运行库后很快退出时也不错过（C25 P2-1）。
+      // 同时传入 cliExe 与 installTempProbe：若 CLI 进程树已加载唯一一对 install-temp 运行库（如 1.2616.02 复用已解出的运行库），趁进程仍存活立刻保留。
       if (cliPid && now() < deadline && now() - retainTriedAt >= 500) {
-        try { await retain(); report.nativeRuntimeRetained = true; report.stoppedBy = 'stamp'; break; } catch { /* CLI 还没加载运行库 */ }
+        try { await retain(cliExe, makeInstallTempProbe()); report.nativeRuntimeRetained = true; report.stoppedBy = 'stamp'; break; } catch { /* CLI 还没加载运行库 */ }
         retainTriedAt = now();
       }
     }
@@ -627,7 +638,7 @@ async function probeNativeStampOnce({ cliExe, configDir, expectedVersion, workRo
   }
   const stamp = parsed?.stamp || null;
   report.stampParsed = !!stamp;
-  if (stamp) report.logVersionStatus = parsed.logVersion ? (baseVersion(parsed.logVersion) === baseVersion(expectedVersion) ? 'matched' : 'mismatch') : 'unknown';
+  if (stamp) report.logVersionStatus = computeLogVersionStatus();
   if (!stamp && !report.error) {
     report.error = !report.cliStarted ? 'CLI_START_FAILED' : report.stoppedBy === 'timeout' ? 'CLI_TIMEOUT'
       : !report.logExists ? 'LOG_MISSING' : parsed?.incompleteTail ? 'LOG_INCOMPLETE' : report.markerMatched ? 'STAMP_NOT_PARSED' : 'MARKER_MISSING';
@@ -652,6 +663,7 @@ async function probeNativeStampOnce({ cliExe, configDir, expectedVersion, workRo
   if (report.error === 'SIGNER_NATIVE_FILES_MISSING') {
     try { report.nativeMiss = await describeNativeRuntimeMiss({ codeagentDir: installRootOf(cliExe), tempDir: temp }); } catch { /* 只影响提示 */ }
     // CLI 里实际加载了哪些像签名运行库的文件：只记位置类别、上一级目录名和文件名，不记完整路径。
+    const loadedSeen = currentSeen();
     if (report.nativeMiss && loadedSeen.length) report.nativeMiss.loaded = loadedSeen.slice(0, 12).map(file => loadedFileShape(file, { root: installRootOf(cliExe), temp }));
   }
   // A signer log can arrive after this poll already observed a missing protocol.
@@ -760,6 +772,19 @@ export async function probeNativeStamp(options = {}) {
     const third = await probeNativeStampOnce({ ...baseOptions, timeoutMs: leftMs, model, privateDesktop: true, minimalArgs: useMinimal, omitFlags: omit, modelFlag: !!(model && needModelFlag) }, true);
     attempts.push({ ...third.report });
     third.report = { ...third.report, retried: true, minimalArgsFallback: true, ...(omit.length ? { omittedFlags: omit } : {}), attempts,
+      cliRuns: attempts.reduce((count, report) => count + (report.cliStarted ? 1 : 0), 0), elapsedMs: now() - started };
+    return third;
+  }
+  // 首选与备选模型都被拒（如 settings.json 残留已下线的 1017 且默认模型无权限，而目录里有 1214）：
+  // 在剩余预算允许时最多补试 1 个额外候选模型，避免因前 2 个模型下线/无权限直接卡在 CLI_MODEL_REJECTED。
+  const extraModels = [options.fallbackModel, ...(Array.isArray(options.extraModels) ? options.extraModels : [])]
+    .filter(m => typeof m === 'string' && m.trim());
+  const nextModel = !second.ok && second.report.error === 'CLI_MODEL_REJECTED' && second.report.cleanupConfirmed && leftMs >= 5_000
+    ? extraModels.find(m => ![options.model, model].some(tried => String(tried || '').toLowerCase() === m.toLowerCase())) : '';
+  if (nextModel) {
+    const third = await probeNativeStampOnce({ ...baseOptions, timeoutMs: leftMs, model: nextModel, privateDesktop: true, modelFlag: true }, true);
+    attempts.push({ ...third.report });
+    third.report = { ...third.report, retried: true, attempts,
       cliRuns: attempts.reduce((count, report) => count + (report.cliStarted ? 1 : 0), 0), elapsedMs: now() - started };
     return third;
   }

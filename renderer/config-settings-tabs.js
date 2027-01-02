@@ -10,7 +10,7 @@ const RULES = [
   ['pet', '#cfg-hub-pet'],
   ['notify', '#cfg-notify-mode-section, .config-notification-title, #config-notification-card, #cfg-fail-notice-field, #cfg-approval-chime-field'],
   ['server', '.config-operations-title, .config-operations-card'],
-  ['advanced', '#cfg-team-auto-approve-field, #cfg-community-offline-field'],
+  ['advanced', '#cfg-team-auto-approve-field, #cfg-team-member-permission-field, #cfg-community-offline-field'],
   ['files', '#cfg-workspace-root-field, #cfg-work-file-root-field, #cfg-operations-restore-root'],
   ['appearance', '#cfg-appearance-title, #cfg-appearance-section, .config-reading-title, #cfg-card-font-size'],
   ['display', '.config-card-open-at, #cfg-session-details-usage-field, #cfg-skill-market-field, #cfg-roundtable-gate-field, #cfg-composer-enter-field'],
@@ -47,6 +47,9 @@ function createSettingsTabs({ document, window }) {
   const teamField = document.getElementById('cfg-team-auto-approve-field');
   const teamNote = teamField?.querySelector('small');
   if (teamNote) setFieldHint(teamNote, teamNote.textContent, { label: teamField.querySelector('strong') });
+  const permField = document.getElementById('cfg-team-member-permission-field');
+  const permNote = permField?.querySelector('.config-reading-note');
+  if (permNote) setFieldHint(permNote, permNote.textContent, { label: permField.querySelector('label') });
   const structuredField = document.getElementById('cfg-structured-primary-field');
   const structuredNote = structuredField?.querySelector('.config-structured-hint');
   if (structuredNote) setFieldHint(structuredNote, structuredNote.textContent, { label: structuredField.previousElementSibling?.querySelector('span') || null });

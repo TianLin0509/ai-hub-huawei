@@ -1,6 +1,5 @@
 'use strict';
 const Scenes = require('./annual-badges-scenes');
-const { calls } = require('./annual-badges-report');
 // loadSceneImage 接收报告页名。按页名循环，保持与 12 幅水彩的一一对应。
 const scenes = Object.keys(Scenes.SLIDE_SCENE);
 const sceneName = index => Scenes.SCENES[Scenes.SLIDE_SCENE[scenes[index]]].name;
@@ -32,25 +31,7 @@ function namePatterns(rawName, replacement) {
   return out;
 }
 
-function hasNameLeak(text, rawName) {
-  if (!text || !rawName) return false;
-  const n = String(rawName).normalize('NFKC').trim();
-  const han = n.match(/[\u4e00-\u9fff]{2,}/)?.[0] || '';
-  if (han) {
-    const safeGiven = han.length === 3 && COMMON_WISH_WORDS.has(han.slice(1));
-    if (safeGiven) {
-      const x = han[0], kin = new RegExp(`${rxEsc(x)}(?:总|工|哥|姐|老师|博|经理|主任|师傅)|[老小阿]${rxEsc(x)}`);
-      if (text.includes(han) || text.includes(han.slice(0, 2)) || kin.test(text)) return true;
-    } else if (calls({ name: han })(text)) return true;
-  }
-  for (const w of n.match(/[a-z]{2,}/gi) || []) {
-    if (/^[a-z]\d+$/i.test(w)) continue;
-    if (new RegExp(`(?<![a-z0-9])${rxEsc(w)}(?![a-z0-9])`, 'i').test(text)) return true;
-  }
-  return false;
-}
-
-// 画布只接收卡面文字。模型写进寄语或奖名的姓名、简称与称呼也要处理，勾选仅增加称呼。
+// 画布只接收卡面文字。勾选「发给 TA 本人」时加上抬头，不勾选时按基础规则匿名处理。
 function content(story, type, named, name, known = []) {
   const list = Array.isArray(known) ? known : [];
   const people = Array.isArray(known?.people) ? known.people : list.filter(x => x && typeof x === 'string' && !/(?:部|组|中心|团队|室|\d+\s*级)$/.test(x));
@@ -73,11 +54,6 @@ function content(story, type, named, name, known = []) {
   const award = type === 'award';
   const title = award ? clean(story.award?.title) : '';
   const text = clean(award ? story.award?.text : story.wish);
-  if (!named) {
-    const checkList = [...recipientNames, ...otherNames];
-    const leaked = checkList.some(n => hasNameLeak(title, n) || hasNameLeak(text, n));
-    if (leaked) throw new Error('卡面仍可能包含姓名，请先重写或勾选「发给 TA 本人」');
-  }
   return { award, to: named ? '致 ' + name + '：' : '', title, text };
 }
 
@@ -90,7 +66,6 @@ function dialog({ hasWish = true, hasAward = true, type = hasWish ? 'wish' : 'aw
       ${hasAward ? `<button type="button" data-ab="postcard-type" data-type="award" aria-pressed="${type === 'award'}">颁奖卡</button>` : ''}</div>`}
       <div class="ab-postcard-scene"><span data-ab-scene></span><button type="button" class="ab-link" data-ab="postcard-scene">换个风景</button></div>
       <label><input type="checkbox" data-ab-opt="name">发给 TA 本人（带上称呼）</label>
-      <p class="ab-hint">分享前请检查卡面文字是否适合公开。</p>
       <button type="button" class="ab-btn gold" data-ab="copy">复制图片</button><button type="button" class="ab-btn" data-ab="save">保存到本机</button>
       <p class="ab-hint" data-ab-note role="status"></p><button type="button" class="ab-link" data-ab="share-close">关闭</button>
     </div></div>`;

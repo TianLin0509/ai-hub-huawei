@@ -13,7 +13,7 @@ const CSS = /* i18n-ignore：样式表 */ `
 #cfg-background-section .bg-head .bg-refresh { margin-left: auto; }
 #cfg-background-section .bg-head .bg-keep { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; font-size: 12px; color: var(--fg-muted, #6b7080); white-space: nowrap; }
 #cfg-background-section .bg-head .bg-keep + .bg-refresh { margin-left: 0; }
-#cfg-background-section .bg-head .bg-keep select { height: 24px; padding: 0 6px; border: 1px solid var(--border-subtle, #d6d9e0); border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 12px; cursor: pointer; }
+#cfg-background-section .bg-head .bg-keep select { height: 24px; padding: 0 6px; border: 1px solid var(--border-subtle, #d6d9e0); border-radius: 6px; background: var(--hw-surface-2, var(--surface-overlay, var(--surface-raised))); color: var(--hw-text-1, var(--fg-strong)); font: inherit; font-size: 12px; cursor: pointer; }
 #cfg-background-section .bg-parts { margin-left: 4px; }
 #cfg-background-section .bg-head .bg-total b { color: var(--hw-text-1, var(--fg-strong, #1f2329)); font-weight: 600; }
 #cfg-background-section .bg-refresh { border: 1px solid var(--border-subtle, #d6d9e0); background: transparent; border-radius: 6px; padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; color: inherit; }
@@ -28,10 +28,13 @@ const CSS = /* i18n-ignore：样式表 */ `
 #cfg-background-section .bg-tier { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; padding: 0 2px; font-size: 13px; white-space: nowrap; }
 #cfg-background-section .bg-tier b { font-weight: 600; }
 #cfg-background-section .bg-tier .bg-tier-src { color: var(--fg-muted, #6b7080); }
-#cfg-background-section .bg-tier select { height: 24px; margin-left: auto; padding: 0 6px; border: 1px solid var(--border-subtle, #d6d9e0); border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 12px; cursor: pointer; }
+#cfg-background-section .bg-tier select { height: 24px; margin-left: auto; padding: 0 6px; border: 1px solid var(--border-subtle, #d6d9e0); border-radius: 6px; background: var(--hw-surface-2, var(--surface-overlay, var(--surface-raised))); color: var(--hw-text-1, var(--fg-strong)); font: inherit; font-size: 12px; cursor: pointer; }
+#cfg-background-section select option, #cfg-background-section select optgroup { background: var(--hw-surface, var(--surface-overlay, var(--surface-card))); color: var(--hw-text-1, var(--fg-strong)); }
+:root:is([data-theme='dark'], [data-theme='frost']) #cfg-background-section select { color-scheme: dark; background: var(--hw-surface-2, var(--surface-overlay)); color: var(--hw-text-1, var(--fg-strong)); border-color: var(--hw-line-strong, var(--border-mid)); }
+:root:is([data-theme='dark'], [data-theme='frost']) #cfg-background-section select option, :root:is([data-theme='dark'], [data-theme='frost']) #cfg-background-section select optgroup { background: var(--hw-surface, var(--surface-overlay)); color: var(--hw-text-1, var(--fg-strong)); }
 #cfg-background-section .bg-tier .bg-tier-busy { color: var(--fg-muted, #6b7080); font-size: 12px; }
 :root[data-hw-shell] #cfg-background-section .bg-tier .bg-tier-src, :root[data-hw-shell] #cfg-background-section .bg-tier .bg-tier-busy { color: var(--hw-text-2); }
-:root[data-hw-shell] #cfg-background-section .bg-tier select { border-color: var(--hw-line); color: var(--hw-text-1); }
+:root[data-hw-shell] #cfg-background-section .bg-tier select { border-color: var(--hw-line-strong, var(--hw-line)); background: var(--hw-surface-2); color: var(--hw-text-1); }
 #cfg-background-section .bg-name .field-hint-icon { margin-left: 4px; vertical-align: middle; }
 #cfg-background-section .bg-err { color: #c0392b; font-size: 12px; margin-top: 6px; }
 #cfg-background-section .bg-switch input { width: 16px; height: 16px; cursor: pointer; }
@@ -44,7 +47,7 @@ const CSS = /* i18n-ignore：样式表 */ `
 :root[data-hw-shell] #cfg-background-section .bg-total, :root[data-hw-shell] #cfg-background-section .bg-mode-state, :root[data-hw-shell] #cfg-background-section th, :root[data-hw-shell] #cfg-background-section tr.bg-core td, :root[data-hw-shell] #cfg-background-section .bg-off { color: var(--hw-text-2); }
 :root[data-hw-shell] #cfg-background-section .bg-total b { color: var(--hw-text-1); }
 :root[data-hw-shell] #cfg-background-section .bg-keep { color: var(--hw-text-2); }
-:root[data-hw-shell] #cfg-background-section .bg-keep select { border-color: var(--hw-line); color: var(--hw-text-1); }
+:root[data-hw-shell] #cfg-background-section .bg-keep select { border-color: var(--hw-line-strong, var(--hw-line)); background: var(--hw-surface-2); color: var(--hw-text-1); }
 :root[data-hw-shell] #cfg-background-section th, :root[data-hw-shell] #cfg-background-section td { border-color: var(--hw-line); }
 :root[data-hw-shell] .bg-hint-bar button { border-color: var(--hw-brand); background: var(--hw-brand); color: var(--hw-text-on); }
 :root[data-hw-shell] .bg-hint-bar button.bg-quiet { background: transparent; border-color: transparent; color: var(--hw-text-2); }`;

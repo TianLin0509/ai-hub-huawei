@@ -15,6 +15,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const CredLock = require('./welink-cred-lock');
 
 const CRED_DIR = '.welink-cli';
 const CRED_FILE = 'credentials.json';
@@ -160,7 +161,7 @@ function withSyncLock(iso, fn, { waitMs = 2000 } = {}) {
         if (removed) { reclaimed += 1; continue; }
       }
       if (Date.now() >= deadline) return { locked: true };
-      sleepSync(50);
+      sleepSync(30 + Math.floor(Math.random() * 40));
     }
   }
   try { return fn(); } finally {
@@ -453,6 +454,18 @@ function guardEnv(env = process.env) {
   return envFor(env, own);
 }
 
+// 返回跨进程凭据续期锁的目标凭据路径与锁配置（与 AuthKeeper / 多进程共用同一把锁）。
+function credLockTarget({ iso = homeDir(), home = globalHome(), env = process.env } = {}) {
+  if (offLimits(home, env)) {
+    const own = guardEnv(env).USERPROFILE;
+    return { isolatedOnly: true, iso: own, home: own, primaryCredFile: credPathOf(own), peerCredFiles: [], env, realHome: realUserHome(), inspect: inspectCredentials };
+  }
+  const activeIso = iso || '';
+  const primaryCredFile = activeIso ? credPathOf(activeIso) : credPathOf(home);
+  const peerCredFiles = activeIso && home && !samePath(activeIso, home) ? [credPathOf(home)] : [];
+  return { isolatedOnly: false, iso: activeIso, home, primaryCredFile, peerCredFiles, env, realHome: realUserHome(), inspect: inspectCredentials };
+}
+
 // welink.run 用：决定这条命令在哪个家目录跑，跑完要做什么。
 // 返回 { env, isolated, after(result) }。setup 命令（登录、退出、初始化邮箱）照旧在用户那份上跑。
 // 退出登录始终按已配置的隔离目录清副本与备份，不受 disable() 影响；清理失败向调用方抛出，绝不吞错假报成功（P1-1/P1-4）。
@@ -469,10 +482,11 @@ function prepare(list, { env = process.env, allowSetup = false, automatic = fals
   if (allowSetup) {
     const manualLogin = !automatic && list[0] === 'auth' && list[1] === 'login';
     if (manualLogin) noteManualLogin({ iso: targetIso, home });
-    return { env, isolated: false, after: result => {
+    return { env, isolated: false, iso: targetIso, home, after: result => {
       if (logout) { clear(targetIso); return; }
       // 登录没成功（退出码非 0）不同步：续期失败时用户那份可能已被写坏。本人登录若其实成了，下一条命令会按登录标记换进来。
       if (list[0] === 'auth' && (Number(result?.code) !== 0 || result?.credRejected)) return;
+      if (result?.credReused) return; // 已在 runHere 强同步，不再被非强制 syncFromGlobal 的 verified-copy-kept 短路
       try { if (syncFromGlobal({ iso: targetIso, home, force: manualLogin }).synced && manualLogin) clearManualMark(targetIso); } catch (e) { console.warn('[welink-home] 同步副本失败：', e.message); }
     } };
   }
@@ -597,7 +611,86 @@ async function runHere(args, options, spawnRun, authFailed) {
   // 写命令的统一把关：凭据同步之后、起命令之前核对，掉线期间在命令行换了账号也拦得住（welink-owner-guard.js）。
   await require('./welink-owner-guard').assertOwner(options, { credUid: credUid(plan.isolated ? iso : globalHome(env)), readStatus: () => spawnRun(['auth', 'status'], { env: plan.env, cli: options.cli, timeoutMs: 15000 }) });
   const spawnMain = () => spawnRun(args, { ...options, env: plan.env });
-  const result = plan.isolated || byUser ? await spawnMain() : await guard(spawnMain, r => signed && signedQueryOk(r));
+  const execMain = () => (plan.isolated || byUser ? spawnMain() : guard(spawnMain, r => signed && signedQueryOk(r)));
+
+  // 跨进程原子续期锁（2027-01-02）：
+  // 仅在可能触发令牌刷新的场景（自动 auth login 或目标凭据已临期/过期）加锁；正常未过期查询与显式 credLock:false 探针走零开销快路径。
+  // 手动扫码登录（isManualLogin）可能挂等 1–5 分钟，已有 manualActive/blackboard.authBusy 保护，不长期占用 CredLock
+  // 以防阻塞扫码期间 runDuringLogin 探针（P1-3）；扫码成功后补记共享刷新状态供并发同行复用。
+  const lockDisabled = options.credLock === false;
+  const isLoginCmd = !!options.allowSetup && args[0] === 'auth' && args[1] === 'login';
+  const isAutoLogin = isLoginCmd && !!options.authAutomatic;
+  const isManualLogin = isLoginCmd && !options.authAutomatic;
+  const activeDir = plan.isolated ? iso : globalHome(env);
+  const primaryCredFile = activeDir ? credPathOf(activeDir) : '';
+  const preSnap = (!lockDisabled && !options.allowSetup && !isStatus && args[0] !== '--version' && !args.includes('--help') && primaryCredFile)
+    ? CredLock.readCredentialSnapshot(primaryCredFile, { inspect: inspectCredentials, ...(options.credLock?.now ? { now: options.credLock.now } : {}) })
+    : null;
+  const needsRefreshLock = !lockDisabled && (isAutoLogin || !!(preSnap && preSnap.exists && preSnap.expired === true));
+
+  let result;
+  if (!needsRefreshLock) {
+    result = await execMain();
+    if (isManualLogin && !lockDisabled && Number(result?.code) === 0 && !result?.credRejected && !failed(result)) {
+      const peerHome = globalHome(env);
+      const manualCredFile = peerHome ? credPathOf(peerHome) : primaryCredFile;
+      if (manualCredFile) {
+        CredLock.recordRefreshedState({
+          home: peerHome,
+          iso: iso || configuredDir(env),
+          env,
+          realHome: realUserHome(),
+          owner: options.caller || 'manual',
+          inspect: inspectCredentials,
+          ...(options.credLock && typeof options.credLock === 'object' ? options.credLock : {}),
+        }, manualCredFile);
+      }
+    }
+  } else {
+    const peerHome = globalHome(env);
+    const peerCredFiles = plan.isolated && peerHome && iso && !samePath(iso, peerHome) ? [credPathOf(peerHome)] : [];
+    const lockOpts = {
+      home: peerHome,
+      iso: iso || configuredDir(env),
+      env,
+      realHome: realUserHome(),
+      primaryCredFile,
+      peerCredFiles,
+      owner: options.caller || 'assistant',
+      op: args.slice(0, 2).join(' '),
+      inspect: inspectCredentials,
+      signal: options.signal,
+      skipReuse: false,
+      ...(options.credLock && typeof options.credLock === 'object' ? options.credLock : {}),
+      onPeerFresh: plan.isolated && iso && peerHome ? async () => {
+        try {
+          const synced = syncFromGlobal({ iso, home: peerHome, force: true, env });
+          return { adopted: !!synced.synced };
+        } catch { return { adopted: false }; }
+      } : null,
+      // 未验出结果（credPending）或已回滚旧凭据（credRestored）不写共享刷新态，防误导同行复用坏凭据（P1-4）。
+      shouldRecordState: r => !!(r && Number(r.code) === 0 && !r.credRejected && !r.credRestored && !r.credPending && !failed(r)),
+    };
+    const lockRes = await CredLock.withCredentialRefreshLock(lockOpts, execMain);
+    if (lockRes.ran) {
+      result = lockRes.value;
+    } else if (lockRes.reused) {
+      if (isAutoLogin) {
+        const targetIso = iso || (options.home !== undefined ? options.home : homeDir(env));
+        if (targetIso && peerHome && !samePath(targetIso, peerHome)) {
+          try { syncFromGlobal({ iso: targetIso, home: peerHome, force: true, env }); } catch { /* 下次再同步 */ }
+        }
+        result = { code: 0, stdout: 'Token refreshed by peer process\n', stderr: '', credReused: true };
+      } else {
+        // 另一进程已刷出最新未过期凭据并落盘（或已同步到副本），直接用新凭据执行查询，不发重复 refresh
+        result = await execMain();
+      }
+    } else if (isAutoLogin) {
+      result = { code: 1, stdout: '', stderr: 'WeLink 凭据续期锁被占用，已跳过重复续期', credLockBusy: true };
+    } else {
+      result = await execMain();
+    }
+  }
   plan.after(result);
   if (!plan.isolated) return result;
   if (!failed(result)) { if (signed) verify(result); return result; }
@@ -669,4 +762,4 @@ async function tryBackup(iso, home, run) {
   return out;
 }
 
-module.exports = { offLimits, guardEnv, realUserHome, configure, homeDir, disable, state, resetForTest, globalHome, listFiles, inspectCredentials, saveGoodBackup, restoreGoodBackup, syncFromGlobal, clear, envFor, prepare, runIsolated, hasCredentials, hasValidCredentials, noteManualLogin, copyVerified, CRED_DIR, HOME_NAME };
+module.exports = { offLimits, guardEnv, realUserHome, configure, homeDir, disable, state, resetForTest, globalHome, listFiles, inspectCredentials, saveGoodBackup, restoreGoodBackup, syncFromGlobal, clear, envFor, prepare, runIsolated, hasCredentials, hasValidCredentials, noteManualLogin, copyVerified, credLockTarget, CRED_DIR, HOME_NAME };

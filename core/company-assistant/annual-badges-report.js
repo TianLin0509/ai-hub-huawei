@@ -5,7 +5,9 @@ const DAY = 86400000, ZONE = 8 * 3600000, MIN = 60000;
 const dayNo = at => Math.floor((at + ZONE) / DAY), hourOf = at => (at + ZONE) % DAY / 3600000;
 const dateOf = n => new Date(n * DAY).toISOString().slice(0, 10);
 const median = a => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y), k = s.length >> 1; return s.length % 2 ? s[k] : Math.round((s[k - 1] + s[k]) / 2); };
-const kindOf = (ct, t) => (!ct || /^(?:TEXT|TEXT_MSG|TEXT_MESSAGE)$/i.test(ct) ? (/^\[图片\]?/.test(t) ? 'image' : /^\[文件\]?/.test(t) ? 'file' : 'text') : /IMAGE|PIC/i.test(ct) ? 'image' : /FILE/i.test(ct) ? 'file' : 'other');
+const PLACEHOLDER_MSG = /^\[(?:卡片消息|卡片|语音|表情|链接|视频|合并转发|聊天记录|位置|名片|动画表情|语音通话|视频通话|小程序|红包|转账|群公告|系统消息|待办|日程|任务|投票|邮件|文件消息|图片消息|语音消息|视频消息|链接消息|位置消息|voice|video|sticker|card|link)(?:[:：][^\]]{0,32})?\]$/i;
+const PLACEHOLDER_INLINE = /\[(?:卡片消息|卡片|图片|文件|语音|表情|链接|视频|合并转发|聊天记录|位置|名片|动画表情|语音通话|视频通话|小程序|红包|转账|群公告|系统消息|引用|转发|待办|日程|任务|投票|邮件|文件消息|图片消息|语音消息|视频消息|链接消息|位置消息|image|file|voice|video|sticker|card|link)(?:[:：][^\]]{0,32})?\]/gi;
+const kindOf = (ct, t) => (!ct || /^(?:TEXT|TEXT_MSG|TEXT_MESSAGE)$/i.test(ct) ? (/^\[图片\]?/.test(t) ? 'image' : /^\[文件\]?/.test(t) ? 'file' : PLACEHOLDER_MSG.test(t) ? 'other' : 'text') : /IMAGE|PIC/i.test(ct) ? 'image' : /FILE/i.test(ct) ? 'file' : 'other');
 
 // 口头禅：固定词表，按「有这句话的消息条数」数。
 const PHRASES = [['收到', /收到/], ['好的', /好的|好滴|好哒/], ['OK', /(?<![a-z])ok(?![a-z])/i], ['嗯嗯', /嗯嗯/], ['哈哈', /哈哈/], ['谢谢', /谢谢|多谢|感谢/], ['辛苦了', /辛苦/], ['没问题', /没问题/], ['可以的', /可以的/], ['稍等', /稍等|等一下/], ['马上', /马上/], ['我看看', /我看看|我看下|我看一下/],
@@ -13,7 +15,7 @@ const PHRASES = [['收到', /收到/], ['好的', /好的|好滴|好哒/], ['OK'
 
 // 关键词：系统自带的中文分词，按「提到它的消息条数」数。常用虚词、口头禅、人名、网址、凭据都不算。
 const STOP = new Set(('这个 那个 什么 怎么 就是 然后 可以 没有 我们 你们 他们 现在 一下 还是 如果 因为 所以 但是 不过 已经 应该 可能 需要 知道 觉得 时候 今天 明天 昨天 后天 上午 下午 晚上 早上 中午 刚才 刚刚 一个 两个 几个 这样 那样 这边 那边 这里 那里 出来 起来 下来 上去 过来 进去 回来 看看 看下 看到 一起 有点 不是 不要 不用 不能 不会 是不是 有没有 能不能 要不要 可不可以 哪个 哪里 为什么 多少 ' +
-  '自己 大家 别人 所有 其他 或者 而且 只是 只有 只要 还有 以及 关于 对于 比较 非常 特别 真的 感觉 直接 先生 好的 收到 谢谢 感谢 辛苦 麻烦 哈哈 哈哈哈 嗯嗯 没事 没问题 不好意思 稍等 马上 在吗 明白 是的 对的 搞定 来了 晚安 加油 厉害 目前 之前 之后 以后 以前 后面 前面 上面 下面 里面 外面 最后 最近 开始 结束 继续 完成 一直 主要 告诉 建议 时间 问题 改完 一块 一遍 发给 发你 发我 看过 处理 情况 东西 内容 部分 地方 方面 事情 一次 第一 第二 一些 一样 一点 有些 那么 这么 多么 怎样 如何 请问 图片 文件 链接 语音 表情 引用 转发 回复 ok yes no the and for you is to of in it com www http https').split(/\s+/));
+  '自己 大家 别人 所有 其他 或者 而且 只是 只有 只要 还有 以及 关于 对于 比较 非常 特别 真的 感觉 直接 先生 好的 收到 谢谢 感谢 辛苦 麻烦 哈哈 哈哈哈 嗯嗯 没事 没问题 不好意思 稍等 马上 在吗 明白 是的 对的 搞定 来了 晚安 加油 厉害 目前 之前 之后 以后 以前 后面 前面 上面 下面 里面 外面 最后 最近 开始 结束 继续 完成 一直 主要 告诉 建议 时间 问题 改完 一块 一遍 发给 发你 发我 看过 处理 情况 东西 内容 部分 地方 方面 事情 一次 第一 第二 一些 一样 一点 有些 那么 这么 多么 怎样 如何 请问 图片 文件 链接 语音 表情 引用 转发 回复 卡片消息 卡片 合并转发 聊天记录 视频 动画表情 小程序 系统消息 群公告 位置 名片 红包 转账 语音通话 视频通话 文件消息 图片消息 语音消息 视频消息 链接消息 ok yes no the and for you is to of in it com www http https').split(/\s+/));
 const SINGLE_STOP = /[的了是我你他她它在把和就都也还有不要会能可以这那哪什么吗呢吧啊哦呀嗯哈好行对没去来到说看给让被跟与及或但而且很太更最再又才刚只一二三四五六七八九十几个次条份天年月日号点分时上下里外前后左右中大小多少请等先后把用做为于以从向得地着过人事想问发写做比改帮块条位只该]/;
 // 以人称、副词开头的多半是半句话，不是词
 const HALF = /^[我你他她它这那先再还也都就很太把被又才刚每各]|[了的吗呢吧着过]$/;
@@ -32,8 +34,8 @@ function wordsIn(text) {
   return out;
 }
 
-// 数关键词前先把不该露面的去掉：凭据（先打码再截断，免得截在半个密钥上）、存档时已隐去的占位、网址、域名、文件名、邮箱
-const plain = s => require('./annual-badges').maskSecrets(s.slice(0, 800)).replace(/\[已(?:打码|隐去)[^\]]*\]/g, ' ').replace(/[\w.+-]+@[\w.-]+/g, ' ').replace(/(?:[\w-]+\.)+[a-z][a-z0-9]{1,9}(?:[/:?#]\S*)?/gi, ' ').replace(/[\w.-]*[/\\][\w./\\-]+/g, ' ').slice(0, 300);
+// 数关键词前先把不该露面的去掉：凭据（先打码再截断，免得截在半个密钥上）、存档时已隐去的占位、系统消息占位符（如 [卡片消息]）、网址、域名、文件名、邮箱
+const plain = s => require('./annual-badges').maskSecrets(s.slice(0, 800)).replace(PLACEHOLDER_INLINE, ' ').replace(/\[已(?:打码|隐去)[^\]]*\]/g, ' ').replace(/[\w.+-]+@[\w.-]+/g, ' ').replace(/(?:[\w-]+\.)+[a-z][a-z0-9]{1,9}(?:[/:?#]\S*)?/gi, ' ').replace(/[\w.-]*[/\\][\w./\\-]+/g, ' ').slice(0, 300);
 // keywords：只看一个人时不出关键词，不用分词
 function createReport({ keywords: wantWords = true } = {}) {
   const people = [], words = new Map(), phrase = PHRASES.map(() => 0);

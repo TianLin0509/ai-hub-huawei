@@ -29,6 +29,10 @@ function cloneOrchestration(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
+function normalizeMemberPermissionMode(value) {
+  return value === 'open' || value === 'safe' ? value : null;
+}
+
 function ensureStableSlotSpecs(slotSpecs, subSessions) {
   const count = Array.isArray(subSessions) ? subSessions.length : 0;
   const specs = Array.isArray(slotSpecs) ? slotSpecs.map(spec => ({ ...(spec || {}) })) : [];
@@ -128,6 +132,7 @@ class MeetingRoomManager {
       serialWorkflow: cloneSerialWorkflow(opts.serialWorkflow),
       orchestration: cloneOrchestration(opts.orchestration),
       answerSource: normalizeAnswerSource(opts.answerSource),
+      memberPermissionMode: normalizeMemberPermissionMode(opts.memberPermissionMode),
     };
     // Hub Timeline phase 1 (in-memory only)
     meeting._timeline = [];
@@ -360,13 +365,14 @@ class MeetingRoomManager {
       'lastMessageTime', 'lastCompletedAt', 'status', 'lastScene', 'scene', 'covenantText',
       'userRenamed', 'autoTitlePending', 'autoTitleGenerated',
       'serialWorkflow', 'workspace', 'workspaceLabel',
-      'completionNotificationEnabled', 'orchestration', 'creationPending', 'answerSource',
+      'completionNotificationEnabled', 'orchestration', 'creationPending', 'answerSource', 'memberPermissionMode',
     ];
     for (const key of allowed) {
       if (key in fields) {
         m[key] = key === 'serialWorkflow' ? cloneSerialWorkflow(fields[key])
           : key === 'orchestration' ? cloneOrchestration(fields[key])
-          : key === 'answerSource' ? normalizeAnswerSource(fields[key]) : fields[key];
+          : key === 'answerSource' ? normalizeAnswerSource(fields[key])
+          : key === 'memberPermissionMode' ? normalizeMemberPermissionMode(fields[key]) : fields[key];
       }
     }
     if ('title' in fields && typeof fields.title === 'string') delete m._rawCorruptTitle;
@@ -381,10 +387,10 @@ class MeetingRoomManager {
         || 'serialWorkflow' in fields || 'workspace' in fields || 'workspaceLabel' in fields
         || 'lastMessageTime' in fields || 'lastCompletedAt' in fields
         || 'completionNotificationEnabled' in fields || 'orchestration' in fields
-        || 'pinned' in fields || 'bottomed' in fields || 'answerSource' in fields) {
+        || 'pinned' in fields || 'bottomed' in fields || 'answerSource' in fields || 'memberPermissionMode' in fields) {
       meetingStore.markDirty(meetingId, m);
     }
-    if ('status' in fields || 'answerSource' in fields || 'serialWorkflow' in fields || 'orchestration' in fields) {
+    if ('status' in fields || 'answerSource' in fields || 'memberPermissionMode' in fields || 'serialWorkflow' in fields || 'orchestration' in fields) {
       this._emitChanged({ type: 'updated', meetingId });
     }
     return {
@@ -497,6 +503,7 @@ class MeetingRoomManager {
       serialWorkflow: cloneSerialWorkflow(meetingData.serialWorkflow),
       orchestration: cloneOrchestration(meetingData.orchestration),
       answerSource: normalizeAnswerSource(meetingData.answerSource),
+      memberPermissionMode: normalizeMemberPermissionMode(meetingData.memberPermissionMode),
       _timeline: [],
       _cursors: {},
       _nextIdx: 0,
@@ -532,6 +539,7 @@ class MeetingRoomManager {
     m._timelineLoaded = true;
     // state.json 里没有回答来源（旧版本存的）时，从群聊记录文件补回。
     if (!m.answerSource && normalizeAnswerSource(data.answerSource)) m.answerSource = normalizeAnswerSource(data.answerSource);
+    if (!m.memberPermissionMode && normalizeMemberPermissionMode(data.memberPermissionMode)) m.memberPermissionMode = normalizeMemberPermissionMode(data.memberPermissionMode);
     // 读盘失败期间新到的消息只在内存里：读到磁盘记录后接在后面（同发言人、同正文、同时刻的视为同一条），不整份替换掉（2026-12-04 审查）。
     const pending = Array.isArray(m._timeline) ? m._timeline : [];
     const pendingCursors = (m._cursors && typeof m._cursors === 'object') ? m._cursors : {};

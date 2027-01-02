@@ -207,7 +207,7 @@ function qa(mat) {
   const months = unique(parts.map(x=>x.month)).sort((a,b)=>a-b);
   const topics = unique(parts.flatMap(x=>x.labels)).map(t=>[t,parts.filter(p=>p.labels.includes(t)).length]).sort((a,b)=>b[1]-a[1]);
   const lead = topics.length ? `其中有 ${topics[0][1]} 段提到${topics[0][0]}。` : '';
-  return { answer:`按问题检索到 ${mat.hitPeers} 位伙伴的 ${mat.hitSegs} 段对话，分布在 ${months.join('、')} 月。${lead}以下列出最相关的 ${points.length} 段线索，不能据此推断全年排名或完成情况。`, points };
+  return { answer:`按问题检索到 ${mat.hitPeers} 位伙伴的 ${mat.hitSegs} 段对话，分布在 ${months.join('、')} 月。${lead}以下列出最相关的 ${points.length} 段线索。`, points };
 }
 
 module.exports = { local, isLocal, letter, cards, story, greeting, merits, qa, mbti };

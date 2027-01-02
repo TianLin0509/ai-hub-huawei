@@ -361,7 +361,7 @@ function createModelUiController({
     // CodeAgent：用打开菜单时取回的这个会话所在号的清单（showModelPicker → codeagent:session-models），取不到才用共用列表。
     const ownList = session && Array.isArray(session._codeagentModelOptions) ? session._codeagentModelOptions : null;
     // 公司版自有 API 的清单每项带 route（R49）：会话只能在它实际走的线路里换模型，网关会话只列网关模型，自有接口会话只列它的模型。
-    return (session?.companyRoute === 'local' || session?.cliApiProfileId) && Array.isArray(session._localCliModelOptions) ? session._localCliModelOptions
+    return (session?.companyRoute === 'local' || session?.cliApiProfileId) && Array.isArray(session._localCliModelOptions) && session._localCliModelOptions.length > 0 ? session._localCliModelOptions
       : ownList || require('./launch-model-cards').optionsForSession(getModelOptions(require('../core/chatgpt-web-models').isChatgptWebModel(session?.currentModel?.id) ? 'chatgpt' : kind), session);
   }
 
@@ -671,8 +671,10 @@ function createModelUiController({
       let catalog;
       if ((session?.companyRoute === 'local' || session?.cliApiProfileId) && /^(?:codex|claude)(?:-resume)?$/.test(session.kind)) {
         catalog = await ipcRenderer.invoke('session:local-models', { sessionId });
-        session._localCliModelOptions = catalog.models || [];
-        if (!catalog.ok) throw new Error(catalog.error || '本机模型目录读取失败');
+        if (!catalog || !catalog.ok) throw new Error(catalog?.error || '本机模型目录读取失败');
+        if (Array.isArray(catalog.models) && catalog.models.length > 0) {
+          session._localCliModelOptions = catalog.models;
+        }
       } else catalog = await refreshModelCatalog(web ? 'chatgpt' : session && session.kind, session);
       // 这个会话的目录已真正读到（不是兜底）：之后「/model 模型名」才按它核对。
       if (session && !(catalog && catalog.refreshError)) { session._modelCatalogLoadedAt = Date.now(); session._modelCatalogRoute = catalogRouteKey(session); }

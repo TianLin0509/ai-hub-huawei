@@ -309,18 +309,29 @@ function registerMeetingIpc(ipcMain, deps) {
     if (!dataDir || !meeting) return null;
     const path = require('node:path');
     const meetingStore = require('../../core/meeting-store.js');
-    // 群聊文件按内存最新内容写一次；写不成又没有盘上那份，就不删（负责人 #1099 P1-4）。
+    // 群聊文件按内存最新内容写一次；写盘失败一律阻断删除，绝不把盘上过期快照放进回收站（#3525）。
     try { meetingStore.saveMeetingFile(meetingId, meeting); }
-    catch (error) { if (!meetingStore.meetingFileExists?.(meetingId)) return require('../../core/meeting-trash.js').trashFailure(error, 'save'); }
+    catch (error) { return require('../../core/meeting-trash.js').trashFailure(error, 'save'); }
     const subIds = meeting.subSessions || [];
-    // 成员会话：防抖里没写的先写；盘上还没有、会话表里有的，按内存里的写一份。仍没有的记进清单，恢复时照实说。
+    // 成员会话：防抖里没写的先写；写盘失败时按内存最新状态补写，仍失败则阻断删除，避免丢失末段对话。
     const missing = [];
     for (const sid of subIds) {
-      try { sessionStore.flushDirtySync?.(sid); } catch { /* 下面按内存补 */ }
       const file = path.join(dataDir, 'sessions', `${sid}.json`);
-      if (require('node:fs').existsSync(file)) continue;
+      let flushError = null;
+      try { sessionStore.flushDirtySync?.(sid); } catch (error) { flushError = error; }
       const live = sessionManager.getSession?.(sid);
-      if (live) { try { sessionStore.saveSessionFile(sid, { ...live, hubId: live.hubId || sid }); } catch { /* 记缺项 */ } }
+      if (flushError) {
+        if (live) {
+          try { sessionStore.saveSessionFile(sid, { ...live, hubId: live.hubId || sid }); flushError = null; }
+          catch (error) { flushError = error; }
+        }
+        if (flushError) return require('../../core/meeting-trash.js').trashFailure(flushError, 'save');
+      }
+      if (require('node:fs').existsSync(file)) continue;
+      if (live) {
+        try { sessionStore.saveSessionFile(sid, { ...live, hubId: live.hubId || sid }); }
+        catch (error) { return require('../../core/meeting-trash.js').trashFailure(error, 'save'); }
+      }
       if (!require('node:fs').existsSync(file)) missing.push(sid);
     }
     const members = subIds.map(sid => ({ sid, title: sessionManager.getSession?.(sid)?.title || sessionStore.loadSessionFile?.(sid)?.title || '' }));

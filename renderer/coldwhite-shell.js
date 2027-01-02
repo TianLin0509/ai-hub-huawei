@@ -25,7 +25,7 @@ function installColdwhiteShell(doc = globalThis.document) {
   const panelIds = ['team-page', 'teammates-page', 'avatar-page', 'weclaw-page', 'qingzhou-page', 'skill-plaza-page', 'web-workspace-page', 'cloud-page', 'hub-workspace', 'rules-panel', 'writing-panel', 'account-page', 'codeagent-accounts-page', 'xresearch-panel', 'study-panel', 'progress-panel', 'community-page', 'welink-blackboard-page'];
   const watched = new Set();
   const navigation = ['btn-home','btn-file-library','btn-rules','btn-assistant','btn-company-assistant','btn-annual-badges','btn-company-meeting','btn-company-ppt',
-    'btn-company-rooms',
+    'btn-company-rooms','paper-sessions',
     'btn-company-forum','btn-company-attendance','btn-profile','btn-community','btn-welink-blackboard','btn-research','btn-study','btn-progress','btn-wireless','btn-rail-memo','btn-rail-capabilities','btn-cloud','btn-team','btn-teammates','btn-avatar','btn-weclaw','btn-qingzhou','btn-skill-plaza','btn-web-workspace','btn-rail-accounts','btn-writing'];
   let scheduled = false;
   const sync = () => {
@@ -86,6 +86,7 @@ function installColdwhiteShell(doc = globalThis.document) {
       if (current === 'btn-home' && (doc.body.classList.contains('web-workspace-page-open') || doc.body.classList.contains('web-roundtable-open') || doc.body.classList.contains('web-session-open'))) current = 'btn-web-workspace';
       if (current === 'btn-home' && (doc.body.classList.contains('assistant-session-active') || doc.body.classList.contains('assistant-page-open'))) current = 'btn-assistant';
     }
+    if (current === 'btn-home' && ['library', 'chat', 'group'].includes(doc.documentElement?.dataset?.paperPage)) current = 'paper-sessions';
     for (const id of navigation) {
       const button = doc.getElementById(id);
       if (!button) continue;
@@ -96,9 +97,14 @@ function installColdwhiteShell(doc = globalThis.document) {
     doc.dispatchEvent(new doc.defaultView.CustomEvent('hub:nav-current', { detail: current }));
   };
   const schedule = () => {
-    if (!scheduled) { scheduled = true; doc.defaultView.requestAnimationFrame(sync); }
+    if (scheduled) return;
+    scheduled = true;
+    // 切换整页时先更新输入与导航归属，后台窗口的下一帧可能要等一秒。
+    if (doc.documentElement?.dataset?.paperPage) queueMicrotask(sync);
+    else doc.defaultView.requestAnimationFrame(sync);
   };
   const observer = new doc.defaultView.MutationObserver(schedule);
+  if (doc.documentElement) observer.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-paper-page'] });
   observer.observe(doc.body, { attributes: true, attributeFilter: ['class'] });
   const discover = () => {
     for (const id of panelIds) {

@@ -23,6 +23,13 @@ const BOT_DOWN_MS = 2 * 60000, BOT_QUEUE_MAX = 20, BOT_QUEUE_TTL_MS = 2 * 360000
 const PREFIX = '【助理】';
 const DEFAULT_PHONE = Object.freeze({ enabled: false, groupId: '', groupName: '', pushWatched: true, pushStuck: true, since: 0, extraIds: Object.freeze([]) });
 const POLL_MS = 6000, WATCH_TICK_MS = 10000;
+const POLL_INTERVAL_MIN_SEC = 6, POLL_INTERVAL_MAX_SEC = 300;
+const PHONE_RATE_BACKOFF_MS = Object.freeze([60000, 120000, 240000, 300000]);
+function normalizePollIntervalSec(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.max(POLL_INTERVAL_MIN_SEC, Math.min(POLL_INTERVAL_MAX_SEC, Math.round(n)));
+}
 const { LOST_TEXT } = require('./welink-cooldown');
 const { signedQueryOk, rateLimited } = require('./welink-gate');
 const LOST_KEEP_MS = 12 * 3600000; // 登录失效、限流、断网期间收发的消息，恢复后最多补这么久以内的
@@ -391,7 +398,9 @@ class PhoneChannel {
     if (!this.wasActive) { this.wasActive = true; this.lastTalkAt = this.now(); } // 刚开启手机对话：从正常节奏起步，不沿用 Hub 启动以来的安静时长
     if (this.polling || this.now() < this.backoffUntil) return;
     const fallback = channel === 'group-fallback', groupOut = fallback ? this.settings().groupId : '';
-    const gap =fallback ? FALLBACK_POLL_MS : quietGapMs(this.now() - this.lastTalkAt);
+    const customSec = normalizePollIntervalSec(this.settings().pollIntervalSec);
+    const adaptiveGap = fallback ? FALLBACK_POLL_MS : quietGapMs(this.now() - this.lastTalkAt);
+    const gap = Math.max(adaptiveGap, customSec > 0 ? customSec * 1000 : 0);
     if (gap && this.now() - this.lastPollStartAt < gap - 500) return;
     this.lastPollStartAt = this.now();
     this.polling = true;
@@ -451,18 +460,27 @@ class PhoneChannel {
       // 一页装满说明后面还有没取完的，下一次接着补，补完才算接上。
       this.save({ cursor: top === null ? '' : String(top), cursorGroup: p.groupId, seen: [...seen].slice(-300), inbound, lastPollAt: now, lastOkAt: now, lastError: '', ...(st.dropUntimed && (fresh || list.length < 30) ? { dropUntimed: false } : {}), ...(st.lostFrom && !held && (fresh || list.length < 30) ? { lostFrom: 0 } : {}) });
       this.backoffUntil = 0;
+      this.rateLimitStreak = 0;
       this.flushLost();
     } catch (error) {
       const lost = error.loginLost || !!this.a.welinkGate?.loginLost?.(), cur = this.state(), byLogin = lost || !!error.loginGap;
       // 本人退出、账号对不上（noCatchUp）：期间的消息不补。
       this.save({ lastPollAt: now, lastError: lost ? LOST_TEXT : error.message, ...(error.noCatchUp ? {} : !cur.lostFrom ? { lostFrom: cur.lastOkAt || now, lostLogin: byLogin } : byLogin && cur.lostLogin === false ? { lostLogin: true } : {}) });
-      this.backoffUntil = this.now() + 60000; // 出错（多半是登录过期）时一分钟后再试
+      const isRate = !lost && (error?.code === 'WELINK_RATE_LIMITED' || rateLimited(error));
+      if (isRate) {
+        this.rateLimitStreak = (this.rateLimitStreak || 0) + 1;
+        const stepMs = PHONE_RATE_BACKOFF_MS[Math.min(this.rateLimitStreak - 1, PHONE_RATE_BACKOFF_MS.length - 1)];
+        this.backoffUntil = Math.max(this.now() + stepMs, Number(this.a.welinkGate?.pausedUntil) || 0);
+      } else {
+        this.rateLimitStreak = 0;
+        this.backoffUntil = this.now() + 60000; // 出错（多半是登录过期）时一分钟后再试
+      }
       this.a.changed();
     } finally { this.polling = false; }
   }
 
   // 登录恢复：不等退避，马上查一次群。
-  resumeAfterLogin() { this.backoffUntil = 0; this.lastPollStartAt = 0; if (this.started && this.pollTimer) void this.poll().catch(() => {}); }
+  resumeAfterLogin() { this.backoffUntil = 0; this.rateLimitStreak = 0; this.lastPollStartAt = 0; if (this.started && this.pollTimer) void this.poll().catch(() => {}); }
   // 本人退出登录：掉线期间攒下的提问和回答都不要了，免得下次登录（可能是别的账号）时补出来。
   // 退出之前发的消息（含 /ok）马上重新登录也不再处理；等 /ok 的动作一并取消。
   signedOut() { this.save({ lostFrom: 0, lostOut: [], botQueue: [], ignoreBefore: this.now(), dropUntimed: true }); this.a.declinePhoneActions?.(); }
@@ -1306,4 +1324,4 @@ class PhoneChannel {
   }
 }
 
-module.exports = { assistantAccountKind, POLL_MS, PhoneChannel, LATE_REPLY_HEAD, DEFAULT_PHONE, PREFIX, PHONE_NOTE, PHONE_NOTE_FULL, NON_TEXT_HINT, GROUP_COMMANDS_HELP, GROUP_PRIVATE_CMD_DENIED, GROUP_PRIVATE_COMMANDS, WELCOME, plain, chunks, normalizeExtraIds, validateExtraIds, isOwnAccount };
+module.exports = { assistantAccountKind, POLL_MS, POLL_INTERVAL_MIN_SEC, POLL_INTERVAL_MAX_SEC, PHONE_RATE_BACKOFF_MS, normalizePollIntervalSec, PhoneChannel, LATE_REPLY_HEAD, DEFAULT_PHONE, PREFIX, PHONE_NOTE, PHONE_NOTE_FULL, NON_TEXT_HINT, GROUP_COMMANDS_HELP, GROUP_PRIVATE_CMD_DENIED, GROUP_PRIVATE_COMMANDS, WELCOME, plain, chunks, normalizeExtraIds, validateExtraIds, isOwnAccount };

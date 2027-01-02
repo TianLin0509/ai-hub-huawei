@@ -29,6 +29,11 @@ function installToolbarStylePanel({ document, window }) {
     const width = v => $(`#card-width-switch [data-card-width="${v}"]`), quick = $('#btn-card-width');
     const pick = v => $(`#cp-view-toggle [data-card-style-pick="${v}"]`);
     return [
+      ...(window.__paperLayout?.supported() ? [{
+        label: t('工作区'), items: [['paper', t('一张纸')], ['original', t('原布局')]].map(([v, text]) => ({
+          v, text, on: window.__paperLayout.mode() === v, el: { click: () => window.__paperLayout.setMode(v) },
+        })),
+      }] : []),
       { label: t('外观'), key: 'Ctrl+Shift+L', items: [['classic', t('经典')], ['clean', t('清爽')]].map(([v, text]) => ({ v, text, el: pick(v), on: pick(v)?.getAttribute('aria-selected') === 'true' })) },
       // 宽度只在会话卡片视图、两侧确有空位（或已经调宽）时有意义，和原按钮同一条件。
       { label: t('内容宽度'), off: !shown(quick), items: [['standard', t('标准')], ['wide', t('宽')], ['fill', t('铺满')]].map(([v, text]) => ({ v, text, el: width(v), on: width(v)?.getAttribute('aria-pressed') === 'true' })) },

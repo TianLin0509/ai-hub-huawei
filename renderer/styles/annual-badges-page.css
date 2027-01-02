@@ -663,3 +663,57 @@ body #app-body #scene-rail #btn-annual-badges .btn-icon { background:none !impor
 .abr-stage { cursor:pointer; } .abr-stage .abr-ctl span { cursor:default; }
 .ab-share-side .ab-chips { max-height:min(300px, 34vh); }
 .ab-preview.ab-preview-long { width:500px; max-height:min(720px, 74vh); overflow:auto; place-items:start center; border-radius:14px; } .ab-preview.ab-preview-long canvas { height:auto; width:500px; box-shadow:none; }
+
+/* 年度徽章二期：默认模型胶囊、流式翻牌、行内编辑、述职群聊选择、多轮搜索与原文上下文下钻（全部使用局部主题变量，不增加硬编码色值） */
+.ab-page {
+  --ab-p2-pill-border:#D7C79F; --ab-p2-pill-bg:#FBF5E4; --ab-p2-pill-hover:#F5E8C7;
+  --ab-p2-flip-border:#D9A443; --ab-p2-flip-top:#FFFDF5; --ab-p2-flip-bot:#FBF0D2;
+  --ab-p2-retry-border:#D87C4A; --ab-p2-warn-bg:#FDF2E4; --ab-p2-warn-border:#E5B57D; --ab-p2-warn-ink:#6D3810;
+  --ab-p2-mint-bg:#EEF6F0; --ab-p2-mint-border:#9AC7AC; --ab-p2-mint-chip-bg:#EDF4EE; --ab-p2-mint-chip-border:#C5DAC9;
+  --ab-p2-mint-chip-hover:#DFECE1; --ab-p2-mint-thread-border:#BFD8C5; --ab-p2-mint-row-bg:#F4F9F5; --ab-p2-mint-row-border:#CFE2D4;
+  --ab-p2-edit-border:#DFCFA9; --ab-p2-input-bg:#FFFFFF; --ab-p2-merits-bg:#FAF3E0; --ab-p2-merits-border:#E5D7B7;
+  --ab-p2-anchor-bg:#FFF5D6; --ab-p2-anchor-accent:#DFAA45; --ab-p2-anchor-ink:#182C27; --ab-p2-cache-bg:#F6EFE0;
+}
+.ab-page .ab-model-pill { padding:0 12px; font-size:12.5px; color:var(--ab-pine2); border-color:var(--ab-p2-pill-border); background:var(--ab-p2-pill-bg); max-width:170px; overflow:hidden; text-overflow:ellipsis; }
+.ab-page .ab-model-pill:not(:disabled):hover { background:var(--ab-p2-pill-hover); border-color:var(--ab-rim); }
+.ab-slot.done.flipped { animation:ab-flip-in .38s ease; border-color:var(--ab-p2-flip-border); background:linear-gradient(180deg, var(--ab-p2-flip-top), var(--ab-p2-flip-bot)); }
+.ab-slot-rel { display:block; margin-top:4px; font-style:normal; font-size:11.5px; line-height:1.35; color:var(--ab-pine2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%; }
+@keyframes ab-flip-in { 0% { opacity:.4; transform:perspective(420px) rotateY(-28deg) scale(.96); } 100% { opacity:1; transform:none; } }
+.ab-card.retryable { border-style:dashed; border-color:var(--ab-p2-retry-border); }
+.ab-recovery-bar { background:var(--ab-p2-warn-bg); border-color:var(--ab-p2-warn-border); color:var(--ab-p2-warn-ink); }
+.ab-resume-bar { background:var(--ab-p2-mint-bg); border-color:var(--ab-p2-mint-border); color:var(--ab-pine); }
+.ab-card-inline-tools { display:flex; gap:12px; justify-content:flex-end; font-size:13px; color:var(--ab-sub); }
+.ab-edit-form { display:grid; gap:10px; padding:12px 14px; border-radius:12px; background:var(--ab-paper); border:1px solid var(--ab-p2-edit-border); }
+.ab-edit-row { display:grid; grid-template-columns:repeat(auto-fit, minmax(160px, 1fr)); gap:10px; }
+.ab-edit-form label { display:grid; gap:4px; font-size:12.5px; font-weight:600; color:var(--ab-pine); }
+.ab-edit-form :is(input,textarea,select) { width:100%; padding:7px 10px; border-radius:8px; border:1px solid var(--ab-field-line); background:var(--ab-p2-input-bg); color:var(--ab-ink); font:inherit; font-weight:400; line-height:1.5; }
+.ab-edit-form textarea { resize:vertical; }
+.ab-edit-actions { display:flex; gap:8px; justify-content:flex-end; margin-top:4px; }
+.ab-merits-summary > header { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:6px; }
+.ab-merits-summary > header h3 { margin:0; }
+.ab-merits-groups { padding:10px 14px; border-radius:12px; background:var(--ab-p2-merits-bg); border:1px solid var(--ab-p2-merits-border); font-size:13px; color:var(--ab-pine); }
+.ab-merits-groups summary { cursor:pointer; font-weight:600; }
+.ab-merits-groups .ab-chips { margin-top:10px; }
+.ab-ref-list { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+.ab-page .ab-ref-chip { display:inline-flex; align-items:center; padding:2px 10px; border-radius:99px; background:var(--ab-p2-mint-chip-bg); border:1px solid var(--ab-p2-mint-chip-border); color:var(--ab-pine); font-size:12px; line-height:1.5; }
+.ab-page .ab-ref-chip:hover { background:var(--ab-p2-mint-chip-hover); border-color:var(--ab-pine2); }
+.ab-qa-filters { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:4px 0; }
+.ab-qa-filters select, .ab-qa-filters input { padding:5px 10px; border-radius:8px; border:1px solid var(--ab-field-line); background:var(--ab-paper); color:var(--ab-ink); font:inherit; font-size:13px; }
+.ab-qa-filters input { flex:1; min-width:130px; }
+.ab-qa-thread { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:6px 12px; border-radius:10px; background:var(--ab-p2-mint-bg); border:1px solid var(--ab-p2-mint-thread-border); font-size:12.5px; color:var(--ab-pine); }
+.ab-qa-answer { white-space:pre-wrap; word-break:break-word; }
+.ab-dialog.ab-context-dialog { display:flex; flex-direction:column; gap:12px; width:min(680px, 94%); max-height:82vh; padding:20px 24px; }
+.ab-context-dialog header { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }
+.ab-context-dialog header h2 { font:700 19px/1.35 var(--ab-serif); color:var(--ab-pine); }
+.ab-context-dialog header p { font-size:12.5px; color:var(--ab-sub); margin-top:2px; }
+.ab-ctx-list { flex:1; min-height:0; overflow:auto; display:grid; gap:8px; padding-right:4px; }
+.ab-ctx-row { padding:9px 12px; border-radius:10px; background:var(--ab-paper); border:1px solid var(--ab-line); font-size:13.5px; line-height:1.55; }
+.ab-ctx-row.mine { background:var(--ab-p2-mint-row-bg); border-color:var(--ab-p2-mint-row-border); }
+.ab-ctx-row.anchor { background:var(--ab-p2-anchor-bg); border-color:var(--ab-p2-anchor-accent); box-shadow:0 0 0 1px var(--ab-p2-anchor-accent); }
+.ab-ctx-meta { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--ab-sub); margin-bottom:4px; }
+.ab-ctx-meta b { color:var(--ab-pine); }
+.ab-ctx-meta em { font-style:normal; padding:0 6px; border-radius:99px; background:var(--ab-p2-anchor-accent); color:var(--ab-p2-anchor-ink); font-weight:600; }
+.ab-ctx-row p { white-space:pre-wrap; word-break:break-word; }
+.ab-context-dialog footer { display:flex; justify-content:flex-end; gap:10px; }
+.ab-cache-bar { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 12px; border-radius:10px; background:var(--ab-p2-cache-bg); border:1px solid var(--ab-line); font-size:13px; color:var(--ab-sub); }
+.ab-cache-bar b { color:var(--ab-pine); }

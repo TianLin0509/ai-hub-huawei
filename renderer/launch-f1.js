@@ -1078,7 +1078,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     if (state.lock) return;
     const lock = state.lock = { started: Date.now(), seenBusy: busy(), timer: null };
     // 点「创建」这一刻就把初始指令定下来：创建途中关掉重开、在新面板里写了下一条，也不会把新写的发给这一个会话、或把这一条丢掉（审查，12-16；原有问题）。
-    state.sentPrompt = { text: prompt.value.trim(), gen: state.panelGen, kind: wc().launchSnapshot?.()?.kind || '' };
+    state.sentPrompt = { text: prompt.value.trim(), gen: state.panelGen, kind: wc().launchSnapshot?.()?.kind || '', homeTask: state.homeTask };
     lock.timer = setInterval(lockHeld, 100);
     // 这次点击派发完（提交函数已同步跑完第一段）就看一眼：忙起来了记下；没忙起来（校验没过、同步早退）立刻放锁，
     // 免得接下来 1.5 秒内改好再点被静默吞掉（审查 P1，12-16）。用 setTimeout 而不是微任务：微任务会在冒泡阶段的提交函数之前跑。
@@ -1162,7 +1162,20 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     return history.list(storage).find(r => sameKind(r.kind, kind)) || { ...(defaultRecord(launchKind) || {}), kind: launchKind, neverUsed: true };
   }
   // waitMs：会话栏快捷图标用，等到会话真的建好（或确定停下来要用户处理）才返回。
-  async function quickStart(kind = '', { waitMs = 0 } = {}) {
+  // 主页输入只借用这次新建的初始指令。用户关窗、接手、或者切到原生终端时都不代发。
+  function useHomeTask(task, edit = false) {
+    const snap = wc().launchSnapshot();
+    if (!task || !sameKind(snap.kind, task.kind) || snap.kind === 'powershell' || snap.taskMode === 'native') return false;
+    if (task.text) {
+      prompt.value = task.text;
+      state.exampleDraft = false;
+      state.homeTask = task;
+    }
+    if (edit && (task.text || task.permissions)) adv.setOpen(true);
+    paint();
+    return true;
+  }
+  async function quickStart(kind = '', { waitMs = 0, homeTask = null } = {}) {
     const last = recordFor(kind);
     const createdBefore = state.createdCount;
     if (!last) { toast('暂无上次配置，首次启动后可用', 'info'); return null; }
@@ -1179,11 +1192,13 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     // 读模型清单、查工作目录可能一直没有回音（断网、网络盘掉线）：到时限就停下说明，不让图标一直转、窗口一直不露面。
     let prepTimer = null, prepExpired = false, takeOver = null;
     try {
-      if (menu.style.display === 'none') launchCenter?.open?.('session');
+      if (menu.style.display === 'none') launchCenter?.open?.('session', homeTask ? { kind: homeTask.kind } : undefined);
       else launchCenter?.selectIntent?.('session', { focus: false });
       // 这一次快速启动只对当前这一面板有效：等待期间用户关掉、重开启动中心、切到别的页签或换了 Agent，就不再替他点「创建」（审查 P1，12-16）。
       const gen = state.panelGen;
       const stale = () => state.panelGen !== gen || menu.style.display === 'none';
+      // 从主页点发送后，先把提问带到面板。选区、补连接或读取配置失败时仍能编辑。
+      const prefilled = homeTask && useHomeTask(homeTask, true);
       const settle = async () => { for (const end = Date.now() + 10000; wc().isSettling?.() && Date.now() < end;) await new Promise(resolve => setTimeout(resolve, 50)); return !wc().isSettling?.(); };
       // 用户刚手动改了运行方式还没存完：先等它存完，否则下拉框禁用、套不回上次的运行方式。
       if (!await settle()) { setNotice('运行方式或账号还在保存，请稍候再按快速启动', 'warn'); return null; }
@@ -1202,6 +1217,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
         return null;
       }
       if (result.stale || stale()) return null; // 窗口已关或重开：这次快速启动作废，不在新窗口里报错
+      if (homeTask && !prefilled && !prepExpired && !prompt.value) useHomeTask(homeTask, true);
       if (!result.ok) {
         // 缺区域：状态行一直写着原因和「去选所在区域」，不再叠一条 6 秒就消失的提示。
         if (result.needZone) { if (state.view === 'conn') showView('start'); schedulePaint(); return null; }
@@ -1221,6 +1237,10 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
         return null;
       }
       const before = state.createdCount;
+      if (homeTask && (prompt.value.trim() !== homeTask.text || !useHomeTask(homeTask))) {
+        setNotice('当前启动方式不接收主页提问。内容仍在主页，请选择 AI 会话。', 'warn');
+        return null;
+      }
       await launch();
       if (!waitMs) return before;
       // 排队等模型、校验没过停在面板上：都不再等，让调用方把窗口露出来。
@@ -1256,9 +1276,13 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     // 只清这一次的面板；用户已经重开、在新面板里写的下一条留着——哪怕和这次写的一字不差（审查 P1，12-16）。
     // 窗口换没换以控制器给的 staleWindow 为准（建成时先关面板，panelGen 已变，不能拿它判断）。
     if (!event.detail?.staleWindow) prompt.value = '';
-    if (session?.id && text) void sendInitial(session, text);
+    if (session?.id && text) {
+      const task = frozen ? frozen.homeTask : (!event.detail?.staleWindow && state.homeTask);
+      void sendInitial(session, text, task && text === task.text && session.kind !== 'powershell' ? task : null);
+    }
+    if (!event.detail?.staleWindow) state.homeTask = null;
   });
-  async function sendInitial(session, text) {
+  async function sendInitial(session, text, homeTask) {
     const sent = window.__launchF1Sent = window.__launchF1Sent || new Set();
     sent.add(session.id);
     // PowerShell 的「启动命令」：终端起来后直接写进去执行（PowerShell 没有 AI 输入框的就绪信号）。
@@ -1273,7 +1297,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     let result = null;
     try { result = await ipcRenderer.invoke('session:send-prompt', { sessionId: session.id, text, clientSubmissionId: id, waitForCliReady: true }); }
     catch (error) { result = { ok: false, notSent: true, message: error.message }; }
-    if (result?.ok) return;
+    if (result?.ok) { homeTask?.accepted(); return; }
     if (result && !result.notSent) { toast(`初始指令提交结果未确认：${result.message || '请在会话中核对'}`, 'warn'); return; }
     // 没发出去：填进该会话输入框，不丢内容。
     let tries = 0;
@@ -1451,7 +1475,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     closePops(); setNotice('');
     unqueue();
     // 初始指令不预填、不沿用上次：只有从账号页等处返回（preserveDraft）时保留用户刚填的内容（审查 P1-1）。
-    if (!event?.detail?.preserveDraft) { prompt.value = ''; state.exampleDraft = false; }
+    if (!event?.detail?.preserveDraft) { prompt.value = ''; state.exampleDraft = false; state.homeTask = null; }
     adoptLead({ mount: false });
     // 连接管理：打开时读一次来源状态，点亮左下角状态灯与右栏状态行（不渲染、不发请求以外的动作）。
     try { const conn = connView(); if (conn && typeof conn.load === 'function') void conn.load().then(st => { state.connStatus = st; schedulePaint(); }).catch(() => {}); } catch { /* 无连接管理 */ }
@@ -1482,6 +1506,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     openConn: () => { if (menu.style.display === 'none') launchCenter?.open?.('session'); else launchCenter?.selectIntent?.('session', { focus: false }); showView('conn'); },
     closeConn: () => showView('start'),
     quickStart,
+    useHomeTask,
     // 会话栏快捷图标用：装没装、上次配置的一行说明、去安装（装好后自动开始会话）。
     kindState: kind => { const b = menu.querySelector(`.new-session-option[data-kind="${CSS.escape(kind)}"]`); return b ? kindInstallState(b) : 'missing'; },
     lastFor: kind => { const r = history.list(storage).find(x => sameKind(x.kind, kind)); return r ? [r.modelLabel || '', history.folderName(r)].filter(Boolean).join(' · ') : ''; },

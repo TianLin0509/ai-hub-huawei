@@ -164,8 +164,8 @@ function openBadges({ document, ipcRenderer }) {
   function intro() {
     stage.innerHTML = `<section class="deleted"><h2>我的 WeLink 年度徽章</h2>
       <p>将用你的 CodeAgent 模型逐位分析，预计 3–5 分钟。</p>
-      <p>本机先统计最常聊的十位伙伴，再把每位的姓名、收发统计和按对话段抽取的私聊原文（每人最多约 1.5 万字；不过滤工作、薪酬、健康等话题，员工自己判断；只把密码、口令等凭据值打码，对 AI 下指令的消息不送）交给你的个人 CodeAgent。条数、比例和称呼次数都由本机统计。</p>
-      <small>一次分析预计消耗约 15–22 万个 token，实际以模型计量为准。结果只在本机显示，关闭即清除。取消无法撤回已发出的样本。</small>
+      <p>本机先统计最常聊的十位伙伴，再把每位的姓名、收发统计和按对话段抽取的私聊样本（每人最多约 1.5 万字）交给你的个人 CodeAgent。条数、比例和称呼次数由本机统计。</p>
+      <small>一次分析预计消耗约 15–22 万个 token，实际以模型计量为准。结果保存在本机。</small>
       <div class="actions"><button class="btn p" id="start">用 CodeAgent 分析</button><button class="btn" id="local">只看本机统计</button><button class="btn" id="exit">关闭</button></div></section>`;
   }
   async function generate(model) {
@@ -206,13 +206,13 @@ function openBadges({ document, ipcRenderer }) {
     const incomplete = result.partial || result.skipped;
     const local = selfView ? !result.self : people[idx].local;
     const source = result.fallback ? escapeHtml(result.fallback)+'，已显示本机统计。<button class="link" id="retry">重新分析</button>'
-      : result.mixed && local ? '本页模型回复不完整或含密码、指令类内容，已改用本机统计' : result.self || result.mixed ? '个人 CodeAgent 分析' : '本机统计';
+      : result.mixed && local ? '本页模型回复不完整，已改用本机统计' : result.self || result.mixed ? '个人 CodeAgent 分析' : '本机统计';
     const usage = result.tokens ? ' · '+num(result.tokens)+' 个 token' : '';
     stage.innerHTML = `<div class="wrap"><div class="toolbar"><div class="flexr"><strong>我的 WeLink 年度社交画像</strong><small>${scopeLine()}</small></div>
       <div class="flexr"><div class="switcher"><button id="peers" aria-pressed="${!selfView}">${people.length===10?'十位伙伴':'聊天伙伴'}</button><button id="myself" aria-pressed="${selfView}">我的画像与工作建议</button></div>
       <button class="btn" id="scope">${incomplete?'统计范围 · 部分记录':'统计范围'}</button><button class="btn p" id="share">伙伴分享长图</button><button class="btn" id="exit">关闭</button></div></div>
       <section class="frame C ${selfView?'self':''}">${selfView ? selfPortrait(result.work) : podium(people[idx])}</section>
-      <div class="foot"><span>${source}${usage}　·　仅供参考，关闭即清除</span><button id="clear">删除本次画像</button></div></div>`;
+      <div class="foot"><span>${source}${usage}</span><button id="clear">删除本次画像</button></div></div>`;
     if (selfView) fitSelf();
   }
   // 自画像要一屏放下（12-21 绿区第 3 轮：长文案溢出）：放不下就逐级收紧，完整文字留在悬停提示里。
@@ -238,7 +238,7 @@ ${people.map(z=>`<button class="rrow" data-i="${z.i}" aria-pressed="${z===p}"><s
       <article><div class="ey">工作优势</div><h3>${strength}</h3><p>${basis}</p></article>
       <article><div class="ey">可以更好</div><h3>${ai ? escapeHtml(ai.better) : !enough?'等有更多依据再给建议':time?'约好分工时，也说清何时反馈':'把下一步和预期结果说在一起'}</h3>
       ${ai ? `<q>${escapeHtml(ai.advice)}</q>` : enough ? `<p>${time ? `这 ${w.action} 段里，有 ${w.missing} 段未识别到反馈时间。` : ''}下次可以加一句。</p><q>${time?'我来整理，明天下午三点前发你第一版。':'我来核对数据，整理成一页对照表发你确认。'}</q>` : ''}</article>
-      <div class="between"><small>只描述沟通习惯，不进入分享图</small><button id="evidence">查看统计依据　↗</button></div></div>`;
+      <div class="between"><small>基于本机私聊统计与模型解读</small><button id="evidence">查看统计依据　↗</button></div></div>`;
   }
   function selfV2(ai, art) {
     const e = escapeHtml, a = escapeAttr, kn = people.filter(known), S = kn.reduce((t, p) => t + p.split.sampled, 0);
@@ -253,12 +253,12 @@ ${people.map(z=>`<button class="rrow" data-i="${z.i}" aria-pressed="${z===p}"><s
       <article><div class="ey">工作优势</div>${list(ai.strengths)}</article>
       <article><div class="ey">盲区</div>${list(ai.blindspots)}${ai.advice ? `<q title="${a(ai.advice)}">${e(ai.advice)}</q>` : ''}</article>
       <div class="modes">${(ai.modes || []).map(m => `<span title="${a(m.type)}：${a(m.text)}"><b>${e(m.type)}</b>${e(m.text)}</span>`).join('')}</div>
-      <div class="between"><small title="${ai.rhythm ? escapeAttr(ai.rhythm) : ''}">${ai.rhythm ? e(ai.rhythm) : '只描述沟通习惯，不进入分享图'}</small><button id="evidence">查看统计依据　↗</button></div></div>`;
+      <div class="between"><small title="${ai.rhythm ? escapeAttr(ai.rhythm) : ''}">${ai.rhythm ? e(ai.rhythm) : '基于本机私聊统计与模型解读'}</small><button id="evidence">查看统计依据　↗</button></div></div>`;
   }
   const row = (key, value) => `<div class="drow"><span>${key}</span><b>${value}</b></div>`;
   function evidence() {
     const w = result.work;
-    show('这张画像是怎么来的？', `${result.self ? '<p>CodeAgent 结合分时段抽样的私聊和下方统计生成建议。样本可能遗漏上下文，解读仅供参考。</p>' : ''}<p>按明确的工作请求和我的文字回复分段。出现新请求或间隔超过半小时就另起一段。每人最多均匀取 4 段，本次共 ${w.peers} 人、${w.count} 段。</p>
+    show('这张画像是怎么来的？', `${result.self ? '<p>CodeAgent 结合分时段抽样的私聊和下方统计生成建议。</p>' : ''}<p>按明确的工作请求和我的文字回复分段。出现新请求或间隔超过半小时就另起一段。每人最多均匀取 4 段，本次共 ${w.peers} 人、${w.count} 段。</p>
       ${row('承诺行动前问过目标', w.goal+' 段')}${row('主动说明下一步动作', w.action+' 段')}
       ${row('其中识别到时间',w.timed+' 段')}${row('其中未识别到时间',w.missing+' 段')}
       <p>前两项可以重叠。本机按关键词估计，可能漏看上下文或把其他时间当成反馈时间。没写时间不代表工作延误。建议里的句子是示例。</p>`);
@@ -298,7 +298,7 @@ $('mask').textContent=visible.size?'已允许显示 '+visible.size+' 位伙伴�
 $('names').innerHTML=people.filter(p=>p.name).map(p=>`<button data-person="${p.i}" class="${visible.has(p.i)?'on':''}">${pad(p.i+1)} ${p.name}　${visible.has(p.i)?'隐藏':'显示'}</button>`).join('');
     $('saved').textContent = '';
   }
-function share(){visible.clear();show('分享长图　·　年度徽章',`<div class="proof"><canvas id="poster" width="1080" height="1920" aria-label="长图预览"></canvas><div><h3 id="mask"></h3><p class="sm">下方名单仅供你确认，不会进入图片。即使打码，熟人仍可能从条数认出彼此。</p><div class="names" id="names"></div><div id="allow"></div><button class="btn" id="resetMask">全部隐藏</button><hr style="border:0;border-top:1px solid var(--line);margin:20px 0"><button class="btn p" id="download">保存 PNG 到本机</button><p id="saved" role="status"></p><p class="sm">1080 × 1920 像素　·　关闭即恢复匿名<br>已保存的图片由你保管，不会自动发送。</p></div></div>`,'share');drawPoster()}
+function share(){visible.clear();show('分享长图　·　年度徽章',`<div class="proof"><canvas id="poster" width="1080" height="1920" aria-label="长图预览"></canvas><div><h3 id="mask"></h3><p class="sm">勾选想在图上显示姓名的伙伴即可实时预览。</p><div class="names" id="names"></div><div id="allow"></div><button class="btn" id="resetMask">全部隐藏</button><hr style="border:0;border-top:1px solid var(--line);margin:20px 0"><button class="btn p" id="download">保存 PNG 到本机</button><p id="saved" role="status"></p><p class="sm">1080 × 1920 像素<br>已保存的图片由你保管，不会自动发送。</p></div></div>`,'share');drawPoster()}
   root.addEventListener('click', async e => {
     const b = e.target.closest('button');
     if (e.target.id === 'poster') e.target.classList.toggle('zoom');

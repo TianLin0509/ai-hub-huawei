@@ -81,6 +81,13 @@ function resolveDefaultModel(kind, config, availableIds = null) {
     : null;
   const inList = value => !ids || ids.some(id => id.toLowerCase() === String(value).toLowerCase());
   if (saved && inList(saved)) return saved;
+  // 已下线构建戳默认模型（如 deepseek-v4.1-flash-1017 → deepseek-v4.1-flash-1214）在当前可用清单里有唯一同规格继任者时自动跟随刷新。
+  if (saved && ids) {
+    try {
+      const upgraded = require('./model-name-match').findRetiredBuildSuccessor(saved, ids);
+      if (upgraded) return upgraded;
+    } catch { /* 匹配出错时回落默认逻辑 */ }
+  }
   const builtin = DEFAULT_MODEL_BY_KIND[base];
   if (builtin && inList(builtin)) return builtin;
   return ids ? ids[0] : (builtin || '');

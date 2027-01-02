@@ -387,8 +387,9 @@ function registerGroupChatForkIpc(ipcMain, deps) {
       groupMode: meeting.groupMode,
       groupRecentRawN: meeting.groupRecentRawN,
       completionNotificationEnabled: meeting.completionNotificationEnabled === true,
-      // 群级「回答来源」随群分支一起继承（file / transcript；默认为空）。
+      // 群级「回答来源」与「成员权限模式」随群分支一起继承。
       answerSource: meeting.answerSource || null,
+      memberPermissionMode: meeting.memberPermissionMode || null,
       participants: [],
     });
 

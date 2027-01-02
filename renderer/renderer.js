@@ -3507,6 +3507,7 @@ function refreshAppToolbar() {
   if (!toolbarCrumbEl) return;
   sessionSplit?.sync();
   const viewLabel = currentAppToolbarView();
+  window.__paperLayout?.sync(viewLabel);
   if (viewLabel) { paintAppToolbarForView(viewLabel); return; }
   const rawFocusedId = sessionSplit?.focusedId() || activeSessionId;
   const focusedId = (typeof rawFocusedId === 'string' && (rawFocusedId.startsWith('web:') || rawFocusedId.startsWith('wrt:'))) ? activeSessionId : rawFocusedId;
@@ -8071,6 +8072,13 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       composerSize.apply(); refitActiveTerminalFromPreview(); sessionSplit?.secondary()?.resize();
     } });
   bar._composerCollapse = composerCollapse;
+  window.__paperLayout?.composerTools(composerRail, sendBtn, () => {
+    bar.classList.remove('geometry-locked');
+    composerSize.apply();
+    lockFloatingInputBarGeometry(bar);
+    refitActiveTerminalFromPreview();
+    sessionSplit?.secondary()?.resize();
+  });
   // 收起后输入框旁那几样（哪个 Agent、模型、号）也看不到了，在「展开输入框」左边留一行；文字由 paintComposerRoutes 填。
   const collapsedInfo = document.createElement('span');
   collapsedInfo.className = 'composer-collapsed-info';
@@ -11479,7 +11487,8 @@ homeWorkbench = createHomeWorkbench({
   selectSession: id => selectSession(id, { forceScrollBottom: true }),
   selectMeeting: id => { void selectMeeting(id); },
   // 「全部会话 ›」：展开左侧会话列表（折叠着时）并回到顶上。
-  showAllSessions: () => {
+    showAllSessions: () => {
+      if (window.__paperLayout?.locate()) return;
     if (appContainerEl.classList.contains('sidebar-collapsed')) toggleSidebar();
     document.getElementById('session-list')?.scrollTo?.({ top: 0 });
   },
@@ -13151,6 +13160,7 @@ function applySidebarCollapsed(collapsed) {
 const initialCollapsed = localStorage.getItem(SIDEBAR_KEY) === '1';
 applySidebarCollapsed(initialCollapsed);
 function toggleSidebar() {
+  if (window.__paperLayout?.locate()) return;
   const next = !appContainerEl.classList.contains('sidebar-collapsed');
   saveLocalSetting(SIDEBAR_KEY, next ? '1' : '0');
   applySidebarCollapsed(next);
@@ -13197,6 +13207,7 @@ function escapeToHome() {
   if (window.__ranHide) window.__ranHide(); // 2026-09-04 RAN 工作台面板互斥
   if (fileManagerPanel) fileManagerPanel.close();
   shellController.escapeToHome();
+  window.__paperLayout?.returnHome();
   setShellNavActive('home');
   if (completionNotificationToggle) completionNotificationToggle.refreshTarget();
   if (homeWorkbench) homeWorkbench.render({ force: true });
@@ -13204,6 +13215,21 @@ function escapeToHome() {
 // 2026-05-16 maintainer：外部 HTTP 救援入口 — main.js POST /api/escape-home 通过这个 IPC 触发
 // （右下角可见的 🏠 按钮已于 2026-06-28 移除，仅保留此救援后门 + Ctrl+Alt+Home 快捷键）
 ipcRenderer.on('escape-home', escapeToHome);
+
+// 与原会话列表、启动中心和工具栏共用选中状态。新外观不接管分屏、终端或其他页面。
+try {
+  window.__paperLayout = require('./paper-layout').mount({
+    document, window, ipcRenderer, launchCenter, showToast, droppedFilePath,
+    readText: readContenteditablePlainText, currentView: currentAppToolbarView,
+    current: () => activeMeetingId ? { type: 'meeting', id: activeMeetingId }
+      : activeSessionId ? { type: 'session', id: activeSessionId } : null,
+    available: target => target.type === 'meeting' ? !!meetings[target.id] : sessions.has(target.id),
+    select: target => target.type === 'meeting' ? selectMeeting(target.id) : selectSession(target.id, { fromSidebar: true }),
+    search: () => openSearchModal({ query: '' }),
+    showSidebar: () => applySidebarCollapsed(false),
+    reflow: () => { homeWorkbench?.render(); scheduleSessionListRender(); refitOpenTerminals(); },
+  });
+} catch (error) { console.error('[paper-layout] 初始化失败，保留原布局', error); }
 
 const { createConfigModalController } = require('./config-modal.js');
 function getActiveCompletionNotificationTarget() {
@@ -14818,6 +14844,7 @@ function persistWorkscene(flush = false, forceFull = false) {
       completionNotificationEnabled: m.completionNotificationEnabled === true,
       // 群级「回答来源」（2026-12-06）：只存 file / transcript，默认存 null；主进程以自己的值为准。
       answerSource: m.answerSource === 'file' || m.answerSource === 'transcript' ? m.answerSource : null,
+      memberPermissionMode: m.memberPermissionMode === 'open' || m.memberPermissionMode === 'safe' ? m.memberPermissionMode : null,
     });
     const meetingList = Object.values(meetings).map(m => {
       const damaged = dormantMeetingHydration.rawOf(m);

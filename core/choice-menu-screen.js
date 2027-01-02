@@ -23,7 +23,8 @@ const DEFAULT_RULES = Object.freeze({
   // 工具权限确认（不是提问）：题目或选项像这样就归为 permission（正则源码，不区分大小写）。
   // 依据替身真实样本（tests/fixtures/choice-menu/claude-code-2.1-permission-bash.json，Claude Code 2.1.303）：题目「Do you want to proceed?」，
   // 选项「Yes / Yes, and always allow access to … / Yes, and switch to auto mode … / No」；旧版是「Yes, and don't ask again / No, and tell Claude …」。
-  permission: '^Do you want to\\b|\\bAllow\\b.*\\?|是否允许|允许.*吗|don.t ask again|tell Claude what to do differently|^Yes, (?:allow|and )|^(?:Yes|No)$',
+  // 同时覆盖 CodeAgent opentui 的「Allow once / Allow always / Reject」与中文「允许一次 / 始终允许 / 拒绝」。
+  permission: '^Do you want to\\b|\\bAllow\\b.*\\?|是否允许|允许.*吗|don.t ask again|tell Claude what to do differently|^Yes, (?:allow|and )|^(?:Yes|No)$|^Allow\\s+(?:once|always)\\.?$|^Approve(?:\\s+once)?\\.?$|^允许(?:一次|本次)|^仅本次允许$',
   // 菜单要落在屏幕最后这么多行（非空行）里
   bottomRows: 16,
   minOptions: 2,

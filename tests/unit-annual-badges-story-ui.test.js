@@ -118,7 +118,7 @@ test('从单独看切到十佳第二位，弹窗取消零请求、确认只发�
   assert.match(f.html(), /data-story="1"/); await f.open();
   assert.equal(f.st.jobs[0].account, 'demo-2'); await f.click('cancel', { id: 'writing' });
   await f.top(); f.calls.length = 0; f.choice = null; await f.open();
-  assert.equal(f.calls.length, 0); assert.match(f.prompts.at(-1).description, /最多 12 处.*3,600 字目录.*2 万字.*打码/);
+  assert.equal(f.calls.length, 0); assert.match(f.prompts.at(-1).description, /最多 12 处.*3,600 字目录.*2 万字/);
   assert.match(f.prompts.at(-1).reading.quick, /1 万字/);
   f.choice = { model: 'offline' }; await f.open();
   assert.deepEqual(f.calls.find(r => r.action === 'story-start'), { action: 'story-start', who: 'viewer', account: 'demo-1', name: '云朵卷', style: 'warm', choice: f.choice, readYear: true, png: false });
@@ -230,6 +230,7 @@ test('审查回归 A1/B7：明信片默认匿名剥离简称、姓+工、带后�
   assert.doesNotMatch(c2.text, /张三丰|李小四/);
   assert.match(c2.text, /同事/);
 
-  // 无法自动替换的非常规双字拆分（如王建）命中 calls 兜底时拒绝匿名出图
-  assert.throws(() => Postcard.content({ ...base, name: '王建国', wish: '谢谢王建今年帮忙！' }, 'wish', false, '王建国', { people: ['王建国'], orgs: [] }), /姓名/);
+  // 不再因为非常规双字拆分就拒画明信片
+  const c3 = Postcard.content({ ...base, name: '王建国', wish: '谢谢王建今年帮忙！' }, 'wish', false, '王建国', { people: ['王建国'], orgs: [] });
+  assert.equal(c3.text, '谢谢王建今年帮忙！');
 });

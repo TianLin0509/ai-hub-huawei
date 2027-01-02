@@ -45,4 +45,9 @@ function isUnknownLeanOptionError(text) {
   return /(?:unknown option|unrecognized[^\n]{0,20})[^\n]{0,12}--(?:bare|strict-mcp-config|mcp-config|tools)\b/i.test(String(text || ''));
 }
 
-module.exports = { emptyMcpConfigFile, leanPrintArgs, isUnknownBareError, isUnknownLeanOptionError, EMPTY_MCP };
+// 部分版本（如 CodeAgent 1.2616.02）不再接受 --effort 参数时的报错。
+function isUnknownEffortError(text) {
+  return /(?:unknown (?:option|argument|flag)|unrecognized[^\n]{0,20}|unexpected argument|invalid option)[^\n]{0,16}--effort\b/i.test(String(text || ''));
+}
+
+module.exports = { emptyMcpConfigFile, leanPrintArgs, isUnknownBareError, isUnknownLeanOptionError, isUnknownEffortError, EMPTY_MCP };

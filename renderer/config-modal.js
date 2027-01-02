@@ -476,6 +476,7 @@ function createConfigModalController({
       setOperationsForm(cfg);
       setWorkspaceRootForm(cfg);
       if (configEl('cfg-team-auto-approve')) configEl('cfg-team-auto-approve').checked = cfg.teamAutoApproveLeads !== false;
+      if (configEl('cfg-team-member-permission-mode')) configEl('cfg-team-member-permission-mode').value = cfg.teamMemberPermissionMode === 'safe' ? 'safe' : 'open';
       require('./config-structured-primary').paintStructuredPrimaryForm(document, cfg);
       contextWindows.paint(document, cfg);
       if (configEl('cfg-fail-notice')) configEl('cfg-fail-notice').checked = require('./fail-notice-pref').failNoticeEnabled();
@@ -708,6 +709,7 @@ function createConfigModalController({
         feishuTarget: notificationForm.feishuTarget,
         ...operationsForm,
         ...(configEl('cfg-team-auto-approve') ? { teamAutoApproveLeads: !!configEl('cfg-team-auto-approve').checked } : {}),
+        ...(configEl('cfg-team-member-permission-mode') ? { teamMemberPermissionMode: configEl('cfg-team-member-permission-mode').value === 'safe' ? 'safe' : 'open' } : {}),
         ...(() => { const picked = require('./config-structured-primary').readStructuredPrimaryForm(document); return picked ? { structuredPrimaryByKind: picked } : {}; })(),
       };
       // 主进程支持增量写入。不要用打开弹窗时的副本覆盖其间其他页面更新的偏好。

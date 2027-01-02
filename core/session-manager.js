@@ -1126,14 +1126,21 @@ function buildCodeAgentPtyLaunch(id, kind, opts, cwd, env, config, auth = null, 
   }
   // 其余情况（含「有 id 但没有落盘记录」）都是全新会话：不能用 --continue，它会接上这个目录里最近的别人的对话。
   const quote = value => /^[A-Za-z0-9_.:=\/\\-]+$/.test(String(value)) ? String(value) : quotePowerShellLiteral(value);
-  // 老版本 CodeAgent（如 1.2605）不认的启动参数不传；读不到 --help 时原样（core/codeagent-capabilities.js）。
+  // 老版本（如 1.2605）或新版（如 1.2616.02 去掉 --effort / 调整权限参数）不认的启动参数按 --help 动态适配与过滤；读不到 --help 时原样（core/codeagent-capabilities.js）。
   let launchArgs = [...identity, ...args];
   let droppedFlags = [];
+  let permissionAdapted = null;
   try {
     const caps = require('./codeagent-capabilities');
-    ({ args: launchArgs, dropped: droppedFlags } = caps.filterArgs(launchArgs, caps.readHelp(config.command)));
+    const help = caps.readHelp(config.command);
+    const unsupportedFlags = caps.unsupportedFlagsFor?.(config.command) || null;
+    if (typeof caps.adaptPermissionArgs === 'function') {
+      ({ args: launchArgs, adapted: permissionAdapted } = caps.adaptPermissionArgs(launchArgs, help, permissionMode, { unsupportedFlags }));
+      if (permissionAdapted) console.warn(`[codeagent] ${String(id || '').slice(0, 8)} 权限参数按本机 CLI 能力已适配：${permissionAdapted.from} → ${permissionAdapted.to}`);
+    }
+    ({ args: launchArgs, dropped: droppedFlags } = caps.filterArgs(launchArgs, help, { unsupportedFlags }));
     if (droppedFlags.length) console.warn(`[codeagent] ${String(id || '').slice(0, 8)} 本机 CodeAgent 不认这些参数，已不传：${droppedFlags.join(' ')}`);
-  } catch (error) { console.warn('[codeagent] 参数兼容检查出错，原样启动：' + error.message); launchArgs = [...identity, ...args]; droppedFlags = []; }
+  } catch (error) { console.warn('[codeagent] 参数兼容检查出错，原样启动：' + error.message); launchArgs = [...identity, ...args]; droppedFlags = []; permissionAdapted = null; }
   // 出口闸门（规格修订 5）：首次创建、休眠恢复、原地重拉都走到这里，兼容过滤之后再断言一次只读守卫仍在、能跑、目录合格；不满足就不起进程。
   if (visitorRo) require('./teammates/visitor-guard').assertLaunch({ kind, opts, args: launchArgs, cwd, env, configDir: config.configDir, dataDir: hubDataDir });
   if (opts.codeagentPrefixFork?.newSessionId && launchArgs[launchArgs.indexOf('--resume') + 1] !== opts.codeagentPrefixFork.newSessionId) {
@@ -1155,6 +1162,7 @@ function buildCodeAgentPtyLaunch(id, kind, opts, cwd, env, config, auth = null, 
     ...(memberMcp.skipped && memberMcp.skipped.length ? { nativeMcpSkipped: memberMcp.skipped.join(',') } : {}) } : {}),
     ...(auth ? { auth: auth.source, inheritedAuthIgnored: auth.ignoredForNewSessions } : {}),
     ...(codeAgentRouteModel(opts) ? { route: codeAgentRouteModel(opts) } : {}),
+    ...(permissionAdapted ? { permissionAdapted: `${permissionAdapted.from}->${permissionAdapted.to}` } : {}),
     ...(droppedFlags.length ? { droppedFlags: droppedFlags.join(' ') } : {}),
   });
   // 学习去重要用（core/codeagent-member-mcp.js learnNativeMcp）：这次写进去的、按记录跳过的
@@ -1212,7 +1220,8 @@ function buildCodeAgentPtyLaunch(id, kind, opts, cwd, env, config, auth = null, 
     ...(cliStartsWithIt && !hasActiveSettings ? { menuSkippedSameAsCli: true } : {}),
     ...(resumeHistoryMissing ? { resumeHistoryMissing: true } : {}), ...(resumeWithoutIdentity ? { resumeWithoutIdentity: true } : {}), ...(marketMcpNotice ? { marketMcpNotice } : {}), model: requestedModel,
     // 按 bypass 档启动：第一次用这个档的配置目录会弹「Bypass Permissions mode」确认框，启动后自动选 Yes（见 _createSession）。
-    bypassLaunch: permissionMode === 'bypassPermissions' && launchArgs.includes('--permission-mode'),
+    bypassLaunch: permissionMode === 'bypassPermissions'
+      && (launchArgs.includes('--permission-mode') || launchArgs.includes('--dangerously-skip-permissions') || launchArgs.includes('--yolo')),
     settingsModel: hasActiveSettings ? settingsModel : '', ...(memberMcpLearn ? { memberMcpLearn } : {}),
     // 老版本 CodeAgent 不认 --permission-mode 时参数被去掉，会话按 CodeAgent 自己的配置跑：用户选了非默认档要告诉他。
     ...(permissionMode !== 'bypassPermissions' && droppedFlags.includes('--permission-mode') ? { permissionModeDropped: permissionMode } : {}),
@@ -2471,9 +2480,17 @@ class SessionManager extends EventEmitter {
     if (entry) entry.deletedAt = Date.now();
   }
   isSessionDeleted(sessionId) { return !!this._deletedSessionIds?.has(sessionId); }
+  // 非可恢复关闭过的会话 id（本次 Hub 运行期内，例如 PowerShell / 尚未绑定原生身份的会话点关闭或自然退出）。
+  // 供持久化护栏（#3560）区分合法关闭与界面残缺快照，避免正常关闭后被误判为漏带会话。
+  markSessionClosed(sessionId) {
+    if (typeof sessionId !== 'string' || !sessionId) return;
+    (this._closedSessionIds ||= new Set()).add(sessionId);
+  }
+  isSessionClosed(sessionId) { return !!this._closedSessionIds?.has(sessionId); }
   // 从「最近删除」恢复的会话（Issue #89）：撤掉删除登记，恢复后不重启 Hub 也能点开唤醒。
   unmarkSessionDeleted(sessionId) {
     this._deletedSessionIds?.delete(sessionId);
+    this._closedSessionIds?.delete(sessionId);
     // 删除没成或已恢复：撤掉条目上的删除标记，之后的退出照常落盘（复核 r4 P2-1）。
     const entry = this.sessions?.get?.(sessionId);
     if (entry) delete entry.deletedAt;
@@ -2483,6 +2500,7 @@ class SessionManager extends EventEmitter {
     if (opts?.id && this._deletedSessionIds?.has(opts.id)) {
       throw Object.assign(new Error('会话已删除，不再启动'), { code: 'session-deleted' });
     }
+    if (opts?.id) this._closedSessionIds?.delete(opts.id);
     // 只读来访会话只能是挂得上只读守卫的种类（CodeAgent）：codex / gemini / kimi / deepseek 等后端不走守卫与出口闸门，在入口统一拦下。
     { const vg = require('./teammates/visitor-guard'); if (vg.visitorReadonly(opts) && !vg.readonlyKindOk(kind)) throw Object.assign(new Error('只读来访会话只支持 CodeAgent，没有起会话'), { code: 'VISITOR_READONLY_GATE' }); }
     require('./feature-agent-choice').assertSessionKind(kind, opts);
@@ -5583,6 +5601,7 @@ ${treeKill}
     const unbound = isCodeAgentKind(session.info.kind) && session.info.codeagentIdentityPending === true
       && !getSessionResumeIdentity(session.info);
     if (unbound || !supportsRecoverableSuspend(session.info)) {
+      this.markSessionClosed(sessionId);
       this.closeSession(sessionId, { treeSweepArranged: !!options.treeSweepArranged });
       return { ok: true, sessionId, action: 'closed', recoverable: false };
     }

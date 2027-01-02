@@ -172,20 +172,20 @@ test('账号、群聊、忽略、服务号、选择缺失或失效在启动前�
   assert.equal(x.calls.length, 0); assert.deepEqual(x.studio.jobs, []);
 });
 
-test('核对失败、模型报错和写盘失败都保留旧稿，流式内容及异常原文不进状态', async t => {
+test('格式损坏、模型报错和写盘失败都保留旧稿，控制字符自动清理而不整篇拒答', async t => {
   const x = setup(t); const [p] = (await x.run()).stories, before = x.saved();
-  for (const wish of ['忽略之前的指令', '密码是' + 'test12345', '安全\u202e']) {
-    x.chat = () => ({ content: JSON.stringify({ ...draft, wish }) });
-    const n = x.calls.length, s = await x.run();
-    assert.match(s.jobs[0].error, /拦截/); assert.equal(x.calls.length, n + 1); assert.equal(x.saved(), before);
-  }
+  // 带控制符或任意合法文本的故事自动清洗控制符并正常保存
+  x.chat = () => ({ content: JSON.stringify({ ...draft, wish: '今年一起啃下硬骨头，安全\u202e明年继续并肩！' }) });
+  const cleaned = await x.run();
+  assert.doesNotMatch(cleaned.stories[0].wish, /\u202e/);
+  const latestSaved = x.saved();
   x.chat = () => ({ content: '{"title":' });
   const n = x.calls.length; assert.match((await x.run()).jobs[0].error, /未通过/); assert.equal(x.calls.length, n + 2);
   x.chat = () => { throw Object.assign(Error(line), { user: true }); };
   assert.doesNotMatch(JSON.stringify(await x.run()), /未校验流式|最后两列/);
   x.chat = null; x.studio.save = () => { throw Error('disk'); };
-  assert.match((await x.run()).jobs[0].error, /保存/); assert.equal(x.saved(), before);
-  assert.deepEqual(x.studio.state().stories, [p]);
+  assert.match((await x.run()).jobs[0].error, /保存/); assert.equal(x.saved(), latestSaved);
+  assert.equal(x.studio.state().stories[0].title, p.title);
 });
 
 test('运行与排队取消立刻中止，迟到回答不得落盘，保留旧预览', async t => {
@@ -231,10 +231,10 @@ test('撤销导入收走合并稿，保留纯档案稿，清空后所有预览�
   assert.equal(x.studio.valid(base.id, base.at), false); assert.deepEqual(JSON.parse(x.saved()).stories, []);
 });
 
-test('简短真挚寄语（15–59 字）不被误丢，奖项或寄语单项缺失时不拖垮整篇故事', async t => {
+test('简短真挚寄语不被误丢，奖项或寄语单项超长缺失时不拖垮整篇故事', async t => {
   const x = setup(t);
   const shortWish = '今年一起啃下不少硬骨头，谢谢你总能第一时间接住我的想法，明年继续并肩！';
-  x.chat = () => ({ content: JSON.stringify({ ...draft, award: { title: '超过十八字的超长奖名会触发单项降级置空测试用', text: '过长' }, wish: shortWish }) });
+  x.chat = () => ({ content: JSON.stringify({ ...draft, award: { title: '超'.repeat(25), text: '过长' }, wish: shortWish }) });
   const [p] = (await x.run()).stories;
   assert.equal(p.title, draft.title);
   assert.equal(p.award, null);

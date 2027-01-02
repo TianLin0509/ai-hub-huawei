@@ -35,7 +35,7 @@ const rowLabel = text => String(text || '').replace(/[\u2580-\u259f]/g, '').spli
 //   「  Select model    …    ✕」、搜索框「⌕ Search…」、用量表、表头「模型名称  Credit消耗系数 …」、「  Built-in」、
 //   「  ❯  1. GLM-5.2-WX-Auto default ✓   0x  Day …」，底栏「Navigate ↑ ↓ | … | Select enter | Back esc」。
 // 账号只有一个可选模型时菜单只有一行：认出这个外框时一行也算菜单（以前至少要两行，11 次都判成菜单没出现）。
-const CODEAGENT_MENU_TITLE = /^\s*(?:[│┃]\s*)?(?:Select model|Switch model|选择模型|切换模型)\s*(?:[✕×]\s*)?(?:[│┃]\s*)?$/i;
+const CODEAGENT_MENU_TITLE = /^\s*(?:[│┃]\s*)?(?:Select model|Switch model|选择模型|切换模型)(?:\s*\(\d+\))?\s*(?:[✕×]\s*)?(?:[│┃]\s*)?$/i;
 const CODEAGENT_MENU_FOOTER = /Navigate\s*↑\s*↓.*(?:Select\s+enter.*Back\s+esc|Clear\s+esc.*Select\s+enter)/i;
 // 模型菜单的标题：公司 CodeAgent 与 Claude 替身都是「Select model」，旧版/汉化界面可能是「选择模型」「切换模型」。
 const MENU_TITLE = /Select model|Switch model|选择模型|切换模型/i;
@@ -187,19 +187,44 @@ function parsePicker(lines, { requireTitle = false, allowNoCursor = false } = {}
 
 // 「/model」还停在输入框里（补全只接受了命令文本、没执行）。输入框可能带框线「│ > /model   │」
 // （Issue #48：带框的输入框以前认不出，补回车这一步被跳过，菜单没开就判「模型命令尚未确认」）。
-// The /model command is still sitting in the input box, with or without box borders.
+// 当输入框下方同时挂着斜杠命令补全浮层（如「❯ /model   Switch model」）时，最后一个以光标开头的行是补全项而非输入框，
+// 只要能正向定位到输入框里的裸「/model」且其下方只有边框/补全浮层/底栏提示（不含已打开的模型菜单或新提示符），同样认作停在输入框。
+const BARE_MODEL_INPUT_LINE = /^[\s─│┃]*[❯›>]\s*\/model\s*(?:[│┃]\s*)?$/;
+const AUTOCOMPLETE_TAIL_LINE = /^(?:[\s─━═╭╮╰╯┌┐└┘│┃]+$|[\s│┃]*(?:[❯›▶>•]\s*)?\/[a-z][a-z0-9_-]*(?:\s{2,}.*|\s*(?:[│┃]\s*)?)$|[\s│┃]*(?:.*(?:shift\+tab|Navigate\s*↑\s*↓|Select\s+enter|Back\s+esc|Enter\s+to\s+(?:select|confirm)|Tab\s+to\s+complete|Cycle\s+shift\+tab|↑\s*↓|按\s*(?:Enter|回车)|补全|快捷键)).*)$/i;
 function modelCommandLeftInInput(lines) {
   const screen = Array.isArray(lines) ? lines : String(lines || '').split(/\r?\n/);
+  if (modelDialogVisible(screen)) return false;
   const promptLine = screen[screen.findLastIndex(line => /^[\s─│┃]*[❯›>]\s*/.test(line))] || '';
-  return /^[\s─│┃]*[❯›>]\s*\/model\s*(?:[│┃]\s*)?$/.test(promptLine);
+  if (BARE_MODEL_INPUT_LINE.test(promptLine)) return true;
+  const inputIdx = screen.findLastIndex(line => BARE_MODEL_INPUT_LINE.test(line));
+  if (inputIdx < 0) return false;
+  const tail = screen.slice(inputIdx + 1).filter(line => String(line || '').trim());
+  if (!tail.length) return true;
+  // 若下方已经出现新的普通提示符（非斜杠补全项），说明 /model 是更早的历史回显，不能再补回车。
+  if (tail.some(line => /^[\s─│┃]*[❯›>]\s*(?:$|[│┃]|Anything I can assist|补充指令|Try ")/i.test(line))) return false;
+  return tail.every(line => AUTOCOMPLETE_TAIL_LINE.test(line));
 }
 
-// 菜单存在与“能解析选项”是两件事。Select model 来自公司用户报告及
-// 2026-10-14 Claude 替身实录；不能把未知布局当成菜单已经关闭。
+// 菜单标题/表头下面是否已回到普通输入框（用于排除正文历史里残留的独立标题行）。
+function hasIdlePromptAfter(screen, index) {
+  return screen.slice(index + 1).some(line => /^[\s─│┃]*[❯›>]\s*(?:$|[│┃]|Anything I can assist|补充指令|Try ")/i.test(line));
+}
+
+// 菜单存在与“能解析选项”是两件事。Select model / Switch model / 选择模型 / 切换模型以及带表头+底栏的滚动帧都算可见；
+// 不能把未知布局当成菜单已经关闭，也不把回答正文里残留的旧标题行（下方已有普通提示符）误判成开着菜单。
 function modelDialogVisible(lines) {
-  const text = (Array.isArray(lines) ? lines : String(lines || '').split(/\r?\n/)).join('\n');
-  return !!parsePicker(lines, { requireTitle: true, allowNoCursor: true }) || /^\s*(?:[│┃]\s*)?Select model\s*(?:[✕×]\s*)?(?:[│┃])?\s*$/im.test(text)
-    || !!require('./cli-model-command').parseClaudeModelSwitchConfirmation(text);
+  const screen = Array.isArray(lines) ? lines : String(lines || '').split(/\r?\n/);
+  const text = screen.join('\n');
+  if (parsePicker(screen, { requireTitle: true, allowNoCursor: true })) return true;
+  if (require('./cli-model-command').parseClaudeModelSwitchConfirmation(text)) return true;
+  const titleIdx = screen.findLastIndex(line => CODEAGENT_MENU_TITLE.test(line));
+  if (titleIdx >= 0 && !hasIdlePromptAfter(screen, titleIdx)) return true;
+  const headerIdx = screen.findLastIndex(line => MENU_HEADER.test(line));
+  if (headerIdx >= 0) {
+    const footerIdx = screen.findIndex((line, i) => i > headerIdx && CODEAGENT_MENU_FOOTER.test(line));
+    if (footerIdx > headerIdx && !hasIdlePromptAfter(screen, footerIdx)) return true;
+  }
+  return false;
 }
 
 function promptInputReady(lines) {

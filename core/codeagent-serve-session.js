@@ -2409,10 +2409,22 @@ class CodeAgentServeSession extends AcpSession {
   }
   terminalArgs(serverUrl = this.host.url) {
     const { host, options } = this;
-    return ['--disable-update', '--skip-safe-check',
+    let args = ['--disable-update', '--skip-safe-check',
       ...(options.model ? ['--model', options.model] : []), ...(options.provider ? ['--provider', options.provider] : []),
       ...(options.permissionMode ? ['--permission-mode', options.permissionMode] : []),
       '--server-url', serverUrl, '--server-token', host.token, '--server-dir', this.serveDir(), '--resume', this.threadId];
+    const command = options.command || host?.command || '';
+    if (command && options.permissionMode) {
+      try {
+        const caps = require('./codeagent-capabilities');
+        const help = caps.readHelp(command);
+        const unsupportedFlags = caps.unsupportedFlagsFor?.(command) || null;
+        if (help || unsupportedFlags) {
+          ({ args } = caps.adaptPermissionArgs(args, help, options.permissionMode, { unsupportedFlags }));
+        }
+      } catch { /* 读不到能力缓存时保持原参数 */ }
+    }
+    return args;
   }
   // 后台终端连 serve 走本机转发口（core/codeagent-tui-guard.js）：拦下 TUI 拆实例（instance/dispose）的请求，卡片事件流不被切断。
   // 退路开关 liteParity.tuiDisposeGuard=false 时直连；转发口起不来也直连（旧行为），只记一行，不影响打开终端。

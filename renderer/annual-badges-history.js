@@ -21,7 +21,13 @@ function guide(year) {
     </div><b>③ 交给 HUB-H 解析</b><p>等导出完成，在下方选 HistoryRecord 文件夹，也可只选其中一类。</p></li>
   </ol>`;
 }
-function view({ st, run, history, result, notice, busy, esc, num, btn }) {
+function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / (1024 * 1024)).toFixed(1) + ' MB';
+}
+function view({ st, run, history, result, notice, busy, esc, num, btn, cacheStats = null }) {
   const m = st.imports, year = st.season.year;
   const link = (action, label) => `<button type="button" class="ab-link" data-ab="${action}">${label}</button>`;
   if (m.historyBusy || busy) {
@@ -48,6 +54,7 @@ function view({ st, run, history, result, notice, busy, esc, num, btn }) {
       ${guide(year)}
       <div class="ab-im-foot">${btn('history-folder','选择导出文件夹',{ main: true, off: run?.running })}${m.autoAvailable ? link('history-export','重试一键获取') : ''}${browse}</div>
       <div class="ab-im-foot">${link('import-pick','选单份 TXT')}${m.auth ? link('import-stop','停止自动认领') : link('import-allow','自动认领文档里的新导出')}${m.autoAvailable ? link('im-back','按人自动导出') : ''}${link('im-person','单独查找')}</div>
+      ${cacheStats && cacheStats.cleanableBytes > 0 ? `<div class="ab-cache-bar"><span>当前账号本机导入与索引缓存 <b>${formatBytes(cacheStats.cleanableBytes)}</b>（${num(cacheStats.cleanableFiles)} 个文件）</span><button type="button" class="ab-link" data-ab="cache-clean">一键清理旧导入缓存</button></div>` : ''}
       <details class="ab-privacy ab-single-guide"><summary>如何只导出一个会话</summary><p>打开聊天 → 聊天记录 → 高级搜索 → 导出 → TXT。自动认领只读授权后保存在文档 HistoryRecord 下的新 TXT。</p></details>
       <details class="ab-privacy ab-cli-fallback"><summary>仍然无法导出？同步近期记录</summary><p>仅能取回最近几个月的记录，无法替代全年导出。${fallback}</p></details>`;
   }

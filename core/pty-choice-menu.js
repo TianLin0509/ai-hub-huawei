@@ -111,16 +111,18 @@ function present(menu, lines) {
   };
 }
 
-// 用户已选「全部放开」的会话又停在一道普通的工具授权上：按用户既有设置选「仅本次允许」那一项（纯 Yes）。
-// 只认纯「Yes」，不替用户选「不再询问」「切换模式」这类会改变以后行为的选项。
+// 用户已选「全部放开」的会话又停在一道普通的工具授权上：按用户既有设置选「仅本次允许」那一项（纯 Yes，或 CodeAgent opentui 的 Allow once / 允许一次）。
+// 只认一次性允许，不替用户选「不再询问」「始终允许」「切换模式」这类会改变以后行为的选项。
 // 还要有授权特征文字（题目或除 Yes/No 外的选项）：孤零零的「1. Yes / 2. No」可能只是一道普通提问，不代答。
-const PERMISSION_FEATURE = /^Do you want to\b|\bAllow\b.*\?|Would you like to run\b|是否允许|允许.*吗|don.t ask again|tell \S+ what to do differently|^Yes, (?:allow|and )|(?:for|during) this session|\balways\b/i;
+const PERMISSION_FEATURE = /^Do you want to\b|\bAllow\b.*\?|Would you like to run\b|是否允许|允许.*吗|don.t ask again|tell \S+ what to do differently|^Yes, (?:allow|and )|(?:for|during) this session|\balways\b|^Allow\s+(?:once|always)\.?$|^Approve(?:\s+once)?\.?$|^允许(?:一次|本次)|^仅本次允许|始终允许|不再询问/i;
+const ONCE_ALLOW_OPTION = /^(?:Allow(?:\s+once)?|Approve(?:\s+once)?|允许一次|仅本次允许|本次允许)\.?$/i;
 function autoAnswerKey(menu, info) {
   if (!menu || menu.kind !== 'permission' || menu.auto) return null;
   if (info?.permissionMode !== 'bypassPermissions') return null;
   const texts = [menu.original || '', ...menu.options.map(o => o.label).filter(l => !/^(?:Yes|No)\.?$/i.test(l))];
   if (!texts.some(t => PERMISSION_FEATURE.test(t))) return null;
-  const yes = menu.options.find(o => /^Yes\.?$/i.test(o.label));
+  const yes = menu.options.find(o => /^Yes\.?$/i.test(o.label))
+    || menu.options.find(o => ONCE_ALLOW_OPTION.test(String(o.label || '').trim()));
   return yes ? yes.key : null;
 }
 

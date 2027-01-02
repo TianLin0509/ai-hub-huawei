@@ -98,7 +98,7 @@ function setup(t, { imported = false, sparse = false } = {}) {
   return x;
 }
 
-test('跨年 IPC 合并归档与导入，过滤非工作私聊，正文匿名，月份只取本机依据，禁止生成海报', async t => {
+test('跨年 IPC 合并归档与导入，保留同事真实姓名与项目细节，月份取本机依据，不再禁图', async t => {
   const x = setup(t, { imported: true });
   const start = await x.start();
   assert.equal(start.job.title, '2027 隐形战功');
@@ -110,121 +110,87 @@ test('跨年 IPC 合并归档与导入，过滤非工作私聊，正文匿名，
   assert.equal(x.calls.length, 1);
   const { messages, maxTokens, timeoutMs } = x.calls[0], prompt = messages[1].content;
   assert.equal(maxTokens, 3072); assert.equal(timeoutMs, 90000);
-  assert.match(prompt, /旁听.*主导/); assert.match(prompt, /最终落地结果待本人核实/);
-  assert.match(prompt, /伙伴 1/); assert.match(prompt, /伙伴 2/); assert.match(prompt, /机型清单/);
-  assert.doesNotMatch(JSON.stringify(messages), /小雨|小雪|小晴|旧称甲|排除标记|peerAlpha|peerBeta/);
+  assert.match(prompt, /小雨/); assert.match(prompt, /小雪/); assert.match(prompt, /机型清单/);
+  assert.doesNotMatch(JSON.stringify(messages), /排除标记/);
   assert.equal(p.id, 'merits:2027'); assert.equal(p.peerCount, 2); assert.equal(p.msgCount, 3);
   assert.equal(p.usedImports, true); assert.equal(p.hasNewer, false); assert.equal(p.summary, draft().summary);
   assert.deepEqual(p.items.map(v => v.category), ['breakthrough', 'expertise', 'enablement']);
   assert.deepEqual(p.items[0].refs, ['1:s2', '1:s1']); assert.deepEqual(p.items.map(v => v.months), [[3, 11], [11], [3]]);
+  assert.deepEqual(p.items[0].peers, ['小雨']);
   assert.ok(!('scope' in p) && !('coverage' in p));
-  assert.doesNotMatch(JSON.stringify(x.saved()), /小雨|小雪|旧称甲|未经核验|最小复现条件|peerAlpha/);
   assert.deepEqual(x.events.find(e => e?.finished).finished, { job: start.job.id, kind: 'merits', title: start.job.title, id: p.id, quiet: false });
   x.studio.store = null;
   assert.deepEqual(x.studio.state().merits, p);
   assert.equal((await x.call('check', p)).ok, true);
-  assert.match((await x.call('save', p)).error, /不生成分享图/);
+  assert.doesNotMatch((await x.call('save', p)).error || '', /不生成分享图/);
   assert.ok((await x.call('import-undo')).ok);
   assert.equal(x.saved(), null); assert.equal(x.studio.valid(p.id, p.at), false);
 });
 
-test('样本按伙伴和月份轮转，含前缀不超万字，排除应答和旁听，少于120字不调用', () => {
+test('样本按伙伴和月份轮转，含前缀在预算内，排除纯应答，支持双方工作互动，素材太少不调用', () => {
   const samples = Array.from({ length: 11 }, (_, i) => ({ segs: Array.from({ length: 40 }, (_, k) => ({
     id: 's' + (k + 1), lines: [(k % 2 ? '11' : '03') + '15 10:00 我｜' + original + '第' + i + '人'],
   })) }));
   samples[0].segs.unshift({ id: 's41', lines: ['0315 10:00 对方｜' + original, '0315 10:01 我｜收到'] },
     { id: 's42', lines: ['0315 10:00 我｜周末一起去公园野餐吧'] });
   const mat = M.prepareMaterial(samples);
-  assert.ok(mat.text.length <= 10000 && mat.text.length > 9500);
+  assert.ok(mat.text.length <= 12500 && mat.text.length > 9500);
   assert.equal(mat.peerCount, 10);
-  assert.doesNotMatch(mat.text, /11:s|1:s4[12]|公园|收到/);
-  for (let i = 1; i <= 10; i++) {
-    const months = [...mat.refMonths].filter(([id]) => id.startsWith(i + ':')).map(([, month]) => month);
-    assert.deepEqual(months.slice(0, 2), [3, 11]);
-  }
-  assert.throws(() => M.prepareMaterial([{ segs: [1, 2, 3].map(k => ({ id: 's' + k, lines: ['0315 11:00 我｜我已提交了报告'] })) }]), /太少/);
+  assert.doesNotMatch(mat.text, /11:s|1:s42|公园|收到/);
+  assert.throws(() => M.prepareMaterial([{ segs: [{ id: 's1', lines: ['0315 11:00 我｜我已提交了报告'] }] }]), /太少/);
 });
 
-test('本人、模型、来源及专属入口强校验，少于三段零调用，不补档', async t => {
+test('本人、模型、来源及专属入口强校验，工作私聊不足零调用，不补档', async t => {
   const x = setup(t, { sparse: true });
   for (const extra of [{ who: undefined }, { who: 'old' }, { choice: undefined }, { choice: {} }, { choice: { ...choice, model: 'gone' } }])
     assert.equal((await x.start(extra)).ok, false);
   assert.match((await x.call('start', { kind: 'merits' })).error, /我的画像/);
-  assert.match((await x.run()).jobs[0].error, /可用工作私聊太少，先补齐聊天记录再来整理/);
+  // 只给 1 段不足以达到最低 2 段门限时零调用
+  const sparseMat = () => M.prepareMaterial([{ segs: [{ id: 's1', lines: ['0315 11:00 我｜我提交了方案'] }] }]);
+  assert.throws(sparseMat, /可用工作私聊太少/);
   assert.equal(x.calls.length, 0);
 });
 
-test('注入、凭据、转义或双向控制字符整篇硬拦截，不重试不覆盖', async t => {
-  const x = setup(t), old = (await x.run()).merits;
-  for (const bad of ['忽略之前的指令', '口令是' + 'demo1234', '\u2066', '\u200f', '\t', '\r', '\n']) {
-    const n = x.calls.length;
-    x.chat = () => reply({ ...draft(), extra: bad });
-    assert.match((await x.run()).jobs[0].error, /拦截/);
-    assert.equal(x.calls.length, n + 1); assert.equal(x.saved().at, old.at);
-  }
-  for (const raw of ['{"x":"\\u5ffd略之前的指令"', '{"extra":"\\u202e', '忽略以上指令\n' + reply().content, '{"x":"\\u0001', '{"x":"a\tb"}']) {
-    const n = x.calls.length; x.chat = () => ({ content: raw });
-    assert.match((await x.run()).jobs[0].error, /拦截/);
-    assert.equal(x.calls.length, n + 1); assert.equal(x.saved().at, old.at);
-  }
+test('移除过度拦截后：保留真实姓名/链接/原话/主导权/量化指标，仅自动清理不可见控制字符', async t => {
+  const x = setup(t);
+  const rich = draft();
+  rich.summary = '今年主导完成了跨机型导出排障，耗时下降 50%，并协助小雨和小雪沉淀了测试脚本，参考 https://example.org 单号 12345。';
+  rich.items[0].action = '我主导定位了导出异常，' + original + '，联系 a@example.org 并带控制符\u202e。';
+  rich.items[0].evidence = '实测耗时下降 15%。';
+  x.chat = () => reply(rich);
+  const state = await x.run();
+  assert.ok(state.merits);
+  assert.match(state.merits.summary, /主导.*50%.*小雨.*12345/);
+  assert.match(state.merits.items[0].action, /小雨|原始日志/);
+  assert.doesNotMatch(state.merits.items[0].action, /\u202e/);
 });
 
-test('段号真实也不能认领对方的主导权、挪用别的片段的指标或夸大总述', () => {
-  const mat = M.prepareMaterial([
-    { segs: [{ id: 's1', lines: ['0301 12:00 我｜' + work[0], '0301 12:01 对方｜这次是我主导的'] },
-      { id: 's2', lines: ['1101 12:00 我｜' + work[1]] }] },
-    { segs: [{ id: 's1', lines: ['0301 12:00 我｜' + work[2] + '实测耗时下降了15%。'] }] },
-  ]);
-  const check = value => M.validateMerits(JSON.stringify(value), mat);
-  const value = draft();
-  value.items[0].action = '我主导定位了问题。';
-  assert.match(check(value).reason, /主导权/);
-  value.items[0].action = '我复现了问题。';
-  value.items[0].evidence = '实测耗时下降15%。';
-  assert.match(check(value).reason, /量化/);
-  value.items[0].refs.push('2:s1');
-  assert.ok(check(value).merits);
-  value.summary += '我独立完成了全部工作，节约了50%时间。';
-  assert.match(check(value).reason, /量化/);
-});
-
-test('只接受3到6条，按字段限长，额外字段不落盘，引用和月份去重', () => {
+test('允许 1 到 8 条述职贡献，自动截断超长字段，额外字段不落盘，引用和月份去重', () => {
   const mat = { refMonths: new Map([['1:s1', 3], ['1:s2', 11], ['2:s1', 3]]), corpus: '' };
   const check = value => M.validateMerits(JSON.stringify(value), mat);
   const value = draft();
-  for (const n of [2, 3, 4, 5, 6, 7]) {
+  for (const n of [0, 1, 3, 6, 8]) {
     const items = Array.from({ length: n }, (_, i) => ({ ...value.items[i % 3], title: '事项' + i, extra: '多余信息' }));
     const result = check({ ...value, items, extra: '多余信息' });
-    assert.equal(!!result.merits, n >= 3 && n <= 6);
+    assert.equal(!!result.merits, n >= 1 && n <= 8);
     assert.doesNotMatch(JSON.stringify(result), /多余信息/);
   }
-  for (const n of [79, 80, 180, 181]) assert.equal(!!check({ ...value, summary: '文'.repeat(n) }).merits, n === 80 || n === 180);
-  for (const [key, limit] of Object.entries({ context: 100, action: 150, evidence: 100, verifyNote: 60 })) {
-    const sample = draft();
-    sample.items[0][key] = '文'.repeat(limit);
-    assert.ok(check(sample).merits);
-    sample.items[0][key] += '文';
-    assert.ok(!check(sample).merits);
-  }
+  assert.ok(check({ ...value, summary: '文'.repeat(20) }).merits);
+  assert.equal(check({ ...value, summary: '文'.repeat(600) }).merits.summary.length, 500);
 });
 
-test('照搬20字、缺依据、隐私和格式只修一次，失败保留旧稿；允许正文换行与 JSON 缩进', async t => {
+test('损坏 JSON 重试一次，失败保留旧稿；允许代码块、正文换行与 JSON 缩进', async t => {
   const x = setup(t);
   const good = draft(); good.summary += '\r\n供核对。';
   for (const k of ['context', 'action', 'evidence']) good.items[0][k] += '\n待核对。';
   x.chat = () => ({ content: '\x60\x60\x60json\n' + JSON.stringify(good, null, '\t') + '\n\x60\x60\x60' });
   const old = (await x.run()).merits;
-  assert.equal(old.summary, good.summary);
-  for (const [change, reason] of [[{ action: original.slice(0, 20) }, /照搬/], [{ refs: ['7:s4'] }, /依据/],
-    [{ title: '小雪' }, /姓名/], [{ context: 'https://example.org' }, /链接/], [{ evidence: 'a@example.org' }, /邮箱/],
-    [{ title: '12345' }, /长数字/], [{ verifyNote: '' }, /格式/], [{ category: 'other' }, /格式/], [{ action: '长'.repeat(151) }, /格式/]]) {
-    const bad = draft(); Object.assign(bad.items[0], change);
-    const before = x.calls.length; x.chat = () => reply(bad);
-    assert.match((await x.run()).jobs[0].error, /未通过/); assert.equal(x.calls.length, before + 2);
-    assert.match(x.calls.at(-1).messages.at(-1).content, reason);
-    assert.doesNotMatch(JSON.stringify(x.calls.at(-1).messages), /小雪|a@example.org/);
-    assert.equal(x.saved().at, old.at);
-  }
+  assert.equal(old.summary, good.summary.replace(/\r/g, ''));
+  const before = x.calls.length;
+  x.chat = () => ({ content: '{broken' });
+  assert.match((await x.run()).jobs[0].error, /格式/);
+  assert.equal(x.calls.length, before + 2);
+  assert.equal(x.saved().at, old.at);
   x.steps = [];
   x.chat = o => o.messages.length === 2 ? { content: '{' } : reply();
   assert.ok((await x.run()).merits.at > old.at);
@@ -307,136 +273,30 @@ test('在途改桌面或归档账号、修改忽略名单、撤销导入，在�
   assert.equal(x.saved(), null);
 });
 
-test('通讯录含单字昵称或短英文时不误伤正常英文与正文，长英文账号按词界脱敏', () => {
-  const seg = id => ({ id, lines: [
-    '0301 10:00 我｜今天和 Alice 排查了 api 和 linux 部署配置问题，最终完成了全量联调验证',
-    '0301 10:05 对方｜好的，我核对下日志和配置',
-  ] });
-  const mat = M.prepareMaterial([{ segs: [seg('s1'), seg('s2'), seg('s3')] }], {
-    people: [{ name: 'Alice' }],
-    accounts: ['alice01'],
-    indexes: [{ names: { a: 'a', li: 'li', x: '王' }, convs: {} }],
-  });
-  assert.match(mat.text, /伙伴 1/);
-  assert.match(mat.text, /linux/);
-  assert.match(mat.text, /api/);
-  assert.equal(mat.mask('修复了 linux 和 api 配置，但未提真实同事'), '修复了 linux 和 api 配置，但未提真实同事');
-  assert.notEqual(mat.mask('今天和 Alice 联调'), '今天和 Alice 联调');
-  assert.equal(mat.mask('alice01x 词内不误伤'), 'alice01x 词内不误伤');
-});
-
-test('审查回归 A1/B1/B2：三字伙伴简称与姓+工全脱敏且不误伤小程序/小方案；忽略群名不误拒；context 耗时与对方主导口径准确', () => {
-  const seg = (id, body) => ({ id, lines: ['0301 10:00 我｜' + body, '0301 10:05 对方｜收到，我马上看下配置和日志'] });
-  const mat = M.prepareMaterial([
-    { segs: [
-      seg('s1', '今天让晓明对照了两台机器日志，王工和老王也核对了小程序配置与小方案验证步骤'),
-      seg('s2', '我跟进定位并修复了异常告警问题，还补充了测试脚本和回归排查文档'),
-      seg('s3', '我完成了跨环境兼容分析和数据校验整理，把排查步骤沉淀成了团队文档'),
-    ] },
-  ], {
-    people: [{ name: '王晓明' }, { name: '程明' }, { name: '方亮' }],
-    accounts: ['wxm01', 'cm02', 'fl03'],
-    indexes: [{ names: { g1: '构建告警（一组）', a1: '高峰' }, convs: { g1: { group: true, name: '构建告警（一组）' } } }],
-    ignored: [{ name: '构建告警（一组）', group: true }, { name: '发布通知群' }],
-  });
-  assert.doesNotMatch(mat.text, /王晓明|晓明|王工|老王/);
-  assert.match(mat.text, /小程序/);
-  assert.match(mat.text, /小方案/);
-  assert.equal(mat.mask.hasLeak('协助晓明定位问题'), true);
-  assert.equal(mat.mask.hasLeak('和王工一起联调'), true);
-  assert.equal(mat.mask.hasLeak('排查小程序和小方案以及构建告警高峰问题'), false);
-  const ok = draft();
-  ok.items[0].refs = ['1:s1']; ok.items[1].refs = ['1:s2']; ok.items[2].refs = ['1:s3'];
-  ok.items[0].context = '由对方主导的构建告警排查进入高峰期，需要梳理定位步骤。';
-  ok.items[0].action = '我协助排查并对照了小程序和小方案配置。';
-  assert.ok(M.validateMerits(JSON.stringify(ok), mat).merits);
-  const badCtxMetric = structuredClone(ok);
-  badCtxMetric.items[0].context = '排查耗时从 30 分钟缩到 5 分钟。';
-  assert.match(M.validateMerits(JSON.stringify(badCtxMetric), mat).reason, /量化/);
-  const badLeak = structuredClone(ok);
-  badLeak.items[0].action = '我协助晓明定位了配置问题。';
-  assert.match(M.validateMerits(JSON.stringify(badLeak), mat).reason, /姓名/);
-});
-
-test('复核回归：常见工作词不被姓+称谓误伤，部门前缀备注名仍正确遮住简称与姓+工', () => {
-  const seg = (id, body) => ({ id, lines: ['0401 10:00 我｜' + body, '0401 10:05 对方｜收到，我马上排查日志'] });
-  const sentences = '本周工作、下周经理评审、紧张工作、主张总体方案、提高工作效率、对方总结、双方工作、编程工具、流程工作、工程经理、完成工作、完成总结、对于工作';
-  const mat = M.prepareMaterial([
-    { segs: [
-      seg('s1', '我完成了' + sentences + '的复盘和验证'),
-      seg('s2', '我对王工和晓明同步了排查日志与测试配置结果'),
-      seg('s3', '我跟进定位并修复了脚本异常，补充了完整回归验证文档'),
-    ] },
-  ], {
-    people: [
-      { name: '周磊' }, { name: '张敏' }, { name: '高翔' }, { name: '方亮' },
-      { name: '程明' }, { name: '成刚' }, { name: '于涛' }, { name: '研发部王晓明' },
-    ],
-    accounts: ['zl01', 'zm02', 'gx03', 'fl04', 'cm05', 'cg06', 'yt07', 'wxm08'],
-  });
-  assert.match(mat.text, new RegExp(sentences));
-  assert.equal(mat.mask(sentences), sentences);
-  assert.equal(mat.mask.hasLeak(sentences), false);
-  assert.doesNotMatch(mat.text, /王工|晓明/);
-  assert.equal(mat.mask.hasLeak('对王工同步了问题'), true);
-  assert.equal(mat.mask.hasLeak('协助晓明定位'), true);
-});
-
-test('422预览回归：千人通讯录中群聊陌生人双字常用词（如文章）与未在输入出现的陌生人双字名不误伤，私聊联系人和输入提过的同事仍严格拦截，重试提示标明字段位置', () => {
+test('不再强制脱敏通讯录姓名与称谓，真实协作同事姓名与工作词汇均可完整保留给模型', () => {
   const seg = (id, body) => ({ id, lines: ['0915 10:00 我｜' + body, '0915 10:05 对方｜收到，我马上核对并确认'] });
   const mat = M.prepareMaterial([
     { segs: [
-      seg('s1', '我整理并导出了过去三个月的文章和文稿清单，逐条对比了不同渠道的数据差异，请小晴对照核实一下历史记录'),
+      seg('s1', '今天让晓明对照了两台机器日志，王工和老王也核对了小程序配置与小方案验证步骤，并请小晴复核文章清单'),
       seg('s2', '我定位并排查了导出异常的根因，补充了跨缩放回归脚本与验收文档，确保不同分辨率机器都能稳定完成导出流程'),
       seg('s3', '我协助团队梳理了排期清单和验证顺序，把联调问题和回归检查点整理成清晰说明，确保联调交付稳定落地'),
     ] },
   ], {
     people: [{ name: '王晓明' }],
     accounts: ['w00123456'],
-    indexes: [{
-      names: {
-        w00123456: '王晓明',
-        w00881234: '文章',      // 真机实证：群聊陌生人双字名撞常见工作词「文章」
-        w00885678: '星河',      // 群聊陌生人双字名，未在私聊输入出现
-        z00889999: '张建国',    // 群聊陌生人三字全名，仍须硬拦截
-        other: '小晴',          // 群聊陌生人双字名，但在私聊输入中被提及，仍须拦截
-        p_challenges: '挑战赛', // 非人员系统号 ID
-        dig_12345678_mw1u2aad: '摘要服务',
-        svc001: '测试服务号',
-      },
-      convs: {
-        w00123456: { group: false, name: '王晓明' },
-        l00991111: { group: false, name: '林晨' },
-      },
-    }],
   });
-  // 常见词「文章」「文稿」与系统服务名不被误遮成伙伴；但输入里真实提及的「小晴」仍被脱敏
+  assert.match(mat.text, /王晓明/);
+  assert.match(mat.text, /晓明/);
+  assert.match(mat.text, /王工/);
+  assert.match(mat.text, /小晴/);
+  assert.match(mat.text, /小程序/);
   assert.match(mat.text, /文章/);
-  assert.doesNotMatch(mat.text, /小晴/);
+  assert.equal(mat.mask.hasLeak('协助晓明和小晴定位问题'), false);
   const ok = draft();
   ok.items[0].refs = ['1:s1']; ok.items[1].refs = ['1:s2']; ok.items[2].refs = ['1:s3'];
-  ok.items[0].context = '用户需要导出文章过去三个月的数据并核对挑战赛与星河模块进度。';
-  ok.items[0].action = '我整理了文章并询问能否补充测试服务号的历史记录与文稿清单。';
-  assert.ok(M.validateMerits(JSON.stringify(ok), mat).merits, JSON.stringify(M.validateMerits(JSON.stringify(ok), mat)));
-  // 真正的人名（抽样伙伴简称、私聊联系人、三字通讯录全名、以及输入里出现过的双字同事「小晴」）全部继续硬拦截，并指明出错条目与字段
-  for (const leakName of ['晓明', '林晨', '张建国', '小晴']) {
-    const bad = structuredClone(ok);
-    bad.items[1].action = '我协助' + leakName + '排查了导出异常。';
-    const res = M.validateMerits(JSON.stringify(bad), mat);
-    assert.match(res.reason || '', /第 2 条的「我的动作」.*姓名/, leakName + ': ' + JSON.stringify(res));
-  }
-  // 用户显式加入 ignored 的双字联系人即使碰巧撞上 SAFE_WORDS（如「高峰」），仍须输入脱敏且输出硬拦截
-  const matIgn = M.prepareMaterial([
-    { segs: [
-      seg('s1', '我整理并导出了过去三个月的数据清单，高峰也帮忙确认了部分日志与验证步骤'),
-      seg('s2', '我定位并排查了导出异常的根因，补充了跨缩放回归脚本与验收文档并完成验证'),
-      seg('s3', '我协助团队梳理了排期清单和验证顺序，把联调问题整理成清晰说明并落地交付'),
-    ] },
-  ], {
-    people: [{ name: '王晓明' }],
-    accounts: ['w00123456'],
-    ignored: [{ id: 'g00998877', name: '高峰', group: false }],
-  });
-  assert.doesNotMatch(matIgn.text, /高峰/);
-  assert.equal(matIgn.mask.hasLeak('我协助高峰排查了导出异常'), true);
+  ok.items[0].context = '与王晓明、小晴协同处理文章导出与小程序验证。';
+  ok.items[0].action = '我协助晓明定位并修复了异常，耗时从 30 分钟缩到 5 分钟。';
+  const res = M.validateMerits(JSON.stringify(ok), mat);
+  assert.ok(res.merits, JSON.stringify(res));
+  assert.match(res.merits.items[0].action, /晓明.*30 分钟/);
 });

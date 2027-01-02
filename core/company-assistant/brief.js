@@ -80,6 +80,7 @@ function fallbackBrief(snapshot, { day, now = Date.now(), settings = {}, commitm
 // 给 CodeAgent 的整理请求：原始数据逐条带出处编号；要求只输出 JSON。
 // mode：cli（助理会话，带查询工具与原文文件）/ interface（纯接口，无工具，预览放大）/ toolloop（Hub 工具循环，只有 3 个查询工具）。
 function briefPrompt(snapshot, { day, now = Date.now(), settings = {}, commitments = [], memory = [], mode = 'cli' } = {}) {
+  snapshot = D.withoutIgnored(snapshot, settings);
   const meetings = budgetLines(meetingRows(snapshot, day).map(m => `[${m.sourceId}] 会议 ${meetingText(m)}${m.cancelled ? '（已取消）' : ''}${m.resched ? `（由 ${m.resched} 改期到此）` : ''}${m.merged ? `（${m.mergedLabel}，同一场）` : ''}${m.attendees ? ' 参会 ' + m.attendees + ' 人' : ''}${m.hasFiles ? ' 有材料' : ''}`), 1500);
   const picked = inlineMessages(snapshot, { now, settings: { ...settings, day }, memory, budget: mode === 'interface' ? INTERFACE_INLINE_CHARS : INLINE_CHARS });
   const mails = budgetLines(prioritize(snapshot.mails || [], memory).map(m => `[${m.sourceId}] 未读邮件 ${m.from}：${m.subject}${m.important ? '（标了重要）' : ''}${m.preview ? ' —— ' + D.short(m.preview, 120) : ''}`), 1000);
@@ -108,6 +109,7 @@ function briefPrompt(snapshot, { day, now = Date.now(), settings = {}, commitmen
 
 // 挑出直接写进提问的消息：先放私聊、@我、我说的、提到关注词的，再按新近补满预算；不把预览宣称为全部私聊。
 function inlineMessages(snapshot, { now = Date.now(), settings = {}, memory = [], budget = INLINE_CHARS } = {}) {
+  snapshot = D.withoutIgnored(snapshot, settings);
   const since = now - lookback(settings) * 3600000, words = (settings.keywords || []).map(w => String(w).trim()).filter(Boolean);
   // #920 复审 P1-4：按当前本人账号重认（后加的额外工号发的也标成「我」），AI 才不会把我发的话当别人的。
   const all = Object.keys(snapshot.messages || {}).flatMap(id => D.convRows(snapshot, settings, id)).filter(m => !m.at || m.at >= since || m.mine);
@@ -126,6 +128,7 @@ function inlineMessages(snapshot, { now = Date.now(), settings = {}, memory = []
 const inputFileName = day => `data/brief-input${day ? '-' + day : ''}.md`;
 // 全部消息的原文（给助理会话按需读）：按会话分节，每条带出处编号。
 function briefInputFile(snapshot, { day, now = Date.now(), settings = {} } = {}) {
+  snapshot = D.withoutIgnored(snapshot, settings);
   const since = now - lookback(settings) * 3600000, convs = new Map((snapshot.conversations || []).map(c => [c.id, c]));
   const parts = [`# ${day} 最近 ${lookback(settings)} 小时的 WeLink 消息（出处编号在方括号里）`, ''];
   for (const id of Object.keys(snapshot.messages || {})) {

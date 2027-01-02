@@ -92,6 +92,7 @@ function _buildMeetingPayload(id, data) {
     orchestration: (data.orchestration && typeof data.orchestration === 'object' && data.orchestration.enabled === true) ? data.orchestration : null,
     // 群级「回答来源」（2026-12-06）：只存 file / transcript，默认（卡片直取）存 null。
     answerSource: data.answerSource === 'file' || data.answerSource === 'transcript' ? data.answerSource : null,
+    memberPermissionMode: data.memberPermissionMode === 'open' || data.memberPermissionMode === 'safe' ? data.memberPermissionMode : null,
     // 时间戳
     updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : now,
     savedAt: now,
@@ -191,6 +192,7 @@ function normalizeMeetingRecord(id, obj, strict = false) {
     if (!obj.serialWorkflow || typeof obj.serialWorkflow !== 'object') obj.serialWorkflow = null;
     if (!obj.orchestration || typeof obj.orchestration !== 'object' || obj.orchestration.enabled !== true) obj.orchestration = null;
     if (obj.answerSource !== 'file' && obj.answerSource !== 'transcript') obj.answerSource = null;
+    if (obj.memberPermissionMode !== 'open' && obj.memberPermissionMode !== 'safe') obj.memberPermissionMode = null;
     if (typeof obj.updatedAt !== 'number') obj.updatedAt = obj.savedAt || 0;
     if (v === 1) {
       // v1 → 缺 title/scene/createdAt/subSessions 等。返回时显式带 schemaVersion=1

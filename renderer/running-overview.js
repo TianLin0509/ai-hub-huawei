@@ -45,7 +45,10 @@
       ? `<div class="ro-decision">拍板：${esc(r.decision.question)}${r.decision.recommendation ? `<span>推荐 ${esc(r.decision.recommendation)}</span>` : ''}</div>`
       : r.line ? `<div class="ro-line">${esc(r.line)}</div>` : '<div class="ro-line ro-none">没有进展卡</div>';
     const warn = (r.warnings || []).length ? `<div class="ro-warn" title="程序发现的矛盾，照带不解释">⚠ ${esc(r.warnings.join('；'))}</div>` : '';
-    return `<button type="button" class="ro-row" data-session-id="${esc(r.id)}" title="跳到这个会话">
+    const targetAttr = r.isGroupChat
+      ? `data-meeting-id="${esc(r.meetingId || r.id)}" title="跳到这个 AI 群聊"`
+      : `data-session-id="${esc(r.id)}" title="跳到这个会话"`;
+    return `<button type="button" class="ro-row" ${targetAttr}>
       <div class="ro-head"><strong>${esc(r.title)}</strong>${team}</div>
       <div class="ro-meta"><span>${esc(r.kind || 'AI')}</span><span>${esc(r.state)}</span><span>${esc(silent)}</span></div>
       ${third}${warn}</button>`;
@@ -145,6 +148,8 @@
           .catch(() => { notice = '没恢复成功，可以再点一次'; return load(); });
       }
       if (btn.dataset.page) { const [k, d] = btn.dataset.page.split(':'); pages[k] = (pages[k] || 0) + Number(d); return render(); }
+      const meetingId = btn.dataset.meetingId;
+      if (meetingId) { close(); if (typeof selectMeeting === 'function') void Promise.resolve(selectMeeting(meetingId)).catch(() => {}); return; }
       const id = btn.dataset.sessionId;
       if (id) { close(); if (typeof selectSession === 'function') void Promise.resolve(selectSession(id, { forceScrollBottom: true })).catch(() => {}); }
     });

@@ -402,8 +402,11 @@ function attachVoiceInput({ input, rail, getStatusHost, getTarget, isActive }) {
     }).catch(() => {});
   }
   function onSubmit(event) {
-    if (event.type === 'keydown' && (event.key !== 'Enter' || event.shiftKey || event.isComposing)) return;
-    if (event.type === 'click' && !event.target.closest('.floating-input-send, #mr-send-btn, #mr-workflow-btn')) return;
+    if (event.type === 'keydown') {
+      const keys = require('./composer-enter-key');
+      if (event.isComposing || event.keyCode === 229 || !keys.isSendKey(event, keys.readMode(window.localStorage))) return;
+    }
+    if (event.type === 'click' && !event.target.closest('.floating-input-send, #mr-send-btn, #mr-workflow-btn, #paper-send')) return;
     if (!recording || recording.ended) { learnFromEdits(); return; }
     void cancelRecording();
   }
@@ -422,9 +425,9 @@ function attachVoiceInput({ input, rail, getStatusHost, getTarget, isActive }) {
     finishUI(r);
     lastVoice = r.textNode ? { original: text, node: r.textNode, at: Date.now() } : null;
     if (sendNow) {
-      setStatus('语音输入完成 · 已按「发送」发出', true);
-      const send = rail.querySelector('.floating-input-send') || document.querySelector('#mr-send-btn');
-      setTimeout(() => send?.click(), 50);
+      const send = rail.querySelector('.floating-input-send, #mr-send-btn, #paper-send');
+      setStatus('语音输入完成', true);
+      setTimeout(() => { if (send?.isConnected && sameTarget(r)) send.click(); }, 50);
       return;
     }
     if (!result.text) { setStatus('未识别到文字，请检查麦克风后重试。'); return; }

@@ -1,4 +1,6 @@
 {
+  "当前启动方式不接收主页提问。内容仍在主页，请选择 AI 会话。": "This launch mode cannot take your prompt. Choose an AI session. Your draft is still on Home.",
+  "{0}，今天想做什么？": "{0}. What would you like to do today?",
   "可检查 DSH 是否已配置接口，确认后再导入。": "Check for a DSH endpoint and confirm before importing.",
   "接口已保存，请重新打开启动中心。": "Endpoint saved. Reopen the launch center.",
   "导入接口和密钥": "Import endpoint and key",
@@ -1516,5 +1518,10 @@
   "你自己装的 DSH 已经认出，卡片会话直接用它，不受影响。只有后台终端要多一个终端界面包：点「一键补齐」由 Hub 另装配套的一份（约 1 分钟），不动你装的 DSH。": "Your own DSH was recognized and card sessions use it directly. Only the background terminal needs an extra UI package: click \"Complete setup\" and Hub installs its own matching copy (about 1 minute) without touching yours.",
   "一键补齐": "Complete setup",
   "没读到模型和线路设置，请稍后重试": "Could not read the model and route settings. Try again in a moment.",
-  "创建失败：没读到模型和线路设置，请稍后重试": "Could not create the session: the model and route settings could not be read. Try again in a moment."
+  "创建失败：没读到模型和线路设置，请稍后重试": "Could not create the session: the model and route settings could not be read. Try again in a moment.",
+  "成员权限模式": "Member Permission Mode",
+  "跟随全局设置（默认开放全部权限）": "Follow Global Setting (Allow All by Default)",
+  "开放全部权限": "Allow All Permissions",
+  "安全模式（拦截高危操作）": "Safe Mode (Block High-Risk Actions)",
+  "默认开放全部权限，避免成员执行正常命令被拦截；切到「安全模式」后将启用高危命令守卫（含命令替换防绕过），牺牲部分权限换取安全。": "Allow all permissions by default so members are not blocked on normal commands. Switch to Safe Mode to enable high-risk command guards (including command-substitution protection), trading some permissions for safety."
 }

@@ -34,7 +34,7 @@ function createBadgeModal({ document }) {
   let dismiss;
   const close = () => dismiss?.();
 
-  function open(picking, { title, description, opener, action, loadChoices, lastChoice, onSettings, reading, localHint }) {
+  function open(picking, { title, description, opener, action, loadChoices, lastChoice, onSettings, reading, localHint, allowLocal = true }) {
     close();
     const trigger = opener || document.activeElement;
     const page = trigger?.closest('#annual-badges-page');
@@ -47,7 +47,7 @@ function createBadgeModal({ document }) {
     dialog.setAttribute('aria-describedby', 'ab-modal-desc');
     dialog.innerHTML = `<header class="ab-md-head"><span class="ab-md-mark" aria-hidden="true">${Art.resolveColors(Art.medalSvg(0, { blank: true }))}</span>
       <h2 id="ab-modal-title"></h2><button type="button" class="ab-md-close" data-ab="modal-close" aria-label="关闭">×</button></header>
-      <div class="ab-md-scroll">${picking ? `<section class="ab-md-local">
+      <div class="ab-md-scroll">${picking && allowLocal !== false ? `<section class="ab-md-local">
         <div><strong>本机 CPU · 非 Agent 模式</strong><p class="ab-md-hint"></p></div>
         <button type="button" data-ab="modal-local" aria-describedby="ab-local-note">古法撰写</button>
       </section><h3 class="ab-md-online">使用 Agent</h3>` : ''}<p id="ab-modal-desc"></p><section class="ab-md-picker" aria-label="分析模型">
@@ -77,8 +77,10 @@ function createBadgeModal({ document }) {
     primary.textContent = picking ? '开始' : action;
     if (picking) {
       const hint = find('.ab-md-hint');
-      hint.id = 'ab-local-note';
-      hint.textContent = (localHint || '按本机记录整理') + '。不发送聊天记录，不消耗 Token。';
+      if (hint) {
+        hint.id = 'ab-local-note';
+        hint.textContent = (localHint || '按本机记录整理') + '。不发送聊天记录，不消耗 Token。';
+      }
       notice.textContent = '正在读取可用模型…';
     }
 

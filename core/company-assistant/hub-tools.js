@@ -108,6 +108,58 @@ class HubTools {
     return directory.listRows({ getAllSessions: this.deps.getAllSessions, listKnownSessions: this.deps.listKnownSessions,
       isAgentTurnActive: this.deps.isAgentTurnActive, manageable: s => this.manageable(s), closed });
   }
+  // #3605：汇总 AI 群聊及其成员运行状态，供助理查询当前运行会话时一并返回（只读汇总，不影响单个会话的 find/send_session）。
+  // 活跃群聊（stuck/running/reply）全部保留，空闲/休眠历史群聊按最近活跃截取前 closed 条（与单会话口径一致）。
+  meetingRows({ closed = 20 } = {}) {
+    let meetings = [];
+    try { meetings = this.deps.getMeetings?.() || []; } catch { meetings = []; }
+    if (!Array.isArray(meetings) || !meetings.length) return [];
+    let live = [];
+    try { live = this.deps.getAllSessions?.() || []; } catch { live = []; }
+    const liveById = new Map((live || []).filter(s => s && s.id).map(s => [s.id, s]));
+    const active = [], inactive = [];
+    for (const m of meetings) {
+      if (!m || !m.id || m.status === 'closed') continue;
+      const memberIds = new Set(Array.isArray(m.subSessions) ? m.subSessions.filter(Boolean) : []);
+      for (const s of live) if (s && s.id && s.meetingId === m.id) memberIds.add(s.id);
+      const memberRows = [...memberIds].map(id => {
+        const s = liveById.get(id);
+        return s ? this.row(s, true) : null;
+      }).filter(Boolean);
+      const runningMembers = memberRows.filter(r => r.state === 'running').length;
+      const stuckMembers = memberRows.filter(r => r.state === 'stuck').length;
+      const replyMembers = memberRows.filter(r => r.state === 'reply').length;
+      const state = stuckMembers > 0 ? 'stuck'
+        : (runningMembers > 0 || m.status === 'running') ? 'running'
+        : replyMembers > 0 ? 'reply'
+        : memberRows.length > 0 ? 'idle' : 'closed';
+      const lastActiveAt = Math.max(
+        0,
+        Number(m.lastMessageTime) || 0,
+        Number(m.lastCompletedAt) || 0,
+        ...memberRows.map(r => Number(r.lastActiveAt) || 0),
+      ) || null;
+      const item = {
+        id: m.id,
+        meetingId: m.id,
+        isGroupChat: true,
+        kind: 'AI 群聊',
+        title: short(m.title || '未命名群聊', 80),
+        state,
+        memberCount: memberIds.size,
+        runningMembers,
+        stuckMembers,
+        lastActiveAt,
+      };
+      if (state === 'stuck' || state === 'running' || state === 'reply') active.push(item);
+      else inactive.push(item);
+    }
+    const rank = { stuck: 0, running: 1, reply: 2, idle: 3, closed: 4 };
+    const cmp = (a, b) => (rank[a.state] ?? 9) - (rank[b.state] ?? 9) || (b.lastActiveAt || 0) - (a.lastActiveAt || 0);
+    active.sort(cmp);
+    inactive.sort(cmp);
+    return [...active, ...inactive.slice(0, Math.max(0, Number(closed) || 0))];
+  }
   find(id) {
     const r = this.rows({ closed: 200 }).find(x => x.id === String(id || ''));
     if (!r) throw new Error('找不到这个会话，或它是助理自己、论坛、群聊成员这类不归助理管的会话。先用 list_sessions 查编号');
@@ -225,8 +277,13 @@ class HubTools {
       return { overview: view.text, counts: view.counts, note: '一行一个会话，原样转述；⚠ 是程序发现的矛盾，照带不解释，不要自己补状态。要细节再用 read_session。' };
     }
     if (name === 'list_sessions') {
-      return { sessions: this.rows().map(r => ({ ...r, lastActiveAt: r.lastActiveAt ? new Date(r.lastActiveAt).toLocaleString('zh-CN', { hour12: false }) : null })),
-        note: 'state：stuck=卡住等确认或选择（可用 press_keys 回答），running=运行中，reply=答完在等回复，idle=空闲，closed=没打开。' };
+      const sessions = this.rows().map(r => ({ ...r, lastActiveAt: r.lastActiveAt ? new Date(r.lastActiveAt).toLocaleString('zh-CN', { hour12: false }) : null }));
+      const groupChats = this.meetingRows().map(r => ({ ...r, lastActiveAt: r.lastActiveAt ? new Date(r.lastActiveAt).toLocaleString('zh-CN', { hour12: false }) : null }));
+      return {
+        sessions,
+        ...(groupChats.length ? { groupChats } : {}),
+        note: 'state：stuck=卡住等确认或选择（可用 press_keys 回答），running=运行中，reply=答完在等回复，idle=空闲，closed=没打开。groupChats 为当前 AI 群聊及其成员运行状态（只读汇总）。',
+      };
     }
     if (name === 'read_session') {
       const r = this.find(args.sessionId);

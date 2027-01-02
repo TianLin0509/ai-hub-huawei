@@ -69,8 +69,8 @@ async function setup(t, count = 0) {
 test('报告顶栏与更多可问，十佳顶栏不加按钮。Esc 清空输入并恢复背景操作', async t => {
   const f = await setup(t);
   assert.match(f.head.innerHTML, /qa-open.*问问这一年.*data-ab="menu".*data-ab-menu.*qa-open/);
-  assert.match(f.layer.innerHTML, /问问我的 2026 年[\s\S]*仅基于本机私聊抽样回答，仅本人可见、不生成公开图/);
-  assert.match(f.layer.innerHTML, /maxlength="120"[\s\S]*先查本机再问 AI/);
+  assert.match(f.layer.innerHTML, /问问我的 2026 年[\s\S]*自由提问全年沟通细节、同事协作、项目复盘与个人总结/);
+  assert.match(f.layer.innerHTML, /maxlength="500"[\s\S]*先查本机再问 AI/);
   assert.equal(f.layer.innerHTML.match(/qa-preset"/g).length, 4);
   assert.ok(f.background.every(el => el.inert));
   await f.qa('preset', { i: '2' });
@@ -107,7 +107,7 @@ test('本机预检后披露范围和脱敏，取消保留问题，确认后才�
   const f = await setup(t), choice = f.choice, question = '三月份的紧急决定？';
   f.input.value = ' ' + question + ' '; f.choice = null;
   await f.key('Enter');
-  assert.match(f.prompts[0].description, /8 段相关私聊.*3 位伙伴.*2360 字.*同事姓名已脱敏、密码口令先打码.*仅本机私密保存不生成公开图/);
+  assert.match(f.prompts[0].description, /8 段相关私聊.*3 位伙伴.*2360 字.*完整片段发给所选模型直接回答/);
   assert.deepEqual(f.actions(), ['qa-preview']); assert.equal(f.input.value.trim(), question);
   f.choice = choice; await f.qa('ask');
   assert.deepEqual(f.calls[1], { action: 'qa-preview', who: 'viewer', question, png: false });

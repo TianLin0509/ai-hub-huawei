@@ -5,7 +5,16 @@
 const { createBootSplashStore } = require('../../core/boot-splash');
 
 function registerBootSplashIpc(ipcMain, { dataDir, sendToRenderer = () => {}, env = process.env, isolated = false, electron = require('electron') }) {
-  const sources = env.AI_HUB_BOOT_SPLASH_SOURCES ? JSON.parse(env.AI_HUB_BOOT_SPLASH_SOURCES) : undefined;
+  let sources;
+  if (env.AI_HUB_BOOT_SPLASH_SOURCES) {
+    try {
+      const parsed = JSON.parse(env.AI_HUB_BOOT_SPLASH_SOURCES);
+      if (Array.isArray(parsed) && parsed.every(item => item && typeof item === 'object' && !Array.isArray(item))) sources = parsed;
+      else console.warn('[boot-splash] AI_HUB_BOOT_SPLASH_SOURCES 必须是 JSON 对象数组，已回退默认源');
+    } catch (error) {
+      console.warn('[boot-splash] AI_HUB_BOOT_SPLASH_SOURCES 解析失败，已回退默认源：', error && error.message ? error.message : String(error));
+    }
+  }
   const store = createBootSplashStore({ dataDir, ...(sources ? { sources } : {}), fetchImpl: (...args) => electron.net.fetch(...args), emit: sendToRenderer });
   let catalogTried = false;
   require('../../core/app-update/download-points').register('boot-splash', async () => {

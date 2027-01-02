@@ -6,7 +6,30 @@ async function chooseImage(event, name) {
   const { app, dialog, BrowserWindow } = require('electron');
   return dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender), { title: '保存分享图', defaultPath: require('node:path').join(app.getPath('pictures'), name), filters: [{ name: 'PNG 图片', extensions: ['png'] }] });
 }
+async function chooseMarkdown(event, name) {
+  const { app, dialog, BrowserWindow } = require('electron');
+  return dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender), { title: '导出述职 Markdown', defaultPath: require('node:path').join(app.getPath('documents'), name), filters: [{ name: 'Markdown 文档', extensions: ['md'] }] });
+}
 const STALE = '登录账号或忽略名单变了，请重新生成。';
+async function saveMarkdown(event, request, choose = chooseMarkdown, valid = () => true, stale = STALE) {
+  const content = request?.markdown;
+  if (typeof content !== 'string' || !content.trim() || Buffer.byteLength(content, 'utf8') > 2 * 1024 * 1024) {
+    return { ok: false, error: '述职文档内容为空或过大，无法导出。' };
+  }
+  if (!valid()) return { ok: false, error: stale };
+  const name = String(request.name || '年度述职证据包').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '').slice(0, 48) || '年度述职证据包';
+  const pick = await choose(event, name + '.md');
+  if (pick.canceled || !pick.filePath) return { ok: true, canceled: true };
+  if (!valid()) return { ok: false, error: stale };
+  const fs = require('node:fs'), target = /\.md$/i.test(pick.filePath) ? pick.filePath : pick.filePath + '.md';
+  try {
+    if (target === pick.filePath) require('../../core/atomic-write').writeFileAtomic(fs, target, content);
+    else await fs.promises.writeFile(target, content, { encoding: 'utf8', flag: 'wx' });
+    return { ok: true, file: target };
+  } catch (e) {
+    return { ok: false, error: e.code === 'EEXIST' ? '已有同名文件，请换个文件名。' : '导出失败，请换一个目录。' };
+  }
+}
 async function savePng(event, request, choose = chooseImage, valid = () => true, stale = STALE) {
   const png = request?.png;
   if (typeof png !== 'string' || png.length > 12e6 || !png.startsWith(PNG)) return { ok: false, error: '图片没有生成好，请重试。' };
@@ -106,12 +129,21 @@ function registerBadgeStudioIpc(ipcMain, service, { fromMainWindowFrame, sendToR
     'story-remove': r => { s.removeStory(r); return { ok: true }; },
     'greetings-start': r => ({ ok: true, job: s.startGreetings(r) }),
     'greetings-remove': r => { s.removeGreetings(r); return { ok: true }; },
+    'merits-groups': r => s.meritGroups(r.who),
     'merits-start': r => ({ ok: true, job: s.startMerits(r) }),
     'merits-remove': r => { s.removeMerits(r); return { ok: true }; },
+    'merits-export-md': (r, event) => saveMarkdown(event, r, undefined, () => s.valid(String(r.id || ''), r.at)),
+    'merits-regen-item': r => ({ ok: true, job: s.regenerateMeritItem(r) }),
     'qa-preview': r => s.previewQa(r),
     'qa-ask': r => ({ ok: true, job: s.startQa(r) }),
     'qa-remove': r => { s.removeQa(r); return { ok: true }; },
-    start: (r, event) => r.kind === 'story' ? { ok: true, job: s.startStory(r) } : (r.kind === 'person' && r.full === true && r.choice?.mode !== 'local' && stripFor(event), { ok: true, job: s.start({ kind: ['person', 'merits', 'qa'].includes(r.kind) ? r.kind : 'top', account: String(r.account || ''), name: String(r.name || ''), group: r.group === true, model: r.model !== false, choice: r.choice, showDept: r.showDept !== false, full: r.full === true, who: r.who }) }),
+    'context-around': r => s.contextAround(r),
+    'edit-item': r => s.editItem(r),
+    'regenerate-card': r => ({ ok: true, job: s.regenerateTopCard(r) }),
+    'cache-stats': r => s.cacheStats(r.who),
+    'cache-clean': r => s.cleanImportCache(r.who),
+    'dismiss-recovery': r => s.dismissRecovery(r.who),
+    start: (r, event) => r.kind === 'story' ? { ok: true, job: s.startStory(r) } : (r.kind === 'person' && r.full === true && r.choice?.mode !== 'local' && stripFor(event), { ok: true, job: s.start({ kind: ['person', 'merits', 'qa'].includes(r.kind) ? r.kind : 'top', account: String(r.account || ''), name: String(r.name || ''), group: r.group === true, model: r.model !== false, choice: r.choice, showDept: r.showDept !== false, full: r.full === true, resume: r.resume === true, aiGroup: r.aiGroup === true, who: r.who }) }),
     'refresh-report': r => ({ ok: true, job: s.refreshReport({ showDept: r.showDept !== false }) }),
     cancel: r => { s.cancel(String(r.id || '')); return { ok: true }; },
     remove: r => { s.remove(String(r.id || ''), String(r.who || '')); return { ok: true }; },
@@ -129,9 +161,7 @@ function registerBadgeStudioIpc(ipcMain, service, { fromMainWindowFrame, sendToR
     'import-pick': (r, event) => pickFiles(r, require('electron').BrowserWindow.fromWebContents(event.sender)),
     // 复制前核对用；保存在写盘前后各核对一次。
     check: r => (s.valid(String(r.id || ''), r.at) ? { ok: true } : { ok: false, error: STALE }),
-    save: (r, event) => String(r.id || '').startsWith('qa:') ? { ok: false, error: '问答仅供本人查看，不生成分享图。' }
-      : String(r.id || '').startsWith('merits:') ? { ok: false, error: '述职素材仅供本人核对，不生成分享图。' }
-      : savePng(event, r, undefined, () => s.valid(String(r.id || ''), r.at)),
+    save: (r, event) => savePng(event, r, undefined, () => s.valid(String(r.id || ''), r.at)),
   };
   ipcMain.handle('annual-badges', async (event, request = {}) => {
     if (!fromMainWindowFrame?.(event)) return { ok: false, error: '请在主窗口打开年度徽章。' };
@@ -139,7 +169,7 @@ function registerBadgeStudioIpc(ipcMain, service, { fromMainWindowFrame, sendToR
     if (!run) return { ok: false, error: '不认识的操作' };
     try { return await run(request, event); }
     catch (e) {
-      if (['mbti-start', 'mbti-remove', 'merits-start', 'merits-remove', 'qa-ask', 'qa-preview', 'qa-remove'].includes(request.action))
+      if (['mbti-start', 'mbti-remove', 'merits-start', 'merits-remove', 'merits-groups', 'merits-regen-item', 'qa-ask', 'qa-preview', 'qa-remove', 'context-around', 'edit-item', 'regenerate-card', 'cache-stats', 'cache-clean'].includes(request.action))
         return { ok: false, error: e.user ? e.message : '没有成功，请稍后重试。' };
       if (!e.user) console.warn('[annual-badges]', e.message);
       return { ok: false, error: e.user || /请|档案/.test(e.message) ? e.message : '没有成功，请稍后重试。' };
@@ -147,4 +177,4 @@ function registerBadgeStudioIpc(ipcMain, service, { fromMainWindowFrame, sendToR
   });
   return s;
 }
-module.exports = { registerBadgeStudioIpc, savePng };
+module.exports = { registerBadgeStudioIpc, savePng, saveMarkdown };

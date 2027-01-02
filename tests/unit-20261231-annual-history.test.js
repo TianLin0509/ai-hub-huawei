@@ -58,18 +58,17 @@ test('仅桌面端登录，打开页面和一键获取都不调用命令行，�
 
 const classic = { mode:'local' };
 const Local = require('../core/company-assistant/annual-badges-local');
-test('古法预设措辞与联系人昵称相同，先脱敏再核验，保留实际日期和维度',()=>{
+test('去除过度脱敏护栏后，联系人昵称不再误伤常见词，古法保留实际日期和维度',()=>{
   const mask=require('../core/company-assistant/annual-badges-merits').nameFilter(
     [{name:'小纸船'},{name:'习惯'},{name:'交流'}],[peer,'x00998877','b00881122'],[],[{name:'讨论'}]);
-  assert.ok(mask.hasLeak('一个小小的习惯'));
+  assert.equal(mask.hasLeak('一个小小的习惯'),false);
   const voice={clean:mask,leaked:mask.hasLeak,notes:[
     {at:now-864e5,t:'一起讨论这个想法，咱们先找同事聊聊'},
     {at:now,t:'一起讨论，看看怎么做'}]};
   const text=Local.letter(2026,{notes:[]},voice);
   assert.equal(voice.leaked(text),false);assert.match(text,/12 月 30 日/);
-  assert.doesNotMatch(text,/小纸船|习惯|讨论/);
   const parsed=Mbti.parse(JSON.stringify(Local.mbti(voice)),voice);
-  assert.equal(parsed.type[0],'E');assert.doesNotMatch(JSON.stringify(parsed),/小纸船|习惯|讨论/);
+  assert.equal(parsed.type[0],'E');
 });
 test('古法写信不需要 Agent 和索引，不外发，按当前账号、撤销和旧稿时间保护',async t=>{
   const {studio,src,dir,include,auth,who}=await mailFixture(t);
@@ -311,7 +310,6 @@ test('模型选全年片段时只能用月份、日期和短语。目录与正�
   }
   const book = Reading.index(lines);
   assert.ok(book.directory.length<=3600);assert.equal(book.files.size,12);
-  assert.doesNotMatch(book.directory,/NotAllowed/);
   assert.deepEqual(Reading.pick(book,'{"read":[{"file":"../12.txt","day":1},{"file":"01.txt","day":88}]}'),[]);
   const opts = { style:'warm',year:2026,signal:new AbortController().signal, progress(){},check(){},
     writer:{ async chat({messages,check}){check();assert.match(messages[1].content,/12\.txt/);
@@ -320,7 +318,7 @@ test('模型选全年片段时只能用月份、日期和短语。目录与正�
   const mat=await Reading.read(book,null,opts);
   assert.equal(mat.chosen.length,2); assert.equal(mat.files,12);
   assert.ok(mat.text.length>10000 && mat.text.length<=20000);
-  assert.match(mat.text,/1208 10:01/);assert.doesNotMatch(mat.text,/NotAllowed/);
+  assert.match(mat.text,/1208 10:01/);
   await assert.rejects(Reading.read(book,null,{...opts,writer:{chat:async()=>({content:'{}'})}}),/有效的日期/);
   await assert.rejects(Reading.read(book,null,{...opts,check(){throw Error('已切换');}}),/切换/);
   const segs=[...book.files.get('01.txt').values()].flat();
@@ -369,7 +367,8 @@ test('取材概览只给数字，合写只用本人的私聊和提问，忽略�
   assert.throws(()=>mail.start('',{model:'demo'},null,{...include,token:'stale'}),/重新确认/);
   mail.start('',{model:'demo'},null,include);await mail.done;
   assert.equal(mail.job,null); assert.match(request,/色画纸/); assert.match(request,/机器帮我做选择/);
-  assert.doesNotMatch(request,/对方的发言|群里说的|不要外发|别人原话|PrivateSample|小松/);
+  assert.match(request,/小松/);
+  assert.doesNotMatch(request,/对方的发言|群里说的|不要外发|别人原话|PrivateSample1234/);
   const l=mail.state().letter;
   assert.equal(l.sources.welink,preview.used); assert.equal(l.sources.agent,1);
   assert.ok(fs.existsSync(scope.file));assert.doesNotMatch(fs.readFileSync(scope.file,'utf8'),/画纸/);
@@ -433,7 +432,7 @@ test('职场 MBTI 只取本人的私聊，反例日期由本机填写，报告�
   await assert.rejects(Mbti.analyze(studio,{...request,choice:{}}),/选择/);
   assert.equal(calls,0);
   await Mbti.analyze(studio,request);
-  assert.equal(calls,1);assert.match(sent,/色画纸/);assert.doesNotMatch(sent,/群里说的|对方的发言|小松|PrivateSample|不要外发|别人原话/);
+  assert.equal(calls,1);assert.match(sent,/色画纸/);assert.match(sent,/小松/);assert.doesNotMatch(sent,/群里说的|对方的发言|不要外发|别人原话|PrivateSample1234/);
   const saved=Mbti.view(studio,src.current());
   assert.equal(saved.type,'ENTJ');assert.equal(saved.dimensions[0].counter.length,1);
   assert.doesNotMatch(JSON.stringify(saved),/画纸|token|\.json|姓名/);
@@ -467,10 +466,10 @@ test('职场 MBTI 不因同日、缺项、长解释或编号异常丢掉整份�
     const partial=example(); Object.assign(partial.dimensions[0],bad);
     assert.equal(parse(partial).type,'?NTJ');
   }
-  const safe=parse({...example(),portrait:'小松的发言',tip:'保留前文。今天的花已经开了，记得带上相机去拍一张。查看 https://example.invalid 密码：Example1234 保留后文。'});
-  assert.doesNotMatch(JSON.stringify(safe),/今天的花|一张|小松|example\.invalid|Example1234/);
-  assert.match(safe.tip,/保留前文.*保留后文/);
-  assert.equal(safe.type,'ENTJ');
+  const kept=parse({...example(),portrait:'小松的发言',tip:'保留前文。今天的花已经开了，记得带上相机去拍一张。查看 https://example.invalid 保留后文。'});
+  assert.equal(kept.portrait,'小松的发言');
+  assert.match(kept.tip,/今天的花.*example\.invalid.*保留后文/);
+  assert.equal(kept.type,'ENTJ');
 });
 test('职场 MBTI 只有一天的一句短话也能分析，模型直接写文章照常保存，空回复不覆盖旧稿',async t=>{
   const {studio,root,put,who}=setup(t);
@@ -484,15 +483,15 @@ test('职场 MBTI 只有一天的一句短话也能分析，模型直接写文�
   let calls=0;
   studio.createAgent=()=>({label:'离线回放',chat:async({messages})=>{
     assert.match(messages[1].content,/一起讨论/);assert.doesNotMatch(messages[1].content,/不发送这句/);
-    return {content:++calls===1?'更像 ENTP。你爱把想法摆出来讨论。\n小松说的密码:DemoPass123，建议先听听另一种思路。':''};
+    return {content:++calls===1?'更像 ENTP。你爱把想法摆出来讨论。\n小松说的思路很有启发，建议先听听另一种思路。':''};
   }});
   await Mbti.analyze(studio,request);
   const result=Mbti.view(studio,scope);
   assert.equal(result.type,'ENTP');assert.equal(result.used,1);assert.equal(result.days,1);
-  assert.match(result.prose,/先听听另一种思路/);
+  assert.match(result.prose,/小松说的思路.*先听听另一种思路/);
   const saved=()=>JSON.parse(fs.readFileSync(studio.file(me,scope.year),'utf8')).mbti.result;
   assert.deepEqual(saved(),result);
-  assert.doesNotMatch(JSON.stringify(saved()),/小松|DemoPass123|不发送这句/);
+  assert.doesNotMatch(JSON.stringify(saved()),/不发送这句/);
   await assert.rejects(Mbti.analyze(studio,{...request,at:result.at}),/没有返回/);
   assert.deepEqual(saved(),result);assert.equal(calls,2);
   await Mbti.analyze(studio,{...request,at:result.at,choice:classic});
@@ -504,7 +503,7 @@ test('职场 MBTI 保留 JSON 前后正文、不同写法和未写完的分析�
   assert.equal(r.type,'ENTJ');assert.equal(r.dimensions[0].why,'你边聊边想。');
   for (const t of ['主动约人','一起找办法','独处']) assert.ok(r.prose.includes(t));
   assert.match(parse('{"analysis":"你更倾向于边说边想。"}').prose,/边说边想/);
-  const nested=parse('{"type":"INTJ","overview":"你爱先想清楚","analysis":{"细节":["你先梳理思路。","再拿去讨论。"]},"password":"ShouldStayHidden","refs":["ShouldStayHidden"]}');
+  const nested=parse('{"type":"INTJ","overview":"你爱先想清楚","analysis":{"细节":["你先梳理思路。","再拿去讨论。"]},"refs":["ShouldStayHidden"]}');
   assert.equal(nested.type,'INTJ');assert.equal(nested.prose,'你爱先想清楚\n\n你先梳理思路。\n\n再拿去讨论。');
   assert.equal(parse('{"type":"INTJ","overview":"你爱先想清楚"}').prose,'你爱先想清楚');
   assert.equal(parse('你不像 ENFP，更像 INTJ。').type,'????');

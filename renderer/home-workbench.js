@@ -748,7 +748,11 @@ function createHomeWorkbench({
     const title = $('home-welcome-title');
     // 主页 v3：一行问候小字，带上左栏显示的用户名（读不到就只问候）。
     const nameEl = doc.querySelector && doc.querySelector('#btn-profile [data-slot="name"]');
-    const greeting = greetingLine(greetingText(beijingParts(at).hour), nameEl ? nameEl.textContent : '');
+    const hello = greetingText(beijingParts(at).hour);
+    const { t } = require('../core/i18n');
+    const greeting = doc.documentElement?.dataset?.paperPage
+      ? t('{0}，今天想做什么？', t(hello))
+      : greetingLine(hello, nameEl ? nameEl.textContent : '');
     if (title && title.textContent !== greeting) title.textContent = greeting;
     // 工作清单只在页面上还有挂点时画（v3 主页已改由会话侧栏承担）。
     if (typeof getSessions === 'function' && $('home-worklist')) {

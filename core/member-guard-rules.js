@@ -52,16 +52,15 @@ const GATEWAY_STORE = /(?:api-gateway|api-ga~\d+)[\\/]+(?:gateway\.json|gatewa~\
 // 直接 curl 部门网关不拦：不带 key 调不通，带 key 时上面的取值写法或读 gateway.json 已经拦下（拿不准放行）。
 
 // ---------- 命令行切分 ----------
-// 按 && || ; | 换行切成若干段，每段再按空白切词（尊重单双引号）。只为匹配，不追求 100% 的 shell 语义。
-function splitSegments(command) {
+// 按 && || ; | 换行切成若干段，每段再按空白切词（尊重单双引号、反引号与括号嵌套）。只为匹配，不追求 100% 的 shell 语义。
+function splitSegmentsSimple(s) {
   const out = [];
   let cur = '', quote = '';
-  const s = String(command || '');
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     if (quote) { cur += c; if (c === quote) quote = ''; continue; }
     if (c === '"' || c === "'") { quote = c; cur += c; continue; }
-    if (c === '\n' || c === ';' || (c === '|' ) || (c === '&' && s[i + 1] === '&')) {
+    if (c === '\n' || c === ';' || c === '|' || (c === '&' && s[i + 1] === '&')) {
       if (cur.trim()) out.push(cur.trim());
       cur = '';
       if ((c === '|' && s[i + 1] === '|') || (c === '&' && s[i + 1] === '&')) i++;
@@ -71,6 +70,154 @@ function splitSegments(command) {
   }
   if (cur.trim()) out.push(cur.trim());
   return out;
+}
+// 判断双引号内的反引号是否在同一段双引号内有闭合反引号（区分 bash "`cmd`" 与 PowerShell 转义 "`n" / "`t"）。
+function hasClosingBacktickInDoubleQuote(s, startIdx) {
+  for (let j = startIdx + 1; j < s.length; j++) {
+    const ch = s[j];
+    if (ch === '\\' && s[j + 1] === '`') { j++; continue; }
+    if (ch === '`') return j;
+    if (ch === '"') return -1;
+  }
+  return -1;
+}
+function splitSegments(command) {
+  const s = String(command || '');
+  const out = [];
+  let cur = '', quote = '', inBacktick = false, parenDepth = 0, quoteParenDepth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quote === "'") {
+      cur += c;
+      if (c === "'") quote = '';
+      continue;
+    }
+    if (quote === '"') {
+      cur += c;
+      // Windows 路径尾斜杠（如 "D:\a\"）不是引号转义，只在反斜杠/反引号/美元前认反斜杠转义，避免吞掉后继分隔符。
+      if (c === '\\' && (s[i + 1] === '\\' || s[i + 1] === '`' || s[i + 1] === '$')) {
+        cur += s[++i];
+        continue;
+      }
+      if (inBacktick) {
+        if (c === '`') inBacktick = false;
+        continue;
+      }
+      if (c === '`' && hasClosingBacktickInDoubleQuote(s, i) > i) { inBacktick = true; continue; }
+      if (c === '$' && s[i + 1] === '(') { parenDepth++; cur += s[++i]; continue; }
+      if (parenDepth > quoteParenDepth && c === '(') { parenDepth++; continue; }
+      if (parenDepth > quoteParenDepth && c === ')') { parenDepth--; continue; }
+      if (c === '"' && parenDepth === quoteParenDepth) quote = '';
+      continue;
+    }
+    if (inBacktick) {
+      cur += c;
+      if (c === '\\' && (s[i + 1] === '\\' || s[i + 1] === '`' || s[i + 1] === '$')) { cur += s[++i]; continue; }
+      if (c === '`') inBacktick = false;
+      continue;
+    }
+    if (c === "'" || c === '"') { quote = c; if (c === '"') quoteParenDepth = parenDepth; cur += c; continue; }
+    if (c === '`') { inBacktick = true; cur += c; continue; }
+    if (c === '(') { parenDepth++; cur += c; continue; }
+    if (c === ')' && parenDepth > 0) { parenDepth--; cur += c; continue; }
+    if (parenDepth === 0 && (c === '\n' || c === ';' || c === '|' || (c === '&' && s[i + 1] === '&'))) {
+      if (cur.trim()) out.push(cur.trim());
+      cur = '';
+      if ((c === '|' && s[i + 1] === '|') || (c === '&' && s[i + 1] === '&')) i++;
+      continue;
+    }
+    cur += c;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  // 引号、括号或反引号未闭合时退回简单切分，避免误把后继命令吞成一段。
+  if (quote || inBacktick || parenDepth > 0) return splitSegmentsSimple(s);
+  return out;
+}
+// 提取命令替换与子 shell 里的内层命令（#3617）：反引号 `...`、$(...)、<(...)、>(...)、PowerShell @(...) 与 (...) 子 shell。
+// 单引号内按 shell/PowerShell 规则视为纯字面量不展开；双引号内的 `...` 与 $(...) 照常展开。
+function extractSubstitutions(segment) {
+  const s = String(segment || '');
+  const inner = [];
+  const trimmed = s.trim();
+  const findClosingParen = startIdx => {
+    let depth = 1, q = '', bt = false;
+    for (let j = startIdx; j < s.length; j++) {
+      const ch = s[j];
+      if (q === "'") { if (ch === "'") q = ''; continue; }
+      if (q === '"') {
+        if (ch === '\\' && (s[j + 1] === '\\' || s[j + 1] === '`' || s[j + 1] === '$')) { j++; continue; }
+        if (bt) { if (ch === '`') bt = false; continue; }
+        if (ch === '`' && hasClosingBacktickInDoubleQuote(s, j) > j) { bt = true; continue; }
+        if (ch === '"') q = '';
+        continue;
+      }
+      if (bt) {
+        if (ch === '\\' && (s[j + 1] === '\\' || s[j + 1] === '`')) { j++; continue; }
+        if (ch === '`') bt = false;
+        continue;
+      }
+      if (ch === "'" || ch === '"') { q = ch; continue; }
+      if (ch === '`') { bt = true; continue; }
+      if (ch === '(') depth++;
+      else if (ch === ')') { depth--; if (depth === 0) return j; }
+    }
+    return -1;
+  };
+  let quote = '';
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quote === "'") {
+      if (c === "'") quote = '';
+      continue;
+    }
+    if (quote === '"') {
+      if (c === '\\' && (s[i + 1] === '\\' || s[i + 1] === '`' || s[i + 1] === '$')) { i++; continue; }
+      if (c === '"') { quote = ''; continue; }
+      if (c === '$' && s[i + 1] === '(') {
+        const end = findClosingParen(i + 2);
+        if (end > i + 2) { inner.push(s.slice(i + 2, end)); i = end; continue; }
+      }
+      if (c === '`') {
+        const j = hasClosingBacktickInDoubleQuote(s, i);
+        if (j > i + 1) { inner.push(s.slice(i + 1, j).replace(/\\`/g, '`')); i = j; continue; }
+      }
+      continue;
+    }
+    if (c === "'" || c === '"') { quote = c; continue; }
+    if (c === '\\' && (s[i + 1] === '\\' || s[i + 1] === '`' || s[i + 1] === '$')) { i++; continue; }
+    if (c === '`') {
+      let j = i + 1;
+      while (j < s.length) {
+        if (s[j] === '\\' && s[j + 1] === '`') { j += 2; continue; }
+        if (s[j] === '`') break;
+        j++;
+      }
+      if (j < s.length && j > i + 1) { inner.push(s.slice(i + 1, j).replace(/\\`/g, '`')); i = j; continue; }
+    }
+    if ((c === '$' || c === '<' || c === '>' || c === '@') && s[i + 1] === '(') {
+      const end = findClosingParen(i + 2);
+      if (end > i + 2) { inner.push(s.slice(i + 2, end)); i = end; continue; }
+    }
+    // 独立子 shell：(rm -rf ...) 或 (cd ...; ...) [重定向]
+    if (c === '(' && (i === 0 || /[\s;|&]/.test(s[i - 1]))) {
+      const end = findClosingParen(i + 1);
+      if (end > i + 1) {
+        const prev = s.slice(0, i).trim();
+        if (!prev) {
+          inner.push(s.slice(i + 1, end));
+          i = end;
+          continue;
+        }
+      }
+    }
+  }
+  // 常见命令名替换：$(echo rm) -rf ... / `echo taskkill` /IM ...
+  const headSub = /^(?:\$\(\s*(?:echo|printf)\s+['"]?([A-Za-z0-9._-]+)['"]?\s*\)|`\s*(?:echo|printf)\s+['"]?([A-Za-z0-9._-]+)['"]?\s*`)(?=\s|$)([\s\S]*)$/i.exec(trimmed);
+  if (headSub) {
+    const word = headSub[1] || headSub[2];
+    if (word) inner.push(word + (headSub[3] || ''));
+  }
+  return inner.map(x => x.trim()).filter(x => x && x !== trimmed);
 }
 function tokenize(segment) {
   const out = [];
@@ -115,24 +262,39 @@ function innerCommands(tokens) {
 const PUSH_CMDS = new Set(['pushd', 'push-location']);
 const POP_CMDS = new Set(['popd', 'pop-location']);
 const CD_CMDS = new Set(['cd', 'chdir', 'set-location', 'sl', ...PUSH_CMDS]);
-function allCommands(command, depth = 0, start = null, env = {}) {
+function allCommands(command, depth = 0, start = null, env = {}, budget = { left: 128 }) {
   const result = [];
+  if (budget.left <= 0) return result;
   let cwd = start;
   const stack = []; // pushd / popd（Push-Location / Pop-Location）的目录栈
   for (const seg of splitSegments(command)) {
+    if (budget.left <= 0) break;
     const tokens = stripPrefix(tokenize(seg));
     if (!tokens.length) continue;
     const head = baseName(tokens[0]);
-    if (POP_CMDS.has(head)) { if (stack.length) cwd = stack.pop(); continue; }
+    if (POP_CMDS.has(head)) {
+      if (depth < 5) for (const sub of extractSubstitutions(seg)) result.push(...allCommands(sub, depth + 1, cwd, env, budget));
+      if (stack.length) cwd = stack.pop();
+      continue;
+    }
     if (CD_CMDS.has(head)) {
+      const prevCwd = cwd;
+      if (depth < 5) for (const sub of extractSubstitutions(seg)) result.push(...allCommands(sub, depth + 1, prevCwd, env, budget));
       const target = tokens.slice(1).find(t => !/^(-|\/d$)/i.test(t));
       const resolved = target ? resolvePath(target, cwd, env) : null;
       if (PUSH_CMDS.has(head)) stack.push(cwd);
       cwd = resolved || (target ? null : cwd); // 解析不了（变量）：之后的相对路径一律当作未知
       continue;
     }
+    budget.left--;
     result.push({ seg, tokens, cwd });
-    if (depth < 2) for (const inner of innerCommands(tokens)) result.push(...allCommands(inner, depth + 1, cwd, env));
+    if (depth < 5) {
+      const nested = [...(depth < 3 ? innerCommands(tokens) : []), ...extractSubstitutions(seg)];
+      for (const inner of nested) {
+        if (budget.left <= 0) break;
+        result.push(...allCommands(inner, depth + 1, cwd, env, budget));
+      }
+    }
   }
   return result;
 }
@@ -610,4 +772,4 @@ async function classify(input, ctx0 = {}) {
 }
 
 
-module.exports = { realOf, _setFsForTest, classify, deleteScopeable, CATEGORY, DEFAULT_PROTECTED_BRANCHES, DATA_STATE_DIRS, splitSegments, tokenize, resolvePath, redirectTargets, isProtectedData, within, norm };
+module.exports = { realOf, _setFsForTest, classify, deleteScopeable, CATEGORY, DEFAULT_PROTECTED_BRANCHES, DATA_STATE_DIRS, splitSegments, extractSubstitutions, tokenize, resolvePath, redirectTargets, isProtectedData, within, norm };

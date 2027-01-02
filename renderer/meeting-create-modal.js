@@ -1075,6 +1075,11 @@ function _ensureModal() {
                 <option value="">直接取卡片回答（默认）</option>
                 <option value="file">让成员写回答文件</option>
               </select><small>卡片方式的成员默认由 Hub 从回答里直接取；出问题时可切回老办法，让成员自己把回答写进文件。</small></label>
+              <label class="mcm-advanced-row"><span>成员权限模式</span><select id="mcm-member-permission-mode" aria-label="成员权限模式">
+                <option value="">跟随全局设置（默认开放全部权限）</option>
+                <option value="open">开放全部权限</option>
+                <option value="safe">安全模式（拦截高危操作）</option>
+              </select><small>默认开放全部权限，避免成员执行正常命令被拦截；切到「安全模式」后将启用高危命令守卫（含命令替换防绕过），牺牲部分权限换取安全。</small></label>
             </details>
           </div>
           <div class="mcm-f2-progress" id="mcm-f2-progress" role="status" aria-live="polite" hidden></div>
@@ -1332,6 +1337,7 @@ async function _onCreate() {
       serialWorkflow: null,
       ...(orchestration ? { orchestration } : {}),
       ...(_modalEl.querySelector('#mcm-answer-source')?.value === 'file' ? { answerSource: 'file' } : {}),
+      ...((() => { const v = _modalEl.querySelector('#mcm-member-permission-mode')?.value; return v === 'open' || v === 'safe' ? { memberPermissionMode: v } : {}; })()),
     });
     // 是否点过「放到后台」：在这里取，建好后的收尾按它决定关启动中心还是提示。
     const background = _backgrounded;
@@ -1517,6 +1523,8 @@ function openMeetingCreateModal(mode = 'general', options = {}) {
   if (bgBtn) bgBtn.hidden = true;
   const answerSource = _modalEl.querySelector('#mcm-answer-source');
   if (answerSource) answerSource.value = '';
+  const permMode = _modalEl.querySelector('#mcm-member-permission-mode');
+  if (permMode) permMode.value = '';
   const advanced = _modalEl.querySelector('#mcm-advanced');
   if (advanced) advanced.open = false;
   const addBtn = _modalEl.querySelector('#mcm-add-member');

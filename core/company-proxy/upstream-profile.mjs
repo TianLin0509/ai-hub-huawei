@@ -473,7 +473,7 @@ export function signerInitFailureMessage(code, { version, timeoutMs, detail, rep
   // 只在重试过一次、两次都认不出（或确定性文件系统拒绝如目录联接、多套冲突运行库）时才按具体原因给操作指引。
   const unknownLayout = v => v === 'no-signer-dir' || v === 'renamed-files' || v === 'unreadable'
     || v === 'stale-install-pair' || v === 'multiple-pairs' || v === 'junction-blocked';
-  const deterministicBlock = v => v === 'junction-blocked' || v === 'multiple-pairs';
+  const deterministicBlock = v => v === 'junction-blocked' || v === 'multiple-pairs' || v === 'stale-install-pair' || v === 'unreadable';
   const firstVerdict = report?.nativeMiss?.verdict;
   const retryConfirmed = report?.nativeRetry
     ? (!report.nativeRetry.ok && unknownLayout(report.nativeRetry.missVerdict))
@@ -550,6 +550,21 @@ export function signerInitFailureMessage(code, { version, timeoutMs, detail, rep
   // 退出码是 Windows 崩溃码（如 -1073741819 = 0xC0000005 内存访问违例，Issue #28）：CodeAgent 程序自己崩了，不是账号问题，
   // 单独说清楚，下一步换成升级/重装 CodeAgent（known-issues codeagent-crashed）。
   const crash = report?.cliStarted && report.stoppedBy === 'exit' ? windowsCrashName(report.cliExitCode) : '';
+  if (code === 'SIGNER_INIT_NO_STAMP' && detail === 'STAMP_VERSION_MISMATCH') {
+    return `公司模型暂时用不了：签名日志里记录的 CodeAgent 版本与当前安装的 ${version || ''} 不一致，未采用旧版本签名。\n` + earlyExit +
+      '常见原因：CodeAgent 刚完成或正在升级，后台仍有旧版本进程在运行，或系统 PATH 指向了另一份旧安装。\n' +
+      '处理办法：先关闭所有 CodeAgent 窗口和命令行进程，在终端运行 codeagent --version 核对版本一致后，点「重新启动模型通道」重试。';
+  }
+  const finalStderrLines = Array.isArray(report?.stderrPreview) ? report.stderrPreview : [];
+  const rejectedFlags = Array.isArray(report?.omittedFlags) ? report.omittedFlags.filter(Boolean) : [];
+  const finalUnknownOpt = finalStderrLines.some(line => /unknown (?:option|argument|flag)|unrecognized (?:option|argument|flag)|unexpected argument|invalid option/i.test(String(line || '')));
+  const unknownOptionHit = !crash && code === 'SIGNER_INIT_NO_STAMP' && report?.logExists === false
+    && (finalUnknownOpt || (report?.minimalArgsFallback === true && rejectedFlags.length > 0 && !finalStderrLines.length));
+  if (unknownOptionHit) {
+    const flagNote = rejectedFlags.length ? `（被拒绝的参数：${rejectedFlags.join('、')}）` : '';
+    return `公司模型暂时用不了：CodeAgent ${version || ''} 不接受签名初始化使用的命令行参数${flagNote}，未生成签名日志。\n` + earlyExit +
+      '处理办法：先点「重新启动模型通道」重试一次；若刚升级过 CodeAgent 仍失败，请先升级到最新 HUB-H 版本，或在命令行执行一次 codeagent 确认可正常对话后点「一键反馈」附带诊断。';
+  }
   const accountSuspect = !crash && !!(report?.cliStarted && report.stoppedBy === 'exit' && Number.isInteger(report.cliExitCode)
     && report.cliExitCode !== 0 && report.logExists === false);
   const accountHint = crash ? `CodeAgent 程序自己崩溃了（${crash}），这不是账号问题。常见原因：CodeAgent 程序文件损坏或版本与本机不兼容、安全软件拦截了它、内存不足。\n`
@@ -563,7 +578,7 @@ export function signerInitFailureMessage(code, { version, timeoutMs, detail, rep
       ? '处理办法：先点「一键升级」重装最新版 CodeAgent，再点「重新启动模型通道」；仍然崩溃就在命令行里运行一次 codeagent 看能否正常打开，打不开请卸载后重装，还不行点「一键反馈」附带诊断。'
       : accountSuspect
       ? '处理办法：先点「个人账号重新登录」用自己的 W3 账号登录，登录成功后点「重新启动模型通道」，再新建会话；还不行点「问问 Agent」看日志。'
-      : '处理办法：确认 CodeAgent 已安装、已登录，在命令行里能正常对话；然后到 Token 页「部门 API」点任一工具的「设置」，选「公司模型」后点「重新启动模型通道」再试一次。');
+      : '处理办法：确认 CodeAgent 已安装、已登录，在命令行里能正常对话且 /model 有可用模型，安全软件未拦截安装目录下的 temp\\codeagent；然后到 Token 页「部门 API」点任一工具的「设置」，选「公司模型」后点「重新启动模型通道」再试一次。');
 }
 
 // Windows 进程崩溃码（NTSTATUS，有符号 32 位或无符号写法都认）→「退出码 X = 0x… 名称」；不是崩溃码返回空串。
@@ -875,8 +890,8 @@ function hubModule(name) {
 }
 const readConfiguredModels = configDir => (configDir ? hubModule('../codeagent-models.js')?.configuredModels?.(configDir) : null) || null;
 const readCatalogCache = dataDir => hubModule('./model-catalog.cjs')?.readCache?.(dataDir) || null;
-/** -> { models: [up to 2 model ids], source: category of the first }. Never throws. */
-export function stampProbeModels(profile, { dataDir = '', readConfigured = readConfiguredModels, readCatalog = readCatalogCache } = {}) {
+/** -> { models: [up to limit model ids], source: category of the first }. Never throws. */
+function collectStampProbeModels(profile, { dataDir = '', readConfigured = readConfiguredModels, readCatalog = readCatalogCache, limit = 2 } = {}) {
   const out = [];
   let source = '';
   const add = (id, from) => {
@@ -897,7 +912,10 @@ export function stampProbeModels(profile, { dataDir = '', readConfigured = readC
   try { cache = dataDir ? readCatalog(dataDir) : null; } catch { cache = null; }
   for (const m of cache?.accounts?.personal?.models || []) add(m?.menuId || m?.id, 'hub:model-catalog');
   add(STAMP_PROBE_DEFAULT_MODEL, 'hub:default');
-  return { models: out.slice(0, 2), source };
+  return { models: out.slice(0, limit), source };
+}
+export function stampProbeModels(profile, options = {}) {
+  return collectStampProbeModels(profile, { ...options, limit: 2 });
 }
 
 // 下次探测开始前尽力清理上次因 Windows 原生库映射未能在退出前删掉的 <版本>.rejected-<时间戳>-<8位hex> 目录：
@@ -1071,14 +1089,16 @@ export async function loadSigner(profile, { workDir, timeoutMs = SIGNER_INIT_TIM
     const workRoot = join(workDir, 'first-init');
     await mkdir(workRoot, { recursive: true });
     let result;
-    const probeModels = stampProbeModels(profile, { dataDir: dirname(workDir), ...(modelReaders || {}) });
+    const probeModels = collectStampProbeModels(profile, { dataDir: dirname(workDir), ...(modelReaders || {}), limit: 4 });
+    const extraModels = probeModels.models.slice(2);
     const fallbackFfi = native ? await findReusableKoffi(workDir, { requirePe: false }) : '';
     const installTempBefore = native ? await snapshotInstallTemp(profile.codeagentDir) : null;
     const runProbe = async left => {
       try {
         return await stampProbe({ cliExe: cliPath.codeagentCliFile(profile.codeagentDir), configDir: configDirOf(profile.personalCredential),
           expectedVersion: profile.codeagentVersion, workRoot, timeoutMs: left, model: probeModels.models[0] || '',
-          fallbackModel: probeModels.models[1] || '', ...(native ? { nativeRuntimeDir: runtimeDir } : {}),
+          fallbackModel: probeModels.models[1] || '', ...(extraModels.length ? { extraModels } : {}),
+          ...(native ? { nativeRuntimeDir: runtimeDir } : {}),
           ...(fallbackFfi ? { fallbackFfi } : {}), ...(installTempBefore ? { installTempBefore } : {}) });
       } catch (error) {
         const code = /^[A-Z0-9_]{1,40}$/.test(error?.code || '') ? error.code : 'unknown';

@@ -5,7 +5,7 @@ const path = require('node:path');
 const { createInterface } = require('node:readline');
 const { setImmediate: yieldLoop } = require('node:timers/promises');
 const { sameAccount, sameStrict, valid } = require('../self-distill/self-ids');
-const { ignoreMatcher } = require('./data');
+const { ignoreMatcher, effectiveFilterMode } = require('./data');
 const { cleanSeedName } = require('./identity');
 const { isAutoReply, TITLE } = require('../avatar/rules');
 const DAY = 86400000, ZONE = 8 * 3600000;
@@ -143,7 +143,7 @@ function bodyOf(t, isText, ct) {
     return '';  // 第 1 轮审查：图片、文件等只计数，不占材料（纯图片的伙伴不发起调用）
   }
   if (/^\s*(?:>|引用|转发|「.{0,40}」\s*\n)/.test(t)) return '';
-  return maskSecrets(t.replace(/https?:\/\/\S+/gi, '[链接]')).replace(/\s+/g, ' ');
+  return maskSecrets(t).replace(/\s+/g, ' ');
 }
 const MATERIAL_CHARS = 15000, MATERIAL_LINES = 1200, LINE_CHARS = 160, SEG_GAP = 1800000, SEG_LINES = 12;
 const clock = t => { const s = new Date(t + ZONE).toISOString(); return s.slice(5, 7) + s.slice(8, 10) + ' ' + s.slice(11, 16); };
@@ -228,14 +228,25 @@ function counter(items) {
   };
 }
 
-// 哪些私聊不能读：名字是人事、服务号、机器人之类 → 'name'；在忽略名单里 → 'ignored'；可以读 → ''。
+// 哪些私聊不能读：名字是人事、服务号、机器人之类 → 'name'；未在监控范围内或命中忽略名单 → 'ignored'；可以读 → ''。
 // 统计、单独补档、展示旧结果都用这一个判断。
 function exclusion(settings) {
   const ignore = ignoreMatcher(settings);
+  const mode = effectiveFilterMode(settings);
   return ({ id, name = '', alias = '', group = false }) => {
     if (!group && (privateName(name) || privateName(alias) || privateName(id))) return 'name'; // 群名里带「助手」「机器人」的照常看
-    if (ignore?.({ id, name }) || ignore?.({ id, name: alias }) ||
-        settings.ignoreConversations?.some(c => c?.id && (sameAccount(id, c.id) || sameAccount(c.id, id)))) return 'ignored';
+    if (mode === 'whitelist') {
+      if (settings?.collectGroups === false && group) return 'ignored';
+      const byName = !ignore?.({ id, name, group });
+      const byAlias = !!alias && !ignore?.({ id, name: alias, group });
+      const byAllowAccount = !group && settings?.allowConversations?.some(c => c?.id && (sameAccount(id, c.id) || sameAccount(c.id, id)));
+      return (byName || byAlias || byAllowAccount) ? '' : 'ignored';
+    }
+    if (mode === 'all') {
+      return ignore?.({ id, name, group }) ? 'ignored' : '';
+    }
+    if (ignore?.({ id, name, group }) || ignore?.({ id, name: alias, group }) ||
+        settings?.ignoreConversations?.some(c => c?.id && (sameAccount(id, c.id) || sameAccount(c.id, id)))) return 'ignored';
     return '';
   };
 }

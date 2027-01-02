@@ -181,8 +181,13 @@ async function parseProviderTranscript(args = {}, deps) {
         // ACP 卡片没连上（启动取消、超时、断开）：照样显示 Hub 已存的卡片历史（新会话就是空的），原因由输入框状态行说，
         // 不在卡片区报「加载历史失败：ACP 连接已关闭」。
         if (session?.runtimeBackend === 'acp' && typeof nativeCodex.readTranscript === 'function') {
+          const parseOpts = { limit: 50, fromTail: true, ...(opts || {}) };
           let turns = [];
-          try { turns = nativeCodex.readTranscript({ limit: 50, fromTail: true, ...opts, toolPreviews: true }) || []; } catch (_) { turns = []; }
+          try { turns = nativeCodex.readTranscript({ ...parseOpts, toolPreviews: true }) || []; } catch (_) { turns = []; }
+          if (isDshBranchView(session, opts)) {
+            try { turns = await withInheritedBranchTurns(args, deps, session, turns, parseOpts, session?.transcriptPath || null); }
+            catch (_) { /* 保留子分支已读取的本地记录 */ }
+          }
           return { turns, transcriptPath: null, source: 'acp', error: null, connectionError: error.message };
         }
         const sid=session?.codexSid || nativeCodex.runtime?.threadId;

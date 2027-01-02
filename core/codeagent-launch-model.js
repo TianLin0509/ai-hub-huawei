@@ -60,6 +60,13 @@ function chooseLaunchModel({ models, authoritative, singleModelReliable = false,
     const hit = last && list.find(m => eq(m, last));
     if (remembered && (!hit || eq(remembered, hit) || currentNewer)) return { open: false, reason: 'cli-remembered', model: remembered };
     if (hit) return { open: true, model: hit, reason: 'last-choice' };
+    // 旧构建戳模型（如 deepseek-v4.1-flash-1017）下线后，清单里已有同规格继任者（如 deepseek-v4.1-flash-1214）时自动跟随刷新，避免继续停在已下线的旧模型。
+    const { findRetiredBuildSuccessor } = require('./model-name-match');
+    const ordered = currentNewer ? [current, last] : [last, current];
+    for (const stale of ordered) {
+      const successor = stale ? findRetiredBuildSuccessor(stale, list) : '';
+      if (successor) return { open: true, model: successor, reason: 'retired-successor' };
+    }
     return { open: true, model: first, reason: 'first-of-many' };
   }
   return { open: true, model: first, reason: 'unknown-list' };
@@ -92,8 +99,14 @@ function hubDefaultModel(config, { models, authoritative, blocked = null } = {})
   const bare = String(saved).replace(/^(?:w3|built-in|builtin)\//i, '');
   const hit = list.find(m => eq(m, saved)) || list.find(m => eq(m, bare)) || list.find(m => eq(m, bare + '-Auto'));
   // 这个号用它报过「模型不存在」（界面已置灰，Codex 审查 P2-4）：不套，回到账号默认。
-  if (hit && blocked && typeof blocked.has === 'function' && blocked.has(hit.toLowerCase())) return { model: '', reason: 'unavailable', saved };
-  return hit ? { model: hit, reason: 'applied', saved } : { model: '', reason: 'not-in-list', saved };
+  const isBlocked = m => !!(m && blocked && typeof blocked.has === 'function' && blocked.has(String(m).toLowerCase()));
+  if (hit) return isBlocked(hit) ? { model: '', reason: 'unavailable', saved } : { model: hit, reason: 'applied', saved };
+  // 保存的默认模型带构建/日期戳且已下线（如 deepseek-v4.1-flash-1017 → deepseek-v4.1-flash-1214，内源 #3577）：
+  // 权威清单中存在唯一同规格可用继任者时自动跟随新版本，不继续停在已下线的旧模型。
+  const usable = list.filter(m => !isBlocked(m));
+  const upgraded = require('./model-name-match').findRetiredBuildSuccessor(bare, usable);
+  if (upgraded) return { model: upgraded, reason: 'upgraded', saved };
+  return { model: '', reason: 'not-in-list', saved };
 }
 
 module.exports = { FILE, explicitModel, lastModel, lastEntry, rememberModel, chooseLaunchModel, recheckLaunchChoice, hubDefaultModel };

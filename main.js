@@ -2592,6 +2592,8 @@ sessionManager.onSessionClosed = (sessionId, meetingId, exitInfo) => {
   try { cliReadyDetector.cleanup(sessionId); } catch {}
   // 渲染层要靠 requested 分辨“用户删/重启/迁移”和“CLI 自己崩了”；
   // 后者不该把会话连同输入框一起抹掉，而要留一张断开卡片 + 重连入口。
+  // 非迁移关闭发往渲染层的 session-closed（用户关闭/自然退出非可恢复会话）登记为已合法离表，避免触发残缺快照护栏死锁（#3560）。
+  if (!isWorkspaceMigration) sessionManager.markSessionClosed?.(sessionId);
   sendToRenderer('session-closed', {
     sessionId,
     exitInfo: exitInfo || null,
@@ -3032,6 +3034,7 @@ try {
     getTeams: () => global.__teamService?.listTeams?.() || [],
     // 一键续跑候选（2-2）：进「续跑」组，不再算卡住嫌疑。resumeCandidates 在后面才建好，取数时再读。
     getResume: () => resumeCandidates?.service?.list() || [],
+    getMeetings: () => meetingManager.getAllMeetings(),
     isAgentTurnActive: id => sessionManager.isAgentTurnActive(id),
     isReportedRunning: progressCards?.isRunning ? s => progressCards.isRunning(s) : null,
     // 会话条目上实时记的终端输出时间（getAllSessions 的信息里没有它）。
@@ -4234,6 +4237,7 @@ try {
       onMeetingChanged: (detail = {}) => { sendToRenderer('company-assistant:meeting-changed', detail); },
       // 手机对话（2026-10-18，core/company-assistant/phone.js 与 hub-tools.js）：助理用这些看会话、推进会话、卡住时替用户按键。
       getAllSessions: () => sessionManager.getAllSessions(),
+      getMeetings: () => meetingManager.getAllMeetings(),
       listKnownSessions: () => lastPersistedSessions.map(meta => ({ ...meta, id: meta.hubId || meta.id })),
       runningOverview: options => runningOverview?.get(options) || null,
       readTerminalScreen: id => {
@@ -4881,12 +4885,12 @@ if (require('./core/distribution').featureEnabled('leadTeam')) try {
       return true;
     },
   });
-  // 成员危险动作硬拦（2026-11-28 移植）：成员启动时叠加文件里挂上守卫 hook（和「只允许改工作目录内的文件」同一个入口），
-  // hook 经 /api/member-guard 问这里；负责人用 hub-team pass 放行。
+  // 成员权限模式默认开放全部权限（'open'），避免正常群聊/组队成员被频繁拦停；用户在设置或新建群聊中
+  // 手动开启「安全模式」（'safe'）后，才启用危险动作硬拦（含命令替换递归防绕过）与负责人 pass 放行。
   const memberGuardModule = require('./main/team/member-guard');
   global.__memberGuard = memberGuardModule.createMemberGuard({ getTeamService: () => global.__teamService,
     getSession: id => sessionManager.getSession(id), hubDataDir: getHubDataDir(), isolated: isIsolatedHub(), getConfig: getHubConfig, logger: console,
-    getMeeting: id => meetingManager.getMeeting(id) });
+    getMeeting: id => meetingManager.getMeeting(id), defaultPermissionMode: 'open' });
   global.__teamService.setMemberGuard?.(global.__memberGuard);
   // 卡片成员（组队、群聊的 CodeAgent 成员，每人一个 serve）：serve 的工具权限请求在进程内交守卫判定（core/member-card-gate.js）。
   sessionManager.memberCardChecker = request => global.__memberGuard.checkCard(request);

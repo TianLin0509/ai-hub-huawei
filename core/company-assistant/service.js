@@ -28,7 +28,7 @@ const GATEWAY_REJECT = /proxy\s*failed|sign\/nonce\/timestamp/i;
 // 写类子命令（发送、撤回、增删改、入群退群、上传）：失败后不重放，防重复生效。
 const WRITE_SUB = /^(?:send|recall|revoke|add|remove|delete|del|create|update|modify|set|upload|join|leave|kick|invite|reply|forward)/i;
 const { noticeBus } = require('./notice-bus');
-const { PhoneChannel, DEFAULT_PHONE, PHONE_NOTE, validateExtraIds } = require('./phone');
+const { PhoneChannel, DEFAULT_PHONE, PHONE_NOTE, validateExtraIds, normalizePollIntervalSec } = require('./phone');
 const { HubTools } = require('./hub-tools');
 const { PptLibrary } = require('./ppt-library');
 const { RoomBooking } = require('./rooms');
@@ -94,7 +94,12 @@ const DEFAULT_SETTINGS = Object.freeze({
   watchGroups: [], keywords: [], myName: '', workdays: [1, 2, 3, 4, 5], cliPath: '', email: '', emailFrom: '', chips: [], phone: DEFAULT_PHONE,
   lookbackHours: 36, maxConversations: 0, answerStyle: 'guided', answerEffort: '', dataRoot: '',
   workDir: '', // 「我的工作目录」（2026-11-19）：空 = 自动取最近一次新建会话用过的目录
+  // 会话监控筛选（#3600/#3374）：默认 'all' 全量收取、零惊吓不漏消息；旧配置 ignoreConversations/ignoreKeywords 自动承接为 'blacklist'。
+  filterMode: 'all',
+  allowConversations: [], allowKeywords: [],
   ignoreConversations: [], ignoreKeywords: [], // 汇总时忽略的群和联系人（Issue #2）：默认空，不改默认行为
+  // 温和轮询下限（#3541）：WeLink CLI 请求最小间隔（秒），默认 3 秒保持现网行为，可调高至 30 秒降低限流风险。
+  pollIntervalMinSec: 3,
   // 每日 AI 简报一个开关，默认关（2026-12-10）：打开助理多为聊天，由用户在设置里自己打开才定时请 AI 整理。
   // 关着时定时只排按规则的清单（不调模型、不发「今日简报」通知），提问用的「今天摘要」照常；本人点「重新整理」照常可用。
   // 2026-12-12：定时复核改由上面的 aiReview 一个开关管（复核只走接口后，「会拉起助理会话」这条默认关的理由不再成立）。
@@ -313,7 +318,10 @@ class CompanyAssistant {
     // 助理开关（R66 审查 P2-1）：main.js 冷启动时助理关着就置 true；start() 置 false。没 start 过也按这个值守住预开、起会话。
     this.paused = false;
     this.refreshing = null;
+    this.refreshRateLimitStreak = 0;
+    this.refreshBackoffUntil = 0;
     this.loginFlow = null;
+    try { const minSec = Number(this.settings().pollIntervalMinSec); if (Number.isFinite(minSec) && minSec > 3) this.welinkGate?.setMinIntervalMs?.(minSec * 1000); } catch { /* 沿用默认 3 秒 */ }
     this.timers = [];
     this.collector = null; // 收答器：有活才转（包1#E）
     this.tools = deps.noTools ? null : new HubTools(this, deps);
@@ -398,7 +406,17 @@ class CompanyAssistant {
     fs.writeFileSync(tmp, JSON.stringify(value, null, 1), 'utf8');
     fs.renameSync(tmp, this.file(name));
   }
-  settings() { const s = this.read('settings.json', {}); return { ...DEFAULT_SETTINGS, ...s }; }
+  settings() {
+    const raw = this.read('settings.json', {});
+    const merged = { ...DEFAULT_SETTINGS, ...raw };
+    // 旧配置无缝迁移：没写过 filterMode 但已经配了 ignoreConversations / ignoreKeywords → 自动承接为 blacklist。
+    if (!raw || !('filterMode' in raw) || !D.FILTER_MODES.includes(raw.filterMode)) {
+      const hasLegacyIgnore = (Array.isArray(merged.ignoreConversations) && merged.ignoreConversations.length > 0)
+        || (Array.isArray(merged.ignoreKeywords) && merged.ignoreKeywords.length > 0);
+      merged.filterMode = hasLegacyIgnore ? 'blacklist' : 'all';
+    }
+    return merged;
+  }
   // 会议页要一并列出的其他目录（2026-11-19）：默认目录、设置里的自定义目录、上次启用的目录、以前用过的目录。
   // 设置文件始终在默认目录里；读不到就只看默认目录。
   meetingRootCandidates() {
@@ -437,17 +455,34 @@ class CompanyAssistant {
     if (hhmm(patch.summaryTime)) next.summaryTime = hhmm(patch.summaryTime);
     if ('lookbackHours' in patch && LOOKBACK_CHOICES.includes(Number(patch.lookbackHours))) next.lookbackHours = Number(patch.lookbackHours);
     if ('maxConversations' in patch && Number.isFinite(Number(patch.maxConversations))) next.maxConversations = Math.max(0, Math.min(CONVERSATION_LIMIT, Math.round(Number(patch.maxConversations))));
-    for (const [k, lo, hi] of [['waitHours', 1, 24], ['prepMinutes', 5, 60], ['maxPerHour', 1, 10], ['refreshMinutes', 5, 60]]) {
+    for (const [k, lo, hi] of [['waitHours', 1, 24], ['prepMinutes', 5, 60], ['maxPerHour', 1, 10], ['refreshMinutes', 5, 60], ['pollIntervalMinSec', 3, 30]]) {
       if (k in patch && Number.isFinite(Number(patch[k]))) next[k] = Math.min(hi, Math.max(lo, Math.round(Number(patch[k]))));
     }
     if (Array.isArray(patch.watchGroups)) next.watchGroups = patch.watchGroups.filter(g => g && g.id).slice(0, 20).map(g => ({ id: String(g.id), name: String(g.name || g.id).slice(0, 60) }));
-    if ('ignoreConversations' in patch) {
-      if (!Array.isArray(patch.ignoreConversations)) throw new Error('忽略的群和联系人格式不对，请重新勾选');
+    const normConvList = (raw, label) => {
+      if (!Array.isArray(raw)) throw new Error(`${label}格式不对，请重新勾选`);
       const seen = new Set();
-      next.ignoreConversations = patch.ignoreConversations.filter(c => c && String(c.id ?? '').trim() && !seen.has(String(c.id).trim()) && seen.add(String(c.id).trim()))
+      return raw.filter(c => c && String(c.id ?? '').trim() && !seen.has(String(c.id).trim()) && seen.add(String(c.id).trim()))
         .slice(0, 200).map(c => ({ id: String(c.id).trim().slice(0, 120), name: String(c.name || c.id).slice(0, 60), group: !!c.group }));
+    };
+    const normKeywords = raw => [...new Set((Array.isArray(raw) ? raw : String(raw || '').split(/[,，、;；\n]+/)).map(w => String(w).trim().slice(0, 30)).filter(Boolean))]
+      .filter((w, i, all) => all.findIndex(x => x.toLowerCase() === w.toLowerCase()) === i).slice(0, 20);
+    if ('filterMode' in patch) {
+      if (!D.FILTER_MODES.includes(patch.filterMode)) throw new Error('消息筛选模式只能选全部会话、白名单或黑名单');
+      next.filterMode = patch.filterMode;
     }
-    if ('ignoreKeywords' in patch) next.ignoreKeywords = [...new Set((Array.isArray(patch.ignoreKeywords) ? patch.ignoreKeywords : String(patch.ignoreKeywords || '').split(/[,，、;；\n]+/)).map(w => String(w).trim().slice(0, 30)).filter(Boolean))].filter((w, i, all) => all.findIndex(x => x.toLowerCase() === w.toLowerCase()) === i).slice(0, 20);
+    if ('allowConversations' in patch) next.allowConversations = normConvList(patch.allowConversations, '白名单的群和联系人');
+    if ('allowKeywords' in patch) next.allowKeywords = normKeywords(patch.allowKeywords);
+    if ('ignoreConversations' in patch) next.ignoreConversations = normConvList(patch.ignoreConversations, '忽略的群和联系人');
+    if ('ignoreKeywords' in patch) next.ignoreKeywords = normKeywords(patch.ignoreKeywords);
+    // 兼容老调用方/旧接口：未显式传 filterMode、只传了 ignoreConversations/ignoreKeywords 且非空时，自动承接为 blacklist。
+    if (!('filterMode' in patch) && ('ignoreConversations' in patch || 'ignoreKeywords' in patch) && next.filterMode === 'all'
+        && ((next.ignoreConversations && next.ignoreConversations.length > 0) || (next.ignoreKeywords && next.ignoreKeywords.length > 0))) {
+      next.filterMode = 'blacklist';
+    }
+    if (next.filterMode === 'whitelist' && !(next.allowConversations && next.allowConversations.length) && !(next.allowKeywords && next.allowKeywords.length)) {
+      throw new Error('白名单模式下请至少勾选/添加 1 个群或联系人，或填写名称关键词；如需收取全部会话，请先切回「全部会话」');
+    }
     if ('keywords' in patch) next.keywords = (Array.isArray(patch.keywords) ? patch.keywords : String(patch.keywords || '').split(/[,，、\s]+/)).map(w => String(w).trim()).filter(Boolean).slice(0, 30);
     if (Array.isArray(patch.workdays)) next.workdays = [...new Set(patch.workdays.map(Number).filter(d => Number.isInteger(d) && d >= 0 && d <= 6))];
     if ('myName' in patch) {
@@ -497,6 +532,11 @@ class CompanyAssistant {
       for (const k of ['pushWatched', 'pushStuck', 'botFallback']) if (k in q) np[k] = !!q[k];
       // 回答风格：只有选了「完整」才记；选回简洁就删掉这个字段，和从没改过时一模一样。
       if ('style' in q) { if (q.style === 'full') np.style = 'full'; else delete np.style; }
+      // 手机群轮询间隔下限（#3541）：0（自动）时不写多余字段，保持老用户 settings.json 干净。
+      if ('pollIntervalSec' in q) {
+        const sec = normalizePollIntervalSec(q.pollIntervalSec);
+        if (sec > 0) np.pollIntervalSec = sec; else delete np.pollIntervalSec;
+      }
       // 接通方式：选了私聊助理才记 'bot'；改回专用群就删掉这个字段，设置内容和从没用过私聊助理时一模一样。
       if (q.transport === 'bot') {
         // 初次使用默认仅私聊；老版私聊默认曾是离线切群，切换方式或重新扫码时保留原选择。
@@ -569,12 +609,14 @@ class CompanyAssistant {
       if ('schedule' in patch.rooms) next.rooms.schedule = patch.rooms.schedule ? { ...patch.rooms.schedule } : undefined;
     }
     this.write('settings.json', next);
+    if ('pollIntervalMinSec' in patch) this.welinkGate?.setMinIntervalMs?.(next.pollIntervalMinSec * 1000);
     if (patch.phone && typeof patch.phone === 'object') this.phone?.sync?.(); // 包1#F：开关手机对话时建/停手机定时器
     if (patch.phone && typeof patch.phone === 'object' && 'groupAccess' in patch.phone) {
       this.bot?.syncGroupAccess?.(next.phone?.groupAccess || null);
     }
-    // 改了忽略名单（Issue #2）：给助理会话读的今天数据立刻按新名单重写，不等下一轮取数。
-    if ('ignoreConversations' in patch || 'ignoreKeywords' in patch) {
+    // 改了筛选/收集设置（Issue #2 / #3600）：给助理会话读的今天数据立刻按新名单重写，不等下一轮取数。
+    if ('filterMode' in patch || 'allowConversations' in patch || 'allowKeywords' in patch
+        || 'ignoreConversations' in patch || 'ignoreKeywords' in patch || 'collectGroups' in patch || 'collectMeetings' in patch) {
       this.visibleSnapshot = null;
       const snap = this.snapshot();
       if (snap?.login?.ok) try { fs.mkdirSync(path.join(this.workspace, 'data'), { recursive: true }); fs.writeFileSync(path.join(this.workspace, 'data', 'today.json'), JSON.stringify(this.agentSnapshot(snap), null, 1), 'utf8'); } catch { /* 下次取数再写 */ }
@@ -868,7 +910,7 @@ class CompanyAssistant {
         if (login.ok) {
           // 令牌有效可能是扫码前的旧登录：真实查询成功才收起扫码面板，没成功就等登录命令结束再核对。
           const query = ['im', 'query-recent-conversation', '--count', '1'];
-          try { if (!signedQueryOk(await this.welinkGate.runDuringLogin(query, () => exec(query, { cli, timeoutMs: 10000 })))) return; } catch { return; }
+          try { if (!signedQueryOk(await this.welinkGate.runDuringLogin(query, () => exec(query, { cli, timeoutMs: 10000, credLock: false })))) return; } catch { return; }
           if (this.loginFlow?.state !== 'waiting') return;
           if (this.loginStop) { this.loginStop._verifiedOnline = true; this.loginStop.abort(); }
           if (this.loginDone) {
@@ -935,6 +977,12 @@ class CompanyAssistant {
     if (this.deps.toolDiscovery?.has?.('welink')) void this.deps.toolDiscovery.list('welink', { force: true }).catch(() => {});
     void this.refresh({ force: true }).then(() => { const b = this.brief(); if (!b || b.by === 'none') return this.generateBrief({ background: true }); }).catch(() => {});
     return { ok: true, path: exe };
+  }
+  // 提供跨进程凭据续期锁目标配置：测试注入 welinkRun 时严格隔离在测试目录内，不触碰真实用户目录。
+  credLockOptions() {
+    if (this.deps.credLock !== undefined) return this.deps.credLock;
+    if (this.deps.welinkRun) return { lockDir: this.dir, primaryCredFile: '', peerCredFiles: [], initialJitter: false, jitterMinMs: 0, jitterMaxMs: 0 };
+    try { return require('./welink-home').credLockTarget(); } catch { return { lockDir: this.dir, primaryCredFile: '', peerCredFiles: [] }; }
   }
   rawWelink(args, opts = {}) {
     return this.welinkGate.run(args, async () => {
@@ -1480,7 +1528,7 @@ class CompanyAssistant {
     if (open || this.pageOpen() || this.phone.active() || this.archiveWantsLogin(now)) await this.auth.check();
     this.phone.sync(); // 兜底：私聊助理凭据变化等没经设置的开关，最迟 1 分钟跟上
     const last = this.snapshot(day);
-    if (open && (!last || now - (last.at || 0) >= gap)) await this.refresh().catch(() => {});
+    if (open && now >= (this.refreshBackoffUntil || 0) && (!last || now - (last.at || 0) >= gap)) await this.refresh().catch(() => {});
     if (!this.deps.noArchive) this.archive.maybeRun();
     const brief = this.brief(day);
     // 没登录时生成的是空简报（提示扫码），之后每 10 分钟再试一次。
@@ -1776,8 +1824,17 @@ class CompanyAssistant {
       // 给数字分身共用：刚取过的会话列表和刚读过的会话，几十秒内不再各查一遍（分身每轮会先并入这份快照）。
       if (round?.recentRaw && snap.login?.uid) this.sharedReads = { owner: snap.login.uid, listAt: round.recentAt, listRaw: round.recentRaw, readAt: round.readAt || new Map() };
     }
-    // 给助理会话读的同一份数据（只留在本机）。
-    if (!keepPrior) try { fs.mkdirSync(path.join(this.workspace, 'data'), { recursive: true }); fs.writeFileSync(path.join(this.workspace, 'data', 'today.json'), JSON.stringify(this.agentSnapshot(snap), null, 1), 'utf8'); } catch { /* 下次再写 */ }
+    // 给助理会话读的同一份数据（只留在本机，按当前白/黑名单过滤）。
+    if (!keepPrior) try { fs.mkdirSync(path.join(this.workspace, 'data'), { recursive: true }); fs.writeFileSync(path.join(this.workspace, 'data', 'today.json'), JSON.stringify(this.agentSnapshot(D.withoutIgnored(snap, s)), null, 1), 'utf8'); } catch { /* 下次再写 */ }
+    // 遇 429 限流自动逐级退避（2 → 5 → 10 分钟），降低后续定时轮询再次撞限流的概率；手动刷新不受退避阻塞。
+    if (snap.scope?.rateLimited && !snap.scope?.loginLost) {
+      this.refreshRateLimitStreak = (this.refreshRateLimitStreak || 0) + 1;
+      const backoffLadder = [120000, 300000, 600000];
+      this.refreshBackoffUntil = this.now() + backoffLadder[Math.min(this.refreshRateLimitStreak - 1, backoffLadder.length - 1)];
+    } else if (snap.login?.ok && !snap.scope?.rateLimited) {
+      this.refreshRateLimitStreak = 0;
+      this.refreshBackoffUntil = 0;
+    }
     this.pruneFiles();
     return snap;
   }
@@ -1833,8 +1890,31 @@ class CompanyAssistant {
     for (const c of snap.conversations) directory.set(c.id, { ...c, seenAt: now });
     // Map.set 不会移动已有 key；必须先放本轮最近会话，再补历史，限额才不会截掉新活跃会话。
     for (const c of remembered) if (!directory.has(c.id)) directory.set(c.id, c);
+    // 白名单模式下，用户手动录入或历史目录中已有的白名单会话即使暂未出现在本轮最近目录，
+    // 也必须纳入 recentIds 参与后台刷新；私聊 ID 按大小写归一防重复条目（手机专用群除外，P1-5）。
+    const filterMode = D.effectiveFilterMode(s);
+    if (filterMode === 'whitelist' && Array.isArray(s.allowConversations)) {
+      const p2pKeyByLower = new Map();
+      for (const [k, v] of directory.entries()) {
+        if (!v?.group) p2pKeyByLower.set(String(k).toLowerCase(), k);
+      }
+      for (const c of s.allowConversations) {
+        const cid = String(c?.id || '').trim();
+        if (!cid || cid === phoneGroup) continue;
+        const existingId = directory.has(cid)
+          ? cid
+          : (!c?.group ? (p2pKeyByLower.get(cid.toLowerCase()) || null) : null);
+        if (existingId) {
+          recentIds.add(existingId);
+          continue;
+        }
+        directory.set(cid, { id: cid, name: c.name || cid, group: !!c.group, seenAt: now, manualAllow: true });
+        if (!c?.group) p2pKeyByLower.set(cid.toLowerCase(), cid);
+        recentIds.add(cid);
+      }
+    }
     snap.conversations = [...directory.values()];
-    // 汇总时忽略的群和联系人（Issue #2）：和手机专用群一样不取消息，也不留缓存；取消忽略后下一轮按回看时间重新取。
+    // 汇总筛选（Issue #2 + #3600 白/黑名单）：未在监控范围的会话不取消息、不留缓存；调整设置后下一轮按回看时间补取。
     const ignored = D.ignoreMatcher(s) || (() => false);
     let list = snap.conversations.filter(c => c.id !== phoneGroup && !ignored(c) && (!options.background || recentIds.has(c.id))); // 手机对话的专用群不进简报
     const limited = s.maxConversations > 0 && list.length > s.maxConversations;
@@ -2007,7 +2087,8 @@ class CompanyAssistant {
     }
     this.assertCollectionIdentity(snap);
     if (options.persistCache !== false) {
-      this.write('conversation-catalog.json', { identity: me, conversations: snap.conversations });
+      const persistCatalog = snap.conversations.filter(c => !(c.manualAllow && !(snap.messages[c.id]?.length)));
+      this.write('conversation-catalog.json', { identity: me, conversations: persistCatalog });
       this.write('message-cache.json', next);
     }
     const all = Object.values(snap.messages);
@@ -2015,7 +2096,7 @@ class CompanyAssistant {
     const transientFailure = c => c.failureCount > 0 && c.failureCount < 3 && ['query-failed', 'invalid-shape', 'cached'].includes(c.reason);
     snap.scope = { lookbackHours: s.lookbackHours, since: cutoff, listed, known: snap.conversations.length, fetched, completed: complete.size, rateLimited, loginLost,
       mode: options.background ? fullCheck ? 'full-check' : 'incremental' : 'query', lastFullCheckAt: next.lastFullCheckAt, queryFallback,
-      identityMissing, retained: retained.length, ignored: snap.conversations.filter(c => c.id !== phoneGroup && ignored(c)).length, groupsOff: s.collectGroups === false,
+      identityMissing, retained: retained.length, filterMode, ignored: snap.conversations.filter(c => c.id !== phoneGroup && ignored(c)).length, groupsOff: s.collectGroups === false,
       realtime: coverage.filter(c => c.dataSource === 'realtime').length, fromCache: coverage.filter(c => c.dataSource === 'cache').length,
       ...(options.background ? { changed: changed.length, comparedOrder, pinnedHead: orderChanges.pinnedHead, pinnedRequests, rotationSelected: rotation.length, fullCheckPending: next.fullCheckPending.length, priorityPending: next.priorityDeferred.length } : {}),
       ...(options.background ? { retrying: activeCoverage.filter(transientFailure).length } : {}),
@@ -2194,8 +2275,11 @@ class CompanyAssistant {
     finally { this.briefStarting.delete(day); }
   }
   async generateBriefNow({ force, background, organize = true, now, day, s }) {
-    const snap = await this.refresh({ force });
+    const rawSnap = await this.refresh({ force });
     if (background && (this.paused || this.closed)) return this.brief(day); // 取数期间关了助理：不再整理
+    const latestSettings = this.settings();
+    const snap = D.withoutIgnored(rawSnap, latestSettings);
+    s = latestSettings;
     if (!snap.login?.ok) {
       const note = snap.login?.reason === 'missing' ? '这台电脑上没找到 welink-cli，装好后再生成。'
         : snap.login?.reason === 'expired' ? 'WeLink 没登录或登录过期：点上方「扫码登录」，登录后会自动生成。'
@@ -4441,9 +4525,13 @@ class CompanyAssistant {
     const cached = uid ? Identity.readCachedEntries(this.dir, uid) : {};
     const conversations = this.decorateConversations((snap?.conversations || []).slice(0, CONVERSATION_LIMIT), cached);
     const byId = new Map(conversations.map(c => [c.id, c.name]));
-    const s = Array.isArray(s0.ignoreConversations) && s0.ignoreConversations.length
-      ? { ...s0, ignoreConversations: this.decorateConversations(s0.ignoreConversations, cached) }
-      : s0;
+    let s = s0;
+    if (Array.isArray(s0.ignoreConversations) && s0.ignoreConversations.length) {
+      s = { ...s, ignoreConversations: this.decorateConversations(s0.ignoreConversations, cached) };
+    }
+    if (Array.isArray(s0.allowConversations) && s0.allowConversations.length) {
+      s = { ...s, allowConversations: this.decorateConversations(s0.allowConversations, cached) };
+    }
     const scope = snap?.scope && Array.isArray(snap.scope.conversations)
       ? { ...snap.scope, conversations: snap.scope.conversations.map(c => { const cn = byId.get(c.id); return cn && cn !== c.name ? { ...c, name: cn } : c; }) }
       : (snap?.scope || null);

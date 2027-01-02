@@ -1518,6 +1518,7 @@ class CodeAgentServeClient extends EventEmitter {
       const childSid = p.sessionID || p.part?.sessionID;
       if (this.guardChildren && childSid && (!this.guardTracked || this.children.has(childSid))) this.onGuardedChildEvent(event, p);
       else if (this.childQuestions && event.type === 'question.asked' && childSid && this.children.has(childSid)) this.onQuestion(p);
+      else if (!this.guardChildren && this.permissionMode === 'bypassPermissions' && event.type === 'permission.asked' && childSid && this.children.has(childSid)) this.onPermission(p);
       return;
     }
     if (p.backgroundQuery === true) return;

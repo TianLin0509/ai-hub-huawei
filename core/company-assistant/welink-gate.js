@@ -17,7 +17,7 @@ const SIGN_MISSING = /missing\s+required\s+fields\s*\(\s*sign/i;
 const loginLostResult = (args, result) => args[0] === 'im' && Number(result?.code || 0) !== 0 && !rateLimited(result)
   && (SIGN_MISSING.test(`${result.stdout || ''}\n${result.stderr || ''}`) || authFailed(`${result.stdout || ''}\n${result.stderr || ''}`));
 // 登录失效期间停哪些：im 全停，别的命令只停后台的；本人点「发送」的那一条和续期自带的那条照常放行。
-const pausedByLost = job => !job.options.authBusyId && (job.args[0] === 'im' ? !(job.options.sendUser && job.priority === PRIORITY.user) : longWait(job));
+const pausedByLost = job => !job.options.authBusyId && !job.options.credLock?.credLockId && (job.args[0] === 'im' ? !(job.options.sendUser && job.priority === PRIORITY.user) : longWait(job));
 // 沿用限流的错误码：各处取数遇到它都会停在这一轮、保留已有内容、下轮接着取。loginLost 用来区分提示文字。
 const lostError = () => Object.assign(new Error(Cooldown.LOST_TEXT), { code: WELINK_RATE_LIMITED, loginLost: true });
 const REQUEUE = Symbol('requeue'); // 后台请求遇冷却：放回队列让出执行位，手机和本人操作先走
@@ -62,12 +62,22 @@ const exempt = args => args[0] === '--version' || args.includes('--help') || arg
 const EXCHANGE_COMMANDS = new Set(['mail list', 'mail get', 'mail autodiscover', 'calendar list']);
 
 class WelinkGate {
-  constructor({ now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), onMinute = () => {}, blackboard = null } = {}) {
+  constructor({ now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), onMinute = () => {}, blackboard = null, minIntervalMs = WELINK_INTERVAL_MS } = {}) {
     this.now = now; this.sleep = sleep; this.onMinute = onMinute;
     this.blackboard = blackboard;
+    this.minIntervalMs = this.clampIntervalMs(minIntervalMs);
     this.queue = []; this.lastStart = -Infinity; this.pausedUntil = 0; this.localPausedUntil = 0; this.running = false;
     this.urgentUntil = 0; this.cool = null; // pausedUntil = 后台等到几点；urgentUntil = 手机和本人操作等到几点；cool = 本进程自己的限流记录
     this.minute = null; this.counts = new Map(); this.timer = null;
+  }
+  clampIntervalMs(ms) {
+    const n = Number(ms);
+    if (!Number.isFinite(n) || n <= 0) return WELINK_INTERVAL_MS;
+    return Math.max(WELINK_INTERVAL_MS, Math.min(30000, Math.round(n)));
+  }
+  setMinIntervalMs(ms) {
+    this.minIntervalMs = this.clampIntervalMs(ms);
+    return this.minIntervalMs;
   }
   syncPausedUntil(shared) {
     if (this.now() >= this.localPausedUntil) this.localPausedUntil = 0;
@@ -101,9 +111,10 @@ class WelinkGate {
   }
   run(args, execute, options = {}) {
     const caller = options.caller || context.getStore()?.caller || (options.priority === 'phone' || context.getStore()?.priority === 'phone' ? 'phone' : 'assistant');
-    // 持有续期租约的命令绕过本进程 FIFO 队列，避免被排在前面的普通查询阻塞导致 150s 队头死锁（2026-12-20 P0-1 R2）。
+    // 持有续期租约（黑板 authBusyId 或跨进程 credLockId）的命令绕过本进程 FIFO 队列，
+    // 避免被排在前面的普通查询阻塞导致 150s 队头死锁或脱离 ALS 重入自死锁（2026-12-20 P0-1 R2 + P1-3）。
     const priority = PRIORITY[options.priority || context.getStore()?.priority || 'user'] ?? PRIORITY.user;
-    if (exempt(args) || options.authBusyId || EXCHANGE_COMMANDS.has(args.slice(0, 2).join(' '))) return this.executeJob({ args, execute, options, caller, priority: PRIORITY.user }, false); // 走别的接口，冷却按短的算
+    if (exempt(args) || options.authBusyId || options.credLock?.credLockId || EXCHANGE_COMMANDS.has(args.slice(0, 2).join(' '))) return this.executeJob({ args, execute, options, caller, priority: PRIORITY.user }, false); // 走别的接口，冷却按短的算
     return new Promise((resolve, reject) => {
       this.queue.push({ args, execute, options, caller, priority, resolve, reject });
       void this.drain();
@@ -125,7 +136,7 @@ class WelinkGate {
     if (!this.queue.some(pausedByLost) || !this.lostPaused()) return;
     this.queue = this.queue.filter(job => { if (!pausedByLost(job)) return true; job.reject(lostError()); return false; });
   }
-  readyAt(job) { return Math.max(this.lastStart + WELINK_INTERVAL_MS, this.untilFor(job)); }
+  readyAt(job) { return Math.max(this.lastStart + this.minIntervalMs, this.untilFor(job)); }
   // 等到排在最前的请求可以走。后台冷却可能长达几分钟：分小段等，中途来了手机或本人请求能马上接上。
   async wait(job, deadline = Infinity) {
     const delay = Math.min(this.readyAt(job), deadline) - this.now();
@@ -162,7 +173,7 @@ class WelinkGate {
         const authBlocked = Boolean(state?.authBusy && (!job.options.authBusyId || state.authBusy.id !== job.options.authBusyId));
         const coolUntil = bypassCooldown ? 0 : Cooldown.pausedUntil(state?.cooldown, background);
         if (coolUntil > this.now() || authBlocked) return { deferred: true, requeue: queued && background && coolUntil > this.now(), until: Math.max(coolUntil, authBlocked ? this.now() + 75 : 0) };
-        const probeGap = queued && this.loginProbeAt ? this.loginProbeAt + WELINK_INTERVAL_MS : 0; // 等锁期间扫码那边刚查过一条：也隔够 3 秒
+        const probeGap = queued && this.loginProbeAt ? this.loginProbeAt + this.minIntervalMs : 0; // 等锁期间扫码那边刚查过一条：也隔够最小间隔
         if (probeGap > this.now()) return { deferred: true, until: probeGap };
         if (pausedByLost(job) && this.lostPaused()) throw lostError();
         this.check(job);
@@ -227,7 +238,7 @@ class WelinkGate {
     if (this.loginProbe || cooling()) return null;
     this.loginProbe = true;
     try {
-      const gap = this.lastStart + WELINK_INTERVAL_MS - this.now();
+      const gap = this.lastStart + this.minIntervalMs - this.now();
       if (gap > 0) await this.sleep(gap);
       if (cooling()) return null;
       this.lastStart = this.loginProbeAt = this.now(); this.record(args, false);

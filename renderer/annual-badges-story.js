@@ -32,7 +32,7 @@ function detail(info, esc, num) {
     (b ? `${b.month} 月 ${b.day} 日有一段 ${num(b.n)} 条的对话，你们轮流接话 ${num(b.turns)} 次。` : '') +
     (info.long ? '写故事时，AI 可以先挑想细读的日期。' : '记录较短，可以直接按月取材。');
 }
-function card(view, { esc, num, took, name, year, count, info }) {
+function card(view, { esc, num, took, name, year, count, info, editing = false }) {
   const { account, style, story, job, active, reading } = view;
   const attrs = `data-account="${esc(account)}" data-name="${esc(name)}"`;
   const open = (label, cls) => `<button type="button" class="${cls}" data-ab="story-open" ${attrs} data-style="${style}">${label}</button>`;
@@ -58,8 +58,20 @@ function card(view, { esc, num, took, name, year, count, info }) {
   }
   const body = `<article class="ab-pair"><div class="ab-pair-pills ab-pair-styles" aria-label="换个写法">${pills}</div>
     <div class="ab-pair-byline">你与 ${esc(name)} 的 ${year}${story?.selected ? ' · AI 从 ' + num(story.monthsRead) + ' 个月的目录中选了 ' + num(story.selected) + ' 处，合计读了 ' + num(story.passages) + ' 段' : ''}${story?.hasNewer ? ' · 有新记录，可重写' : ''}${story?.partialNote ? ' · ' + esc(story.partialNote) : ''}</div>
-    ${progress}${story ? draft(story, esc, active) : ''}</article>`;
+    ${progress}${story ? (editing ? editForm(story, esc) : draft(story, esc, active)) : ''}</article>`;
   return { main, head, body };
+}
+
+function editForm(story, esc) {
+  return `<div class="ab-edit-form" data-story-edit="${esc(story.id)}">
+    <label>标题<input type="text" data-edit-field="title" maxlength="50" value="${esc(story.title)}"></label>
+    ${story.paragraphs.map((p, i) => `<label>第 ${i + 1} 段<textarea rows="3" data-edit-para="${i}">${esc(p.text)}</textarea></label>`).join('')}
+    ${story.award ? `<div class="ab-edit-row"><label>默契奖称号<input type="text" data-edit-field="awardTitle" maxlength="30" value="${esc(story.award.title)}"></label>
+      <label>颁奖词<input type="text" data-edit-field="awardText" maxlength="140" value="${esc(story.award.text)}"></label></div>` : ''}
+    <label>年末寄语<textarea rows="2" data-edit-field="wish">${esc(story.wish || '')}</textarea></label>
+    <div class="ab-edit-actions"><button type="button" class="ab-btn pine" data-ab="story-save-edit">保存修改</button>
+      <button type="button" class="ab-btn" data-ab="story-cancel-edit">取消</button></div>
+  </div>`;
 }
 
 function draft(story, esc, active) {
@@ -73,7 +85,7 @@ function draft(story, esc, active) {
     ${hasWish ? `<div class="ab-pair-wish"><small>有句话想送给你</small>${esc(story.wish)}</div>` : ''}
     <footer>${hasWish ? '<button type="button" class="ab-btn" data-ab="story-copy">复制寄语</button>' : ''}
       ${hasWish || hasAward ? '<button type="button" class="ab-btn pine" data-ab="story-card">做成明信片</button>' : ''}
-      ${active ? '' : '<button type="button" class="ab-link" data-ab="story-rewrite">重写</button><button type="button" class="ab-link" data-ab="story-remove">删除这篇</button>'}
+      ${active ? '' : '<button type="button" class="ab-link" data-ab="story-edit">编辑</button><button type="button" class="ab-link" data-ab="story-rewrite">重写</button><button type="button" class="ab-link" data-ab="story-remove">删除这篇</button>'}
     </footer>`;
 }
 

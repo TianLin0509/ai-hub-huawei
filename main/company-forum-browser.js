@@ -75,17 +75,33 @@ function createForumBrowser({ BrowserWindow, BaseWindow = null, session = null, 
     if (!BaseWindow) return null;
     if (owner && !owner.isDestroyed?.()) return owner;
     try {
-      owner = new BaseWindow({ show: false, width: 1, height: 1, frame: false, skipTaskbar: true, focusable: false, resizable: false, title: 'AI Hub 论坛宿主' });
+      owner = new BaseWindow({
+        show: false, width: 1, height: 1, frame: false, thickFrame: false, skipTaskbar: true, focusable: false,
+        resizable: false, minimizable: false, maximizable: false, fullscreenable: false, hasShadow: false, title: 'AI Hub 论坛宿主',
+      });
       owner.on?.('closed', () => { owner = null; });
     } catch (error) { owner = null; logger.warn?.('[company-forum] owner window failed:', error && error.message); }
     return owner;
   }
+  function destroyWindowSafely(win, { hidden = false } = {}) {
+    if (!win || win.isDestroyed?.()) return;
+    if (hidden) {
+      try { win.setSkipTaskbar?.(true); } catch {}
+      try { win.hide?.(); } catch {}
+    }
+    try { win.destroy(); } catch {}
+  }
   function makeWindow({ show = false, title = 'AI Hub 论坛' } = {}) {
     const parent = show ? null : ensureOwner();
+    const hiddenOpts = show ? {} : {
+      skipTaskbar: true, focusable: false, frame: false, thickFrame: false,
+      minimizable: false, maximizable: false, fullscreenable: false, hasShadow: false,
+    };
     const win = new BrowserWindow({
-      ...(parent ? { parent } : {}), show, width: 1400, height: 900, title, autoHideMenuBar: true,
+      ...(parent ? { parent } : {}), show, ...hiddenOpts, width: 1400, height: 900, title, autoHideMenuBar: true,
       webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, spellcheck: false },
     });
+    if (!show) { try { win.setSkipTaskbar?.(true); } catch {} }
     liveWindows.add(win);
     win.webContents.on?.('will-prevent-unload', ev => { try { ev.preventDefault(); } catch {} });
     win.once?.('closed', () => { liveWindows.delete(win); });
@@ -162,7 +178,7 @@ function createForumBrowser({ BrowserWindow, BaseWindow = null, session = null, 
         if (clickText && !haveData && await run(win, clickScript(clickText))) { await settle(win, { minMs: 2000, maxMs: 15000 }); page = await run(win, collectScript(sections)) || page; }
         await delay(300); // 最后几个接口的响应体
         return { ...(page || { finalUrl: win.webContents.getURL(), textLength: 0, text: '', links: [], sections: [] }), needsLogin: false, json: t.out.slice(0, 80) };
-      } finally { t.stop(); if (!win.isDestroyed()) win.destroy(); }
+      } finally { t.stop(); destroyWindowSafely(win, { hidden: true }); }
     });
   }
   function detail({ url, api = null, maxMs = 20000 }) {
@@ -175,7 +191,7 @@ function createForumBrowser({ BrowserWindow, BaseWindow = null, session = null, 
         await settle(win, { maxMs });
         const page = await run(win, DETAIL_SCRIPT) || { text: '', textLength: 0 };
         return { ...page, needsLogin: LOGIN_WORDS.test(String(page.text).slice(0, 2000)) && page.textLength < 4000, json: t.out.slice(0, 20) };
-      } finally { t.stop(); if (!win.isDestroyed()) win.destroy(); }
+      } finally { t.stop(); destroyWindowSafely(win, { hidden: true }); }
     });
   }
   // 在隐藏窗口里打开 url，落到 readyUrl 且加载完后执行页面内的异步脚本 script，accept 通过才算数（门户待办的备用路线，2026-11-20）。
@@ -190,7 +206,7 @@ function createForumBrowser({ BrowserWindow, BaseWindow = null, session = null, 
       // 取消（功能被关掉）：立刻销毁窗口，正在等的加载或查询也不再等（复审 #1）。
       const CANCEL = Symbol('cancel');
       let onAbort = null;
-      const cancelled = new Promise((r) => { onAbort = () => { if (!win.isDestroyed()) win.destroy(); r(CANCEL); }; signal?.addEventListener?.('abort', onAbort, { once: true }); });
+      const cancelled = new Promise((r) => { onAbort = () => { destroyWindowSafely(win, { hidden: true }); r(CANCEL); }; signal?.addEventListener?.('abort', onAbort, { once: true }); });
       const step = (p) => Promise.race([p, cancelled]);
       try {
         if (await step(load(win, url)) === CANCEL) throw CANCEL;
@@ -228,7 +244,7 @@ function createForumBrowser({ BrowserWindow, BaseWindow = null, session = null, 
         // 取消不是「要登录」：不能让服务层据此作废保存的登录（复审 #2）。
         if (error === CANCEL) Object.assign(result, { ok: false, value: null, needsLogin: false, cancelled: true, error: '已取消' });
         else result.error = error.message;
-      } finally { signal?.removeEventListener?.('abort', onAbort); if (!win.isDestroyed()) win.destroy(); }
+      } finally { signal?.removeEventListener?.('abort', onAbort); destroyWindowSafely(win, { hidden: true }); }
       result.tookMs = Date.now() - started;
       return result;
     });
@@ -274,9 +290,9 @@ function createForumBrowser({ BrowserWindow, BaseWindow = null, session = null, 
     });
   }
   function close() {
-    for (const w of [...liveWindows]) { try { if (!w.isDestroyed?.()) w.destroy(); } catch { /* 已关 */ } }
+    for (const w of [...liveWindows]) destroyWindowSafely(w, { hidden: w !== loginWin });
     liveWindows.clear();
-    try { if (loginWin && !loginWin.isDestroyed()) loginWin.destroy(); } catch { /* 已关 */ }
+    destroyWindowSafely(loginWin, { hidden: false });
     try { if (owner && !owner.isDestroyed?.()) owner.destroy?.(); } catch { /* 已关 */ }
     owner = null;
   }

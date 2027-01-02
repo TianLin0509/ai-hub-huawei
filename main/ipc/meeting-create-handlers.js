@@ -551,6 +551,8 @@ function registerMeetingCreateIpc(ipcMain, deps) {
     if (devParticipants) safe.participants = devParticipants.slice();
     // 回答来源：只认 'file'（让成员写回答文件）；不选就不带，群聊按默认方式取回答。
     if (safe.answerSource !== 'file') delete safe.answerSource;
+    // 群级成员权限模式：只认 'open' / 'safe'；不选就不带，跟随全局设置（默认开放全部权限）。
+    if (safe.memberPermissionMode !== 'open' && safe.memberPermissionMode !== 'safe') delete safe.memberPermissionMode;
     const meeting = meetingManager.createMeeting({ ...safe, creationPending: !!safe.slots?.length });
 
     if (Array.isArray(safe.slots) && safe.slots.length > 0) {

@@ -134,9 +134,9 @@ test('信里带标签的文字按原样显示，不当网页执行', () => {
   st.letter.available = false; assert.doesNotMatch(Letter.view(st), /letter-start/);
 });
 
-test('模型带出来的思考过程和记号去掉；材料少时提醒写短', () => {
+test('模型带出来的思考过程和记号去掉；材料少时提醒写短；不再禁止写人名或评价他人', () => {
   assert.equal(tidy('<think>想一想</think>\n```\n# 你好：\n**这一年**\n\n\n\n很好\n```'), '你好：\n这一年\n\n很好');
-  const p = prompt(2026, pickNotes(rows))[1].content; assert.match(p, /写短一点/); assert.match(p, /不写出他们的名字/);
+  const p = prompt(2026, pickNotes(rows))[1].content; assert.match(p, /写短一点/); assert.doesNotMatch(p, /不写出他们的名字|不评价材料里提到的其他人/);
 });
 
 // ---- 第二家审查发现的（2026-12-24）----
