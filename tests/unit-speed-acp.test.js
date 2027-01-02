@@ -116,7 +116,7 @@ test('DSH keeps the native id, unfinished old turn and its submission across win
   const seed = new AcpSession({ ...cfg, forkHistory:turns });
   await seed.start();
   seed.kill();
-  const card = new DshCardSession({ ...cfg, managedByChannel:true });
+  const card = new DshCardSession({ ...cfg, host: { launch: {} }, managedByChannel:true });
   card.options.clientFactory = () => new Client();
   try {
     await card.start();

@@ -453,3 +453,52 @@ test('终端日志读失败时不隐藏旧卡片历史，并报 history-degraded
   assert.equal(session.withVisibleHistory(() => session.history.size), 1);
   host.stop();
 });
+
+for (const resume of [false,true]) test('新版已握手但'+(resume?'恢复':'新建')+'失败，完整安装重新连接且不发送消息',async t=>{
+  const bad = new FakeAcp({handlers:{[resume?'session/resume':'session/new']:()=>{throw Error('no session')}}});
+  const good = new FakeAcp(),starts=[];
+  const host=new DshCardHost({scope:'version-test',index:0,tag:'v',createClient(o){
+    starts.push(o.command);return o.command==='new'?bad:good;
+  }});
+  host.retain();
+  host.setLaunch({command:'new',dshFallback:()=>({command:'old',dshVersionLabel:{version:'0.2.1-rc.2',fallback:true}})});
+  const session=cardSession(host,{managedByChannel:true,...resume?{resumeId:'sid-existing'}:{}});
+  t.after(()=>{session.kill();host.stop()});
+  await session.start();
+  assert.deepEqual(starts,['new','old']);
+  assert.equal(session.runtime.connection,'connected');
+  assert.equal(session.threadId,resume?'sid-existing':'sid-1');
+  assert.equal(session.capabilities.dshVersionLabel.fallback,true);
+  assert.equal(bad.closed,true);
+  assert.equal(good.calls.filter(([m])=>m==='session/new').length,resume?0:1);
+  assert.equal([...good.calls,...bad.calls].some(([m])=>m==='session/prompt'),false);
+});
+
+for (const strict of [true, false]) test('新版恢复时'+(strict?'关闭也失败':'退出')+'，只由启动流程接回一次', async t => {
+  const bad = new FakeAcp({ handlers: {
+    'session/resume': (_, client) => {
+      if (!strict) client.fail(new Error('process exited'));
+      throw new Error('resume failed');
+    },
+    'session/close': () => { throw new Error('close failed'); },
+  } });
+  const good = new FakeAcp(), starts = [];
+  const host = new DshCardHost({scope:'failed-resume',index:0,tag:'v',createClient(options) {
+    starts.push(options.command);
+    return options.command === 'new' ? bad : good;
+  }});
+  host.retain();
+  host.setLaunch({command:'new',dshFallback:()=>({command:'old'})});
+  const session = cardSession(host, {managedByChannel:strict,resumeId:'resume-test'});
+  t.after(()=>{session.kill();host.stop()});
+  let recoveries = 0;
+  session.recover = () => { recoveries++; };
+  session.on('host-lost', () => { recoveries++; });
+  await session.start();
+  await wait(15);
+  assert.equal(recoveries,0);
+  assert.deepEqual(starts,['new','old']);
+  assert.equal(bad.closed,true);
+  assert.equal(host.members.get('resume-test'),session.client);
+  assert.equal(good.calls.filter(([m])=>m==='session/resume').length,1);
+});

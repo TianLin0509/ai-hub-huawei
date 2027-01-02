@@ -81,6 +81,41 @@ export function guardTransportRetry(ctx, provider, sleep = delay, afterTextOnly 
     ctx.on(event, check, {global:true, prepend:true});
 }
 
+function forkSource(ctx, sessionId) {
+  const session = ctx?.sessions?.get(sessionId);
+  if (!session || session.id !== sessionId || session.header?.origin === 'subagent'
+      || typeof session.snapshotEvents !== 'function' || typeof ctx.sessions.flush !== 'function'
+      || typeof session.data?.fork !== 'function') return;
+  return session;
+}
+
+// The native journal also contains tool and automatic goal steps. The Hub
+// turn index is not a position in that journal.
+export async function forkNative(ctx, sessionId, messageId) {
+  const source=forkSource(ctx,sessionId);
+  const idle=()=>source && ctx.agents.get(sessionId)?.status==='idle' && ctx.sessions.get(sessionId)===source;
+  if(!idle() || !messageId) throw new Error('unavailable');
+  await ctx.sessions.flush(source);
+  if(!idle()) throw new Error('busy');
+  const events=source.snapshotEvents();
+  const i=events.findIndex(e=>e.type==='assistant/message' && e.data?.message?.id===messageId);
+  if(i<0) throw new Error('missing');
+  let seq;
+  for(let j=i+1;j<events.length;j++){
+    const event=events[j];
+    if(event.type==='turn/start'||event.type==='assistant/message') break;
+    if(event.type==='turn/end'){seq=event.seq;break;}
+  }
+  if(!Number.isSafeInteger(seq)) throw new Error('incomplete');
+  // Keep the same UUID format as ACP session/new so a child can branch again.
+  const child=randomUUID();
+  // sessions.fork creates an active child with parentSession, which ACP
+  // refuses to resume. Only the detached journal fork is a usable capability.
+  const data=await source.data.fork(child,{at:seq});
+  try { await data.flush(); } finally { await data.close(); }
+  return child;
+}
+
 export function install(ctx, channel) {
   // Deferred MCP indexes may omit descriptions. Keep one snapshot per root
   // session, never a host-wide prompt or a live view of the configuration.
@@ -188,6 +223,12 @@ export function install(ctx, channel) {
     if (!channel.connected) return;
     channel.send({ hub:'dsh-plan', ...data }, error => { if (error) disconnect(); });
   };
+  let forkContext;
+  ctx.inject?.(['sessions'], scope=>{
+    forkContext=scope;
+    send({type:'forkReady'});
+    scope.effect(()=>()=>{if(forkContext===scope)forkContext=undefined;});
+  });
   // Built-in tools run outside the gateway. A successful intervening edit,
   // command, etc. makes the next external call a new sequence.
   ctx.on('tools/post-execute', (exec, result, next) => {
@@ -316,6 +357,13 @@ export function install(ctx, channel) {
   }
   function message(m) {
     if (m?.hub !== 'dsh-plan') return;
+    if (m.type==='forkProbe' || m.type==='forkAt') {
+      const {id,sessionId}=m;
+      const reply=value=>send({type:'forkResult',id,sessionId,value});
+      if(m.type==='forkProbe') reply(!!forkSource(forkContext,sessionId));
+      else void forkNative(forkContext,sessionId,m.messageId).then(reply,()=>reply(false));
+      return;
+    }
     if (m.type==='goalSnapshot') {
       const agent=ctx.agents.get(m.sessionId);
       const goal=agent && domain?.goals.get(agent);

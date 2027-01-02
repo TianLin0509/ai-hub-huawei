@@ -214,7 +214,13 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
   // DSH 卡片试点：共享 ACP 进程和接力的真实终端必须读同一份原生会话，所以按线路范围共用目录。
   const sessionRoot = path.join(dataDir, 'acp', opts.dshCardScope ? 'card-' + opts.dshCardScope : createHash('sha256').update(opts.id).digest('hex'));
   const home = path.join(sessionRoot, 'home');
-  if (opts.acpFork) {
+  if (opts.acpFork?.dshNative) {
+    // The child already lives in this scoped journal. Copying the entire
+    // profile would also copy unrelated conversations and credentials.
+    if (kind!=='deepseek-acp' || !opts.dshCardAcp || !opts.dshCardScope || !fs.existsSync(home) ||
+        fs.realpathSync(opts.acpFork.home)!==fs.realpathSync(home))
+      throw new Error('分支与原会话的配置不一致，请重新打开原会话。');
+  } else if (opts.acpFork) {
     const source = fs.realpathSync(opts.acpFork.home);
     const allowed = fs.realpathSync(path.join(dataDir,'acp')) + path.sep;
     if (!source.startsWith(allowed) || source === home || fs.existsSync(home)) throw new Error('ACP 分叉目录身份无效');

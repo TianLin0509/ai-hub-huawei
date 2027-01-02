@@ -909,7 +909,9 @@ class AcpSession extends EventEmitter {
           }
           // 已结束的轮带上只含最终回答的 answerText（调工具前后的独白不算），后台功能读终态时优先用它（core/feature-agent-finals.js）。
           const answer=turn && TERMINAL.has(turn.status) ? (typeof turn.answerText==='string' ? turn.answerText : answerFromItems(turn.items || [])) : null;
-          return {...failureView,...(turn?.model ? {model:turn.model}:{}),...(context ? {usage:{...card.usage,context_tokens:context.used,context_window:context.size}}:{}),
+          return {...failureView,
+            ...(this.options.kind==='deepseek-acp' && !this.importedCards?.length && require('./dsh-turn-outcome').forkAnswerId(turn) ? {dshForkable:true} : {}),
+            ...(turn?.model ? {model:turn.model}:{}),...(context ? {usage:{...card.usage,context_tokens:context.used,context_window:context.size}}:{}),
             ...(typeof answer==='string' && answer.trim() ? {answerText:answer}:{})};
         })():{}),
         ...(card.toolCalls ? {toolCalls:card.toolCalls.map(tool=>{

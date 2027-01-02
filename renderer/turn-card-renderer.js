@@ -706,7 +706,10 @@ function renderCardActions(turn, context = {}) {
   const multi = '<button class="ta-btn ta-multi" data-action="multi-select">多选</button>';
   let fork = '';
   if (context.mainCard && !options.root) {
-    const action = require('./card-prefix-fork').branchAction(turn, getSessionContext(context.sessionId));
+    const session=getSessionContext(context.sessionId);
+    if (require('./card-prefix-fork').dshBranchVisible(turn, session))
+      fork='<button type="button" class="ta-btn" data-action="dsh-fork-answer">从此处分支</button>';
+    const action = require('./card-prefix-fork').branchAction(turn, session);
     if (action) fork = `<button type="button" class="ta-btn" data-action="fork-before-turn"${action.disabled ? ' disabled' : ''} title="${escapeHtml(action.title)}">从此处分支</button>`;
   }
   const secondary = user
@@ -1536,6 +1539,7 @@ function turnRenderSignature(turn, sessionId) {
     attachmentCwd: turn.attachmentCwd || null,
     deliveryContext: turn.deliveryContext || null,
     nativeOutcome: turn.nativeOutcome || null,
+    ...(turn.dshForkable ? { dshForkable: true, forkOutcome: turn.deliveryContext?.nativeOutcome } : {}),
     text: turn.text || '',
     ts: turn.ts || null,
     replySegments: (turn.replySegments || []).map(segment => segment.ts),

@@ -378,9 +378,9 @@ test('P1-8 进程中断后原地恢复：在途那一轮发出「已中断」事
 test('P1-8 群聊 DSH 卡片成员每人一个宿主；带命令身份的普通卡片按会话分开，其余共用', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'core', 'session-manager.js'), 'utf8');
   const fn = src.slice(src.indexOf('function createDshCardDriver'), src.indexOf('function applyClaudeSessionEnv'));
-  assert.match(fn, /hosts\.acquireDshCardHost\(hosts\.groupChatHostScope\(scope\) \+ permission, \{ (?:dataDir, assistantSessionId, (?:skillEnv, )?)?capacity: 1,/, '群聊成员单独池、每人一个');
+  assert.match(fn, /hosts\.acquireDshCardHost\(hosts\.groupChatHostScope\(scope\) \+ permission, \{ (?:dataDir, assistantSessionId, (?:skillEnv, )?(?:runtimeKey:\s*selection\.key, )?)?capacity: 1,/, '群聊成员单独池、每人一个');
   // #1094（321）起不同权限档各用一个宿主，反代 Key 带上档位末字母；默认档（permission 为空）时 Key 名与原来一致
-  assert.match(fn, /: hosts\.acquireDshCardHost\(scope \+ permission, \{ dataDir, assistantSessionId, (?:skillEnv, )?commandSessionId: hubTeamEnv \? id : '',\s+tagFor: index => `dshcard-\$\{scope\}-\$\{permission \? permission\.slice\(-1\) : ''\}\$\{index\}` \}\);/, '命令身份跟随实际会话，默认档反代 Key 名不变');
+  assert.match(fn, /: hosts\.acquireDshCardHost\(scope \+ permission, \{ dataDir, assistantSessionId, (?:skillEnv, )?(?:runtimeKey:\s*selection\.key, )?commandSessionId: hubTeamEnv \? id : '',\s+tagFor: index => `dshcard-\$\{scope\}-\$\{permission \? permission\.slice\(-1\) : ''\}\$\{index\}` \}\);/, '命令身份跟随实际会话，默认档反代 Key 名不变');
   assert.ok(fn.includes('liveTap: true'));
   const { acquireDshCardHost, groupChatHostScope, shutdownDshCardHosts } = require('../core/dsh-card-host');
   const scope = 'p18-' + Date.now();

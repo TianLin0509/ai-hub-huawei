@@ -180,7 +180,7 @@ test('② 宿主接线：DSH / Codex 已接线；ACP 分支提前返回前登记
   assert.ok(register > 0 && early > register, '登记在 ACP 分支 return 之前');
   assert.match(sm.slice(register, early), /this\._registerChannel\(id, kind, info, ptyProcess, channelPlan/);
   assert.match(sm.slice(register, early), /const adapterStarts = structuredDsh && Boolean\(opts\.channelRuntime\)/);
-  assert.match(sm, /structuredFactory\(kind\)\(\{ scope: dshScopeLaunch\.dshScope/);
+  assert.match(sm, /structuredFactory\(kind\)\(\{ (?:selection:[^}]+,\s*)?scope: dshScopeLaunch\.dshScope/);
   assert.match(sm, /terminalSessionOptions\(\), \.\.\.\(opts\.channelDsh \|\| \{\}\)/);
   assert.match(sm, /info\.dshTerminalLog = bound\.path/);
   const { channelLaunchOverrides, STRUCTURED_BACKEND } = require('../core/session-channel-host');

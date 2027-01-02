@@ -103,6 +103,15 @@ function registerGroupChatForkIpc(ipcMain, deps) {
     }
   }
 
+  function dshGroupRestriction(source, opts = source) {
+    if (baseKind(source.kind) !== 'deepseek-acp' || !source.acpCapabilities?.sessionCapabilities?.fork?.dshNative) return null;
+    const config = deps.getConfig ? deps.getConfig() : require('../../core/hub-config').getConfig();
+    const launch = { ...opts, meetingId: true, groupChatMember: true, cardRunMode: 'card' };
+    if (require('../../core/card-run-mode').usesCardDriver('deepseek-acp', launch, config)) return null;
+    return { ok: false, error: 'dsh-group-card-unavailable',
+      message: '当前配置无法在群聊中使用 DSH 卡片，请在群聊里直接新增 DSH 成员。' };
+  }
+
   /** 这个会话现在能不能被分支进群聊。拒绝要说清楚原因，不能只给一句“不行”。 */
   function forkabilityOf(session) {
     session = recoverForkSource(session, sessionStore?.loadSessionFile);
@@ -117,6 +126,8 @@ function registerGroupChatForkIpc(ipcMain, deps) {
     if (!supportsForkSession(session)) {
       return { ok: false, error: 'unsupported-kind', message: '这种会话没有分支能力' };
     }
+    const restriction = dshGroupRestriction(session);
+    if (restriction) return restriction;
     const identity = nativeSessionIdentity(session);
     if (!isSafeNativeSessionId(identity && identity.value)) {
       return {
@@ -139,7 +150,8 @@ function registerGroupChatForkIpc(ipcMain, deps) {
       meeting: sourceMeeting,
       rendererTitle: source.title || '',
       runtimeKind: runtimeKindForSession(source),
-      overrides,
+      overrides: source.acpCapabilities?.sessionCapabilities?.fork?.dshNative
+        ? {...overrides, channelPrimary:null} : overrides,
     });
     if (!plan.ok) return plan;
     // DSH 的权限档记在原生会话记录里，分支会原样继承（Hub 去掉 permissionMode 也改不回来）：
@@ -152,6 +164,8 @@ function registerGroupChatForkIpc(ipcMain, deps) {
         message: `「${source.title || 'DSH'}」是以「${require('../../core/permission-modes').MODES[sourcePermission].label}」启动的 DSH 会话，分支进群聊后仍会停在确认上、群聊里没人点就会卡住。请在群聊里直接新增 DSH 成员，或用「完全放行」启动的 DSH 会话加入。`,
       };
     }
+    const restriction = dshGroupRestriction(source, plan.opts);
+    if (restriction) return restriction;
     if (plan.needsAcpFork) {
       const native = typeof sessionManager.getNativeSession === 'function'
         ? sessionManager.getNativeSession(source.id)

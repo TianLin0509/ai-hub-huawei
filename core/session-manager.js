@@ -1439,14 +1439,15 @@ function createDshCardDriver({ id, kind, opts, cwd, env, scope, hubTeamEnv }) {
   const dataDir = getHubDataDir();
   const assistantSessionId = opts.assistantMcpServers ? id : '';
   const skillEnv = getConfig().companyCli && getConfig().unifiedTools !== false ? env : null;
-  const host = group ? hosts.acquireDshCardHost(hosts.groupChatHostScope(scope) + permission, { dataDir, assistantSessionId, skillEnv, capacity: 1, tagFor: index => `dshcard-${scope}-g${permission ? permission.slice(-1) : ''}${index}` })
-    : hosts.acquireDshCardHost(scope + permission, { dataDir, assistantSessionId, skillEnv, commandSessionId: hubTeamEnv ? id : '',
+  const selection = require('./dsh-cli-profile').cardSelection(getConfig(),env);
+  const host = group ? hosts.acquireDshCardHost(hosts.groupChatHostScope(scope) + permission, { dataDir, assistantSessionId, skillEnv, runtimeKey:selection.key, capacity: 1, tagFor: index => `dshcard-${scope}-g${permission ? permission.slice(-1) : ''}${index}` })
+    : hosts.acquireDshCardHost(scope + permission, { dataDir, assistantSessionId, skillEnv, runtimeKey:selection.key, commandSessionId: hubTeamEnv ? id : '',
       tagFor: index => `dshcard-${scope}-${permission ? permission.slice(-1) : ''}${index}` });
   try {
     const tap = group ? path.join(dataDir, 'acp', 'card-' + scope, `stream-${host.tag.replace(/[^\w.-]/g, '_')}.jsonl`) : null;
     const built = require('./dsh-cli-profile').buildDshCliOptions(kind, { ...opts, id, cwd, hubTeamEnv: group ? undefined : hubTeamEnv,
       dshCardAcp: true, dshCardScope: scope, dshCardKeyTag: host.tag,
-      ...(tap ? { dshStreamTap: tap } : {}) }, getConfig(), dataDir, env);
+      ...(tap ? { dshStreamTap: tap } : {}) }, getConfig(), dataDir, env, selection);
     host.setLaunch({ ...built.launch, cwd: built.home });
     // 原生 ACP 没有「权限模式」配置项；和终端方式一样的完全权限，由 permissionPolicy=bypass 逐次确认工具请求。
     return new (require('./dsh-card-session').DshCardSession)({ ...built, defaultMode: null, host, terminalLog: opts.dshTerminalLog || undefined,
@@ -3996,14 +3997,14 @@ class SessionManager extends EventEmitter {
       ? new (require('./pi-cli-session').PiCliSession)(require('./pi-cli-profile').buildPiCliOptions(kind,
         {...opts,id,cwd:spawnCwd},getConfig(),getHubDataDir(),sessionEnv))
       : structuredDshCard
-      ? require('./channel/registry').structuredFactory(kind)({ scope: dshScopeLaunch.dshScope, dataDir: getHubDataDir(), terminalLog: dshTerminalLog || undefined,
+      ? require('./channel/registry').structuredFactory(kind)({ selection:require('./dsh-cli-profile').cardSelection(dshLaunchConfig(),sessionEnv), scope: dshScopeLaunch.dshScope, dataDir: getHubDataDir(), terminalLog: dshTerminalLog || undefined,
         skillEnv: dshLaunchConfig().companyCli && dshLaunchConfig().unifiedTools !== false ? sessionEnv : null,
         assistantSessionId: opts.assistantMcpServers ? id : '', commandSessionId: dshIdentity ? id : '',
         // 宿主按权限档分池（与旧卡片试点 createDshCardDriver 同口径；自动会话不按所选档）。
         permissionMode: opts.autonomous === true ? null : opts.permissionMode,
-        buildOptions: extra => require('./dsh-cli-profile').buildDshCliOptions(kind, { ...opts, id, cwd: spawnCwd, ...extra, hubTeamEnv: dshIdentity,
+        buildOptions: (extra, selection) => require('./dsh-cli-profile').buildDshCliOptions(kind, { ...opts, id, cwd: spawnCwd, ...extra, hubTeamEnv: dshIdentity,
           toolSourceRoots:dshLaunchConfig().companyCli && dshLaunchConfig().unifiedTools!==false ? require('./unified-mcp').sourceRoots() : null
-        }, dshLaunchConfig(), getHubDataDir(), sessionEnv) })
+        }, dshLaunchConfig(), getHubDataDir(), sessionEnv,selection) })
       : structuredDsh
       ? new (require('./dsh-cli-session').DshCliSession)({ ...require('./dsh-cli-profile').buildDshCliOptions(kind,
         { ...opts, id, cwd: spawnCwd, dshCardScope: dshScopeLaunch.dshScope, hubTeamEnv: dshIdentity }, dshLaunchConfig(), getHubDataDir(), sessionEnv),

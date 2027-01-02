@@ -103,6 +103,12 @@ function planSessionFork({ source, siblingPool = [], meeting = null, rendererTit
   if (providerFamily === 'acp') {
     kind = source.kind.replace(/-resume$/, '');
     needsAcpFork = true;
+    if (kind==='deepseek-acp' && source.runtimeBackend==='acp' && source.acpCapabilities?.sessionCapabilities?.fork?.dshNative) {
+      const scope=require('./dsh-scope').validScope(source.dshScope || source.cardScope);
+      if (scope) Object.assign(opts,{dshScope:scope,cardScope:scope});
+      opts.cardRunMode='card';
+      if (source.channelPrimary==='structured') opts.channelPrimary='structured';
+    }
     if (kind === 'deepseek-acp' && source.deepseekRoute) opts.deepseekRoute = source.deepseekRoute;
   } else if (providerFamily === 'gemini') {
     kind = 'gemini';

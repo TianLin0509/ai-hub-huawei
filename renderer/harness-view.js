@@ -77,9 +77,11 @@ function candidatesHtml(result, { switching = '' } = {}) {
   return `<div class="hx-sub">找到的位置</div><ul class="hx-cands">${list.map(c => {
     const v = verdictOf(c.verdict); const use = sameCandidate(c, result.chosen);
     return `<li class="hx-cand${use ? ' hx-chosen' : ''}"><span class="hx-verdict hx-${v.tone}">${esc(v.label)}</span>`
-      + (use ? '<span class="hx-use">Hub 将用这个</span>' : '')
+      + (result.cardPreferred ? (use ? '<span class="hx-use">终端使用</span>' :
+        sameCandidate(c,result.cardPreferred) ? '<span class="hx-use">卡片优先使用</span>' : '')
+        : use ? '<span class="hx-use">Hub 将用这个</span>' : '')
       + `<span class="hx-cand-meta">${esc(metaText(c))}</span>`
-      + (!use && c.verdict === 'ok' ? useButton(result, c, switching) : '')
+      + ((!use || result.cardPreferred) && c.verdict === 'ok' ? useButton(result, c, switching) : '')
       + `<div class="hx-path" title="${esc(c.path)}">${esc(c.path)}</div>`
       + (c.verdict !== 'ok' && c.reason ? `<div class="hx-cand-reason">${esc(c.reason)}</div>` : '') + '</li>';
   }).join('')}${others.map(c => `<li class="hx-cand"><span class="hx-cand-meta">${esc(metaText(c))}</span>${useButton(result, c, switching)}<div class="hx-path" title="${esc(c.path)}">${esc(c.path)}</div></li>`).join('')}</ul>`;

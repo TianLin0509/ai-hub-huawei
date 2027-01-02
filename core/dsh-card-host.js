@@ -49,7 +49,11 @@ class HostedAcpClient extends EventEmitter {
         this.emit('tools-unavailable');
       }
     }
-    return initialized;
+    // Capabilities are per member. Never mutate the shared handshake.
+    this.memberCaps={...initialized.agentCapabilities,sessionCapabilities:{...initialized.agentCapabilities?.sessionCapabilities}};
+    if (this.host.launch?.dshVersionLabel) this.memberCaps.dshVersionLabel=this.host.launch.dshVersionLabel;
+    delete this.memberCaps.sessionCapabilities.fork;
+    return {...initialized,agentCapabilities:this.memberCaps};
   }
   dropTools() {
     if(this.servicesId){
@@ -107,6 +111,8 @@ class HostedAcpClient extends EventEmitter {
     if (this.closed) return Promise.reject(Object.assign(new Error('ACP 连接已关闭'), { notSent: true }));
     const client = this.host.client;
     if (!client) return Promise.reject(Object.assign(new Error('DSH 共享进程未就绪'), { notSent: true }));
+    if (this.host.launch?.dshFallback && ['session/new','session/load','session/resume'].includes(method))
+      timeoutMs = Math.min(timeoutMs || START_TIMEOUT_MS,45000);
     if (this.endpoint && ['session/new','session/load','session/resume'].includes(method)) {
       params = {...params,mcpServers:[...(params.mcpServers || []),this.endpoint]};
     }
@@ -117,15 +123,20 @@ class HostedAcpClient extends EventEmitter {
     }
     if (method==='session/prompt' && this.host.plan)
       return this.host.plan.prompt(this,client,params,timeoutMs);
+    const probe=async result=>{
+      this.canFork=!!(this.host.plan?.forkReady && await this.host.plan.fork(this)===true);
+      if(this.canFork && this.memberCaps) this.memberCaps.sessionCapabilities.fork={dshNative:true};
+      return result;
+    };
     if (method === 'session/new') {
-      return client.request(method, params, timeoutMs).then(result => { this.bind(result.sessionId); return result; });
+      return client.request(method, params, timeoutMs).then(result => { this.bind(result.sessionId); return probe(result); });
     }
     const restored=result=>{
       if (this.host.plan?.goalReady && !this.closed) {
         this.goalSnapshot=require('node:crypto').randomUUID();
         this.host.plan.send({type:'goalSnapshot',sessionId:params.sessionId,id:this.goalSnapshot}).catch(()=>{});
       }
-      return result;
+      return probe(result);
     };
     if (this.strict && (method === 'session/resume' || method === 'session/load')) {
       // 同一会话的释放还没落定（含超时后结果未知）时不重新绑定，立即拒绝，由控制器决定等还是回滚。
@@ -248,9 +259,46 @@ class DshCardHost extends EventEmitter {
     if (this.stopped) return Promise.reject(new Error('DSH 共享进程已结束'));
     if (this.ready) return this.ready;
     if (!this.launch) return Promise.reject(new Error('DSH 共享进程缺少启动参数'));
+    // 仅在宿主首次初始化失败时换一次；已绑定的会话和模型请求都不会重放。
+    const pending = this.initialize().catch(error => {
+      if (this.ready === pending) this.ready = null;
+      throw error;
+    });
+    this.ready = pending;
+    return pending;
+  }
+  async initialize() {
+    const fallback = this.launch.dshFallback;
+    try {
+      return await this.startClient();
+    } catch (error) {
+      if (!fallback || this.stopped) throw error;
+      this.launch = fallback();
+      this.runtimeKey = null;
+      return this.startClient();
+    }
+  }
+  canFallback(member) {
+    return !this.stopped && this.refs === 1 && !!this.launch?.dshFallback &&
+      [...this.members.values()].every(other => other === member);
+  }
+  async useComplete(member) {
+    // 首次加载还未成功，宿主尚未共享。不能等卡死的进程响应 session/close。
+    if (!this.canFallback(member)) throw new Error('DSH 已在使用中');
+    const next = this.launch.dshFallback();
+    const client = this.client;
+    this.members.clear();
+    member?.dropTools();
+    if (client) { this.lost(client); client.close(); }
+    this.launch = next;
+    this.runtimeKey = null;
+    return this.ensure();
+  }
+  async startClient() {
     // 和 DSH 真实终端用同一个启动等待时间：电脑很忙时冷启动可能超过 30 秒。
     const timeoutMs = Number(process.env.AI_HUB_DSH_START_TIMEOUT_MS) > 0 ? Number(process.env.AI_HUB_DSH_START_TIMEOUT_MS) : START_TIMEOUT_MS;
-    const options = { ...this.launch, timeoutMs, capabilities: { elicitation: { form: {} } } };
+    const options = { ...this.launch, timeoutMs:this.launch.dshFallback ? Math.min(timeoutMs,45000) : timeoutMs, capabilities: { elicitation: { form: {} } } };
+    delete options.dshFallback;
     options.spawn = (command,args,opts) => {
       const proc=(this.launch.spawn || require('node:child_process').spawn)(command,args,
         {...opts,stdio:[...opts.stdio,'ipc']});
@@ -263,12 +311,28 @@ class DshCardHost extends EventEmitter {
     client.on('notification', message => this.route(client, 'notification', message));
     client.on('request', message => this.route(client, 'request', message));
     client.on('diagnostic', text => { for (const member of new Set(this.members.values())) member.emit('diagnostic', text); });
-    client.on('disconnect', error => this.lost(client, error));
-    this.ready = client.start().catch(error => {
-      if (this.client === client) { this.client = null; this.ready = null; }
-      throw error;
+    let starting = true, disconnected;
+    client.on('disconnect', error => {
+      if (starting) disconnected = error || new Error('DSH 启动中断');
+      else this.lost(client,error);
     });
-    return this.ready;
+    try {
+      const result = await client.start();
+      if (disconnected || this.stopped) throw disconnected || new Error('DSH 共享进程已结束');
+      starting = false;
+      options.timeoutMs = timeoutMs;
+      return result;
+    } catch (error) {
+      if (this.client === client) {
+        this.client = null;
+        this.plan?.close();
+        this.plan = null;
+        this.streamTail?.close();
+        this.streamTail = null;
+        client.close();
+      }
+      throw error;
+    }
   }
   // 每个宿主进程一份增量帧文件，启动时清空，按会话 id 分给各卡片；读不到不影响整段消息。
   startStreamTap(client) {
@@ -405,14 +469,14 @@ class DshCardHost extends EventEmitter {
 
 const pools = new Map();
 
-function acquireDshCardHost(scope, { tagFor, capacity = CAPACITY, createClient, idleCloseMs, dataDir, assistantSessionId = '', commandSessionId = '', skillEnv } = {}) {
+function acquireDshCardHost(scope, { runtimeKey, tagFor, capacity = CAPACITY, createClient, idleCloseMs, dataDir, assistantSessionId = '', commandSessionId = '', skillEnv } = {}) {
   // 进程只在启动时读目录补丁。首次安装后保留正在用的会话，后续卡片改用已挂载目录的进程。
   const marketDir = dataDir && !assistantSessionId ? require('./skill-plaza/dsh-target').installedDshRoot(dataDir) : '';
   const skillKey = skillEnv && !assistantSessionId
     ? JSON.stringify(require('./skill-plaza/dsh-target').personalSkillRoots(skillEnv,marketDir)) : '';
   const pool = pools.get(scope) || [];
   pools.set(scope, pool);
-  let host = pool.find(item => !item.stopped && item.refs < capacity &&
+  let host = pool.find(item => !item.stopped && item.refs < capacity && item.runtimeKey === runtimeKey && !item.launch?.dshFallback &&
     item.assistantSessionId === assistantSessionId && item.commandSessionId === commandSessionId && item.marketDir === marketDir && item.skillKey === skillKey);
   if (!host) {
     let index = 0;
@@ -424,6 +488,7 @@ function acquireDshCardHost(scope, { tagFor, capacity = CAPACITY, createClient, 
         if (at >= 0) list.splice(at, 1);
         if (!list.length) pools.delete(scope);
       } });
+    host.runtimeKey = runtimeKey;
     host.marketDir = marketDir;
     host.skillKey = skillKey;
     host.assistantSessionId = assistantSessionId;

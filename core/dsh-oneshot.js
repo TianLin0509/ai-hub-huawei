@@ -66,7 +66,7 @@ async function run(selected, prompt, options = {}) {
   });
   stop.catch(() => {});
   const work = async () => {
-    built = buildOptions('deepseek-acp', { id: tag, cwd: workDir, dshCardAcp: true, dshCardKeyTag: tag,
+    built = buildOptions('deepseek-acp', { id: tag, cwd: workDir, dshCardAcp: true, dshOneShot: true, dshCardKeyTag: tag,
       permissionMode: READONLY_MODE, model: config.dshApiModel }, config, dataDir, env);
     // 拿到的不是只读沙箱就不启动，绝不退成完全放开。
     if (built.defaultMode !== READONLY_SANDBOX || built.launch.env?.DSH_PERMISSION_MODE !== READONLY_SANDBOX) throw new Error(NOT_READONLY);

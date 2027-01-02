@@ -34,6 +34,7 @@ class PlanBridge {
       if(owner && !owner.closed)owner.tools?.resetRepetition?.();
       return;
     }
+    if (m.type==='forkReady') { this.forkReady=true; return; }
     if (m.type==='goalReady') { this.goalReady=true; return; }
     if (typeof m.id !== 'string') return;
     const {id,sessionId} = m;
@@ -44,6 +45,11 @@ class PlanBridge {
       return;
     }
     const entry = this.pending.get(id);
+    if (entry?.fork) {
+      if (m.type==='forkResult' && entry.sessionId===sessionId)
+        entry.finish(member===entry.member && !member.closed && m.value);
+      return;
+    }
     if (entry?.goal) {
       if (m.type==='goalState' && sessionId===entry.sessionId && member===entry.member)
         entry.update(m);
@@ -85,6 +91,16 @@ class PlanBridge {
       if (m.type === 'receipt' && entry.finish) entry.finish(m.ok && member === entry.member);
       if (m.type === 'cancelled' && !entry.finish) this.withdraw(id,entry);
     }
+  }
+  fork(member,messageId) {
+    const sessionId=member.sessionId,id=randomUUID();
+    if(!this.forkReady || member.closed || this.host.members.get(sessionId)!==member) return false;
+    return new Promise(resolve=>{
+      const finish=value=>{clearTimeout(timer);this.pending.delete(id);resolve(value);};
+      const timer=setTimeout(()=>finish(false),messageId?30000:1500);
+      this.pending.set(id,{sessionId,member,fork:true,finish});
+      this.send({type:messageId?'forkAt':'forkProbe',id,sessionId,messageId}).catch(()=>finish(false));
+    });
   }
   publishServices(member,id,text) {
     const sessionId=member.sessionId;

@@ -105,4 +105,15 @@ function cardFailure(error, partial, exited, route) {
   return '模型请求失败，请稍后重试或查看输入框旁的详情。';
 }
 
-module.exports = { dshTurnStatus, dshStopStatus, dshFailureText, cardFailure, BLOCKED_TEXT, UNKNOWN_TEXT };
+// ACP locally numbers chunks without a native messageId as message:<n>.
+// Hub command receipts (including goal completion) are not journal boundaries.
+function forkAnswerId(turn) {
+  if (turn?.status !== 'completed') return null;
+  const prefix = turn.id + ':message:';
+  const answer = turn.items?.findLast(item => item.type === 'agentMessage' &&
+    !item.live && !item.hubFailureNotice && item.text?.trim() &&
+    item.id?.startsWith(prefix) && !/^message:\d+$/.test(item.id.slice(prefix.length)));
+  return answer?.id.slice(prefix.length) || null;
+}
+
+module.exports = { forkAnswerId, dshTurnStatus, dshStopStatus, dshFailureText, cardFailure, BLOCKED_TEXT, UNKNOWN_TEXT };

@@ -245,7 +245,7 @@ function diagnoseDshRuntime(entry = {}, env = process.env, { forLaunch = false }
     return { state: state === 'none' && desktop ? 'desktop-only' : state, core: core || null, tui: tui || null,
       desktop, inner: extra.runtime ? null : innerRuntime(env), missing: [], wrong: [], userRoot: userOwn ? userOwn.root : null, ...extra };
   };
-  const runtimeOf = (core, tui) => ({ root: core.root, modules: core.modules, entryPath: core.entryPath, tuiPackage: tui.name });
+  const runtimeOf = (core, tui) => ({ version:core.version, root: core.root, modules: core.modules, entryPath: core.entryPath, tuiPackage: tui.name });
   // 界面上手动选定了一份成套的（含切回 Hub 保留的上一版）：启动就用它，和组件中心显示的一致。
   const pinned = pinnedPair(env);
   if (pinned) return result('ready', pinned.core, pinned.tui, { source: pinned.core.source, runtime: runtimeOf(pinned.core, pinned.tui) });
@@ -306,15 +306,20 @@ function diagnoseDshRuntime(entry = {}, env = process.env, { forLaunch = false }
 }
 
 // card：卡片会话（DSH 原生 ACP）。没有配套的核心 + 界面包时，直接用用户自己装的那份内源 DSH；终端方式仍要界面包。
-function resolveDshCliRuntime(entry = {}, env = process.env, { card = false } = {}) {
+function resolveDshCliRuntime(entry = {}, env = process.env, { card = false, autoNewer = true } = {}) {
   const d = diagnoseDshRuntime(entry, env, { forLaunch: true });
   const own = inner => ({ root: null, modules: null, tuiPackage: null, entryPath: inner.entryPath, inner });
-  // 用户手动指定了自己那份，或找到的整套缺件跑不起来、界面已改用自己那份：卡片会话跟着界面走。其余情况整套优先，老用户不换来源。
+  // 终端仍需整套。卡片先尊重明确选择，再比较已试跑成功的版本。
   if (card && d.runtime) {
     let chosen = '';
     try { chosen = require('./harness-locator').dshCardChosen({ env }); } catch { /* 按整套走 */ }
     const inner = (chosen === 'manual' || (chosen && ['incomplete', 'mismatch'].includes(d.state))) && innerRuntime(env);
     if (inner) return own(inner);
+    if (autoNewer && d.state === 'ready' && d.core?.version && !entry.cliRoot && !env.AI_HUB_DSH_CLI_ROOT &&
+        !env.AI_HUB_DSH_PATH && !require('./cli-tools/registry').preferredManaged('dsh',env)) {
+      const newer = require('./harness-locator').dshCardRuntime({env,newerThan:d.core.version});
+      if (newer) return { ...own(newer), fallback:d.runtime, fallbackVersion:d.core.version };
+    }
   }
   if (d.runtime) return d.runtime;
   if (card && d.inner) return own(d.inner);
@@ -407,13 +412,39 @@ function pairedModules(runtime, env = process.env) {
   return { ...runtime, root: base, modules, entryPath: path.join(coreRoot, 'node_modules', RUNTIME_FILES[0]) };
 }
 
-function buildDshCliOptions(kind, opts, config, dataDir, env) {
-  const runtime = pairedModules(resolveDshCliRuntime(config.acp?.providers?.['deepseek-acp'], env, { card: opts.dshCardAcp === true }), env);
+// 先定运行环境再取宿主。历史目录仍共用，不能用另一版本已启动的进程。
+function cardSelection(config,env) {
+  const runtime=resolveDshCliRuntime(config.acp?.providers?.['deepseek-acp'],env,{card:true});
+  const key=JSON.stringify([runtime.entryPath,runtime.inner?.command,runtime.inner?.version || runtime.version,
+    runtime.fallback?.entryPath, runtime.fallbackVersion]);
+  return {runtime,key};
+}
+function buildDshCliOptions(kind, opts, config, dataDir, env, selection) {
+  const runtime = pairedModules(selection?.runtime || resolveDshCliRuntime(config.acp?.providers?.['deepseek-acp'], env, { card: opts.dshCardAcp === true, autoNewer: !opts.dshOneShot }), env);
   const acp = config.acp || {};
-  return require('./acp-profiles').buildAcpOptions(kind, { ...opts, dshCliRuntime: runtime }, {
+  const build = runtime => require('./acp-profiles').buildAcpOptions(kind, { ...opts, dshCliRuntime: runtime }, {
     ...config, acp: { ...acp, providers: { ...acp.providers,
       'deepseek-acp': { ...acp.providers?.['deepseek-acp'], entryPath: runtime.entryPath } } },
   }, dataDir, env);
+  if (!runtime.fallback) {
+    const built = build(runtime);
+    if (selection && (runtime.inner?.version || runtime.version))
+      built.launch.dshVersionLabel = {version:runtime.inner?.version || runtime.version, complete:!runtime.inner};
+    return built;
+  }
+  const fallback = () => {
+    const complete = build(runtime.fallback);
+    complete.launch.dshVersionLabel = { version:runtime.fallbackVersion, fallback:true };
+    return complete;
+  };
+  let built;
+  try { built = build(runtime); } catch { return fallback(); }
+  built.launch.dshVersionLabel = { version:runtime.inner.version, fallback:false };
+  built.launch.dshFallback = () => {
+    const complete = fallback();
+    return { ...complete.launch, cwd:complete.home };
+  };
+  return built;
 }
-module.exports = { innerRuntime, resolveDshCliRuntime, diagnoseDshRuntime, describeRuntimeIssue, findDshDesktop, pairedModules, buildDshCliOptions, userInstalledRoots, tuiPackageAt, DSH_REPAIR_HINT,
+module.exports = { cardSelection, innerRuntime, resolveDshCliRuntime, diagnoseDshRuntime, describeRuntimeIssue, findDshDesktop, pairedModules, buildDshCliOptions, userInstalledRoots, tuiPackageAt, DSH_REPAIR_HINT,
   TUI_PACKAGES, RUNTIME_FILES, coreAt, tuiAt, tuiNear, peerCheck };

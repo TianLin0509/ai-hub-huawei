@@ -531,6 +531,7 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
       runtime?.receiptTurn,
       runtime?.liteSubtasks,
       runtime?.liteParity,
+      session.acpCapabilities?.dshVersionLabel,
       runtime?.dshGoal,
     ]);
     if (signature === next && ![...bubbles.values()].some(b=>!b.card.isConnected)) return;
@@ -541,6 +542,14 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     const keep = new Set(requests.map(r => JSON.stringify([runtime.epoch,r.id])));
     for (const key of [...forms.keys()]) if (!keep.has(key)) { forms.delete(key); folded.delete(key); foldedStrips.delete(key); }
     const children = [];
+    const dshVersion = session.acpCapabilities?.dshVersionLabel;
+    // 正常时不占地方，用哪一版在组件中心看；只有新版没起来、换回完整安装时才提示。
+    if (dshVersion?.fallback && runtime?.connection === 'connected') {
+      const label = doc.createElement('small');
+      label.textContent = require('../core/i18n').t('新版启动失败，卡片已改用完整安装的 DSH v{0}', dshVersion.version);
+      label.className = 'dsh-card-version';
+      children.push(label);
+    }
     const goal=runtime?.dshGoal;
     if (goal && runtime.connection==='connected' && !cancelling) {
       const active=goal.phase==='active';

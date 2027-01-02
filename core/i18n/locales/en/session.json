@@ -1,4 +1,7 @@
 {
+  "新版启动失败，卡片已改用完整安装的 DSH v{0}": "The newer version failed to start. This card is using the full DSH v{0} installation.",
+  "终端使用": "Terminal",
+  "卡片优先使用": "Preferred for cards",
   "目标进行中": "Goal in progress",
   "目标已暂停": "Goal paused",
   "目标已完成": "Goal complete",
@@ -382,6 +385,12 @@
   "复制这条消息": "Copy this message",
   "多选": "Multi-select",
   "从此处分支": "Branch from here",
+  "请等当前回复结束后再创建分支。": "Wait for the current reply to finish before branching.",
+  "当前会话不支持从回答创建分支。": "This session cannot branch from an answer.",
+  "无法定位这条回答，请刷新会话后再试。": "Could not locate this answer. Refresh the session and try again.",
+  "DSH 未确认分支已创建，请检查原会话。": "DSH did not confirm branch creation. Check the original session.",
+  "正在创建分支，请稍后再发送。": "Creating a branch. Please send your message again shortly.",
+  "分支与原会话的配置不一致，请重新打开原会话。": "Session settings do not match. Reopen the original session.",
   "重发这条消息": "Resend this message",
   "编辑重发": "Edit and resend",
   "查看完整 Prompt": "View full prompt",
@@ -985,5 +994,6 @@
   "计划修改意见": "Plan feedback",
   "批准执行": "Approve and run",
   "继续讨论": "Keep discussing",
+  "当前配置无法在群聊中使用 DSH 卡片，请在群聊里直接新增 DSH 成员。": "DSH cards are unavailable in group chats with these settings. Add a new DSH member directly in the group chat.",
   "插话中…": "Interjecting…"
 }

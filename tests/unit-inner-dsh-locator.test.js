@@ -179,7 +179,7 @@ test('装坏的不误报：卸载残留（只剩命令壳）、缺核心文件�
   s.start({ dataDir: path.join(s.root, 'd3') }); assert.equal((await locate()).verdict, 'broken');
 });
 
-test('Hub 已装过配套的一份：继续用它（老用户不变），说清认出了自己装的那份、没有动它', async t => {
+test('自动：卡片用已验证的新版，终端保留完整旧版', async t => {
   const s = sandbox(t); s.desktop(path.join(s.env.LOCALAPPDATA, 'Programs', 'DSH Inner Source'));
   const dir = path.join(s.root, 'hub-tools', 'dsh', 'x'), mod = path.join(dir, 'node_modules');
   s.file(path.join(mod, '@deepseek-ai', 'dsh', 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.2.2', bin: { dsh: 'lib/bin.js' } }));
@@ -187,10 +187,14 @@ test('Hub 已装过配套的一份：继续用它（老用户不变），说清�
   s.file(path.join(mod, '@deepseek-harness-tui', 'dsh-tui', 'package.json'), JSON.stringify({ name: '@deepseek-harness-tui/dsh-tui', version: '0.16.1' }));
   const run = s.run; s.run = async spec => (spec.args.includes('hub-cli') ? { code: 0, stdout: 'dsh-base', stderr: '', errno: '', error: '', ms: 1, timedOut: false } : run({ ...spec, args: spec.args[0] === '--require' ? spec.args.slice(2) : spec.args }));
   s.hub.dsh = { dir, version: '0.2.2' }; s.start(); const r = await locate();
-  // 升级不换来源：会话实际起的也是 Hub 那份，不只是界面上这么写。
+
   t.mock.method(require('../core/cli-tools/registry'), 'managedDshRoot', () => dir);
-  assert.ok(s.build({ dshCardAcp: true }).launch.args.includes(entry)); assert.equal(s.build({ dshCardAcp: true }).launch.command, s.node);
-  assert.equal(r.chosen.source, 'hub-managed'); assert.match(r.reason, new RegExp(`也认出了你自己装的 DSH v${VERSION.replace(/\./g, '\\.')}.*没有动它`));
+  assert.equal(s.build({ dshCardAcp: true }).launch.command, path.join(s.env.LOCALAPPDATA,'Programs','DSH Inner Source','DSH Inner Source.exe')); assert.equal(profile.resolveDshCliRuntime({},s.env).entryPath,entry);
+  assert.equal(r.chosen.source, 'hub-managed');
+  assert.equal(r.cardPreferred.version,VERSION);
+  const html=require('../renderer/harness-view').candidatesHtml(r);
+  assert.match(html,/卡片优先使用/);assert.match(html,/终端使用/);
+  assert.doesNotMatch(html,/Hub 将用这个/);
 });
 
 test('终端方式和组队成员仍要终端界面包：只有内源 DSH 时说清楚，不冒充能用', async t => {
@@ -242,14 +246,14 @@ function managed(s, t) {
   return entry;
 }
 
-test('已有 Hub 那份、又手动指定自己的客户端：界面说换了，新建的卡片会话就真用它；改回自动又回到 Hub 那份（审查 P1）', async t => {
+test('已有 Hub 那份、又手动指定自己的客户端：界面说换了，新建的卡片会话就真用它；改回自动仍用较新的那份（审查 P1）', async t => {
   const s = sandbox(t); const dir = path.join(s.env.LOCALAPPDATA, 'Programs', 'DSH Inner Source'); const cmd = s.desktop(dir); const entry = managed(s, t);
-  s.start(); await locate(); assert.ok(s.build({ dshCardAcp: true }).launch.args.includes(entry));
+  s.start(); await locate(); assert.equal(s.build({ dshCardAcp: true }).launch.command,path.join(dir,'DSH Inner Source.exe'));
   const picked = await api.setManualPath('dsh', cmd); assert.equal(picked.verdict, 'ok', picked.reason);
   assert.equal(s.build({ dshCardAcp: true }).launch.command, path.join(dir, 'DSH Inner Source.exe'));
   assert.ok(profile.resolveDshCliRuntime({}, s.env).entryPath === entry, '终端方式仍用 Hub 那份');
   await api.clearManualPath('dsh'); await locate();
-  assert.ok(s.build({ dshCardAcp: true }).launch.args.includes(entry));
+  assert.equal(s.build({ dshCardAcp: true }).launch.command,path.join(dir,'DSH Inner Source.exe'));
 });
 
 test('开始菜单里有别的 DeepSeek 快捷方式、没装客户端：注册表只读一次；新装了客户端再读（审查 P1）', async t => {
@@ -324,4 +328,75 @@ test('识别结论晚于启动窗口打开才到：窗口跟着重画一次，�
   assert.deepEqual(events, [['launch-center:painted', reason]]);
   located.dsh = { verdict: 'not-found', reason: '没找到' }; paint('deepseek');
   assert.deepEqual(events[1], ['launch-center:painted', '']);
+});
+
+test('只有完整旧版、手动配置旧版、环境指定和优先用 Hub 均不自动切换',async t=>{
+  const s=sandbox(t),entry=managed(s,t),dir=s.hub.dsh.dir;
+  s.start();await locate();
+  const card=(opts={})=>profile.resolveDshCliRuntime(opts,s.env,{card:true});
+  assert.equal(card().entryPath,entry);
+  s.desktop(path.join(s.env.LOCALAPPDATA,'Programs','DSH Inner Source'),'0.4.0-rc.2');await locate();
+  assert.ok(s.build({dshCardAcp:true,dshOneShot:true}).launch.args.includes(entry));
+  assert.equal(card({cliRoot:dir}).entryPath,entry);
+  s.env.AI_HUB_DSH_CLI_ROOT=dir;
+  assert.equal(card().entryPath,entry);
+  delete s.env.AI_HUB_DSH_CLI_ROOT;
+  t.mock.method(require('../core/cli-tools/registry'),'preferredManaged',()=>s.hub.dsh);
+  assert.equal(card().entryPath,entry);
+});
+
+test('新版初始化失败仅退回一次，多个卡片共用实际启动的完整版本',async t=>{
+  const s=sandbox(t),entry=managed(s,t);
+  s.desktop(path.join(s.env.LOCALAPPDATA,'Programs','DSH Inner Source'),'0.4.0-rc.2');
+  s.start();await locate();
+  const {DshCardHost}=require('../core/dsh-card-host');
+  const calls=[];
+  const host=new DshCardHost({createClient(opts){
+    const c=new (require('node:events').EventEmitter)();
+    c.close=()=>{};
+    c.start=async()=>{
+      calls.push(opts.command);
+      if(!opts.args.includes(entry)){const e=new Error('start failed');c.emit('disconnect',e);throw e;}
+      return {ok:true};
+    };
+    return c;
+  }});
+  t.after(()=>host.stop());
+  host.setLaunch(s.build({dshCardAcp:true}).launch);
+  await Promise.all([host.ensure(),host.ensure()]);
+  await host.ensure();
+  assert.equal(calls.length,2);
+  assert.equal(calls[1],s.node);
+  const member=new (require('../core/dsh-card-host').HostedAcpClient)(host);
+  const result=await member.start();
+  assert.deepEqual(result.agentCapabilities.dshVersionLabel,{version:'0.2.2',fallback:true});
+});
+
+test('相同作用域下选择另一个运行环境，不复用已打开卡片的宿主',t=>{
+  const hosts=require('../core/dsh-card-host');
+  const old=hosts.acquireDshCardHost('select-test',{runtimeKey:'old'});
+  const next=hosts.acquireDshCardHost('select-test',{runtimeKey:'new'});
+  t.after(()=>{old.stop();next.stop()});
+  assert.notEqual(old,next);
+  assert.equal(hosts.acquireDshCardHost('select-test',{runtimeKey:'old'}),old);
+});
+
+test('新版握手成功后首次建会话报错，完整安装接手，成功后不再切版',async t=>{
+  const {DshCardHost}=require('../core/dsh-card-host');
+  const attempts=[];
+  const host=new DshCardHost({createClient(opts){
+    const c=new (require('node:events').EventEmitter)();
+    c.close=()=>{};
+    c.start=async()=>{attempts.push([opts.command,opts.timeoutMs]);return {agentCapabilities:{}}};
+    return c;
+  }});
+  t.after(()=>host.stop());
+  host.retain();
+  host.setLaunch({command:'new',dshFallback:()=>({command:'old'})});
+  await host.ensure();
+  assert.equal(host.canFallback(),true);
+  assert.ok(attempts[0][1]<=45000);
+  await host.useComplete();
+  assert.equal(host.canFallback(),false);
+  assert.deepEqual(attempts.map(x=>x[0]),['new','old']);
 });

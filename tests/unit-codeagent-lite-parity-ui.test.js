@@ -437,3 +437,15 @@ test('DSH 按钮移到气泡后，操作中两键互斥，失败还原，切换�
   controls.dispose();
   assert.equal(card.isConnected,false);
 });
+
+test('DSH 卡片版本：正常不占地方，新版没起来、换回完整安装时才提示', t => {
+  const { controls } = make();
+  t.after(() => controls.update({ runtimeBackend: 'acp', nativeRuntime: {} }));
+  const card = dshVersionLabel => ({ ...lite({ state: 'idle', connection: 'connected' }), acpCapabilities: { dshVersionLabel } });
+  controls.update(card({ version: '0.4.0-rc.2', fallback: false }));
+  assert.doesNotMatch(text(controls.element), /DSH v/);
+  controls.update(card({ version: '0.2.1-rc.2', complete: true }));
+  assert.doesNotMatch(text(controls.element), /DSH v/);
+  controls.update(card({ version: '0.2.1-rc.2', fallback: true }));
+  assert.match(text(controls.element), /新版启动失败，卡片已改用完整安装的 DSH v0\.2\.1-rc\.2/);
+});

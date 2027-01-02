@@ -60,8 +60,11 @@ class DshCardSession extends AcpSession {
       if (this.managedByChannel) {
         client.on('close-failed', event => this.emit('close-failed', event));
         client.on('stream', row => this.liveStream(client, row));
-        client.on('disconnect', error => { if (this.client === client && !this.closed) this.emit('host-lost', { error }); });
-      } else client.on('disconnect', error => { if (!client.released) setTimeout(() => this.recover(client, error), 0); });
+        client.on('disconnect', error => { if (this.client === client && !this.closed && !this.host.launch?.dshFallback) this.emit('host-lost', { error }); });
+      } else client.on('disconnect', error => {
+        // 新版首次接回失败由 _start 独占处理，不同时再启动一次自动恢复。
+        if (!client.released && !this.host.launch?.dshFallback) setTimeout(() => this.recover(client, error), 0);
+      });
       return client;
     };
   }
@@ -345,7 +348,28 @@ class DshCardSession extends AcpSession {
     return { ok: true, modelId: this.currentModel, displayName: this.currentModel, effort: this.currentEffort || null, appliesOn: 'next-turn' };
   }
 
-  async fork() { throw new Error('卡片方式暂不支持分支，请先点「后台」切到真实终端再创建分支'); }
+  async fork(turnId) {
+    const member=this.client;
+    if(this.active || this.forking || this.configuring || this.attachingTools || this.runtime.requests?.length || this.promptQueue?.records?.length ||
+       this.runtime.submission?.status==='unknown' || this.runtime.dshGoal?.phase==='active')
+      throw new Error('请等当前回复结束后再创建分支。');
+    if(this.closed || !member?.canFork || member.closed || member.sessionId!==this.threadId ||
+       this.runtime.connection!=='connected' || !this.host.plan || this.importedCards?.length)
+      throw new Error('当前会话不支持从回答创建分支。');
+    const turns=this.fullHistory();
+    const index=turnId===undefined ? turns.length-1 : turns.findIndex(t=>t.id===turnId);
+    const turn=turns[index];
+    const messageId=require('./dsh-turn-outcome').forkAnswerId(turn);
+    if(!messageId || (this.trimmedTurns && turns.length<=this.history.size))
+      throw new Error('无法定位这条回答，请刷新会话后再试。');
+    this.forking=true;
+    try {
+      const sessionId=await this.host.plan.fork(member,messageId);
+      if(typeof sessionId!=='string'||!sessionId||sessionId===this.threadId||this.client!==member||member.closed||this.closed)
+        throw new Error('DSH 未确认分支已创建，请检查原会话。');
+      return {dshNative:true,sessionId,home:this.options.home,history:turns.slice(0,index+1)};
+    } finally { this.forking=false; }
+  }
 
   async reconnect() {
     await this.client?.release?.();
@@ -432,6 +456,7 @@ class DshCardSession extends AcpSession {
   // 卡片已决定改回终端：新消息不再交给这个正在收尾的会话，按 CodeAgent 回落同一口径抛「交接中、没发出」，
   // 由发送方等终端建好后重发。
   async send(text, options = {}) {
+    if(this.forking) throw Object.assign(new Error('正在创建分支，请稍后再发送。'),{notSent:true});
     if (this.fellBack) throw handoverError();
     if(this.active && this.runtime.dshGoal?.phase==='active' && /^\s*\/goal\s+(pause|clear)\s*$/.test(text)
         && !options.attachments?.length && !options.externalPrompt) {
@@ -452,7 +477,24 @@ class DshCardSession extends AcpSession {
   // 旧卡片接力也不会自动恢复（连接是 Hub 自己关的）。这里按回落处理：在途轮落成终态、改回终端；
   async _start() {
     const cancelSeq = this.startCancelSeq || 0;
-    try { return await super._start(); }
+    const run = async () => {
+      const result = await super._start();
+      if (this.host.launch?.dshFallback) delete this.host.launch.dshFallback;
+      return result;
+    };
+    try {
+      try { return await run(); }
+      catch (error) {
+        if (this.closed || this.killing || cancelSeq !== (this.startCancelSeq || 0) ||
+            !this.host.launch?.dshFallback || this.storageError) throw error;
+        // 仅启动阶段。已有编号的会话必须按原编号接回。
+        const client = this.client;
+        if (client?.sessionId && !this.options.resumeId) this.options.resumeId = client.sessionId;
+        await this.host.useComplete(client);
+        if (this.closed || this.killing || cancelSeq !== (this.startCancelSeq || 0)) throw error;
+        return await run();
+      }
+    }
     catch (error) {
       // 用户在启动中点了停止（cancelStart）：不是启动失败，不改回终端，卡片停在「已取消启动」（复核 d97355388 P1-2）。
       const cancelled = (this.startCancelSeq || 0) !== cancelSeq;

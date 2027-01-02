@@ -5388,6 +5388,19 @@ document.addEventListener('click', async (e) => {
   }
   const action = btn.dataset.action;
 
+  if (action === 'dsh-fork-answer') {
+    if (btn.disabled || !turn.providerTurnId || card.closest('[data-group-member], [data-split-secondary]')) return;
+    const sourceSessionId=getCardSessionId(card);
+    btn.disabled=true;
+    showToast('正在创建独立分支会话…');
+    try {
+      const result=await ipcRenderer.invoke('fork-session',{sourceSessionId,dshTurnId:turn.providerTurnId});
+      if(!result?.ok || !result.session?.id) return showToast(result?.message || '分支创建失败','error');
+      if(activeSessionId===sourceSessionId) await selectSession(result.session.id);
+    } catch { showToast('分支创建失败','error'); }
+    finally {btn.disabled=false;}
+    return;
+  }
   if (action === 'fork-before-turn') {
     if (btn.disabled || card.closest('[data-group-member], [data-split-secondary]')) return;
     await require('./card-prefix-fork').forkBeforeTurn({ turn, session: sessions.get(getCardSessionId(card)), button: btn,

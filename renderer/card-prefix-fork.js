@@ -49,6 +49,14 @@ function branchAction(turn, session) {
 // 卡片内容被整块重画后由 forgetCardActions 清掉记录。
 const painted = new WeakMap();
 function forgetCardActions(card) { if (card) painted.delete(card); }
+function dshBranchVisible(turn, session) {
+  return !!(turn?.dshForkable && turn.role === 'assistant' && turn.phase !== 'activity' &&
+    turn.providerTurnId && (turn.logicalTurnId ? turn.deliveryContext?.nativeOutcome : turn.nativeOutcome) === 'completed' &&
+    turn.text?.trim() &&
+    session?.runtimeBackend === 'acp' && !session.meetingId && !session.dshTerminalLog &&
+    session.acpCapabilities?.sessionCapabilities?.fork?.dshNative);
+}
+
 function patchCardActions(cards, turns, getSession) {
   const last = new Map();
   for (const card of cards) {
@@ -58,6 +66,26 @@ function patchCardActions(cards, turns, getSession) {
   for (const card of cards) {
     const turn = turns?.get(card.dataset.turnId), action = branchAction(turn, getSession(card.dataset.sessionId));
     const visible = !!action && last.get(card.dataset.sessionId + ':' + action.cutUserUuid) === card;
+    if (turn?.dshForkable || painted.get(card) === 'dsh') {
+      const show = dshBranchVisible(turn, getSession(card.dataset.sessionId));
+      if (show && painted.get(card) === 'dsh') continue;
+      const existing = card.querySelector('[data-action="dsh-fork-answer"]');
+      if (show) {
+        if (!existing) {
+          const menu = card.querySelector('.card-actions-popover:not(.card-copy-popover)');
+          if (!menu) continue;
+          const button = card.ownerDocument.createElement('button');
+          button.type = 'button';
+          button.className = 'ta-btn';
+          button.dataset.action = 'dsh-fork-answer';
+          button.textContent = '从此处分支';
+          menu.append(button);
+        }
+        painted.set(card, 'dsh');
+        continue;
+      }
+      existing?.remove();
+    }
     const state = visible ? `1|${action.disabled ? 1 : 0}|${action.title || ''}` : '0';
     if (painted.get(card) === state) continue;
     let button = card.querySelector('[data-action="fork-before-turn"]');
@@ -142,4 +170,4 @@ async function forkBeforeTurn(args) {
   }
 }
 
-module.exports = { setEnabled, configureStatus, invalidateStatus, showFallback, branchAction, nativeUserRecordId, patchCardActions, forgetCardActions, forkBeforeTurn, FORK_TITLE };
+module.exports = { dshBranchVisible, setEnabled, configureStatus, invalidateStatus, showFallback, branchAction, nativeUserRecordId, patchCardActions, forgetCardActions, forkBeforeTurn, FORK_TITLE };

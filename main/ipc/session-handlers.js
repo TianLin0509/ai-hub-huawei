@@ -425,7 +425,12 @@ function registerSessionIpc(ipcMain, deps) {
       return result?.then ? result.then(created, cancelled) : created(result);
     };
     if (plan.needsAcpFork) {
-      return sessionManager.getNativeSession(source.id).fork()
+      const native=sessionManager.getNativeSession(source.id);
+      const turnId=request?.dshTurnId;
+      if (!native?.fork || (turnId!==undefined && (typeof turnId!=='string'||!turnId ||
+          kind!=='deepseek-acp'||!source.acpCapabilities?.sessionCapabilities?.fork?.dshNative)))
+        return {ok:false,error:'fork-unavailable',message:'当前会话不支持从回答创建分支。'};
+      return native.fork(...(turnId===undefined?[]:[turnId]))
         .then(fork => { opts.acpFork = fork; return createFork(); })
         .catch(error => ({ ok: false, error: 'acp-fork-failed', message: error.message }));
     }

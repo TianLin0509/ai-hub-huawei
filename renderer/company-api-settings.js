@@ -118,7 +118,7 @@
     button.dataset.harness = result.verdict;
     button.dataset.harnessReason = ['too-old', 'broken'].includes(result.verdict) ? result.reason || '' : ''; // 启动窗口照原因说明，不说「未安装」
     // 直接用同事自己装的那份（内源 DSH）：启动窗口标题下面写明是哪一份、什么版本（renderer/launch-f1.js）。
-    button.dataset.ownCli = result.verdict === 'ok' && result.chosen?.cardOnly ? result.reason : '';
+    button.dataset.ownCli = result.verdict === 'ok' && (result.chosen?.cardOnly || result.cardPreferred) ? result.reason : '';
     button.title = button.dataset.ownCli;
     const badge = badgeOf(button);
     badge.textContent = b.text; badge.hidden = !b.text; badge.title = b.title;

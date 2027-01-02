@@ -44,4 +44,4 @@ function sanitizeDshStructuredFields(data = {}) {
   return out;
 }
 
-module.exports = { dshScopeFor, dshTerminalLogFor, dshStructuredMeta, dshLaunchOpts, sanitizeDshStructuredFields, isDshKind };
+module.exports = { validScope, dshScopeFor, dshTerminalLogFor, dshStructuredMeta, dshLaunchOpts, sanitizeDshStructuredFields, isDshKind };
