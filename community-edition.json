@@ -42,10 +42,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "【DSH 卡片】电脑上同时装了多份 DSH 时，卡片会自动优先使用较新版本（终端保持不变）；如果新版首次启动失败，会自动退回完整安装并给出提示。",
-    "【DSH 卡片】在支持分支的会话中，打开某条回答的「更多」，选择「从此处分支」，就能保留截至这条回答的对话，在新会话里继续聊。原会话不受影响。"
+    "【DSH 卡片】只安装自带版 DSH 的用户，放在个人目录（~/.dsh/skills、~/.agents/skills）里的技能现在在卡片里可正常发现、新增与调用，旧版终端照常打开。"
   ],
-  "version": "5.6.433",
+  "version": "5.6.434",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

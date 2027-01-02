@@ -337,6 +337,22 @@ test('技能市场仅为已配置的 DSH 会话追加专属根，保留默认目
   assert.equal(profileSandbox(t)({}).patch.some(p => p.id === 'skill-filesystem'), false);
 });
 
+test('个人技能链接故障仅跳过故障目录，另一处仍可挂载', t => {
+  const { personalSkillRoots } = require('../core/skill-plaza/dsh-target');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-link-'));
+  t.after(() => fs.rmdirSync(home));
+  const stat = fs.statSync;
+  let code;
+  t.mock.method(fs, 'statSync', (file, ...args) => {
+    if (file === path.join(home, '.agents', 'skills'))
+      throw Object.assign(new Error('stat failed'), { code, syscall: 'stat' });
+    return stat(file, ...args);
+  });
+  for (code of ['ELOOP', 'UNKNOWN', 'EIO']) {
+    assert.deepEqual(personalSkillRoots({ USERPROFILE: home }), { dshHome: path.join(home, '.dsh') });
+  }
+});
+
 test('托管 DSH 旧版仅放行已验组合，卡片和终端独立加载市场目录，助手不挂载', t => {
   const plaza = require('../core/skill-plaza/dsh-target');
   const data = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-market-'));
@@ -386,10 +402,35 @@ test('托管 DSH 旧版仅放行已验组合，卡片和终端独立加载市场
   assert.equal(current(), false, '用户实际选中了未验证的另一套');
   picked = runtime;
   let dir;
+  const config = {};
   const build = profileSandbox(t, d => {
     dir = plaza.dshSkillRoot(d);
-    fs.mkdirSync(dir, { recursive: true });
-  }, { env, entryPath });
+  }, { env, entryPath, config });
+  const personal = path.join(data, '中文用户');
+  env.USERPROFILE = personal;
+  const roots = { dshHome: path.join(personal, '.dsh'), agentsHome: path.join(personal, '.agents') };
+  const launch = opts => build({ dshCliRuntime: runtime, ...opts });
+  for (const hasMarket of [false, true]) {
+    if (hasMarket) fs.mkdirSync(dir, { recursive: true });
+    for (const dshCardAcp of [true, false]) {
+      const enabled = launch({ dshCardAcp });
+      assert.deepEqual(enabled.built.dshSkillRoots, roots);
+      assert.notEqual(enabled.env.DSH_HOME, roots.dshHome);
+      const provider = dshCardAcp ? enabled.patch.find(p => p.id === 'skill-filesystem')
+        : enabled.patch.flatMap(p => p.insert || []).find(p => p.id === 'hub-market-skills');
+      assert.equal(provider.config.dshHome, roots.dshHome);
+      assert.equal(provider.config.agentsHome, roots.agentsHome);
+      assert.notEqual(provider.config.includeDefaultRoots, false);
+      config.unifiedTools = false;
+      const disabled = launch({ dshCardAcp });
+      config.unifiedTools = true;
+      const market = disabled.patch.flatMap(p => p.insert || []).find(p => p.id === 'hub-market-skills');
+      assert.equal(market?.config.includeDefaultRoots, hasMarket ? false : undefined);
+      assert.equal(disabled.patch.some(p => p.id === 'skill-filesystem'), false);
+      assert.equal(disabled.built.dshSkillRoots, undefined);
+    }
+  }
+  assert.equal(fs.existsSync(personal), false);
   const patch = opts => build({ dshCliRuntime: runtime, ...opts }).patch
     .flatMap(p => p.insert || []).filter(row => row.name === '@deepseek-ai/dsh-skill-filesystem');
   for (const dshCardAcp of [true, false]) {
@@ -398,7 +439,7 @@ test('托管 DSH 旧版仅放行已验组合，卡片和终端独立加载市场
     assert.notEqual(rows[0].id, 'skill-filesystem');
     assert.notEqual(rows[0].config.providerName, 'filesystem');
     assert.deepEqual(rows[0].config.customSkillDirs, [dir]);
-    assert.equal(rows[0].config.includeDefaultRoots, false);
+    assert.equal(rows[0].config.includeDefaultRoots, !dshCardAcp);
   }
   assert.deepEqual(patch({ purpose: 'hub-assistant', assistantMcpServers: [
     { name: 'hub_assistant', env: [{ name: 'HUB_ASSISTANT_SESSION_ID', value: 's1' }] },

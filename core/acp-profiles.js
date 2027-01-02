@@ -371,13 +371,10 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
     // 进展卡提醒（2026-10-24）：DSH 没有 shell 钩子，用插件做和 Claude / Codex 钩子相同的两条提醒。
     if (!opts.assistantMcpServers) {
       const market = require('./skill-plaza/dsh-target');
-      const overlay = market.sessionSkillPatch({ ...opts.dshCliRuntime, entryPath: entry.entryPath },
-        dataDir, baseEnv, config.companyCli && config.unifiedTools !== false);
-      // Capture the roots selected by personalSkillRoots for this exact launch.
-      // Older profiles may have a marketplace plugin but no personal mounts.
-      const { dshHome, agentsHome } = overlay?.config || {};
-      if (dshHome || agentsHome) dshSkillRoots = { dshHome, agentsHome };
-      if (overlay) routePatches.push(overlay);
+      const { patches, roots } = market.sessionSkillPatch({ ...opts.dshCliRuntime, entryPath: entry.entryPath },
+        dataDir, baseEnv, config.companyCli && config.unifiedTools !== false, opts.dshCardAcp || !opts.dshCliRuntime);
+      dshSkillRoots = roots;
+      routePatches.push(...patches);
     }
     if (!opts.dshCardAcp) routePatches.push({ insert: [{ id: 'hub-card-reminder', name: dshRuntimeFile('dsh-card-reminder.mjs') }] });
     // Keep the native tool and explicit user decisions available; ordinary

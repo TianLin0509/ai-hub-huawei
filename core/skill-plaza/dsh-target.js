@@ -55,13 +55,27 @@ function marketSkillPatch(runtime, dir, env) {
   return { insert: [{ id: 'hub-market-skills', name: SKILL_PLUGIN,
     config: { providerName: 'hub-market', includeDefaultRoots: false, customSkillDirs: [dir] } }] };
 }
-function sessionSkillPatch(runtime, dataDir, env, unified) {
+function sessionSkillPatch(runtime, dataDir, env, unified, card) {
   const dir = installedDshRoot(dataDir);
-  const market = dir && marketSkillPatch(runtime, dir, env);
-  if (!unified || marketMode(runtime, fs, env) !== 'default') return market;
-  const roots = personalSkillRoots(env,dir);
-  if (!Object.keys(roots).length) return market;
-  return { id: 'skill-filesystem', config: { ...market?.config, ...roots } };
+  const market = dir ? marketSkillPatch(runtime, dir, env) : null;
+  const patches = market ? [market] : [];
+  const mode = unified && marketMode(runtime, fs, env);
+  if (!mode) return { patches };
+  const roots = personalSkillRoots(env, dir);
+  if (!Object.keys(roots).length) return { patches };
+  if (mode === 'default') {
+    return { roots, patches: [{ id: 'skill-filesystem', config: { ...market?.config, ...roots } }] };
+  }
+  if (card) {
+    patches.push({ id: 'skill-filesystem', config: roots });
+  } else {
+    // 旧终端禁用了默认提供方。沿用独立实例，交给原生插件处理项目和个人目录的优先级。
+    const provider = market?.insert[0] || { id: 'hub-market-skills', name: SKILL_PLUGIN,
+      config: { providerName: 'hub-market' } };
+    Object.assign(provider.config, roots, { includeDefaultRoots: true });
+    if (!market) patches.push({ insert: [provider] });
+  }
+  return { patches, roots };
 }
 function personalSkillRoots(env,dir) {
   const home = envGet(env, 'USERPROFILE') || envGet(env, 'HOME');
@@ -81,7 +95,9 @@ function personalSkillRoots(env,dir) {
       // The native provider watches the nearest existing ancestor. Keep a
       // missing root in the launch config without creating user directories.
       if (error.code === 'ENOENT') roots[key] = parent;
-      else if (!['ENOTDIR', 'EACCES', 'EPERM'].includes(error.code)) throw error;
+      // A link loop or an offline share must not block session startup.
+      // Skip that root only. Keep surfacing errors unrelated to filesystem I/O.
+      else if (error.syscall !== 'stat' && !['ENOTDIR', 'EACCES', 'EPERM'].includes(error.code)) throw error;
     }
   }
   return roots;
