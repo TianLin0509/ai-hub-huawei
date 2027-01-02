@@ -1,6 +1,6 @@
 {
  "$comment": "设置页搜索与 Ctrl+K 命令面板用的功能/设置索引，由 tools/help-manual/build-help-manual.js 从界面代码生成，不要手改。",
- "version": "5.6.434",
+ "version": "5.6.435",
  "items": [
   {
    "id": "f001",
@@ -278,6 +278,14 @@
     {
      "click": "#btn-theme"
     }
+   ],
+   "aliases": [
+    "深色模式",
+    "浅色模式",
+    "暗黑模式",
+    "暗色模式",
+    "换肤",
+    "皮肤"
    ],
    "scene": "设置与外观",
    "when": "想换一套界面皮肤或 AI 头像时"
@@ -1798,6 +1806,29 @@
    ]
   },
   {
+   "id": "settings-cfg-module-visibility",
+   "kind": "config",
+   "name": "左侧栏模块显示",
+   "aliases": [
+    "模块显隐",
+    "隐藏模块",
+    "自定义侧栏",
+    "精简界面",
+    "模块开关"
+   ],
+   "where": "设置 → 界面与侧栏 → 侧栏与主页",
+   "desc": "默认全部开启；可按需隐藏自己不用的左侧栏入口，随时恢复。",
+   "steps": [
+    {
+     "click": "#options-settings",
+     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
+    },
+    {
+     "highlight": "#cfg-module-visibility"
+    }
+   ]
+  },
+  {
    "id": "settings-cfg-home-layout",
    "kind": "config",
    "name": "首页样式",
@@ -1895,6 +1926,29 @@
     },
     {
      "highlight": "#cfg-boot-splash-frequency"
+    }
+   ]
+  },
+  {
+   "id": "settings-cfg-auto-archive",
+   "kind": "config",
+   "name": "会话自动归档",
+   "aliases": [
+    "自动归档",
+    "一键归档",
+    "会话归档",
+    "关闭自动归档",
+    "归档设置"
+   ],
+   "where": "设置 → 会话与文件 → 输入与会话",
+   "desc": "手动一键归档旧会话，或开启/关闭按时长自动归档（默认关闭）。",
+   "steps": [
+    {
+     "click": "#options-settings",
+     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
+    },
+    {
+     "highlight": "#cfg-auto-archive"
     }
    ]
   },
@@ -2003,6 +2057,29 @@
     },
     {
      "highlight": "#cfg-meeting-section"
+    }
+   ]
+  },
+  {
+   "id": "settings-cfg-tool-security-guide",
+   "kind": "config",
+   "name": "工具选型与信息安全说明",
+   "aliases": [
+    "信息安全",
+    "安全说明",
+    "工具选型",
+    "三工具对比",
+    "CodeAgent DSH Claude"
+   ],
+   "where": "设置 → 更新与帮助 → 反馈与帮助",
+   "desc": "一屏对比 CodeAgent、DSH 与 Claude Code 强项，并说明本机直连的信息安全口径。",
+   "steps": [
+    {
+     "click": "#options-settings",
+     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
+    },
+    {
+     "highlight": "#cfg-tool-security-guide"
     }
    ]
   }

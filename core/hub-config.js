@@ -224,6 +224,7 @@ function getConfig() {
     codexApiWireApi: codexProvider.wire_api || 'responses',
     // 每个 CLI 的默认模型。对象类型，不走 getConfigValue（那条路是给标量用的）。
     defaultModels: (rawConfig.models && rawConfig.models.defaults) || DEFAULTS.models_defaults,
+    modelContextOverrides: require('./unified-model-pool').normalizeContextOverrides(rawConfig.models?.contextOverrides),
     launchDefaults: require('./launch-defaults').readLaunchDefaults({ launchDefaults: rawConfig.launch?.defaults }),
     uiToolFoldThreshold: parseInt(getConfigValue('uiToolFoldThreshold', 'HUB_UI_TOOL_FOLD', 'ui.tool_fold_threshold', DEFAULTS.ui_tool_fold_threshold), 10),
     uiCodeFoldThreshold: parseInt(getConfigValue('uiCodeFoldThreshold', 'HUB_UI_CODE_FOLD', 'ui.code_fold_threshold', DEFAULTS.ui_code_fold_threshold), 10),

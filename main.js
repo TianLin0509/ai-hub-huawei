@@ -3025,11 +3025,36 @@ try {
   afterStartupProceed(() => { try { progressCards?.start(); } catch (error) { console.error('[progress-cards] start failed:', error.message); } });
 } catch (error) { console.error('[progress-cards] initialization failed:', error.message); }
 
-// 在跑一览（2026-11-20）：侧栏按钮和公司助理 running_overview 工具共用的只读快照，只读现有会话字段、进展卡和组队表。
+// 在跑一览（2026-11-20）：侧栏按钮和公司助理 running_overview 工具共用的只读快照，只读现有会话字段、群聊状态、进展卡和组队表。
 let runningOverview = null;
+const readMeetingOverviewRuntime = (meetingId, meeting) => {
+  const inFlight = !!groupChatDispatcher?.isMeetingTurnInFlight?.(meetingId);
+  const watchers = groupChatDispatcher?.getActiveWatchers?.();
+  let watcherBusy = false;
+  if (watchers && typeof watchers.values === 'function') {
+    for (const w of watchers.values()) {
+      if (w && w.meetingId === meetingId && (typeof w.isSettled !== 'function' || !w.isSettled())) { watcherBusy = true; break; }
+    }
+  }
+  const busy = inFlight || watcherBusy || meeting?.status === 'running';
+  let activeStartedAt = 0;
+  if (busy) {
+    try {
+      const orch = groupchat.getOrchestrator?.(getHubDataDir(), meetingId);
+      activeStartedAt = Number(orch?.state?.activeRun?.startedAt) || 0;
+    } catch {}
+  }
+  return {
+    busy,
+    startedAt: activeStartedAt || (busy ? (Number(meeting?.lastMessageTime) || 0) : 0),
+    completedAt: Number(meeting?.lastCompletedAt) || 0,
+  };
+};
 try {
   runningOverview = require('./core/running-overview').createRunningOverview({
     getSessions: () => sessionManager.getAllSessions(),
+    getMeetings: () => meetingManager.getAllMeetings(),
+    getMeetingRuntime: readMeetingOverviewRuntime,
     getCards: () => progressCards?.snapshot() || [],
     getTeams: () => global.__teamService?.listTeams?.() || [],
     // 一键续跑候选（2-2）：进「续跑」组，不再算卡住嫌疑。resumeCandidates 在后面才建好，取数时再读。
@@ -3230,11 +3255,15 @@ answerFileMonitor = require('./main/groupchat/answer-file-monitor').createAnswer
 });
 afterStartupProceed(() => { try { answerFileMonitor?.start(); } catch (error) { console.error('[answer-file-monitor] start failed:', error.message); } });
 
+// 只认主窗口主页面发来的（同 hub:quit-after-meeting 的口径）：别的窗口、内嵌页不能越权调用敏感主进程 IPC。
+const fromMainWindowFrame = event => { try { const contents = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null; return !!contents && event?.sender === contents && !!event.senderFrame && event.senderFrame === contents.mainFrame; } catch { return false; } };
+
 registerGroupchatQueryIpc(ipcMain, {
   getHubDataDir,
   groupchat,
   transcriptTap,
   reconcileAnswers: id => answerFileMonitor.reconcile(id),
+  fromMainWindowFrame,
 });
 
 registerGroupchatRecoveryIpc(ipcMain, {
@@ -3855,8 +3884,7 @@ function getQuitWaiter() {
   return quitWaiter;
 }
 ipcMain.handle('quit-guard:state', () => (quitWaiter ? quitWaiter.view() : null));
-// 只认主窗口主页面发来的（同 hub:quit-after-meeting 的口径）：别的窗口、内嵌页不能替用户取消或立即退出。
-const fromMainWindowFrame = event => { try { const contents = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null; return !!contents && event?.sender === contents && !!event.senderFrame && event.senderFrame === contents.mainFrame; } catch { return false; } };
+// fromMainWindowFrame 已上提至 registerGroupchatQueryIpc 之前，此处直接复用。
 ipcMain.handle('quit-guard:cancel', event => { if (!fromMainWindowFrame(event)) return { ok: false, error: '只有主窗口能取消' }; quitWaiter?.cancel(); return { ok: true }; });
 ipcMain.handle('quit-guard:now', event => { if (!fromMainWindowFrame(event)) return { ok: false, error: '只有主窗口能执行' }; quitWaiter?.runNow(); return { ok: true }; });
 let oneboxMcp = null, oneboxSpesGate = null;
@@ -4238,6 +4266,7 @@ try {
       // 手机对话（2026-10-18，core/company-assistant/phone.js 与 hub-tools.js）：助理用这些看会话、推进会话、卡住时替用户按键。
       getAllSessions: () => sessionManager.getAllSessions(),
       getMeetings: () => meetingManager.getAllMeetings(),
+      getMeetingRuntime: readMeetingOverviewRuntime,
       listKnownSessions: () => lastPersistedSessions.map(meta => ({ ...meta, id: meta.hubId || meta.id })),
       runningOverview: options => runningOverview?.get(options) || null,
       readTerminalScreen: id => {
@@ -5495,6 +5524,9 @@ titleService = require('./main/session-title-service').createTitleService({
 ipcMain.handle('session:rename-title', (_event, request) => titleService.rename(request));
 
 registerResumeSessionIpc(ipcMain, { resumeSession });
+require('./main/ipc/remote-linux-handlers.js').registerRemoteLinuxIpc(ipcMain, {
+  getMainWindow: () => mainWindow, getHubDataDir, sessionManager, registerSessionForTap, sendToRenderer,
+});
 
 const hubRestart = require('./main/ipc/hub-restart-handlers').registerHubRestartIpc(ipcMain, {
   app, sessionManager, meetingManager, sessionStore, stateStore, getHubDataDir,

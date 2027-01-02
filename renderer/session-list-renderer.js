@@ -258,7 +258,12 @@ function createSessionListRenderer(options = {}) {
   // 项目筛选也算换筛选（复核 r2 P2-1）。首次渲染时项目筛选可能还没建好，读不到按空算。
   function projectKey() { try { return projectFilter.value?.() ?? ''; } catch { return ''; } }
   function dropAllMulti() {
-    if (!s2Ui || !s2Multi.length) return;
+    if (!s2Ui || (!s2Multi.length && !s2Ui.isSelectMode?.())) return;
+    if (s2Ui.isSelectMode?.()) {
+      s2Multi = [];
+      s2Ui.exitSelectMode?.();
+      return;
+    }
     s2Ui.dropMulti(s2Multi); s2Multi = [];
     s2Ui.paintMulti();
     options.onMultiSync?.(s2Multi);
@@ -1511,7 +1516,7 @@ sessionListEl.addEventListener('keydown', event => {
   function archiveCandidates() {
     const now = Date.now(), sessionMap = getSessions();
     return filteredSidebarItems(sessionMap).filter(item => {
-      if (item.pinned) return false;
+      if (item.pinned || sidebarArchive?.isNeverArchived?.(item)) return false;
       const ctx = archiveContext(item, classifySession(item, { now, sessionMap }), now);
       if (ctx.unread || ['run', 'bg', 'wait', 'error'].includes(ctx.state)) return false;
       const record = sidebarArchive.recordOf(item);
@@ -2051,7 +2056,9 @@ sessionListEl.addEventListener('keydown', event => {
         : runtimeNotice?.selfHeal ? runtimeNotice.selfHeal
         : dormantStateTip || (progress ? progress.label : '');
       const collapsed = !!agg && !!parts.toggle && !!window.__teamUi?.isCollapsed?.(s.id);
-      const pinHtml = layoutV3 && s.pinned && !child ? '<span class="sl-pin" title="已置顶" aria-label="已置顶"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5h4M7 2.5v4L4.5 9h7L9 6.5v-4M8 9v4.5"/></svg></span>' : '';
+      const keepArchivedPin = !child && !s.pinned && !!sidebarArchive?.isNeverArchived?.(s);
+      const pinHtml = layoutV3 && s.pinned && !child ? '<span class="sl-pin" title="已置顶" aria-label="已置顶"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5h4M7 2.5v4L4.5 9h7L9 6.5v-4M8 9v4.5"/></svg></span>'
+        : keepArchivedPin ? '<span class="sl-keep-pin" title="已钉选：永不自动归档" aria-label="已钉选：永不自动归档"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5h4M7 2.5v4L4.5 9h7L9 6.5v-4M8 9v4.5"/></svg></span>' : '';
       const preTags = memberTagHtml + (parts.tags || '');
       // 行尾说哪件事：与 stateOf / radarState 统一优先级（真故障 > 审批等你 > 等你定 > 进展卡待定 > 等后台/等额度 > 在跑/唤醒/卡住 > 有结论未读 > 定时）；负责人收起时报整棵子树最要紧的一件。
       const B_OF = { stuck: 'stuck', decide: 'decide', work: 'run', wake: 'wake', bg: 'bg', quota: 'quota', timer: 'timer' };
@@ -2139,6 +2146,9 @@ sessionListEl.addEventListener('keydown', event => {
     if (layoutV3 && s.pinned && !child) {
       div.className += ' is-pinned';
       div.innerHTML = div.innerHTML.replace(/(<span class="sl-title"[^>]*>)/, '$1<span class="sl-pin" title="已置顶" aria-label="已置顶"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5h4M7 2.5v4L4.5 9h7L9 6.5v-4M8 9v4.5"/></svg></span>');
+    } else if (!child && sidebarArchive?.isNeverArchived?.(s)) {
+      div.className += ' is-keep-pinned';
+      div.innerHTML = div.innerHTML.replace(/(<span class="sl-title"[^>]*>)/, '$1<span class="sl-keep-pin" title="已钉选：永不自动归档" aria-label="已钉选：永不自动归档"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5h4M7 2.5v4L4.5 9h7L9 6.5v-4M8 9v4.5"/></svg></span>');
     }
     if (detailsEnabled) {
       div.className += ' has-details';
@@ -2275,7 +2285,7 @@ sessionListEl.addEventListener('keydown', event => {
     wrapper.dataset.sidebarRenderKey = 'folder:' + key; wrapper.dataset.sidebarRenderTree = 'true'; renderTarget.appendChild(wrapper);
     const header = doc.createElement('div'); header.className = 'sidebar-folder-header'; header.dataset.sidebarRenderKey = 'folder-header:' + key;
     header.innerHTML = '<button type="button" class="sidebar-folder-toggle" data-folder-action="toggle" data-sidebar-control="' + escapeHtml(key) + '" aria-expanded="' + !collapsed
-      + '" title="' + escapeHtml(group.root + '\n按工作目录自动归拢；右键可只看这组、转成目录或休眠这组') + '" data-no-hub-tip><svg class="sidebar-folder-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg><span class="sidebar-folder-name">'
+      + '" title="' + escapeHtml(group.root + '\n按工作目录自动归拢；右键可在此目录新建会话、只看这组、转成目录或休眠这组') + '" data-no-hub-tip><svg class="sidebar-folder-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg><span class="sidebar-folder-name">'
       + escapeHtml(group.name) + '</span>' + (s2 ? '' : '<span class="sidebar-folder-count">' + group.items.length + '</span>') + '</button>';
     if (s2) {
       const teamUi = typeof window !== 'undefined' ? window.__teamUi : null;
@@ -2345,7 +2355,11 @@ sessionListEl.addEventListener('keydown', event => {
     if (!group) return;
     const menuApi = s2 || require('./sidebar-s2');
     const sleepable = sleepCandidates(group);
+    const shortRoot = group.root && group.root.length > 32 ? '…' + group.root.slice(-31) : (group.root || '');
     menuApi.showMiniMenu(doc, x, y, [
+      ...(group.root && typeof options.newSessionInPath === 'function'
+        ? [{ label: '在此目录新建会话', note: shortRoot, control: 'auto-group-new-session', onClick: () => options.newSessionInPath(group.root, group.name) }]
+        : []),
       autoFocus === groupKey
         ? { label: '看全部', control: 'auto-group-focus-clear', onClick: () => setAutoFocus('') }
         : { label: '只看这组', control: 'auto-group-focus', onClick: () => setAutoFocus(groupKey) },
@@ -2356,6 +2370,34 @@ sessionListEl.addEventListener('keydown', event => {
           const keys = new Set((latestAuto?.sleepCandidates(groupKey) || []).map(autoEntityKey));
           if (keys.size) void archiveToday(item => keys.has(autoEntityKey(item)));
         } },
+    ]);
+  }
+  // 手建目录右键菜单（#3561）：支持「在此目录新建会话」（自动带入该目录下最近使用的项目路径），同时保留休眠/改名/删除。
+  function inferFolderWorkspace(items = []) {
+    let bestPath = '', bestAt = -1;
+    for (const item of items) {
+      const p = item && (item._isMeeting ? item._meeting?.workspace : item.cwd);
+      if (typeof p !== 'string' || !p.trim()) continue;
+      const at = groupActivityTime(item);
+      if (at >= bestAt) { bestAt = at; bestPath = p.trim(); }
+    }
+    return bestPath;
+  }
+  function showCustomFolderMenu(folder, items, hasToday, x, y) {
+    if (!folder?.id) return;
+    const menuApi = s2 || require('./sidebar-s2');
+    const inferredPath = inferFolderWorkspace(items);
+    const shortPath = inferredPath && inferredPath.length > 32 ? '…' + inferredPath.slice(-31) : inferredPath;
+    menuApi.showMiniMenu(doc, x, y, [
+      ...(typeof options.newSessionInFolder === 'function'
+        ? [{ label: '在此目录新建会话', note: shortPath || '自动归入该目录', control: 'folder-new-session',
+            onClick: () => options.newSessionInFolder(folder.id, inferredPath ? { path: inferredPath, name: folder.name } : null) }]
+        : []),
+      ...(hasToday ? [{ label: '休眠这组', control: 'folder-sleep', onClick: () => void archiveToday(folder.id) }] : []),
+      { label: '重命名目录', control: 'folder-rename', onClick: () => void sidebarFolders.showRename(folder.id) },
+      { label: '删除目录', control: 'folder-remove', onClick: () => {
+        sidebarFolders.showRemove(folder.id, archivedFolderKeys()).catch(error => softNotice('删除目录失败：' + error.message));
+      } },
     ]);
   }
   // 「转成目录」：放进同名手建目录（没有就新建），只搬点的时候仍在这个自动组里的会话；中途失败报成功几个、没成几个（审查 P0-2 / P1-4）。
@@ -2636,6 +2678,7 @@ sessionListEl.addEventListener('keydown', event => {
           { label: '在跑一览', control: 's2-board', onClick: () => doc.getElementById?.('btn-running-overview')?.click() },
           ...(hasUnread ? [{ label: '全部已读', control: 's2-read', onClick: () => markAllSessionsRead?.() }] : []),
           { label: '置顶管理', control: 's2-pinned', onClick: () => openSearch({ scope: 'pinned' }) },
+          { label: '多选管理', control: 's2-batch-select', onClick: () => s2Ui?.enterSelectMode?.() },
           // 一键归档：页脚只留「归档 · 最近删除」，原「一键归档」按钮节点还在（隐藏），从这里点它，预览确认流程不变。
           ...(quickArchive() ? [{ label: '一键归档', control: 's2-quick-archive', onClick: () => quickArchive()?.click() }] : []),
           { label: '图例', control: 's2-legend', onClick: () => s2.showLegend(doc, r.right - 300, r.bottom + 4) },
@@ -2713,6 +2756,10 @@ sessionListEl.addEventListener('keydown', event => {
           else if (action === 'remove') sidebarFolders.showRemove(folder.id, archivedFolderKeys()).catch(error => {
             softNotice('删除目录失败：' + error.message);
           });
+        });
+        header.addEventListener('contextmenu', event => {
+          event.preventDefault(); event.stopPropagation();
+          showCustomFolderMenu(folder, items, hasToday, event.clientX, event.clientY);
         });
         wrapper.appendChild(header);
         if (s2 && items.length) {
@@ -2850,6 +2897,13 @@ sessionListEl.addEventListener('keydown', event => {
           softNotice('删除目录失败：' + error.message);
         });
       });
+      if (folder.id) {
+        header.addEventListener('contextmenu', event => {
+          event.preventDefault(); event.stopPropagation();
+          const folderItems = [...parts.failed, ...parts.active, ...parts.today, ...parts.archive];
+          showCustomFolderMenu(folder, folderItems, parts.today.length > 0, event.clientX, event.clientY);
+        });
+      }
       wrapper.appendChild(header);
       if (!collapsed) {
         const body = doc.createElement('div'); body.className = 'sidebar-folder-body'; body.dataset.sidebarRenderKey = 'folder-body:' + key; body.dataset.sidebarRenderTree = 'true'; wrapper.appendChild(body);
@@ -3010,11 +3064,15 @@ sessionListEl.addEventListener('mousedown', (e) => {
     residentAssistant: () => residentAssistant(),
     openArchiveDialog,
     getRenderStats: () => ({ ...renderStats }),
-    // S2 多选（Ctrl+点击）：拖拽挂负责人、多选菜单用。
+    // S2 多选（Ctrl+点击 或 显式多选模式）：拖拽挂负责人、多选菜单与批量删除用。
     selectedIds: () => (s2Ui ? s2Ui.multi() : []),
     clearSelection: () => s2Ui?.clearMulti(),
     selectMany: ids => s2Ui?.selectMany(ids),
     dropSelection: ids => s2Ui?.dropMulti(ids),
+    enterSelectMode: initialId => s2Ui?.enterSelectMode?.(initialId),
+    exitSelectMode: () => s2Ui?.exitSelectMode?.(),
+    isSelectMode: () => !!(s2Ui?.isSelectMode?.()),
+    visibleSelectableIds: () => (s2Ui?.visibleIds?.() || []),
     // 「会话详情」打开时每行显示累计用量与上下文，触发端据此判断用量变化算不算可见（renderer/surface-change-gate.js）。
     isDetailsEnabled: () => detailsEnabled,
     isDetailsUsageVisible: () => detailsUsage,

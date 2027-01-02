@@ -139,3 +139,19 @@
 .lc-f34-cliline .lc-f1-link { font-size: 12px; color: var(--brand-text); }
 .lc-f34-cli { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; padding: 18px 20px; border-radius: 14px; background: var(--surface-canvas); color: var(--fg-default); font-size: 13px; line-height: 1.6; }
 .lc-f34-cli p { margin: 0; }
+
+/* 远程 Linux SSH 会话恢复轻量面板（renderer/remote-linux-resume.js） */
+.lc-f4-head-actions { display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.lc-f4-remote-slot { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.lc-rl { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+.lc-rl-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.lc-rl-host-select { flex: 1 1 220px; max-width: 340px; }
+.lc-rl-dir-input { flex: 1 1 160px; min-width: 140px; height: 34px; padding: 0 12px; border: 1px solid var(--border-mid); border-radius: 999px; background: var(--surface-card); color: var(--fg-strong); font-size: 13px; }
+.lc-rl-dir-input:focus { outline: none; border-color: var(--brand); }
+.lc-rl-add-card { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 1px solid var(--border-mid); border-radius: 12px; background: var(--surface-canvas); }
+.lc-rl-add-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 10px; }
+.lc-rl-field { display: flex; flex-direction: column; gap: 4px; color: var(--fg-muted); font-size: 12px; }
+.lc-rl-field input, .lc-rl-field select { height: 32px; padding: 0 10px; border: 1px solid var(--border-mid); border-radius: 8px; background: var(--surface-card); color: var(--fg-strong); font-size: 13px; }
+.lc-rl-field input:focus, .lc-rl-field select:focus { outline: none; border-color: var(--brand); }
+.lc-rl-add-foot { display: flex; align-items: center; gap: 8px; }
+.lc-rl-add-foot .lc-f34-dim { flex: 1 1 auto; min-width: 0; }

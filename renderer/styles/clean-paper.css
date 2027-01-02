@@ -14,7 +14,7 @@
 /* 整页功能（PPT、会议、助理、规则、账号…）打开时，标题栏的会话控件都藏起来，开关与上下文条同样藏（与 hw-shell.css 同口径） */
 #cp-view-toggle:is(body:is([class*="-page-open"], .rules-open, .capabilities-open, .hub-workspace-open, .accounts-open) #app-toolbar *), #cp-ctx:is(body:is([class*="-page-open"], .rules-open, .capabilities-open, .hub-workspace-open, .accounts-open) #app-toolbar *), #cp-alert:is(body:is([class*="-page-open"], .rules-open, .capabilities-open, .hub-workspace-open, .accounts-open) #app-toolbar *) { display: none !important; }
 #cp-view-toggle .cp-i { flex: none; }
-.cp-menu-btn, .cp-ctx, .cp-alert, .cp-more-btn, .cp-k-hint, #cp-toc, #cp-all-sessions, .cp-fi, .cp-facts, .cp-end, .cp-auth, .cp-status-auth, .cp-note-dot, .cp-side-more { display: none; }
+.cp-menu-btn, .cp-back-chat, .cp-ctx, .cp-alert, .cp-more-btn, .cp-k-hint, #cp-toc, #cp-all-sessions, .cp-fi, .cp-facts, .cp-end, .cp-auth, .cp-status-auth, .cp-note-dot, .cp-side-more { display: none; }
 
 html[data-card-style="clean"] {
   --cp-brand: #0A59F7; --cp-brand-h: #0047D9; --cp-brand-soft: #E7EFFE;
@@ -62,6 +62,9 @@ html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) .cp-
 :root[data-card-style="clean"] body #app-container #app-toolbar #hub-pid { display: none !important; }
 :root[data-card-style="clean"] body #app-container #app-toolbar #cp-menu-btn { order: -1 !important; display: grid; place-items: center; width: 44px; height: 46px; margin-left: 4px; color: var(--cp-t2); background: none; border: 0; cursor: pointer; -webkit-app-region: no-drag; }
 :root[data-card-style="clean"] body #app-container #app-toolbar .cp-menu-btn:hover { color: var(--cp-t1); }
+:root[data-card-style="clean"] body #app-container #app-toolbar #cp-back-chat { order: 0 !important; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 11px; margin: 0 10px 0 2px; border-radius: 14px; border: 1px solid var(--cp-line2); background: var(--cp-brand-soft); color: var(--cp-link, var(--cp-brand)); font: 500 12.5px/1 var(--cp-font); cursor: pointer; -webkit-app-region: no-drag; white-space: nowrap; }
+:root[data-card-style="clean"] body #app-container #app-toolbar #cp-back-chat:hover { background: var(--cp-brand); color: var(--cp-on); border-color: var(--cp-brand); }
+:root[data-card-style="clean"] body #app-container #app-toolbar #cp-back-chat[hidden] { display: none !important; }
 :root[data-card-style="clean"] body #app-container #app-toolbar #hub-identity { order: 1 !important; position: static !important; width: auto !important; min-width: 0 !important; transform: none !important; display: flex !important; align-items: baseline !important; gap: 0 !important; padding: 0 !important; margin: 0 !important; }
 :root[data-card-style="clean"] body #app-container #app-toolbar #hub-identity strong { font-size: 13.5px !important; font-weight: 700 !important; color: var(--cp-t1) !important; font-family: var(--cp-font) !important; }
 :root[data-card-style="clean"] body #app-container #app-toolbar #hub-version { font-size: 0 !important; color: var(--cp-t4) !important; margin-left: 8px !important; background: none !important; padding: 0 !important; border: 0 !important; }

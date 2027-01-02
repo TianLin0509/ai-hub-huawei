@@ -684,7 +684,7 @@ class CompanyAssistant {
       // 落盘简报基于未按忽略名单裁剪的完整快照，取消忽略时可立即恢复（沿用 Issue #2 口径）。
       const refreshed = B.fallbackBrief(snap, {
         day, now: oldBrief.generatedAt || this.now(), settings: this.judgeSettings(s),
-        commitments: st.commitments, done: this.doneSet(), memory: this.memoryList?.() || [],
+        commitments: this.activeCommitments(st), done: this.doneSet(), memory: this.memoryList?.() || [],
       });
       try { this.write(`brief-${day}.json`, refreshed); } catch { /* 同上 */ }
       return refreshed;
@@ -716,7 +716,7 @@ class CompanyAssistant {
           const st = this.state();
           brief = B.fallbackBrief(snap, {
             day, now: brief.generatedAt || this.now(), settings: this.judgeSettings(s),
-            commitments: st.commitments, done: this.doneSet(), memory: this.memoryList?.() || [],
+            commitments: this.activeCommitments(st), done: this.doneSet(), memory: this.memoryList?.() || [],
           });
         }
       }
@@ -2262,6 +2262,11 @@ class CompanyAssistant {
 
   // ---- 简报 ----
   doneSet() { return new Set(Object.keys(this.state().done || {})); }
+  // 长期承诺清单的有效子集：剔除已点「处理了」的条目（兼容旧版已标 done 但尚未从 state.commitments 移除的历史记录）。
+  activeCommitments(st = this.state()) {
+    const done = new Set(Object.keys(st?.done || {}));
+    return (st?.commitments || []).filter(c => c && c.source && !c.done && !done.has(c.source));
+  }
   // background：定时等后台触发（2026-12-10）。只走接口 / 工具循环，不通就跳过并在简报提示里留一句，不退回助理会话；
   // 只有本人点「生成 / 重新整理」才允许退回会话。取数前先占位「在生成」，取数期间再触发不会排第二份。
   async generateBrief({ force = false, background = false, organize } = {}) {
@@ -2290,15 +2295,16 @@ class CompanyAssistant {
       return brief;
     }
     const st = this.state();
-    const list = B.fallbackBrief(snap, { day, now, settings: this.judgeSettings(s), commitments: st.commitments, done: this.doneSet(), memory: this.memory.active() });
+    const activeCommits = this.activeCommitments(st);
+    const list = B.fallbackBrief(snap, { day, now, settings: this.judgeSettings(s), commitments: activeCommits, done: this.doneSet(), memory: this.memory.active() });
     if (!organize) { const plain = B.withPortal({ ...list, organizing: false, note: '' }, this.portalLines()); this.write(`brief-${day}.json`, plain); this.changed(); return plain; }
     const brief = B.withPortal({ ...list, organizing: true, note: 'AI 正在挑重点，先看按规则排的清单。' }, this.portalLines());
     this.write(`brief-${day}.json`, brief);
     this.changed();
     this.lanes.brief.queue = this.lanes.brief.queue.filter(j => !(j.type === 'brief' && j.day === day));
-    if (this.briefByRuntime({ day, now, snap, settings: s, commitments: st.commitments, background })) return brief;
+    if (this.briefByRuntime({ day, now, snap, settings: s, commitments: activeCommits, background })) return brief;
     if (background) return this.skipBackgroundBrief(day, '');
-    this.enqueueBriefAgent({ day, now, snap, settings: s, commitments: st.commitments });
+    this.enqueueBriefAgent({ day, now, snap, settings: s, commitments: activeCommits });
     return brief;
   }
   // 后台整理没走通：保留按规则排的清单，在简报原有的提示位置写一句，等本人点「重新整理」。
@@ -2313,7 +2319,7 @@ class CompanyAssistant {
   // 原路径：请助理会话（卡片 / 终端）整理；全部消息原文写进助理工作目录，提问里只列重要的那部分（brief.js 的 inlineMessages）。
   enqueueBriefAgent({ day, now, snap, settings: s, commitments, notice = '' }) {
     try { fs.mkdirSync(path.join(this.workspace, 'data'), { recursive: true }); fs.writeFileSync(path.join(this.workspace, B.inputFileName(day)), B.briefInputFile(snap, { day, now, settings: s }), 'utf8'); } catch { /* 写不了就只靠提问里的部分 */ }
-    this.enqueue({ type: 'brief', day, ...(notice ? { notice } : {}), prompt: B.briefPrompt(snap, { day, now, settings: s, commitments, memory: this.memory.active() }) });
+    this.enqueue({ type: 'brief', day, ...(notice ? { notice } : {}), prompt: B.briefPrompt(snap, { day, now, settings: s, commitments, done: this.doneSet(), memory: this.memory.active() }) });
   }
   // 接口化（2026-12-05）：生成简报时（点「生成」或定时点到才会走到这里）按功能运行时的兜底链整理：
   // 接口（预览放大到整个回看窗口，零工具）→ 接口 + 3 个只读查询工具 → 原来的助理会话（卡片 / 终端）。
@@ -2326,7 +2332,7 @@ class CompanyAssistant {
     const job = { type: 'brief', day, id: randomUUID(), via: plan.mode, meterFinished: true, abort: new AbortController() };
     const signal = job.abort.signal;
     this.briefInterfaceJobs ||= new Map(); this.briefInterfaceJobs.set(day, job);
-    const memory = this.memory.active(), base = { day, now, settings: s, commitments, memory };
+    const memory = this.memory.active(), base = { day, now, settings: s, commitments, done: this.doneSet(), memory };
     const sourceOf = ctx => (ctx?.source || plan.source ? { source: ctx?.source || plan.source } : {});
     let handedOff = false;
     const runners = {
@@ -2375,12 +2381,13 @@ class CompanyAssistant {
       this.changed();
       return;
     }
-    let brief = !error && snap ? B.parseAgentBrief(text, snap, { day, now: this.now(), settings: this.judgeSettings(), done: this.doneSet(), commitments: st.commitments, memory: this.memory.active() }) : null;
+    const doneSet = this.doneSet(), activeCommits = this.activeCommitments(st);
+    let brief = !error && snap ? B.parseAgentBrief(text, snap, { day, now: this.now(), settings: this.judgeSettings(), done: doneSet, commitments: activeCommits, memory: this.memory.active() }) : null;
     this.metering.finish(job, brief && !error ? 'success' : 'failure');
     if (brief) {
       brief.note = brief.dropped ? `AI 整理的条目里有 ${brief.dropped} 条找不到出处，已删掉。` : '';
       if (!brief.total && prev.total) brief = { ...prev, organizing: false, note: 'AI 没挑出重点，下面是按规则排的清单。' };
-      this.saveState({ commitments: B.mergeCommitments(st.commitments, brief, day) });
+      this.saveState({ commitments: B.mergeCommitments(activeCommits, brief, day, { done: doneSet }) });
     } else {
       brief = { ...prev, organizing: false, note: error ? `AI 整理没完成（${D.short(error, 80)}），下面是按规则排的清单。` : 'AI 的整理结果读不出来，下面是按规则排的清单。' };
     }
@@ -2545,8 +2552,14 @@ class CompanyAssistant {
     const day = D.dayKey(this.now()), brief = this.brief(day);
     const items = (brief?.sections || []).filter(s => s.key === 'awaiting').flatMap(s => s.items);
     // 同一出处可能也在别的栏（如「答应的事」），markDone 会一起拿掉：撤销要能整份恢复
-    const done = this.state().done || {};
-    this.awaitingUndo = { day, brief: brief ? JSON.parse(JSON.stringify(brief)) : null, done: Object.fromEntries(items.map(i => [i.source, done[i.source] ?? null])) };
+    const st = this.state();
+    const done = st.done || {};
+    this.awaitingUndo = {
+      day,
+      brief: brief ? JSON.parse(JSON.stringify(brief)) : null,
+      done: Object.fromEntries(items.map(i => [i.source, done[i.source] ?? null])),
+      commitments: JSON.parse(JSON.stringify(st.commitments || [])),
+    };
     for (const i of items) this.markDone(i.source, true);
     return { ok: true, count: items.length, items };
   }
@@ -2555,7 +2568,11 @@ class CompanyAssistant {
     if (undo && undo.day === D.dayKey(this.now())) {
       const map = { ...(this.state().done || {}) };
       for (const [k, v] of Object.entries(undo.done)) { if (v == null) delete map[k]; else map[k] = v; }
-      this.saveState({ done: map });
+      // 按还原后的 map 过滤撤销快照中的承诺：仅恢复本次撤销涉及的出处，不复活撤销窗内另行办结的其他承诺（P2-2）。
+      const restoredCommitments = Array.isArray(undo.commitments)
+        ? undo.commitments.filter(c => c && c.source && !c.done && !Object.prototype.hasOwnProperty.call(map, c.source))
+        : undefined;
+      this.saveState({ done: map, ...(restoredCommitments ? { commitments: restoredCommitments } : {}) });
       if (undo.brief) this.write(`brief-${undo.day}.json`, undo.brief);
       this.changed();
       return { ok: true, count: Object.keys(undo.done).length };
@@ -2576,13 +2593,18 @@ class CompanyAssistant {
     return { ok: true, count: list.length };
   }
   markDone(source, done = true) {
+    const key = String(source || '');
     const st = this.state(), map = { ...st.done };
-    if (done) map[String(source)] = this.now(); else delete map[String(source)];
+    if (done) map[key] = this.now(); else delete map[key];
     for (const [k, at] of Object.entries(map)) if (this.now() - at > 14 * 86400000) delete map[k];
-    this.saveState({ done: map });
+    // #3512/#3513：点「处理了」时同步把对应承诺从长期清单移除落盘，防止次日简报、问答材料、到期提醒或重启后复活。
+    const commitments = done
+      ? (st.commitments || []).filter(c => c && c.source !== key && !c.done && !Object.prototype.hasOwnProperty.call(map, c.source))
+      : (st.commitments || []);
+    this.saveState({ done: map, commitments });
     const day = D.dayKey(this.now()), brief = this.brief(day);
     if (brief && done) {
-      brief.sections = brief.sections.map(s => ({ ...s, items: s.items.filter(i => i.source !== String(source)) })).filter(s => s.items.length);
+      brief.sections = brief.sections.map(s => ({ ...s, items: s.items.filter(i => i.source !== key) })).filter(s => s.items.length);
       brief.total = brief.sections.reduce((n, s) => n + s.items.length, 0);
       this.write(`brief-${day}.json`, brief);
     }
@@ -2655,7 +2677,7 @@ class CompanyAssistant {
     if (!s.enabled || !snap || !snap.login?.ok) return [];
     const st = this.state();
     this.trackAwaitOutcomes(snap, now);
-    const due = R.dueNotices({ snapshot: snap, settings: { ...this.judgeSettings(s), keywordSince: st.keywordSince }, now, commitments: st.commitments, done: this.doneSet(), sessionId: st.sessionId || null, replyStats: this.awaitStats(7, now) });
+    const due = R.dueNotices({ snapshot: snap, settings: { ...this.judgeSettings(s), keywordSince: st.keywordSince }, now, commitments: this.activeCommitments(st), done: this.doneSet(), sessionId: st.sessionId || null, replyStats: this.awaitStats(7, now) });
     const sent = due.filter(n => this.publish(n));
     const digest = this.digest.check(snap, this.judgeSettings(s), this.state());
     return digest ? [...sent, digest] : sent;
@@ -3314,7 +3336,7 @@ class CompanyAssistant {
     const brief = this.briefView(day);
     let sections = brief?.sections?.length ? brief.sections : null;
     if (!sections) {
-      try { sections = B.fallbackBrief(snap, { day, now, settings: this.judgeSettings(), commitments: this.state().commitments, done: this.doneSet(), memory: this.memory.active() }).sections; }
+      try { sections = B.fallbackBrief(snap, { day, now, settings: this.judgeSettings(), commitments: this.activeCommitments(), done: this.doneSet(), memory: this.memory.active() }).sections; }
       catch { sections = []; }
     }
     const lines = [];
@@ -3371,7 +3393,7 @@ class CompanyAssistant {
         const intents = AC.classify(job.prompt, { snapshot: snap }).intents;
         if (toolloop && !TL.inlineIntents(job.prompt, q => AC.classify(q, { snapshot: snap }).intents).length) throw Object.assign(new Error('no-inline'), { inline: false, intents: [] });
         const days = intents.includes('weekly') ? this.snapshotDays().slice(0, 7).map(d => ({ day: d, snapshot: d === day ? snap : this.snapshot(d), brief: this.briefView(d) })).filter(x => x.snapshot?.login?.uid === snap.login.uid) : [];
-        material = AC.buildMaterial(toolloop ? TL.gateText(job.prompt) : job.prompt, snap, { now, settings: this.judgeSettings(s), memory: this.memory.active(), commitments: this.state().commitments, digest: digest.text, days });
+        material = AC.buildMaterial(toolloop ? TL.gateText(job.prompt) : job.prompt, snap, { now, settings: this.judgeSettings(s), memory: this.memory.active(), commitments: this.activeCommitments(), done: this.doneSet(), digest: digest.text, days });
       } catch (error) { if (error.inline === false) material = { intents: error.intents, text: '' }; else console.warn('[company-assistant] material', error.message); }
     }
     if (toolloop && !material.text) job.digest = null;
@@ -4573,7 +4595,7 @@ class CompanyAssistant {
       // 只留在助理页的那几类（3 级）别处看不到：排在 10 条之后的也带上，不让当天后来的提醒把它们挤出今天栏。
       notices: (doneIds => { const all = todayNotices([...this.petReminders.notices(), ...st.notices.filter(notice => !doneIds.has(notice.id)).map(notice => visibleDigest(notice, doneIds))], now); return [...all.slice(0, 10), ...all.slice(10).filter(notice => noticeLevel(notice) === 3)]; })(this.doneSet()),
       // 今天栏的「我的待办」（D5，2026-12-10）：就是桌宠待办，一次 load 带上；读失败给 null，不影响整页。
-      todos: (() => { try { return this.petReminders.todos(); } catch { return null; } })(), commitments: st.commitments, phone: this.phone.status(), ppt: this.ppt.status(),
+      todos: (() => { try { return this.petReminders.todos(); } catch { return null; } })(), commitments: this.activeCommitments(st), phone: this.phone.status(), ppt: this.ppt.status(),
       welinkDrafts: this.welinkDrafts.listClient(),
       rooms: this.rooms.status(),
     };

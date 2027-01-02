@@ -108,57 +108,62 @@ class HubTools {
     return directory.listRows({ getAllSessions: this.deps.getAllSessions, listKnownSessions: this.deps.listKnownSessions,
       isAgentTurnActive: this.deps.isAgentTurnActive, manageable: s => this.manageable(s), closed });
   }
-  // #3605：汇总 AI 群聊及其成员运行状态，供助理查询当前运行会话时一并返回（只读汇总，不影响单个会话的 find/send_session）。
-  // 活跃群聊（stuck/running/reply）全部保留，空闲/休眠历史群聊按最近活跃截取前 closed 条（与单会话口径一致）。
-  meetingRows({ closed = 20 } = {}) {
+  // 活跃 AI 群聊只读清单（#3605 / #3296）：仅用于 list_sessions 展示，不进入 find() 单会话操作路径。
+  groupChatRows() {
+    if (typeof this.deps.getMeetings !== 'function') return [];
     let meetings = [];
-    try { meetings = this.deps.getMeetings?.() || []; } catch { meetings = []; }
-    if (!Array.isArray(meetings) || !meetings.length) return [];
-    let live = [];
-    try { live = this.deps.getAllSessions?.() || []; } catch { live = []; }
-    const liveById = new Map((live || []).filter(s => s && s.id).map(s => [s.id, s]));
-    const active = [], inactive = [];
+    try { meetings = this.deps.getMeetings() || []; } catch { return []; }
+    const allSessions = typeof this.deps.getAllSessions === 'function' ? (this.deps.getAllSessions() || []) : [];
+    const byId = new Map(allSessions.filter(s => s && s.id).map(s => [s.id, s]));
+    const { isGroupChatMemberRunning } = require('../groupchat-running-state');
+    const now = this.a?.now?.() || Date.now();
+    const out = [];
     for (const m of meetings) {
-      if (!m || !m.id || m.status === 'closed') continue;
-      const memberIds = new Set(Array.isArray(m.subSessions) ? m.subSessions.filter(Boolean) : []);
-      for (const s of live) if (s && s.id && s.meetingId === m.id) memberIds.add(s.id);
-      const memberRows = [...memberIds].map(id => {
-        const s = liveById.get(id);
-        return s ? this.row(s, true) : null;
-      }).filter(Boolean);
-      const runningMembers = memberRows.filter(r => r.state === 'running').length;
-      const stuckMembers = memberRows.filter(r => r.state === 'stuck').length;
-      const replyMembers = memberRows.filter(r => r.state === 'reply').length;
-      const state = stuckMembers > 0 ? 'stuck'
-        : (runningMembers > 0 || m.status === 'running') ? 'running'
-        : replyMembers > 0 ? 'reply'
-        : memberRows.length > 0 ? 'idle' : 'closed';
-      const lastActiveAt = Math.max(
-        0,
-        Number(m.lastMessageTime) || 0,
-        Number(m.lastCompletedAt) || 0,
-        ...memberRows.map(r => Number(r.lastActiveAt) || 0),
-      ) || null;
-      const item = {
+      if (!m || !m.id || m.groupChat === false || m.status === 'closed') continue;
+      const subSet = new Set(Array.isArray(m.subSessions) ? m.subSessions.filter(Boolean) : []);
+      for (const s of allSessions) if (s && s.id && s.meetingId === m.id) subSet.add(s.id);
+      const subSids = [...subSet];
+      const memberSessions = subSids.map(sid => byId.get(sid)).filter(Boolean);
+      const rt = typeof this.deps.getMeetingRuntime === 'function' ? (this.deps.getMeetingRuntime(m.id, m) || {}) : {};
+      let runningCount = 0;
+      let waitingCount = 0;
+      let lastActiveAt = Number(rt.outputAt) || Number(m.lastCompletedAt) || Number(m.lastMessageTime) || Number(m.createdAt) || null;
+      for (const s of memberSessions) {
+        const busy = !!this.deps.isAgentTurnActive?.(s.id) || isGroupChatMemberRunning(s, now);
+        if (busy) runningCount += 1;
+        if (s.needsUserInput === true || s.attentionState === 'needs-input' || s.runtimeTruth?.state === 'waiting') waitingCount += 1;
+        const ts = Number(s.lastOutputAt) || Number(s.updatedAt) || 0;
+        if (ts > (lastActiveAt || 0)) lastActiveAt = ts;
+      }
+      const busy = !!rt.busy || runningCount > 0 || m.status === 'running';
+      const waiting = !!rt.needsInput || waitingCount > 0;
+      const open = busy || memberSessions.some(s => !['dormant', 'closed', 'suspending'].includes(s.status));
+      if (!busy && !waiting && !open) continue;
+      const state = waiting ? 'stuck' : busy ? 'running' : 'idle';
+      const label = waiting
+        ? `AI 群聊有 ${waitingCount || 1} 位成员等你确认`
+        : busy
+          ? (runningCount > 0 && subSids.length > 0 ? `AI 群聊运行中（${runningCount}/${subSids.length} 位回答中）` : 'AI 群聊运行中')
+          : 'AI 群聊空闲';
+      out.push({
         id: m.id,
         meetingId: m.id,
+        type: 'meeting',
         isGroupChat: true,
-        kind: 'AI 群聊',
-        title: short(m.title || '未命名群聊', 80),
+        readOnly: true,
+        title: String(m.title || 'AI 群聊').slice(0, 100),
+        kind: 'groupchat',
+        cwd: m.workspace || '',
+        open,
         state,
-        memberCount: memberIds.size,
-        runningMembers,
-        stuckMembers,
+        label,
+        memberCount: subSids.length,
+        runningMembers: runningCount,
+        replyMode: m.replyMode === 'relay' ? 'relay' : 'parallel',
         lastActiveAt,
-      };
-      if (state === 'stuck' || state === 'running' || state === 'reply') active.push(item);
-      else inactive.push(item);
+      });
     }
-    const rank = { stuck: 0, running: 1, reply: 2, idle: 3, closed: 4 };
-    const cmp = (a, b) => (rank[a.state] ?? 9) - (rank[b.state] ?? 9) || (b.lastActiveAt || 0) - (a.lastActiveAt || 0);
-    active.sort(cmp);
-    inactive.sort(cmp);
-    return [...active, ...inactive.slice(0, Math.max(0, Number(closed) || 0))];
+    return out;
   }
   find(id) {
     const r = this.rows({ closed: 200 }).find(x => x.id === String(id || ''));
@@ -277,12 +282,14 @@ class HubTools {
       return { overview: view.text, counts: view.counts, note: '一行一个会话，原样转述；⚠ 是程序发现的矛盾，照带不解释，不要自己补状态。要细节再用 read_session。' };
     }
     if (name === 'list_sessions') {
-      const sessions = this.rows().map(r => ({ ...r, lastActiveAt: r.lastActiveAt ? new Date(r.lastActiveAt).toLocaleString('zh-CN', { hour12: false }) : null }));
-      const groupChats = this.meetingRows().map(r => ({ ...r, lastActiveAt: r.lastActiveAt ? new Date(r.lastActiveAt).toLocaleString('zh-CN', { hour12: false }) : null }));
+      const fmt = r => ({ ...r, lastActiveAt: r.lastActiveAt ? new Date(r.lastActiveAt).toLocaleString('zh-CN', { hour12: false }) : null });
+      const sessions = this.rows().map(fmt);
+      const groupChats = this.groupChatRows().map(fmt);
+      const activeGroupChats = groupChats.filter(g => g.state === 'running' || g.state === 'stuck');
       return {
-        sessions,
+        sessions: [...sessions, ...activeGroupChats],
         ...(groupChats.length ? { groupChats } : {}),
-        note: 'state：stuck=卡住等确认或选择（可用 press_keys 回答），running=运行中，reply=答完在等回复，idle=空闲，closed=没打开。groupChats 为当前 AI 群聊及其成员运行状态（只读汇总）。',
+        note: 'state：stuck=卡住等确认或选择（可用 press_keys 回答），running=运行中，reply=答完在等回复，idle=空闲，closed=没打开。type=meeting 为只读 AI 群聊汇总项。',
       };
     }
     if (name === 'read_session') {

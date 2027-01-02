@@ -221,7 +221,12 @@ function registerWorkspaceIpc(ipcMain, deps) {
     const storageRoots = require('../../core/storage-roots.js');
     // 环境变量 AI_HUB_WORKSPACE_ROOT 生效时设置里的目录本来就不用，不提示、也不给「新建此目录」。
     const error = String(process.env.AI_HUB_WORKSPACE_ROOT || '').trim() ? '' : storageRoots.configuredWorkspaceRootError();
-    return error ? { ...listing, configuredRootError: error, configuredRootMissing: storageRoots.configuredWorkspaceRootMissing() } : listing;
+    const configuredDefaultRoot = String(process.env.AI_HUB_WORKSPACE_ROOT || '').trim() ? '' : (storageRoots.configuredWorkspaceRoot() || '');
+    return {
+      ...listing,
+      configuredDefaultRoot,
+      ...(error ? { configuredRootError: error, configuredRootMissing: storageRoots.configuredWorkspaceRootMissing() } : {}),
+    };
   });
 
   // All project consumers share formal registration; activity never grants membership.

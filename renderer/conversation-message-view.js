@@ -123,13 +123,29 @@ function phaseLabel(phase) {
   return ({commentary:'进展',final_answer:'结果',final:'结果',activity:'活动记录'})[phase] || '消息';
 }
 function renderActivity(message,escapeHtml) {
+  const toolCompact = require('../core/groupchat-tool-compact');
   return `<details class="conversation-activity"><summary>活动 · ${message.toolCalls.length} 项 · 展开执行记录</summary>`
     + message.toolCalls.map(t=>{
-      const raw=`<pre>${escapeHtml(typeof t.input==='string' ? t.input : JSON.stringify(t.input || {},null,2))}</pre>`
-        + (t.output ? `<pre>${escapeHtml(typeof t.output==='string' ? t.output : JSON.stringify(t.output,null,2))}</pre>` : '');
+      const inputView = toolCompact.boundedToolText(t.input || {}, toolCompact.RENDER_INPUT_PREVIEW_LIMIT);
+      const outputView = t.output != null && t.output !== ''
+        ? toolCompact.boundedToolText(t.output, toolCompact.RENDER_OUTPUT_PREVIEW_LIMIT)
+        : { text: '', truncated: false };
+      const isTruncated = !!(t.resultTruncated || outputView.truncated);
+      const hasRef = !!(t.resultRef && typeof t.resultRef === 'object');
+      const fullBtn = hasRef
+        ? `<div class="tc-result-actions"><button type="button" class="tc-result-full gc-tool-full-btn" data-action="gc-open-tool-result" data-tool-ref="${escapeHtml(JSON.stringify(t.resultRef))}">查看全文</button></div>`
+        : '';
+      const origLen = Number(t.originalLength);
+      const lenHint = Number.isFinite(origLen) && origLen > 0 ? ` · 共 ${origLen.toLocaleString('zh-CN')} 字` : '';
+      const outputBlock = outputView.text
+        ? (isTruncated
+          ? `<details class="tc-output-fold"><summary>工具输出（已压缩预览${lenHint}）</summary><pre>${escapeHtml(outputView.text)}</pre></details>${fullBtn}`
+          : `<pre>${escapeHtml(outputView.text)}</pre>${fullBtn}`)
+        : fullBtn;
+      const raw=`<pre>${escapeHtml(inputView.text)}</pre>` + outputBlock;
       // 2026-11-20：MCP 工具说人话，原始入参与结果收进「查看原始数据」。
       const human=require('../core/human-readable').toolHumanSummary({name:t.name,input:t.input,
-        result:typeof t.output==='string' ? t.output : t.output==null ? '' : JSON.stringify(t.output)});
+        result:outputView.text});
       const status=human?.statusText || ({completed:'已完成',running:'进行中',failed:'失败',unknown:'结果未确认'})[t.status] || t.status || '待确认';
       return `<div class="conversation-tool"><strong>${escapeHtml(human ? human.title : (t.name || '工具'))}</strong>${human?.subject ? ' ' + escapeHtml(human.subject) : ''} · ${escapeHtml(status)}`
         + (human ? (human.lines.length ? `<ul class="tc-human">${human.lines.map(l=>`<li>${escapeHtml(l)}</li>`).join('')}</ul>` : '')

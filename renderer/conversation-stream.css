@@ -180,6 +180,9 @@
   color: var(--fg-default, #c3cddc); background: transparent;
   border: 1px solid rgba(137,154,180,.3); border-radius: 5px; padding: 3px 7px; cursor: pointer; font-size: 11px;
 }
+.tc-result-actions { margin-top: 6px; display: flex; gap: 6px; align-items: center; }
+.tc-output-fold { margin-top: 6px; }
+.tc-output-fold > summary { cursor: pointer; font-size: 12px; opacity: 0.85; user-select: none; }
 .card-actions-menu { position: relative; display: inline-block; font-size: 11px; }
 .card-actions-more { list-style: none; border: 0; padding: 2px 6px; color: var(--fg-muted, #98a4b5); cursor: pointer; border-radius: 4px; }
 .card-actions-more::-webkit-details-marker { display: none; }

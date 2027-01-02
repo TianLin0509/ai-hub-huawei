@@ -42,6 +42,21 @@ class DshCardSession extends AcpSession {
         this.runtime={...this.runtime,dshGoal:goal,revision:this.runtime.revision+1};
         this.emit('state',this.runtime);
       });
+      client.on('dsh-rate-limit', ({seconds,waiting}) => {
+        if (this.client!==client || !this.active || this.closed || this.active.cancelling) return;
+        if (!Number.isSafeInteger(seconds) || seconds<0) return;
+        if (!waiting && seconds>60) {
+          this.active.rateLimitSeconds=seconds;
+          return;
+        }
+        // A wait is runtime status. Transcript items also feed group history.
+        const active=this.active;
+        if (waiting && !active.accepted) this.acknowledge({preserveUnknown:true});
+        if (this.active!==active || active.cancelling) return;
+        const dshRateLimit=waiting ? {turnId:active.turnId,seconds} : null;
+        this.runtime={...this.runtime,dshRateLimit,revision:this.runtime.revision+1};
+        this.emit('state',this.runtime);
+      });
       client.on('dsh-steer', message => {
         if (this.client !== client || !this.active || this.closed) return;
         try { this.steerEvent(message); }
@@ -236,6 +251,7 @@ class DshCardSession extends AcpSession {
 
   // 写到单步输出上限（max_tokens）算完成；失败时把 DSH 原文换成一行人话（core/dsh-turn-outcome.js）。
   finish(active, status, error, nativeResult) {
+    if (this.runtime.dshRateLimit?.turnId===active.turnId) this.runtime={...this.runtime,dshRateLimit:null};
     this.endSteering(active);
     const stop = nativeResult && nativeResult.stopReason;
     if (stop) status = dshStopStatus(stop);
@@ -257,7 +273,9 @@ class DshCardSession extends AcpSession {
         this.persist({onlyTurn:active.turnId,appendedItem:item});
       }
     }
-    if (status === 'failed') error = dshFailureText(stop === 'refusal' ? 'refusal' : error,{card:true});
+    if (status === 'failed') error = active.rateLimitSeconds
+      ? '服务端限流，服务端要求等待 '+active.rateLimitSeconds+' 秒，超过自动重试上限，请稍后再试。'
+      : dshFailureText(stop === 'refusal' ? 'refusal' : error,{card:true});
     else if (status === 'completed') error = null;
     return super.finish(active, status, error, nativeResult);
   }

@@ -5,6 +5,8 @@ const HIDE_KEY = /^__[A-Za-z0-9]+Hide$/;
 
 function hideOtherFullPages(win, except = []) {
   if (!win) return [];
+  // 切换整页面板前先即时刷盘所有未落盘的防抖输入框草稿，防止隐藏后丢字（修 #3324 / P0-2）。
+  try { win.__hubFlushComposerDrafts?.(); } catch {}
   const skip = new Set(Array.isArray(except) ? except : [except]);
   const called = new Set();
   const hidden = [];

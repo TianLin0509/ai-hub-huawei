@@ -37,3 +37,43 @@
 :root[data-sidebar-s2] body #session-sidebar .sidebar-batch-bar .sbb-btn.danger { color: var(--hw-red); }
 :root[data-sidebar-s2] body #session-sidebar .sidebar-batch-bar .sbb-x { width: 22px; padding: 0; background: transparent; box-shadow: none; color: var(--hw-text-3); }
 :root[data-sidebar-s2] body #session-sidebar .sidebar-batch-bar .sbb-x:hover { background: var(--hw-surface-3); color: var(--hw-text-1); }
+
+/* 轻量多选模式（#3338）：默认态零占位；仅点击「多选管理」后在可选会话行首画勾选框 */
+#session-list.s2-select-mode .session-item[data-session-id]:not(.resident-placeholder)::before {
+  content: '';
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  margin-right: 6px;
+  border-radius: 4px;
+  border: 1.5px solid var(--hw-text-3, #8b949e);
+  background: var(--hw-surface, #fff);
+  box-sizing: border-box;
+  font-size: 10px;
+  line-height: 1;
+}
+#session-list.s2-select-mode .session-item[data-session-id].s2-multi:not(.resident-placeholder)::before {
+  content: '✓';
+  border-color: var(--hw-brand, #0A59F7);
+  background: var(--hw-brand, #0A59F7);
+  color: var(--fg-inverse, #fff);
+  font-weight: 700;
+}
+#session-sidebar .sidebar-bg-section .session-item::before { display: none !important; }
+
+/* 单会话「钉选 / 永不自动归档」轻徽标（#3321/#3112）：仅已钉选会话显示 */
+.sl-keep-pin {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  margin-left: 3px;
+  color: var(--hw-brand, #0A59F7);
+  opacity: 0.78;
+}
+.sl-keep-pin svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }

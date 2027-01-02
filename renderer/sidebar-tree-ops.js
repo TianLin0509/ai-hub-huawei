@@ -81,9 +81,11 @@ function createTreeOps({ invoke, teamUi, titleOf, notify }) {
       notify({ title: `已把 ${done.length} 个会话移到顶层`, text: failed.length ? '另有 ' + failed.length + ' 个没移动：' + failed.join('；') : '', undo: api.undoPlan(done, before) });
       return { ok: true };
     },
-    async createParent({ title, goal, ids }) {
+    async createParent({ title, goal, ids, kind }) {
       let r;
-      try { r = await invoke('team:create-parent', { title, goal, sids: ids }); } catch (e) { r = caught(e); }
+      const chosenKind = typeof kind === 'string' ? kind.trim() : '';
+      const payload = chosenKind ? { title, goal, sids: ids, kind: chosenKind } : { title, goal, sids: ids };
+      try { r = await invoke('team:create-parent', payload); } catch (e) { r = caught(e); }
       if (!r || !r.ok) return failure(r);
       const res = resultOf(r);
       const newSid = res.sessionId || res.sid || res.parentSid || null;
@@ -247,14 +249,34 @@ function mountSidebarTree(win) {
   }
   function openNewParent(ids, x, y) {
     closePop();
+    const { normalizeLeadKindOptions } = require('./groupchat-collab-helpers');
     const form = doc.createElement('form'); form.className = 'tree-pop tree-new-parent';
     form.innerHTML = `<div class="tree-pop-sub">新建负责人统筹 ${ids.length} 个会话</div><div class="tree-pop-names"></div>
       <label>标题<input name="title" maxlength="40" placeholder="例如：接口联调总负责"></label>
       <label>一句目标<input name="goal" placeholder="它接手后要达成什么"></label>
+      <label>工具<select name="kind" aria-label="负责人使用工具"><option value="">CodeAgent（默认）</option></select></label>
       <p class="tree-pop-error" role="alert" hidden></p>
       <div class="tree-pop-actions"><button type="button" data-act="cancel">取消</button><button type="submit" class="primary">新建并挂上</button></div>`;
     const names = form.querySelector('.tree-pop-names');
     names.textContent = ids.map(id => shortTitle(titleOf(id))).join('、'); names.title = ids.map(titleOf).join('\n');
+    const kindSelect = form.querySelector('[name=kind]');
+    void Promise.resolve(ipcRenderer.invoke('team:lead-kinds'))
+      .catch(() => ipcRenderer.invoke('team:member-kinds').catch(() => null))
+      .then(res => {
+        if (pop !== form || !kindSelect) return;
+        const listed = res?.ok && Array.isArray(res.result) ? res.result : [];
+        const opts = normalizeLeadKindOptions(listed);
+        const cur = kindSelect.value;
+        kindSelect.replaceChildren(...opts.map(item => {
+          const opt = doc.createElement('option');
+          opt.value = item.kind === 'codeagent' ? '' : item.kind;
+          opt.textContent = item.kind === 'codeagent' ? `${item.label}（默认）` : item.label;
+          if (item.routeLabel) opt.title = item.routeLabel;
+          return opt;
+        }));
+        if ([...kindSelect.options].some(o => o.value === cur)) kindSelect.value = cur;
+      })
+      .catch(() => {});
     const submit = form.querySelector('[type=submit]'), err = form.querySelector('.tree-pop-error');
     form.querySelector('[data-act=cancel]').addEventListener('click', closePop);
     form.addEventListener('input', () => { if (!submit.disabled) err.hidden = true; });
@@ -263,12 +285,13 @@ function mountSidebarTree(win) {
       e.preventDefault();
       if (submit.disabled) return;
       const title = form.querySelector('[name=title]').value.trim(), goal = form.querySelector('[name=goal]').value.trim();
+      const kind = kindSelect ? String(kindSelect.value || '').trim() : '';
       if (!title || !goal) { err.textContent = !title ? '先写个标题' : '写一句目标：新负责人按它开工'; err.hidden = false; return; }
       submit.disabled = true; err.hidden = true;
       // 建会话通常 5–15 秒：按钮上读秒，不让人以为没反应。
       const stop = ticking(submit, '正在新建…', '通常 5–15 秒');
       let r;
-      try { r = await ops.createParent({ title, goal, ids }); } finally { stop(); }
+      try { r = await ops.createParent(kind ? { title, goal, ids, kind } : { title, goal, ids }); } finally { stop(); }
       if (r && r.ok) { if (pop === form) closePop(); ops.clear(); paint(); return; }
       // 面板在等待中被关掉了（取消、Esc、点别处）：失败改用右下角提示，保证有终态。
       if (pop !== form) { notify({ level: 'error', title: '没建成负责人', text: (r && r.error) || '没建成', detail: r && r.raw }); return; }

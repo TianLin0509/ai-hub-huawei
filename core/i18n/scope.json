@@ -95,6 +95,7 @@
    "renderer/completion-notification-toggle.js",
    "renderer/config-modal.js",
    "renderer/config-context-windows.js",
+   "renderer/unified-model-pool-panel.js",
    "renderer/config-settings-tabs.js",
    "renderer/display-presets.js",
    "renderer/appearance-settings.js",
@@ -155,6 +156,7 @@
   ],
   "session": [
    "renderer/codeagent-fallback-notice.js",
+   "renderer/codeagent-credit-status.js",
    "core/session-actual-model.js",
    "renderer/card-detail-controls.js",
    "renderer/card-history-pager.js",

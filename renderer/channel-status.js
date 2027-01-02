@@ -486,6 +486,9 @@ function nativeStatusNotice(session, { now = Date.now() } = {}) {
     const seconds = since ? Math.max(0, Math.round((now - since) / 1000)) : 0;
     return { text: since ? `正在停止… · 已 ${seconds} 秒` : '正在停止，等待确认', tone: '' };
   }
+  if (backend === 'acp' && r.dshRateLimit && r.dshRateLimit.turnId === r.turnId) {
+    return { text: '服务端限流，约 ' + r.dshRateLimit.seconds + ' 秒后自动重试', tone: '' };
+  }
   if (backend === 'claude-stream-json' && r.configurationChange) return { text: '正在更新设置，等待 Claude 确认', tone: '' };
   if (r.configurationError) return { text: warningText(r.configurationError), tone: 'warn' };
   if (r.connection === 'unstarted') return { text: '尚未开始，收到消息后启动', tone: '' };

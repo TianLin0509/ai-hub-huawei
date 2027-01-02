@@ -767,3 +767,40 @@ test('DSH 桌面版在主进程不解析提问插件，只把入口路径传到�
   assert.ok(plugins.find(p=>p.id==='hub-dsh-plan').config.dshEntry.endsWith('dsh.js'));
   assert.ok(!plugins.some(p=>p.id==='tool-ask-user'));
 });
+
+test('限流提示仅在等待期间可见，不写入回答，超过上限在失败卡显示服务端秒数',async t=>{
+  const {host,session,prompt}=setup();
+  t.after(()=>{prompt.resolve({stopReason:'end_turn'});session.kill();host.stop();});
+  await session.start();
+  session._send('请继续').catch(()=>{});
+  await wait(10);
+  const notify=(seconds,waiting)=>session.client.emit('dsh-rate-limit',{seconds,waiting});
+  const view=()=>JSON.stringify(session.readTranscript({latestTurn:true}));
+  notify(15,true);
+  const notice=()=>require('../renderer/channel-status').nativeStatusNotice({runtimeBackend:'acp',nativeRuntime:session.runtime});
+  assert.doesNotMatch(view(),/自动重试/);
+  assert.equal(notice()?.text,'服务端限流，约 15 秒后自动重试');
+  assert.doesNotMatch(session.answerText(),/限流/);
+  notify(0,false);
+  assert.equal(notice(),null);
+  assert.doesNotMatch(view(),/自动重试/);
+  notify(75,false);
+  session.finish(session.active,'failed','HTTP 429');
+  assert.match(view(),/服务端要求等待 75 秒/);
+});
+
+test('停止时限流等待提示立即让位，结束后清除',async t=>{
+  const {host,session,prompt}=setup();
+  t.after(()=>{prompt.resolve({stopReason:'end_turn'});session.kill();host.stop();});
+  await session.start();
+  session._send('等待').catch(()=>{});
+  await wait(10);
+  session.client.emit('dsh-rate-limit',{seconds:30,waiting:true});
+  assert.equal(session.runtime.dshRateLimit?.seconds,30);
+  const notice=()=>require('../renderer/channel-status').nativeStatusNotice({runtimeBackend:'acp',nativeRuntime:session.runtime});
+  await session.interrupt();
+  assert.doesNotMatch(notice()?.text||'',/自动重试/);
+  prompt.resolve({stopReason:'cancelled'});
+  await wait(10);
+  assert.ok(!session.runtime.dshRateLimit);
+});

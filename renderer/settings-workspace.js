@@ -185,6 +185,42 @@ function mount({ document:doc, window:win, view, modal, bar, activate }) {
   searchLayout.append(searchLabel, searchSelect);
   view.append(searchLayout);
 
+  // 左侧栏模块按需显隐开关（#3355/#3580，默认全开，老用户与原版完全一致）。
+  let modVisSection = null;
+  try {
+    const modVisApi = win.__hubModuleVisibility || require('./sidebar-module-visibility').mount({ document: doc, window: win });
+    modVisSection = modVisApi?.mountSettingsSection?.(view) || null;
+  } catch {}
+
+  // 会话自动归档 / 一键归档入口（#3461：设置页搜索「自动归档」可直达并打开归档设置弹窗）。
+  const autoArchiveRow = el('div', 'cfg-action');
+  autoArchiveRow.id = 'cfg-auto-archive';
+  autoArchiveRow.dataset.settingsPage = 'display';
+  const autoArchiveText = el('div', 'cfg-action-label');
+  autoArchiveText.append(el('strong', '', '会话自动归档'), el('span', '', '手动一键归档旧会话，或开启/关闭按时长自动归档（默认关闭）。'));
+  const autoArchiveBtn = el('button', 'cfg-jump', '打开归档设置');
+  autoArchiveBtn.addEventListener('click', () => {
+    doc.getElementById('config-close')?.click();
+    if (typeof win.__hubOpenArchiveDialog === 'function') void win.__hubOpenArchiveDialog();
+    else doc.querySelector('#sidebar-archive-host .session-archive-quick')?.click();
+  });
+  autoArchiveRow.append(autoArchiveText, autoArchiveBtn);
+  view.append(autoArchiveRow);
+
+  // 工具选型与信息安全说明入口（#3289/#3606：反馈与帮助页按需一屏查阅）。
+  const toolGuideRow = el('div', 'cfg-action');
+  toolGuideRow.id = 'cfg-tool-security-guide';
+  toolGuideRow.dataset.settingsPage = 'help';
+  const toolGuideText = el('div', 'cfg-action-label');
+  toolGuideText.append(el('strong', '', '工具选型与信息安全说明'), el('span', '', '一屏看清 CodeAgent、DSH、Claude Code 差异与适用场景，以及本机直连的安全口径。'));
+  const toolGuideBtn = el('button', 'cfg-jump', '查看速查');
+  toolGuideBtn.addEventListener('click', () => {
+    doc.getElementById('config-close')?.click();
+    try { require('./tool-selection-security-guide').openGuide({ document: doc, window: win, focus: 'tools' }); } catch {}
+  });
+  toolGuideRow.append(toolGuideText, toolGuideBtn);
+  view.append(toolGuideRow);
+
   // 版本或扩展开关决定目标是否存在，动态注入的菜单命令也要有归属。
   function sync() {
     for (const source of menu?.querySelectorAll('.options-item[id]') || []) {
@@ -193,6 +229,7 @@ function mount({ document:doc, window:win, view, modal, bar, activate }) {
       }
     }
     syncRailModeUi();
+    modVisSection?.sync?.();
     if (layout.hidden === !!win.__hubHomeLayout) layout.hidden = !win.__hubHomeLayout;
     if (!layout.hidden && !select.disabled) select.value = win.__hubHomeLayout.layout;
     for (const [id,{row,button,hint,spec}] of bound) {

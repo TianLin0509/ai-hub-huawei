@@ -56,11 +56,13 @@ function sessionSpeedLabel(session) {
   return '';
 }
 
-function sessionContextLeft(session) {
-  if (session?.contextPct == null || session.contextPct === '') return null;
-  const used = Number(session && session.contextPct);
-  if (!Number.isFinite(used)) return null;
-  return Math.max(0, Math.min(100, Math.round(100 - used)));
+function sessionContextLeft(session, options = {}) {
+  const metrics = require('./unified-model-pool').resolveSessionContextMetrics(
+    session,
+    Object.prototype.hasOwnProperty.call(options, 'modelContextOverrides') ? options.modelContextOverrides : undefined
+  );
+  if (metrics.percent == null || !Number.isFinite(metrics.percent)) return null;
+  return Math.max(0, Math.min(100, Math.round(100 - metrics.percent)));
 }
 
 // 通用会话摘要。群聊的成员行要在一行里说清「谁 · 什么模型 · 什么档」，
@@ -117,8 +119,13 @@ const COMPOSER_CTX_DANGER_AT = 90;
 
 // 上下文预算环。percent 是**已用**百分比（与 status-event 下发的 contextPct 同义），
 // 与 card-session-status 的 ctx 读同一个字段，不另起一套算法。
-function composerContextRing(session) {
-  const raw = session?.contextPct == null || session.contextPct === '' ? NaN : Number(session.contextPct);
+// 当用户为当前 provider + modelId 配置了可选自定义上下文窗口覆盖时，立即按该上限重算百分比；清空即还原内置值。
+function composerContextRing(session, options = {}) {
+  const metrics = require('./unified-model-pool').resolveSessionContextMetrics(
+    session,
+    Object.prototype.hasOwnProperty.call(options, 'modelContextOverrides') ? options.modelContextOverrides : undefined
+  );
+  const raw = metrics.percent == null ? NaN : Number(metrics.percent);
   if (!Number.isFinite(raw)) {
     if (Number(session?.contextUsed) > 0) return { visible: true, percent: null, level: 'ok', title: '上下文窗口未知', ariaLabel: '上下文窗口未知' };
     return { visible: false, percent: null, level: 'ok', title: '', ariaLabel: '' };
@@ -130,13 +137,17 @@ function composerContextRing(session) {
   const parts = [`上下文已用 ${percent}%`];
   const used = Number(session && session.contextUsed);
   if (Number.isFinite(used) && used > 0) parts.push(`约 ${used.toLocaleString()} tokens`);
-  const effective = Number(session && session.contextEffectiveMax);
-  if (Number.isFinite(effective) && effective > 0) {
-    parts.push(`运行时有效窗口 ${effective.toLocaleString()} tokens`);
-  }
-  const requested = Number(session && session.contextMax);
-  if (Number.isFinite(requested) && requested > 0) {
-    parts.push(`Hub 启动请求 ${requested.toLocaleString()} tokens`);
+  if (metrics.overridden && metrics.overrideWindow > 0) {
+    parts.push(`自定义上下文上限 ${metrics.overrideWindow.toLocaleString()} tokens`);
+  } else {
+    const effective = Number(session && session.contextEffectiveMax);
+    if (Number.isFinite(effective) && effective > 0) {
+      parts.push(`运行时有效窗口 ${effective.toLocaleString()} tokens`);
+    }
+    const requested = Number(session && session.contextMax);
+    if (Number.isFinite(requested) && requested > 0) {
+      parts.push(`Hub 启动请求 ${requested.toLocaleString()} tokens`);
+    }
   }
   return {
     visible: true,
@@ -144,6 +155,7 @@ function composerContextRing(session) {
     level,
     title: parts.join('，'),
     ariaLabel: `上下文预算已用 ${percent}%`,
+    ...(metrics.overridden ? { overridden: true, contextWindow: metrics.overrideWindow } : {}),
   };
 }
 
@@ -245,7 +257,7 @@ function buildComposerRailModel(session, options = {}) {
     kind: baseKind(session),
     model: composerModelChip(session),
     thinking: composerThinkingChip(session, options),
-    context: composerContextRing(session),
+    context: composerContextRing(session, options),
   };
 }
 

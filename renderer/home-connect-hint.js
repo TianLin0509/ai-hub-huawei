@@ -143,6 +143,18 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
 
   function render() {
     const view = state.view;
+    // 明确把本机模型就绪状态挂到根节点并广播事件，供新手起步卡等旁路视图同步（避免因 DOM 异步插入时序反判，P1-1）。
+    const readyAttr = view.ready === true ? '1' : view.ready === false ? '0' : '';
+    if (doc.documentElement && doc.documentElement.dataset) {
+      const prevReady = doc.documentElement.dataset.hubModelReady || '';
+      doc.documentElement.dataset.hubModelReady = readyAttr;
+      if (prevReady !== readyAttr && typeof doc.dispatchEvent === 'function') {
+        const EventCtor = (win && win.CustomEvent) || globalThis.CustomEvent;
+        if (typeof EventCtor === 'function') {
+          doc.dispatchEvent(new EventCtor('hub:connect-state-changed', { detail: { ready: view.ready } }));
+        }
+      }
+    }
     if (line) {
       if (view.ready && view.line) {
         line.innerHTML = `<span class="home-connect-ok">${escapeText(view.line)}</span>`

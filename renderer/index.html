@@ -159,6 +159,7 @@
   <link rel="stylesheet" href="styles/paper-layout.css">
   <link rel="stylesheet" href="styles/quick-launch-toolbar.css">
   <link rel="stylesheet" href="styles/settings-workspace.css">
+  <link rel="stylesheet" href="styles/unified-model-pool.css">
   <link rel="stylesheet" href="styles/one-screen.css">
   <!-- 英文界面专用排版（2026-11-20，shell 组）：只在 html[lang="en"] 下生效，中文界面不受影响。 -->
   <style id="i18n-en-shell">
@@ -315,7 +316,7 @@
               <div class="launch-center-pages">
                 <section class="launch-center-panel" id="launch-center-session-panel" data-launch-panel="session" role="tabpanel" aria-labelledby="launch-intent-session">
                   <div class="session-create-body">
-                    <div class="menu-group-label">AI / 终端</div>
+                    <div class="menu-group-label">AI / 终端 <button type="button" class="tsg-trigger-link" id="launch-tool-guide-link" title="查看 CodeAgent / DSH / Claude Code 选型与信息安全说明">? 选型与安全说明</button></div>
                     <div class="session-kind-grid" role="group" aria-label="选择 AI 或终端">
                       <button class="new-session-option selected" data-kind="claude" aria-pressed="true"><span class="ai-logo logo-claude"></span>Claude Code</button>
                       <button class="new-session-option" data-kind="codex" aria-pressed="false"><span class="ai-logo logo-codex"></span>Codex CLI</button>
@@ -432,6 +433,8 @@
         <button class="context-menu-item" data-action="rename">重命名会话</button>
         <button class="context-menu-item" data-action="folder-move">移动到目录…</button>
         <button class="context-menu-item" data-action="pin">置顶</button>
+        <button class="context-menu-item" data-action="never-archive" title="钉选后留在当前位置，永不被自动归档">钉选（永不自动归档）</button>
+        <button class="context-menu-item" data-action="batch-select" title="进入多选模式，批量归档或移入最近删除">多选管理…</button>
         <button class="context-menu-item" data-action="reference" title="复制聊天记录引用，可粘贴到其他会话">引用会话</button>
         <button class="context-menu-item" data-action="health" title="看这个会话的体检：出错轮次、速度与首次响应、每轮做了什么、额度" style="display:none">详细信息 · 体检</button>
         <button class="context-menu-item" data-action="export-md" title="把这段对话导出成 Markdown 文件">导出这段对话</button>
@@ -1016,6 +1019,7 @@
             <p role="alert" id="cfg-window-error" hidden></p>
             <p>实际容量和压缩时机以客户端和模型为准。除 Claude Code、Codex 外，仅影响 Hub 配置的模型目录。CodeAgent 由服务端决定，ZCode 暂不支持。</p>
           </details>
+          <section id="cfg-unified-model-pool" data-settings-page="accounts" aria-label="模型池总览"></section>
           <div class="config-field">
             <label>HTTP 代理 <span class="config-label-hint">（VPN/Clash 端口）</span></label>
             <input type="text" id="cfg-proxy" placeholder="http://127.0.0.1:7890" spellcheck="false">
@@ -1162,6 +1166,7 @@
             <div class="config-workspace-root-row" style="display:flex;gap:8px">
               <input type="text" id="cfg-workspace-root" spellcheck="false" style="flex:1;min-width:0">
               <button type="button" class="config-test-btn" id="cfg-workspace-root-pick">选择…</button>
+              <button type="button" class="config-test-btn" id="cfg-workspace-root-clear" title="清空自定义目录，恢复 Hub 原默认目录">恢复默认</button>
             </div>
             <p class="config-reading-note" id="cfg-workspace-root-note">新建会话选「默认工作目录」时开在这里，保存后下一个新会话生效；已有会话不动。</p>
           </div>

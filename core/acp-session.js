@@ -885,6 +885,13 @@ class AcpSession extends EventEmitter {
     const turnById = needFull ? new Map(sourceTurns.map(turn => [turn.id, turn])) : this.history;
     let turns = options.turnId ? [turnById.get(options.turnId)].filter(Boolean)
       : options.latestTurn ? sourceTurns.slice(-1) : sourceTurns;
+    // A coalesced live refresh may span several completed DSH turns. Include
+    // the previous turn's final state too, without paging disk history.
+    if (this.options.kind === 'deepseek-acp' && options.latestTurn && options.dshSinceTurnId) {
+      const from = sourceTurns.findIndex(turn => turn.id === options.dshSinceTurnId);
+      const to = options.turnId ? sourceTurns.findIndex(turn => turn.id === options.turnId) : sourceTurns.length - 1;
+      if (from >= 0 && to > from) turns = sourceTurns.slice(from, to + 1);
+    }
     // Each ACP turn has at least its user card. Select candidate turns before
     // converting large tool histories; slicing cards afterwards is too late.
     if(Number.isFinite(options.limit) && options.limit>0) turns = options.fromTail===false

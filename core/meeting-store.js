@@ -5,6 +5,7 @@ const { getHubDataDir } = require('./data-dir');
 const { preserveTitleMetadata } = require('./title-metadata');
 const { withTitleBackupWrite, withTitleBackupWriteAsync } = require('./title-backup-write');
 const { isBusy, setAsideCorrupt, sleepSync } = require('./safe-read');
+const { normalizeReplyMode, normalizeRelayOrder } = require('./groupchat-relay');
 // 2026-05-07 多方审查 fix：见 session-store 同款注释——markDirty 检查 removed 集合
 //   防 renderer 防抖窗口复活已删 meeting。
 let _stateStore = null;
@@ -93,6 +94,8 @@ function _buildMeetingPayload(id, data) {
     // 群级「回答来源」（2026-12-06）：只存 file / transcript，默认（卡片直取）存 null。
     answerSource: data.answerSource === 'file' || data.answerSource === 'transcript' ? data.answerSource : null,
     memberPermissionMode: data.memberPermissionMode === 'open' || data.memberPermissionMode === 'safe' ? data.memberPermissionMode : null,
+    replyMode: normalizeReplyMode(data.replyMode),
+    relayOrder: normalizeRelayOrder(data.relayOrder),
     // 时间戳
     updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : now,
     savedAt: now,
@@ -193,6 +196,8 @@ function normalizeMeetingRecord(id, obj, strict = false) {
     if (!obj.orchestration || typeof obj.orchestration !== 'object' || obj.orchestration.enabled !== true) obj.orchestration = null;
     if (obj.answerSource !== 'file' && obj.answerSource !== 'transcript') obj.answerSource = null;
     if (obj.memberPermissionMode !== 'open' && obj.memberPermissionMode !== 'safe') obj.memberPermissionMode = null;
+    obj.replyMode = normalizeReplyMode(obj.replyMode);
+    obj.relayOrder = normalizeRelayOrder(obj.relayOrder);
     if (typeof obj.updatedAt !== 'number') obj.updatedAt = obj.savedAt || 0;
     if (v === 1) {
       // v1 → 缺 title/scene/createdAt/subSessions 等。返回时显式带 schemaVersion=1

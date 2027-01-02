@@ -100,6 +100,7 @@ function toMaskedConfig(config) {
     codexApiWireApi: config.codexApiWireApi || 'responses',
     // 新建会话面板要靠它决定预选哪个模型，不含敏感信息，原样透出。
     defaultModels: config.defaultModels || {},
+    modelContextOverrides: require('../../core/unified-model-pool').normalizeContextOverrides(config.modelContextOverrides),
     launchDefaults: config.launchDefaults || {},
     codeagentRunMode: require('../../core/codeagent-run-mode').configuredRunMode(config.codeagentRunMode),
     codeagentRunModeExplicit: config.codeagentRunModeExplicit === true,
@@ -180,6 +181,7 @@ function toEditableConfig(config) {
     teamMemberPermissionMode: config.team?.memberPermissionMode === 'safe' ? 'safe' : 'open',
     ...structuredPrimaryForm(config),
     agentContextWindows: require('../../core/agent-context-windows').normalized(config.agentContextWindows),
+    modelContextOverrides: require('../../core/unified-model-pool').normalizeContextOverrides(config.modelContextOverrides),
     ...workspaceRootForm(config),
     ...workFileRootForm(config),
   };
@@ -499,6 +501,16 @@ function buildConfigJsonUpdate(existing, newConfig) {
     merged.runtime = { ...merged.runtime };
     if (Object.keys(windows).length) merged.runtime.agentContextWindows = windows;
     else delete merged.runtime.agentContextWindows;
+  }
+  if (H('modelContextOverrides')) {
+    const overrides = require('../../core/unified-model-pool').mergeContextOverridesPatch(
+      merged.models?.contextOverrides,
+      newConfig.modelContextOverrides
+    );
+    merged.models = { ...(merged.models && typeof merged.models === 'object' && !Array.isArray(merged.models) ? merged.models : {}) };
+    if (Object.keys(overrides).length) merged.models.contextOverrides = overrides;
+    else delete merged.models.contextOverrides;
+    if (!Object.keys(merged.models).length) delete merged.models;
   }
   if (require('../../core/company-api-config').isCompany()) {
     // This form only owns general UI settings in the company edition. API
@@ -1479,6 +1491,10 @@ function registerConfigIpc(ipcMain, deps) {
       try { require('../../core/agent-context-windows').merge({}, newConfig.agentContextWindows); }
       catch (error) { return { success: false, error: 'invalid_context_window', message: error.message }; }
     }
+    if (newConfig && Object.hasOwn(newConfig, 'modelContextOverrides')) {
+      try { require('../../core/unified-model-pool').mergeContextOverridesPatch({}, newConfig.modelContextOverrides); }
+      catch (error) { return { success: false, error: 'invalid_model_context_override', message: error.message }; }
+    }
     if (newConfig && Object.hasOwn(newConfig, 'moveInstalledTools')) {
       return require('./tool-move-handlers').saveWithMove(deps.toolMove?.(), newConfig, persistConfig);
     }
@@ -1547,6 +1563,11 @@ function registerConfigIpc(ipcMain, deps) {
       });
     }
     const result = workFileRootNote ? { success: true, workFileRootNote } : { success: true };
+    if (Object.hasOwn(newConfig || {}, 'modelContextOverrides')) {
+      sendToRenderer('model-pool:context-overrides-changed', {
+        overrides: require('../../core/unified-model-pool').normalizeContextOverrides(merged.models?.contextOverrides),
+      });
+    }
     if (['claude', 'codex', 'dsh'].some(k => Object.hasOwn(newConfig.agentContextWindows || {}, k))) {
       try {
         const ext = require('../../core/external-cli-proxy'), dir = featureDataDir();
@@ -1564,6 +1585,79 @@ function registerConfigIpc(ipcMain, deps) {
 
   ipcMain.handle('get-config-path', () => {
     return getConfigPath();
+  });
+
+  // 统一模型池只读快照：聚合全部可用模型、来源、状态、上下文窗口及 CodeAgent Credit 只读余量。
+  // 绝不改写任何 CLI 独立配置，不发起网络请求，不触发额外轮询。
+  ipcMain.handle('model-pool:snapshot', (_e, payload = {}) => {
+    try {
+      const pool = require('../../core/unified-model-pool');
+      const dataDir = featureDataDir();
+      const config = getConfig();
+      const runtimeCatalogs = payload && typeof payload.runtimeCatalogs === 'object' ? payload.runtimeCatalogs : {};
+      return pool.collectUnifiedModelPool({ config, dataDir, runtimeCatalogs });
+    } catch (error) {
+      return {
+        ok: false,
+        error: error && error.message ? error.message : String(error),
+        groups: [],
+        overrides: {},
+        codeagentCredit: null,
+        summary: { totalGroups: 0, readyGroups: 0, totalModels: 0, overriddenCount: 0 },
+      };
+    }
+  });
+
+  // 按 provider + modelId 保存可选自定义上下文窗口覆盖（留空还原内置值），只写 Hub config.json。
+  ipcMain.handle('model-pool:set-context-override', (_e, payload = {}) => {
+    let existing;
+    try { existing = readConfigJsonForUpdate(); }
+    catch { return { ok: false, error: '配置读取失败，未修改已有设置。' }; }
+    try {
+      const pool = require('../../core/unified-model-pool');
+      const merged = pool.withModelContextOverrideInJson(existing, {
+        provider: payload?.provider,
+        modelId: payload?.modelId,
+        contextWindow: payload?.contextWindow,
+      });
+      saveConfig(merged);
+      clearSessionManagerConfigCache();
+      const overrides = pool.normalizeContextOverrides(merged.models?.contextOverrides);
+      sendToRenderer('model-pool:context-overrides-changed', { overrides });
+      return {
+        ok: true,
+        overrides,
+        provider: pool.normalizeProvider(payload?.provider),
+        modelId: pool.normalizeModelId(payload?.modelId),
+        contextWindow: pool.resolveModelContextOverride(overrides, payload?.provider, payload?.modelId),
+      };
+    } catch (error) {
+      return { ok: false, error: error && error.message ? error.message : String(error) };
+    }
+  });
+
+  // 在模型池总览中一键设为某工具的默认模型：仅写入 Hub config.json 的 models.defaults，绝不改 CLI 原生配置。
+  // 公司版下 claude/codex/deepseek-acp 的默认模型归连接管理/启动中心路由管辖，拒绝写 models.defaults 以防假成功。
+  ipcMain.handle('model-pool:set-default-model', (_e, payload = {}) => {
+    const baseKind = String(payload?.kind || '').replace(/-resume$/, '').trim().toLowerCase();
+    if (require('../../core/company-api-config').isCompany() && ['claude', 'codex', 'deepseek-acp'].includes(baseKind)) {
+      return { ok: false, error: '公司版请在连接管理或启动中心切换该工具的默认模型与线路。' };
+    }
+    let existing;
+    try { existing = readConfigJsonForUpdate(); }
+    catch { return { ok: false, error: '配置读取失败，未修改已有设置。' }; }
+    try {
+      const merged = withDefaultModelInJson(existing, payload?.kind, payload?.modelId, {
+        availableIds: Array.isArray(payload?.available) ? payload.available : null,
+      });
+      saveConfig(merged);
+      clearSessionManagerConfigCache();
+      const defaultModels = (merged.models && merged.models.defaults) || {};
+      sendToRenderer('model-pool:default-model-changed', { kind: payload?.kind, modelId: payload?.modelId || '', defaultModels });
+      return { ok: true, defaultModels };
+    } catch (error) {
+      return { ok: false, error: error && error.message ? error.message : String(error) };
+    }
   });
 
 }

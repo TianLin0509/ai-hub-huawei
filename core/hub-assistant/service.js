@@ -501,7 +501,20 @@ class AssistantService {
       return this.workbench.publish(args,current);
     }
     if(String(this.currentRequest?.id||'').startsWith('daily-')&&!['list_sessions','session_evidence','history_context','list_podcasts','list_memos','list_reminders'].includes(name))throw new Error('每日秘书任务只允许读取资料和登记日稿，不能派工或更改其他数据');
-    if(name==='list_sessions')return this.sessions().map(s=>({id:s.id,title:s.title||s.name,kind:s.kind,status:s.status,isOpen:s.isOpen,hubState:s.hubState,nativeSessionId:nativeId(s)}));
+    if(name==='list_sessions'){
+      const base=this.sessions().map(s=>({id:s.id,title:s.title||s.name,kind:s.kind,status:s.status,isOpen:s.isOpen,hubState:s.hubState,nativeSessionId:nativeId(s)}));
+      const meetings=typeof this.deps.getMeetings==='function'?(this.deps.getMeetings()||[]):[];
+      const liveMeetings=meetings.filter(m=>m&&m.id&&m.groupChat!==false&&m.status!=='closed').map(m=>{
+        const subSids=Array.isArray(m.subSessions)?m.subSessions:[];
+        const subs=subSids.map(sid=>this.deps.getSession?.(sid)).filter(Boolean);
+        const {isGroupChatMemberRunning}=require('../groupchat-running-state');
+        const runningMembers=subs.filter(s=>isGroupChatMemberRunning(s)).length;
+        const busy=runningMembers>0||m.status==='running';
+        if(!busy)return null;
+        return{id:m.id,meetingId:m.id,type:'meeting',isGroupChat:true,title:m.title||'AI 群聊',kind:'groupchat',status:'running',isOpen:true,hubState:'running',memberCount:subSids.length,runningMembers};
+      }).filter(Boolean);
+      return liveMeetings.length?[...base,...liveMeetings]:base;
+    }
     if(name==='session_evidence')return this.readLiveFinal(args.sessionId);
     if(name==='history_context'){
       const implicitCurrent=hasCaller&&callerSessionId===this.currentRequest?.sessionId&&Object.keys(args).length===0;

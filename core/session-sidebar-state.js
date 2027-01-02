@@ -265,7 +265,7 @@ function buildSidebarView(parts, { now = Date.now(), days = 1, pinnedOnly = fals
     if (state === 'error') failed.push(item);
     else if (state === 'run' || state === 'wait' || state === 'bg') active.push(item);
     else if (isArchived) (isArchived(item, state, !!hasUnread(item, sessionMap)) ? archive : today).push(item);
-    else if (item.pinned || hasUnread(item, sessionMap) || now - latestActivityTime(item, now) < (days === 3 ? 3 : 1) * 86400000) today.push(item);
+    else if (item.pinned || item.neverAutoArchive || hasUnread(item, sessionMap) || now - latestActivityTime(item, now) < (days === 3 ? 3 : 1) * 86400000) today.push(item);
     else archive.push(item);
   }
   failed.sort(compare);

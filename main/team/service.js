@@ -821,7 +821,9 @@ function createTeamService(deps) {
     const midRecruit = teamOfMember(callerSid);
     const source = sessionManager.getSession(callerSid);
     if (midRecruit?.member?.access === 'read' || source?.memberAccess === 'read') throw Error('只读成员不能招人；需要人手请用 send --to lead 向上级提');
-    if (!canLead(source) || (midRecruit && baseKindOf(source) !== 'codeagent')) {
+    if (driver.readOnly(source)) throw Error('当前负责人会话处于只读或计划模式，不能招人；请切回可写模式后再提交计划');
+    const registeredLead = !!teamOfLead(callerSid)?.registered;
+    if ((!canLead(source) && !registeredLead) || (midRecruit && baseKindOf(source) !== 'codeagent' && !registeredLead)) {
       if (driver.enabled() && !midRecruit) throw Error('请从本机普通 CodeAgent、DSH、Claude Code 或 Codex 会话发起组队，检查公司模型和会话权限。');
       throw Error(midRecruit ? `只有 CodeAgent 会话能当负责人招人；你是 ${TeamBackends.LABELS[baseKindOf(sessionManager.getSession(callerSid))] || '非 CodeAgent'} 成员，需要人手请用 send --to lead 向上级提` : '组队请从 CodeAgent 会话提交计划');
     }
@@ -940,7 +942,7 @@ function createTeamService(deps) {
     // 提交与人工批准之间，用户可能改成计划模式；未启动的成员不能沿用旧写权限。
     // 会话刚休眠时也要检查落盘的只读权限，不能用保存的配置代替在线的 Codex 人工确认。
     if (driver.enabled() && (driver.readOnly(lead || recallableSession(leadSid)) || teamOfMember(leadSid)?.member?.access === 'read' ||
-        (lead && baseKindOf(lead) !== 'codeagent' && !canLead(lead)))) {
+        (lead && baseKindOf(lead) !== 'codeagent' && !canLead(lead) && !team?.registered))) {
       throw Error('负责人的会话或权限已变化。请回到可组队的原会话确认，或驳回这份计划。');
     }
     const occupied = occupiedSlots(team);
@@ -1110,6 +1112,21 @@ function createTeamService(deps) {
     const backendOf = freshBackendOf();
     return allowedKinds.filter(kind => !memberBackendIssue(kind, backendOf)).map(kind => ({ kind, label: TeamBackends.LABELS[kind] || kind }));
   }
+  // 新建负责人统筹时可选的本机已配置工具（#3616 / #3471）：默认仍将 CodeAgent 排第一，不增加操作步骤。
+  function leadKinds() {
+    const backendOf = freshBackendOf();
+    return allowedKinds
+      .filter(kind => !memberBackendIssue(kind, backendOf))
+      .map(kind => {
+        const backend = kind === 'codeagent' ? null : backendOf(kind);
+        return {
+          kind,
+          label: TeamBackends.LABELS[kind] || kind,
+          default: kind === 'codeagent',
+          ...(backend?.routeLabel ? { routeLabel: backend.routeLabel } : {}),
+        };
+      });
+  }
   // 启动中心选了负责人时，会话按成员参数建（hubTeamMember、memberGuard，见 renderer/launch-center-lead-picker.js）；
   // 挂不上就把成员标记撤掉，免得它以后恢复时仍当自己是成员（不带组队指路）。已是别队成员的不动。
   function attachMember(args = {}) {
@@ -1130,7 +1147,7 @@ function createTeamService(deps) {
     if (!lead) throw Error('负责人会话已不在 Hub 里');
     if (!session) throw Error('子会话不存在');
     if (leadSid === sid) throw Error('不能把负责人加成自己的成员');
-    if (!canLead(lead)) throw Error(leadError);
+    if (!canLead(lead) && !teamOfLead(leadSid)?.registered) throw Error(leadError);
     const kind = baseKindOf(session);
     const issue = memberBackendIssue(kind, freshBackendOf());
     const label = TeamBackends.LABELS[kind] || kind;
@@ -1693,9 +1710,19 @@ function createTeamService(deps) {
     if (!title) throw Error('title 写新负责人的标题');
     if (!goal) throw Error('goal 写一句它要统筹完成什么');
     if (!sids.length) throw Error('sids 至少写一个要统筹的会话');
-    const kind = String(args.kind || 'codeagent').replace(/-resume$/, '');
-    // 隔离测试实例允许 PowerShell 负责人（不登录 AI 也能走通）；其余只能是 CodeAgent。
-    if (kind !== 'codeagent' && !(kind === 'powershell' && process.env.CLAUDE_HUB_E2E === '1')) throw Error('负责人只能是 CodeAgent 会话');
+    const rawKind = String(args.kind || 'codeagent').replace(/-resume$/, '');
+    const kind = TeamBackends.resolveKind(rawKind) || 'codeagent';
+    // 隔离测试实例允许 PowerShell 负责人（不登录 AI 也能走通）；
+    // 正式环境默认 CodeAgent，也允许用户自选本机已配置好的 Claude Code / Codex / DSH（#3616 / #3471）。
+    const isE2eShell = kind === 'powershell' && process.env.CLAUDE_HUB_E2E === '1';
+    if (!isE2eShell) {
+      const issue = memberBackendIssue(kind, freshBackendOf());
+      if (issue) {
+        const label = TeamBackends.LABELS[kind] || rawKind || kind;
+        if (issue.code === 'kind') throw Error(`新建负责人不支持工具「${label}」，可选 ${allowedKinds.map(k => TeamBackends.LABELS[k] || k).join('、')}`);
+        throw Error(`${label} 在这台电脑上${issue.reason ? '还不能用：' + issue.reason : '未就绪'}；可改用 CodeAgent，或先在启动中心配好`);
+      }
+    }
     const parentSid = args.parentSid ? String(args.parentSid) : null;
     const depth = parentSid ? tree.depthOf(parentSid) + 1 : 1;
     if (parentSid) {
@@ -1722,7 +1749,7 @@ function createTeamService(deps) {
     // 建会话要等：记下此刻各会话的上级，回来挂接时上级变了（被别人移走）就不接。
     const expect = Object.fromEntries(okSids.map(sid => [sid, tree.parentOf(sid)]));
     const first = recallableSession(okSids[0]);
-    const opts = { title, workspaceLabel: title, openInBackground: true, ...(kind === 'codeagent' ? { codeagentAccount: 'pool' } : {}) };
+    const opts = { title, workspaceLabel: title, openInBackground: true, hubTeamLead: true, ...(kind === 'codeagent' ? { codeagentAccount: 'pool' } : {}) };
     const cwd = String(args.cwd || first?.cwd || '');
     if (cwd) opts.cwd = cwd;
     if (args.id) opts.id = String(args.id);
@@ -1857,7 +1884,10 @@ function createTeamService(deps) {
     const activeMembers = sid => (teams.get(sid)?.members || []).filter(m => m.status === 'active').length;
     // 休眠的负责人不列（挂上去也要先叫醒它）；右键菜单同样不给休眠负责人「创建子会话…」。
     const ix = tree.index(); // 多级树：中层也能当负责人选项，最底层（第 3 级）不列
-    return [...teams.keys()].filter(sid => sessionManager.getSession(sid) && sessionManager.getSession(sid).status !== 'dormant' && tree.depthOf(sid, ix) < TeamTree.MAX_LEVELS && canLead(sessionManager.getSession(sid)))
+    return [...teams.keys()].filter(sid => {
+      const s = sessionManager.getSession(sid);
+      return s && s.status !== 'dormant' && tree.depthOf(sid, ix) < TeamTree.MAX_LEVELS && (canLead(s) || !!teams.get(sid)?.registered);
+    })
       .map(sid => ({ sid, title: String(sessionManager.getSession(sid)?.title || sid.slice(0, 8)), lastActive: activity(sid), members: activeMembers(sid) }))
       .sort((a, b) => b.lastActive - a.lastActive);
   }
@@ -2970,7 +3000,7 @@ function createTeamService(deps) {
     const target = team && memberById(team, String(memberId || ''));
     return target && target.memberId !== LEAD ? enqueue(team, 'hub', target.memberId, String(text || ''), { wake: true }) : null;
   }
-  return { start, stop, invoke, boardRecord, boardClose, attachSessions, detachSession, onSessionDeleted, onSessionRestored, onSessionRenamed, createParent, teamTree, setBriefer, treeDepthOf: sid => tree.depthOf(sid), movedOut: sid => TeamTree.LEFT_REASONS.includes(latestDismissed(sid)?.member.dismissReason), everInTree: sid => !!(teamOfMember(sid) || latestDismissed(sid)), leftDepthOf, treeOf: () => tree, decide, accounts, listTeams, attachMember, adoptHubChild, isHubSeat, releaseHubSeat, leadOptions, memberKinds, teamOfLead, teamOfMember, setMemberGuard, notifyLead, notifyMember, flush: lead => { const t = teamOfLead(lead); return t ? flush(t) : null; },
+  return { start, stop, invoke, boardRecord, boardClose, attachSessions, detachSession, onSessionDeleted, onSessionRestored, onSessionRenamed, createParent, teamTree, setBriefer, treeDepthOf: sid => tree.depthOf(sid), movedOut: sid => TeamTree.LEFT_REASONS.includes(latestDismissed(sid)?.member.dismissReason), everInTree: sid => !!(teamOfMember(sid) || latestDismissed(sid)), leftDepthOf, treeOf: () => tree, decide, accounts, listTeams, attachMember, adoptHubChild, isHubSeat, releaseHubSeat, leadOptions, leadKinds, memberKinds, teamOfLead, teamOfMember, setMemberGuard, notifyLead, notifyMember, flush: lead => { const t = teamOfLead(lead); return t ? flush(t) : null; },
     // 只给本进程已鉴权的 hub 命令。按会话归属读取一队，不开放指定团队或全量视图。
     ...(driver.enabled() ? {
       readBoard: (sid, args, getCards) => require('../../core/coding-board').read({

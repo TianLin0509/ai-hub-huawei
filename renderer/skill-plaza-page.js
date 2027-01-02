@@ -827,7 +827,7 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
     if (page) return;
     page = document.createElement('section'); page.id = 'skill-plaza-page'; page.className = 'skill-plaza-page'; page.hidden = true; page.setAttribute('aria-label', '技能广场');
     page.innerHTML = `<div class="spz-root">
-      <header class="spz-head"><h1>技能</h1>
+      <header class="spz-head"><button type="button" class="spz-btn spz-back" data-spz="back" aria-label="返回对话" title="关闭技能页，返回之前的对话">← 返回对话</button><h1>技能</h1>
         <p>按你今天要干的活分 6 大场景：员工助手、官方市场、本机各家 AI 的技能一处找、一处装</p>
         <input type="search" class="spz-search" placeholder="搜技能名、用途…" aria-label="搜索技能">
         <button type="button" class="spz-btn" data-spz="share" hidden title="把自己的技能脱敏体检后分享到内源精选（在社区 Skill 角完成）">分享技能</button>
@@ -901,6 +901,10 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
             busy = ''; renderAll();
             if (!isOpen()) showMessage(note.text);
           });
+        }
+        else if (op === 'back') {
+          close();
+          if (typeof window.__hubReturnToConversation === 'function') window.__hubReturnToConversation();
         }
         else if (op === 'background') close();
         else if (op === 'type') {

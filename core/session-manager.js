@@ -3995,7 +3995,8 @@ class SessionManager extends EventEmitter {
     // DSH 清理继承环境，按本次会话补回身份。带身份的卡片独占宿主，不改变历史、权限和技能目录。
     // 仅在启动时传给进程，不写入 opts 或会话存档。
     const codingDsh = isDshCli && require('./coding-driver').supports({ ...opts, kind, ...companyRouteFields() });
-    const dshIdentity = isDshCli && !opts.meetingId && (codingDsh || (opts.hubTeamMember && !isDshCard && !structuredDsh))
+    const isTeamDshLead = !!(opts.hubTeamLead || (typeof global !== 'undefined' && global.__teamService?.teamOfLead?.(id)));
+    const dshIdentity = isDshCli && !opts.meetingId && (codingDsh || isTeamDshLead || (opts.hubTeamMember && !isDshCard && !structuredDsh))
       ? this._hubTeamEnv(id) : undefined;
     let ptyProcess;
     try { ptyProcess = isCodeAgentServe
@@ -4290,6 +4291,8 @@ class SessionManager extends EventEmitter {
       ...(!opts.workspaceLabel && isCodeAgentServe && remoteCodeAgent ? { workspaceLabel: `远程 ${remoteCodeAgent.target}:${remoteCodeAgent.dir}` } : {}),
       // Hub 招来的团队成员：重拉 CLI 时系统提示同样不带组队指路。Team member: relaunch also skips the team guide.
       ...(opts.hubTeamMember ? { hubTeamMember: true } : {}),
+      // 统筹负责人会话标记（支持非 CodeAgent 负责人重启/恢复继续注入组队身份）。
+      ...(opts.hubTeamLead ? { hubTeamLead: true } : {}),
       // 群聊卡片成员只读（core/member-card-gate.js meetingReadOnly）：改回终端、恢复后同样挂只读守卫。
       ...(opts.memberReadOnly === true ? { memberReadOnly: true } : {}),
       ...(opts.memberMcpScope === 'full' ? { memberMcpScope: 'full' } : {}), ...(Array.isArray(opts.memberMcpRoots) && opts.memberMcpRoots.length ? { memberMcpRoots: opts.memberMcpRoots.slice(0, 8).map(String) } : {}),
@@ -7496,6 +7499,7 @@ ${treeKill}
       ...(info.nativeSession ? { nativeSession: info.nativeSession } : {}),
       ...(info.purpose ? { purpose: info.purpose } : {}),
       ...(info.hubTeamMember ? { hubTeamMember: true } : {}),
+      ...(info.hubTeamLead ? { hubTeamLead: true } : {}),
       ...(info.featureAgent ? { featureAgent: info.featureAgent, featureAgentChoice: info.featureAgentChoice } : {}),
       ...(info.meetingLane ? { meetingLane: info.meetingLane } : {}),
       ...(info.apiGatewayRoute ? { apiGatewayRoute: true } : {}),

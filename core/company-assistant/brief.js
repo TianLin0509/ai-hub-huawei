@@ -73,18 +73,18 @@ function fallbackBrief(snapshot, { day, now = Date.now(), settings = {}, commitm
   }));
   const mail = prioritize([...(snapshot.mails || [])].sort((a, b) => Number(b.important) - Number(a.important) || (b.at || 0) - (a.at || 0)), memory).slice(0, 5)
     .map(m => item(m.sourceId, `${m.from ? m.from + '：' : ''}${m.subject}`));
-  const commits = commitments.filter(c => !c.due || c.due >= day).map(c => ({ ...c }));
+  const commits = commitments.filter(c => c && !c.done && !done.has(c.source) && (!c.due || c.due >= day)).map(c => ({ ...c }));
   return finish({ day, generatedAt: now, by: 'list', sections: prioritizedSections({ meetings, awaiting, commitments: commits, groups, mail }, index, memory), dropped: 0, done });
 }
 
 // 给 CodeAgent 的整理请求：原始数据逐条带出处编号；要求只输出 JSON。
 // mode：cli（助理会话，带查询工具与原文文件）/ interface（纯接口，无工具，预览放大）/ toolloop（Hub 工具循环，只有 3 个查询工具）。
-function briefPrompt(snapshot, { day, now = Date.now(), settings = {}, commitments = [], memory = [], mode = 'cli' } = {}) {
+function briefPrompt(snapshot, { day, now = Date.now(), settings = {}, commitments = [], done = new Set(), memory = [], mode = 'cli' } = {}) {
   snapshot = D.withoutIgnored(snapshot, settings);
   const meetings = budgetLines(meetingRows(snapshot, day).map(m => `[${m.sourceId}] 会议 ${meetingText(m)}${m.cancelled ? '（已取消）' : ''}${m.resched ? `（由 ${m.resched} 改期到此）` : ''}${m.merged ? `（${m.mergedLabel}，同一场）` : ''}${m.attendees ? ' 参会 ' + m.attendees + ' 人' : ''}${m.hasFiles ? ' 有材料' : ''}`), 1500);
   const picked = inlineMessages(snapshot, { now, settings: { ...settings, day }, memory, budget: mode === 'interface' ? INTERFACE_INLINE_CHARS : INLINE_CHARS });
   const mails = budgetLines(prioritize(snapshot.mails || [], memory).map(m => `[${m.sourceId}] 未读邮件 ${m.from}：${m.subject}${m.important ? '（标了重要）' : ''}${m.preview ? ' —— ' + D.short(m.preview, 120) : ''}`), 1000);
-  const carry = budgetLines(commitments.filter(c => !c.due || c.due >= day).map(c => `- ${c.text}（截止 ${c.due || '未定'}，出处 ${c.source}）`), 600);
+  const carry = budgetLines(commitments.filter(c => c && !c.done && !done.has(c.source) && (!c.due || c.due >= day)).map(c => `- ${c.text}（截止 ${c.due || '未定'}，出处 ${c.source}）`), 600);
   const lines = [...meetings.lines, ...picked.lines, ...mails.lines];
   return [
     `请整理今天（${day}，${D.ZONE_WORD}时间）的工作简报。这是已采集范围内最近 ${lookback(settings)} 小时的紧凑预览，方括号内是出处。`,
@@ -146,7 +146,7 @@ function parseAgentBrief(text, snapshot, { day, now = Date.now(), done = new Set
   const parsed = require('./welink').parseJson(fenced ? fenced[1] : text);
   if (!parsed || typeof parsed !== 'object') return null;
   const index = D.sourceIndex(snapshot, { withCancelled: true });
-  for (const c of commitments) if (c.source && !index.has(c.source)) index.set(c.source, { kind: 'commitment', label: c.sourceLabel || '之前记下的承诺' });
+  for (const c of commitments) if (c && !c.done && !done.has(c.source) && c.source && !index.has(c.source)) index.set(c.source, { kind: 'commitment', label: c.sourceLabel || '之前记下的承诺' });
   let dropped = 0;
   // #920：我自己发的消息不能成为「等你回复」「群聊」条目（AI 常引用我发的那句当话题）。
   const mineIds = new Set(Object.keys(snapshot.messages || {}).flatMap(id => D.convRows(snapshot, settings, id)).filter(m => m && m.mine).map(m => m.sourceId));
@@ -256,10 +256,17 @@ function withPortal(brief, lines) {
   return { ...brief, sections: items.length ? [...sections, { key: 'portal', title: '门户待办', items }] : sections };
 }
 
-// 简报里新出现的承诺并入长期清单（按出处去重，过期两天后清掉）。
-function mergeCommitments(previous, brief, day) {
-  const map = new Map((previous || []).map(c => [c.source, c]));
-  for (const s of brief?.sections || []) if (s.key === 'commitments') for (const c of s.items) map.set(c.source, { source: c.source, text: c.text, due: c.due || null, sourceLabel: c.sourceLabel, addedAt: map.get(c.source)?.addedAt || brief.generatedAt });
+// 简报里新出现的承诺并入长期清单（按出处去重，过滤已办结项，过期两天后清掉）。
+function mergeCommitments(previous, brief, day, { done = new Set() } = {}) {
+  const map = new Map();
+  for (const c of previous || []) {
+    if (!c || !c.source || c.done || done.has(c.source)) continue;
+    map.set(c.source, c);
+  }
+  for (const s of brief?.sections || []) if (s.key === 'commitments') for (const c of s.items) {
+    if (!c || !c.source || c.done || done.has(c.source)) continue;
+    map.set(c.source, { source: c.source, text: c.text, due: c.due || null, sourceLabel: c.sourceLabel, addedAt: map.get(c.source)?.addedAt || brief.generatedAt });
+  }
   const cutoff = D.dayKey(D.zonedAt(day, '12:00:00') - 2 * 86400000);
   return [...map.values()].filter(c => !c.due || c.due >= cutoff);
 }

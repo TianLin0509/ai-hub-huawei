@@ -61,6 +61,7 @@ function createConfigModalController({
   let savedCardDisplay = normalizeCardDisplayConfig();
   let changes;
   let toolMove;
+  let modelPoolPanel = null;
   let saving = false;
   let savedMessageTimer;
   let workFileStatus = '';
@@ -185,6 +186,8 @@ function createConfigModalController({
     input.disabled = !!envRoot;
     input.dataset.envLocked = envRoot ? '1' : '';
     if (configEl('cfg-workspace-root-pick')) configEl('cfg-workspace-root-pick').disabled = !!envRoot;
+    const clearBtn = configEl('cfg-workspace-root-clear');
+    if (clearBtn) clearBtn.disabled = !!envRoot || !input.value.trim();
     const note = configEl('cfg-workspace-root-note');
     if (note) note.textContent = envRoot
       ? '当前由环境变量 AI_HUB_WORKSPACE_ROOT 指定，这里改不了；去掉环境变量后才按这里的设置。'
@@ -479,6 +482,19 @@ function createConfigModalController({
       if (configEl('cfg-team-member-permission-mode')) configEl('cfg-team-member-permission-mode').value = cfg.teamMemberPermissionMode === 'safe' ? 'safe' : 'open';
       require('./config-structured-primary').paintStructuredPrimaryForm(document, cfg);
       contextWindows.paint(document, cfg);
+      if (!options.accountsOnly) {
+        const poolRoot = configEl('cfg-unified-model-pool');
+        if (poolRoot) {
+          if (!modelPoolPanel) {
+            modelPoolPanel = require('./unified-model-pool-panel').createUnifiedModelPoolPanel({
+              document,
+              root: poolRoot,
+              ipcRenderer,
+            });
+          }
+          void modelPoolPanel?.refresh?.();
+        }
+      }
       if (configEl('cfg-fail-notice')) configEl('cfg-fail-notice').checked = require('./fail-notice-pref').failNoticeEnabled();
       if (configEl('cfg-approval-chime')) configEl('cfg-approval-chime').checked = require('./approval-chime').approvalChimeEnabled();
       updateClaudeBackendControls();
@@ -653,10 +669,26 @@ function createConfigModalController({
         const picked = await ipcRenderer.invoke('workspace:pick-default-root');
         if (picked && configEl('cfg-workspace-root')) {
           configEl('cfg-workspace-root').value = picked;
+          const clearBtn = configEl('cfg-workspace-root-clear');
+          if (clearBtn) clearBtn.disabled = false;
           changes?.refresh();
         }
       } catch {}
     });
+    const rootInput = configEl('cfg-workspace-root');
+    const rootClear = configEl('cfg-workspace-root-clear');
+    if (rootInput && rootClear) {
+      const syncClear = () => {
+        rootClear.disabled = rootInput.dataset.envLocked === '1' || !rootInput.value.trim();
+      };
+      rootInput.addEventListener('input', syncClear);
+      rootClear.addEventListener('click', () => {
+        if (rootInput.dataset.envLocked === '1') return;
+        rootInput.value = '';
+        syncClear();
+        changes?.refresh();
+      });
+    }
     const notificationTest = configEl('config-notification-test');
     if (notificationTest) notificationTest.addEventListener('click', testCompletionNotification);
     // 「显示执行失败提示」是本机界面偏好，切换立即生效，不等「保存」（renderer/fail-notice-pref.js）。

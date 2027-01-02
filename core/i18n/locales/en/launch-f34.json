@@ -133,5 +133,15 @@
  "超过 60 秒没有打开，可能网络慢或网页卡住；可以重试": "Not opened after 60 s; the network or page may be slow. You can retry",
  "读取网站列表超过 30 秒没有返回": "Loading the site list took more than 30 s",
  "建网页圆桌超过 90 秒没有完成；可以重试": "Creating the web roundtable took more than 90 s; you can retry",
- "超过 90 秒没有接上，可能还在后台打开；先看左侧会话栏，没有再重试": "Not resumed after 90 s; it may still be opening in the background. Check the session list on the left, and retry if it is not there"
+ "超过 90 秒没有接上，可能还在后台打开；先看左侧会话栏，没有再重试": "Not resumed after 90 s; it may still be opening in the background. Check the session list on the left, and retry if it is not there",
+ "远程 Linux 恢复": "Remote Linux",
+ "通过本机 SSH 发现并恢复远程 Linux 主机上的会话": "Discover and resume sessions on a remote Linux host over local SSH",
+ "远程 Linux 会话恢复": "Remote Linux Session Resume",
+ "通过本机 OpenSSH 发现远端 CodeAgent / Claude 会话并一键续接": "Discover and resume remote CodeAgent / Claude sessions over local OpenSSH",
+ "‹ 返回本地会话": "‹ Back to local sessions",
+ "扫描远端会话": "Scan remote sessions",
+ "一键恢复会话": "Resume session",
+ "+ 添加 SSH 主机": "+ Add SSH host",
+ "+ 添加主机": "+ Add host",
+ "保存并扫描": "Save & scan"
 }

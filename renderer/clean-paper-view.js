@@ -113,7 +113,7 @@
   });
 
   // 切回经典：撤掉清爽注入的全部节点、类和属性，经典 DOM 与改动前一致（只留标题栏开关）。
-  const INJECTED = '.cp-fi, .cp-facts, .cp-end, .cp-auth, .cp-status-auth, .cp-note-dot, .cp-more-btn, .cp-k-hint, #cp-menu-btn, #cp-ctx, #cp-alert, #cp-toc, #cp-all-sessions, #cp-side-more';
+  const INJECTED = '.cp-fi, .cp-facts, .cp-end, .cp-auth, .cp-status-auth, .cp-note-dot, .cp-more-btn, .cp-k-hint, #cp-menu-btn, #cp-back-chat, #cp-ctx, #cp-alert, #cp-toc, #cp-all-sessions, #cp-side-more';
   const CLASSES = ['cp-tools-open', 'cp-stuck', 'cp-auth-inflow', 'cp-think-open', 'cp-folded', 'cp-has-turns', 'cp-seg-open', 'cp-done', 'cp-proxied'];
   const ATTRS = ['data-cp-title', 'data-cp-sub', 'data-cp-ph', 'data-cp-label', 'data-cp-seen'];
   function cleanup() {
@@ -151,6 +151,29 @@
   }
 
   // ---------- 清爽下的标题栏部件 ----------
+  const SECONDARY_PAGE_CLASS = /-page-open$|^(rules|hub-workspace|accounts|capabilities|web-session|web-roundtable)-open$/;
+  const SECONDARY_PANEL_IDS = [
+    'skill-plaza-page', 'team-page', 'avatar-page', 'weclaw-page', 'qingzhou-page', 'cloud-page',
+    'assistant-page', 'wireless-page', 'account-page', 'codeagent-accounts-page', 'hub-workspace',
+    'rules-panel', 'writing-panel', 'xresearch-panel', 'study-panel', 'progress-panel',
+    'welink-blackboard-page', 'web-workspace-page', 'web-session-panel', 'web-roundtable-panel', 'memo-panel',
+    'company-rooms-panel', 'company-meeting-page', 'company-ppt-page', 'company-assistant-page',
+    'company-forum-page', 'company-attendance-page', 'company-w3-page', 'annual-badges-page',
+  ];
+  function isSecondaryPageOpen() {
+    if ([...doc.body.classList].some(c => SECONDARY_PAGE_CLASS.test(c))) return true;
+    for (const id of SECONDARY_PANEL_IDS) {
+      const el = doc.getElementById(id);
+      if (el && !el.hidden && el.style.display !== 'none' && getComputedStyle(el).display !== 'none') return true;
+    }
+    return false;
+  }
+  function paintBackButton() {
+    const btn = $('#cp-back-chat');
+    if (!btn) return;
+    const show = isClean() && isSecondaryPageOpen();
+    if (btn.hidden !== !show) btn.hidden = !show;
+  }
   function ensureCleanParts() {
     const bar = $('#app-toolbar');
     if (!bar) return;
@@ -162,6 +185,24 @@
       b.addEventListener('click', e => { e.stopPropagation(); togglePop('func', b); });
       bar.insertBefore(b, bar.firstChild);
     }
+    if (!$('#cp-back-chat')) {
+      const back = doc.createElement('button');
+      back.type = 'button'; back.id = 'cp-back-chat'; back.className = 'cp-back-chat';
+      back.hidden = true;
+      back.title = '关闭当前功能页，返回对话';
+      back.setAttribute('aria-label', '返回对话');
+      back.textContent = '← 返回对话';
+      back.addEventListener('click', e => {
+        e.stopPropagation();
+        closeAll();
+        if (typeof window.__hubReturnToConversation === 'function') window.__hubReturnToConversation();
+        else doc.getElementById('btn-home')?.click();
+        paintBackButton();
+      });
+      const menuBtn = $('#cp-menu-btn');
+      bar.insertBefore(back, menuBtn ? menuBtn.nextSibling : bar.firstChild);
+    }
+    paintBackButton();
     if (!$('#cp-ctx')) {
       const c = doc.createElement('div');
       c.id = 'cp-ctx'; c.className = 'cp-ctx'; c.hidden = true;
@@ -382,8 +423,9 @@
         const m = b.dataset.sidebarGroupMode;
         return `<button type="button" class="cp-mi" data-cp-side="mode:${esc(m)}">${icon(m === 'time' ? 'clock' : 'folder', 16)}<span>${esc(m === 'time' ? t('按时间排列') : t('按目录排列'))}</span><span class="cp-r">${mark(m === mode)}</span></button>`;
       }).join('');
+      const batch = typeof window.__hubEnterBatchSelect === 'function' ? `<div class="cp-sep"></div><button type="button" class="cp-mi" data-cp-side="batch">${icon('check', 16)}<span>${esc(t('多选管理'))}</span><span class="cp-r">${esc(t('批量归档 / 删除'))}</span></button>` : '';
       const more = $('#session-sidebar .s2-more') ? `<div class="cp-sep"></div><button type="button" class="cp-mi" data-cp-side="more">${icon('more', 16)}<span>${esc(t('列表选项…'))}</span><span class="cp-r">${esc(t('详细信息、全部已读、图例'))}</span></button>` : '';
-      return `<div class="cp-ph">${esc(t('会话列表'))}</div>${tabs}${modes ? '<div class="cp-sep"></div>' + modes : ''}${more}`;
+      return `<div class="cp-ph">${esc(t('会话列表'))}</div>${tabs}${modes ? '<div class="cp-sep">' + '</div>' + modes : ''}${batch}${more}`;
     },
     func() {
       const all = functionEntries();
@@ -493,6 +535,7 @@
       closeAll();
       if (what === 'tab') { const b = $(`#session-sidebar .sidebar-seg [data-side-tab="${val}"]`); if (b) b.click(); }
       else if (what === 'mode') { const b = $(`#session-sidebar [data-sidebar-group-mode="${val}"]`); if (b) b.click(); }
+      else if (what === 'batch') { window.__hubEnterBatchSelect?.(); }
       else if (what === 'more') {
         // 原「⋯」菜单贴着页签行弹出：页签行临时现身在会话栏顶部，菜单关上（点别处）后收回
         const side = $('#session-sidebar');
@@ -1166,8 +1209,13 @@
   }
   // 只在清爽下跑：观察器与 500ms 定时器（窗口不可见时也停）；经典下两者都不存在
   let loop = null;
+  let bodyClassObserver = null;
   function startLoop() {
     if (!observer) { observer = new MutationObserver(onMutations); observed = new WeakSet(); watchOverlays(); }
+    if (!bodyClassObserver && doc.body) {
+      bodyClassObserver = new MutationObserver(() => { if (isClean()) paintBackButton(); });
+      bodyClassObserver.observe(doc.body, { attributes: true, attributeFilter: ['class'] });
+    }
     if (!loop) {
       try { loop = require('./visible-interval.js').visibleInterval(tick, 500, { doc, label: 'clean-paper' }); }
       catch { const id = setInterval(tick, 500); loop = { dispose: () => clearInterval(id) }; }
@@ -1175,6 +1223,7 @@
   }
   function stopLoop() {
     if (observer) { observer.disconnect(); observer = null; observed = new WeakSet(); }
+    if (bodyClassObserver) { bodyClassObserver.disconnect(); bodyClassObserver = null; }
     if (loop) { loop.dispose(); loop = null; }
     if (raf) { cancelAnimationFrame(raf); raf = 0; }
   }
@@ -1192,6 +1241,7 @@
     paintTight();
     paintNotes(bar);
     paintStatus(bar);
+    paintBackButton();
     paintSidebar();
     if (dirty.size || overlayDirty.size) scheduleRefresh();
   }

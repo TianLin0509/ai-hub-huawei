@@ -23,6 +23,7 @@ function digestItems(snapshot, { settings, now, commitments = [], done = new Set
       text: D.short(message.text || message.preview || '非文字消息', 200), sourceLabel: message.group ? `群 ${message.convName} · ${message.sender}` : `私聊 · ${message.sender}` });
   }
   for (const item of commitments) {
+    if (!item || item.done || done.has(item.source)) continue;
     if (item.due !== day && item.due !== tomorrow) continue;
     add({ id: `commitment:${item.source}`, kind: 'commitment', source: item.source, day,
       text: item.text, due: item.due, sourceLabel: item.sourceLabel || '答应的事原文' });

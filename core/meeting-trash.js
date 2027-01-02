@@ -143,9 +143,9 @@ function restoreTrash(dataDir, entryId) {
   const isSession = manifest.kind === 'session';
   return { ok: true, kind: manifest.kind || 'meeting', meetingId: manifest.meetingId, sessionId: manifest.sessionId, restoredIds: ids, title, restoredFiles: manifest.files.length, missingMembers: manifest.missingMembers || [],
     draft,
-    // 会话恢复后主进程立刻推给界面（main/ipc/meeting-handlers.js），直接回到左侧；群聊仍要重启后出现。
-    note: isSession ? `已恢复「${title}」，已回到左侧。` : `已恢复「${title}」，重启 Hub 后会出现在左侧。`
-      + (lacking.length ? `其中 ${lacking.length} 位成员（${lacking.join('、')}）删除时没有存下会话记录，这几位恢复不回来。` : '') };
+    // 会话与群聊恢复后主进程均立刻推给界面（main/ipc/meeting-handlers.js），直接回到左侧（#3435）；读不到文件时由主进程改写兜底提示。
+    note: `已恢复「${title}」，已回到左侧。`
+      + (!isSession && lacking.length ? `其中 ${lacking.length} 位成员（${lacking.join('、')}）删除时没有存下会话记录，这几位恢复不回来。` : '') };
 }
 
 function purgeTrash(dataDir, entryId) {

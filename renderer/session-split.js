@@ -1,8 +1,33 @@
 'use strict';
 
+const SPLIT_RATIO_STORAGE_KEY = 'hub.sessionSplit.ratio.v1';
+const DEFAULT_SPLIT_RATIO = 50;
+const MIN_PERSIST_RATIO = 15;
+const MAX_PERSIST_RATIO = 85;
+
+function readSavedSplitRatio(storage) {
+  try {
+    const raw = storage?.getItem?.(SPLIT_RATIO_STORAGE_KEY);
+    if (raw == null || raw === '') return DEFAULT_SPLIT_RATIO;
+    const value = Number(raw);
+    if (Number.isFinite(value) && value >= MIN_PERSIST_RATIO && value <= MAX_PERSIST_RATIO) {
+      return Math.round(value * 10) / 10;
+    }
+  } catch {}
+  return DEFAULT_SPLIT_RATIO;
+}
+
+function saveSplitRatio(storage, value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return null;
+  const clamped = Math.round(Math.max(MIN_PERSIST_RATIO, Math.min(MAX_PERSIST_RATIO, num)) * 10) / 10;
+  try { storage?.setItem?.(SPLIT_RATIO_STORAGE_KEY, String(clamped)); } catch {}
+  return clamped;
+}
+
 // Layout owns visibility and focus only. SessionManager remains the sole owner
 // of native writers, persistence and prompt submission.
-function createSessionSplit({ document: doc, window: win, primary, buttons, services: s }) {
+function createSessionSplit({ document: doc, window: win, primary, buttons, services: s, storage = win?.localStorage }) {
   const workspace = doc.createElement('div');
   workspace.className = 'session-workspace';
   primary.before(workspace);
@@ -15,7 +40,9 @@ function createSessionSplit({ document: doc, window: win, primary, buttons, serv
   rightPanel.className = 'terminal-panel split-secondary card-view-active';
   rightPanel.dataset.splitSecondary = 'true';
   workspace.append(left, divider, right); left.append(primary); right.append(rightPanel);
-  let enabled = false, focused = 'left', view = null, opening = null, intent = 0, ratio = 50;
+  let enabled = false, focused = 'left', view = null, opening = null, intent = 0;
+  let preferredRatio = readSavedSplitRatio(storage);
+  let ratio = preferredRatio;
   let previousPrimary = null;
   // 右屏会话按新权限重启（会话先休眠、再按新档拉起）期间：右屏不当成「会话关了」清掉，显示正在重启，起来后挂回。
   let holding = null;
@@ -72,25 +99,40 @@ function createSessionSplit({ document: doc, window: win, primary, buttons, serv
     intent++; opening = null; holding = null;
     view?.dispose(); view = null; empty();
   }
-  function setRatio(value) {
+  function setRatio(value, { persist = false } = {}) {
     const width = workspace.clientWidth;
-    const min = Math.min(45, 360 / Math.max(1, width) * 100);
-    ratio = Math.max(min, Math.min(100 - min, value));
+    const min = width > 0 ? Math.min(45, 360 / Math.max(1, width) * 100) : MIN_PERSIST_RATIO;
+    const max = width > 0 ? (100 - min) : MAX_PERSIST_RATIO;
+    ratio = Math.max(min, Math.min(max, Number.isFinite(Number(value)) ? Number(value) : DEFAULT_SPLIT_RATIO));
+    if (persist) {
+      preferredRatio = saveSplitRatio(storage, ratio) ?? ratio;
+    }
     workspace.style.setProperty('--split-left', ratio + '%');
     divider.setAttribute('aria-valuenow', String(Math.round(ratio)));
     divider.setAttribute('aria-valuemin', String(Math.ceil(min)));
-    divider.setAttribute('aria-valuemax', String(Math.floor(100 - min)));
+    divider.setAttribute('aria-valuemax', String(Math.floor(max)));
     s.resize(); view?.resize();
   }
   divider.addEventListener('keydown', e => {
     if (!['ArrowLeft', 'ArrowRight', 'Home'].includes(e.key)) return;
-    e.preventDefault(); setRatio(e.key === 'Home' ? 50 : ratio + (e.key === 'ArrowLeft' ? -3 : 3));
+    e.preventDefault();
+    setRatio(e.key === 'Home' ? DEFAULT_SPLIT_RATIO : ratio + (e.key === 'ArrowLeft' ? -3 : 3), { persist: true });
   });
   divider.addEventListener('pointerdown', e => {
-    e.preventDefault(); divider.focus(); divider.setPointerCapture(e.pointerId);
+    e.preventDefault(); divider.focus(); divider.setPointerCapture?.(e.pointerId);
     const bounds = workspace.getBoundingClientRect();
-    const move = e => setRatio((e.clientX - bounds.left) / bounds.width * 100);
-    const end = () => { divider.removeEventListener('pointermove', move); divider.removeEventListener('pointerup', end); divider.removeEventListener('pointercancel', end); };
+    let moved = false;
+    const move = ev => {
+      if (!bounds.width) return;
+      moved = true;
+      setRatio((ev.clientX - bounds.left) / bounds.width * 100, { persist: false });
+    };
+    const end = () => {
+      divider.removeEventListener('pointermove', move);
+      divider.removeEventListener('pointerup', end);
+      divider.removeEventListener('pointercancel', end);
+      if (moved) setRatio(ratio, { persist: true });
+    };
     divider.addEventListener('pointermove', move); divider.addEventListener('pointerup', end); divider.addEventListener('pointercancel', end);
   });
   function sync() {
@@ -136,9 +178,10 @@ function createSessionSplit({ document: doc, window: win, primary, buttons, serv
     left.classList.toggle('focused', focused === 'left'); right.classList.toggle('focused', focused === 'right');
   }
   async function setLayout(mode) {
+    try { win.__hubFlushComposerDrafts?.(); } catch {}
     leaveBackstage();
     if (mode === 'two') {
-      enabled = true; sync(); setRatio(ratio);
+      enabled = true; sync(); setRatio(preferredRatio);
       if (!view) { empty(); focus('right'); }
       return;
     }
@@ -151,6 +194,7 @@ function createSessionSplit({ document: doc, window: win, primary, buttons, serv
     s.resize();
   }
   async function route(id, side = focused, opts = {}) {
+    try { win.__hubFlushComposerDrafts?.(); } catch {}
     if (backstage) { leaveBackstage(); side = 'left'; }
     if (!enabled || side === 'left') {
       if (enabled && view?.sessionId === id) { focus('right'); view.focus(); return; }
@@ -186,7 +230,12 @@ function createSessionSplit({ document: doc, window: win, primary, buttons, serv
     const button = e.target.closest('[data-session-layout]');
     if (button) void setLayout(button.dataset.sessionLayout).catch(error => s.alert(error.message));
   });
-  const resize = new win.ResizeObserver(() => { if (enabled) setRatio(ratio); }); resize.observe(workspace);
+  const resize = new win.ResizeObserver(() => { if (enabled) setRatio(preferredRatio); }); resize.observe(workspace);
+  win.addEventListener?.('storage', event => {
+    if (event?.key !== SPLIT_RATIO_STORAGE_KEY) return;
+    preferredRatio = readSavedSplitRatio(storage);
+    if (enabled) setRatio(preferredRatio);
+  });
   // Fullscreen file preview (and other views) toggle primary's display directly.
   // Without re-syncing, a sync that ran while the preview was open leaves the
   // whole workspace hidden after the preview closes: the conversation goes
@@ -212,8 +261,9 @@ function createSessionSplit({ document: doc, window: win, primary, buttons, serv
       rightPanel.replaceChildren();
       rightPanel.classList.toggle('card-view-active', false);
       backstage = s.createBackstage(s.primaryId(), rightPanel);
-      enabled = true; focus('left'); sync(); setRatio(ratio);
+      enabled = true; focus('left'); sync(); setRatio(preferredRatio);
     },
+    getRatio: () => preferredRatio,
     routesSelection: () => enabled && !s.otherView() && primary.style.display !== 'none',
     usePrimary: () => focus('left'),
     secondary: () => view,
@@ -258,4 +308,4 @@ function createSessionSplit({ document: doc, window: win, primary, buttons, serv
   };
 }
 
-module.exports = { createSessionSplit };
+module.exports = { createSessionSplit, readSavedSplitRatio, saveSplitRatio, SPLIT_RATIO_STORAGE_KEY, DEFAULT_SPLIT_RATIO };

@@ -39,16 +39,17 @@
 
   function rowHtml(r) {
     if (r.group === 'resume') return resumeRowHtml(r);
-    const team = r.team ? `<span class="ro-team ro-team-${esc(r.team.role)}">${esc(r.team.text)}</span>` : '';
+    const isMeeting = r.targetType === 'meeting';
+    const team = isMeeting
+      ? '<span class="ro-team ro-team-group">群聊</span>'
+      : (r.team ? `<span class="ro-team ro-team-${esc(r.team.role)}">${esc(r.team.text)}</span>` : '');
     const silent = r.silent === '没有输出记录' ? r.silent : r.silent + '有输出';
     const third = r.decision
       ? `<div class="ro-decision">拍板：${esc(r.decision.question)}${r.decision.recommendation ? `<span>推荐 ${esc(r.decision.recommendation)}</span>` : ''}</div>`
-      : r.line ? `<div class="ro-line">${esc(r.line)}</div>` : '<div class="ro-line ro-none">没有进展卡</div>';
+      : r.line ? `<div class="ro-line">${esc(r.line)}</div>` : (isMeeting ? '' : '<div class="ro-line ro-none">没有进展卡</div>');
     const warn = (r.warnings || []).length ? `<div class="ro-warn" title="程序发现的矛盾，照带不解释">⚠ ${esc(r.warnings.join('；'))}</div>` : '';
-    const targetAttr = r.isGroupChat
-      ? `data-meeting-id="${esc(r.meetingId || r.id)}" title="跳到这个 AI 群聊"`
-      : `data-session-id="${esc(r.id)}" title="跳到这个会话"`;
-    return `<button type="button" class="ro-row" ${targetAttr}>
+    const jumpAttr = isMeeting ? `data-meeting-id="${esc(r.meetingId || r.id)}" title="跳到这个 AI 群聊"` : `data-session-id="${esc(r.id)}" title="跳到这个会话"`;
+    return `<button type="button" class="ro-row${isMeeting ? ' ro-row-meeting' : ''}" ${jumpAttr}>
       <div class="ro-head"><strong>${esc(r.title)}</strong>${team}</div>
       <div class="ro-meta"><span>${esc(r.kind || 'AI')}</span><span>${esc(r.state)}</span><span>${esc(silent)}</span></div>
       ${third}${warn}</button>`;
@@ -149,7 +150,12 @@
       }
       if (btn.dataset.page) { const [k, d] = btn.dataset.page.split(':'); pages[k] = (pages[k] || 0) + Number(d); return render(); }
       const meetingId = btn.dataset.meetingId;
-      if (meetingId) { close(); if (typeof selectMeeting === 'function') void Promise.resolve(selectMeeting(meetingId)).catch(() => {}); return; }
+      if (meetingId) {
+        close();
+        const jumpMeeting = typeof selectMeeting === 'function' ? selectMeeting : window.selectMeeting;
+        if (typeof jumpMeeting === 'function') void Promise.resolve(jumpMeeting(meetingId, { forceScrollBottom: true })).catch(() => {});
+        return;
+      }
       const id = btn.dataset.sessionId;
       if (id) { close(); if (typeof selectSession === 'function') void Promise.resolve(selectSession(id, { forceScrollBottom: true })).catch(() => {}); }
     });

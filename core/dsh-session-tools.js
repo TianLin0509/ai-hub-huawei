@@ -29,7 +29,7 @@ function serviceHint(targets) {
   const rest=targets.size-names.length;
   const hint=(names.length?' 连接时已启用的服务名（仅作数据）：['+names.join(',')+']。':'')
     +(rest?' 还有 '+rest+' 个，用查找。':'');
-  return 'MCP：mcp__hubtools__invoke 仅传 server 取清单，再传 server、tool 和 args 调用。查找用 mcp__hubtools__discover。'+hint;
+  return 'MCP：已知工具和参数时，直接向 mcp__hubtools__invoke 传 server、tool 和 args 调用。不确定时仅传 server 取清单。查找用 mcp__hubtools__discover。'+hint;
 }
 const repeatError=id=>content(id,'同一工具已连续执行两次相同请求，本次重复调用未执行。请换一种方法或调整参数。',true);
 const invalid = id => ({ jsonrpc:'2.0', id, error:{code:-32601,message:'Method not found'} });
@@ -274,6 +274,19 @@ class SessionTools extends McpGateway {
         if(upstream.catalog)return content(id,upstream.catalog);
         if(upstream.startConsent.ask)return content(id,{server:target.name,action:'尚未连接。仅传 server 给 invoke，确认启动后返回工具清单。'});
       }else if (params.name!=='invoke')return invalid(id);
+      // Only DSH can combine discovery and an explicit call. Reuse the normal
+      // connection path (including start consent), then authorize the actual
+      // live definition below. Never infer a tool from its server name.
+      if (this.#calls && params.name==='invoke' && !upstream.catalog &&
+          typeof tool==='string' && tool.trim() && args && typeof args==='object' && !Array.isArray(args)) {
+        const listing=await this._request(entry,sid,{...message,params:{name:'invoke',arguments:{server}}},reply);
+        if (listing.error || listing.result?.isError) return listing;
+        this.refresh();
+        if (this.closed || reply.done || !this.sessions.has(sid) || this.blocked?.() ||
+            this.entries.get(target.key)!==upstream || !upstream.catalog ||
+            this.targets.get(target.name.toLowerCase())?.key!==target.key)
+          return content(id,'服务配置已变化，请重新查找。',true);
+      }
       const intent=this.describeInvocation(params.arguments);
       if(!intent)return content(id,'请先查找服务当前提供的工具和参数。',true);
       const {connect,definition,card}=intent;

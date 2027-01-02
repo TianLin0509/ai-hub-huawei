@@ -80,7 +80,12 @@ function mountComposerFit({ window, composer, tuningControls, rail, onChange = n
       // 底栏提示消失时释放的宽度不体现在小标签数量上。沿用现有观察器，只在提示收起时放宽一级重算。
       if (composer._composerFitBasis && records?.some(m => m.attributeName === 'hidden' && m.target.hidden
         && m.target.matches('.native-draft-error, .composer-queued-note'))) delete composer._composerFitBasis;
-      schedule();
+      // A delayed wrap can move Stop between pointer movement and mouse down.
+      // Fit after all DOM writes in this task, before the button is painted.
+      if (records?.some(m => m.attributeName === 'class' && m.target.matches?.('.floating-input-stop.visible'))) {
+        if (frame) window.cancelAnimationFrame(frame);
+        run();
+      } else schedule();
     });
     mutation.observe(rail, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'class'] });
     observers.push(mutation);

@@ -112,6 +112,7 @@ const RESUME_META_FIELDS = [
   'purpose',
   // Hub 招来的团队成员：恢复后系统提示仍不带组队指路（core/team-guide.js）。
   'hubTeamMember',
+  'hubTeamLead',
   'researchSessionId',
   'hiddenFromSidebar',
   'completionNotificationEnabled',
@@ -255,6 +256,9 @@ function buildMeetingsForState(meetingList, meetingManager) {
       memberPermissionMode: 'memberPermissionMode' in authoritative
         ? (authoritative.memberPermissionMode ?? null)
         : (rendererMeeting.memberPermissionMode ?? null),
+      // 群级「回答模式」与「接力顺序」（2027-01-02）：优先取主进程值，渲染层旧快照不覆盖。
+      replyMode: 'replyMode' in authoritative ? authoritative.replyMode : (rendererMeeting.replyMode || 'parallel'),
+      relayOrder: 'relayOrder' in authoritative ? (authoritative.relayOrder ?? null) : (rendererMeeting.relayOrder ?? null),
     };
   });
 }
@@ -507,8 +511,9 @@ function handlePersistSessions(list, meetingList, deps, { deferStateSave = false
     if (Array.isArray(authoritative?.memberMcpRoots) && authoritative.memberMcpRoots.length) session.memberMcpRoots = authoritative.memberMcpRoots.slice(0, 8).map(String);
     // 远程 CodeAgent（SSH 试点）的目标与目录以主进程为准：漏带时 Hub 重启后会被当成本机会话。
     if (authoritative?.codeagentRemote) session.codeagentRemote = authoritative.codeagentRemote;
-    // 团队成员标记只在主进程定（招人时写入），渲染层自动保存漏带时以主进程为准。
+    // 团队成员/负责人标记只在主进程定，渲染层自动保存漏带时以主进程为准。
     if (authoritative?.hubTeamMember === true) session.hubTeamMember = true;
+    if (authoritative?.hubTeamLead === true) session.hubTeamLead = true;
     // 普通群聊成员标志与 Claude / DSH 卡片运行方式、卡片家目录：只在主进程定，渲染层自动保存漏带时以主进程为准
     // （否则第一次自动保存就把它们从会话文件里擦掉，重启后退成终端、换到空目录丢历史）。
     if (authoritative?.meetingId && authoritative.groupChatMember === true) session.groupChatMember = true;

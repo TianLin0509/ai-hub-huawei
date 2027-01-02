@@ -1,0 +1,415 @@
+/* 统一模型池总览 + CodeAgent Credit 轻量状态胶囊（#3594 / #3298 / #3264 / #3549） */
+
+#cfg-unified-model-pool {
+  margin: 12px 0 10px;
+}
+
+.ump-shell {
+  border: 1px solid var(--cfg-line, var(--border-subtle));
+  border-radius: 10px;
+  background: var(--cfg-base, var(--surface-overlay));
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.ump-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ump-head-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ump-head-title h4 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.ump-info-icon {
+  color: var(--cfg-mute, var(--fg-muted));
+  font-size: 12px;
+  cursor: help;
+}
+
+.ump-summary {
+  color: var(--cfg-mute, var(--fg-muted));
+  font-size: 12px;
+}
+
+.ump-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ump-search {
+  height: 28px;
+  width: 170px;
+  padding: 0 9px;
+  border: 1px solid var(--cfg-line, var(--border-subtle));
+  border-radius: 6px;
+  background: var(--cfg-side, var(--surface-canvas));
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+}
+
+.ump-search:focus {
+  outline: none;
+  border-color: var(--cfg-blue, var(--brand));
+}
+
+.ump-filters {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ump-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--cfg-line, var(--border-subtle));
+  border-radius: 999px;
+  background: transparent;
+  color: var(--cfg-mute, var(--fg-muted));
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ump-filter-btn span {
+  opacity: 0.75;
+  font-variant-numeric: tabular-nums;
+}
+
+.ump-filter-btn:hover,
+.ump-filter-btn.is-active {
+  color: var(--cfg-blue, var(--brand));
+  border-color: var(--cfg-blue, var(--brand));
+  background: var(--cfg-wash, rgba(52, 120, 246, 0.08));
+}
+
+.ump-notice {
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--cfg-wash, rgba(52, 120, 246, 0.08));
+  color: var(--cfg-blue, var(--brand));
+  font-size: 12px;
+}
+
+.ump-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ump-group {
+  border: 1px solid var(--cfg-line, var(--border-subtle));
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.ump-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--cfg-side, var(--surface-canvas));
+  border-bottom: 1px solid var(--cfg-line, var(--border-subtle));
+  flex-wrap: wrap;
+}
+
+.ump-group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ump-group-title strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ump-source-pill,
+.ump-status-pill {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--cfg-base, var(--surface-overlay));
+  color: var(--cfg-mute, var(--fg-muted));
+  border: 1px solid var(--cfg-line, var(--border-subtle));
+}
+
+.ump-status-pill[data-state="paused"],
+.ump-status-pill[data-state="unconfigured"],
+.ump-status-pill[data-state="login-required"] {
+  color: var(--status-warning, #b45309);
+  border-color: color-mix(in srgb, var(--status-warning, #b45309) 35%, transparent);
+}
+
+.ump-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.ump-row {
+  display: grid;
+  grid-template-columns: minmax(150px, 1.2fr) minmax(240px, 1.4fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--cfg-line, var(--border-subtle));
+}
+
+.ump-row:last-child {
+  border-bottom: 0;
+}
+
+.ump-col-name {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ump-model-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ump-model-label {
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ump-model-id {
+  font-size: 11px;
+  color: var(--cfg-mute, var(--fg-muted));
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ump-tag {
+  font-size: 11px;
+  padding: 0 6px;
+  border-radius: 4px;
+  flex: none;
+}
+
+.ump-tag.is-default {
+  color: var(--cfg-blue, var(--brand));
+  background: var(--cfg-wash, rgba(52, 120, 246, 0.1));
+  font-weight: 600;
+}
+
+.ump-tag.is-warn {
+  color: var(--status-warning, #b45309);
+  background: color-mix(in srgb, var(--status-warning, #b45309) 12%, transparent);
+}
+
+.ump-col-ctx {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ump-ctx-value {
+  min-width: 52px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--cfg-mute, var(--fg-muted));
+}
+
+.ump-ctx-value.is-custom {
+  color: var(--cfg-blue, var(--brand));
+  font-weight: 600;
+}
+
+.ump-ctx-editor {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ump-ctx-input {
+  width: 96px;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid var(--cfg-line, var(--border-subtle));
+  border-radius: 6px;
+  background: var(--cfg-base, var(--surface-overlay));
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ump-ctx-input:focus {
+  outline: none;
+  border-color: var(--cfg-blue, var(--brand));
+}
+
+.ump-ctx-input[aria-invalid="true"] {
+  border-color: var(--status-danger, #dc2626);
+}
+
+.ump-row-error {
+  flex-basis: 100%;
+  font-size: 11px;
+  color: var(--status-danger, #dc2626);
+}
+
+.ump-col-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.ump-btn {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--cfg-line, var(--border-subtle));
+  background: var(--cfg-side, var(--surface-canvas));
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ump-btn:hover:not(:disabled) {
+  color: var(--cfg-blue, var(--brand));
+  border-color: var(--cfg-blue, var(--brand));
+  background: var(--cfg-wash, rgba(52, 120, 246, 0.08));
+}
+
+.ump-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.ump-btn.is-current {
+  border-color: transparent;
+  background: transparent;
+  color: var(--cfg-mute, var(--fg-muted));
+}
+
+.ump-btn-ghost {
+  background: transparent;
+}
+
+.ump-more-btn {
+  width: 100%;
+  height: 30px;
+  border: 0;
+  border-top: 1px solid var(--cfg-line, var(--border-subtle));
+  background: transparent;
+  color: var(--cfg-blue, var(--brand));
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ump-more-btn:hover {
+  background: var(--cfg-wash, rgba(52, 120, 246, 0.06));
+}
+
+.ump-empty,
+.ump-group-empty {
+  padding: 12px 10px;
+  font-size: 12px;
+  color: var(--cfg-mute, var(--fg-muted));
+  text-align: center;
+}
+
+.ump-empty.is-error {
+  color: var(--status-danger, #dc2626);
+}
+
+/* CodeAgent Credit 轻量状态胶囊（模型池与会话底栏共用视觉语义） */
+.ump-credit-badge,
+.composer-ca-credit {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--cfg-mute, var(--fg-muted));
+  background: var(--cfg-base, var(--surface-overlay));
+  border: 1px solid var(--cfg-line, var(--border-subtle));
+  white-space: nowrap;
+}
+
+.composer-ca-credit {
+  cursor: pointer;
+  margin-right: 4px;
+}
+
+.composer-ca-credit:hover {
+  color: var(--cfg-blue, var(--brand));
+  border-color: var(--cfg-blue, var(--brand));
+}
+
+.ump-credit-badge[data-period="idle"],
+.composer-ca-credit[data-period="idle"] {
+  color: var(--cfg-blue, var(--brand));
+  border-color: color-mix(in srgb, var(--cfg-blue, var(--brand)) 35%, transparent);
+}
+
+.ump-credit-badge[data-level="warn"],
+.composer-ca-credit[data-level="warn"] {
+  color: var(--status-warning, #b45309);
+  border-color: color-mix(in srgb, var(--status-warning, #b45309) 40%, transparent);
+}
+
+.ump-credit-badge[data-level="danger"],
+.composer-ca-credit[data-level="danger"] {
+  color: var(--status-danger, #dc2626);
+  border-color: color-mix(in srgb, var(--status-danger, #dc2626) 45%, transparent);
+}
+
+.ump-credit-badge[data-stale="1"],
+.composer-ca-credit[data-stale="1"] {
+  opacity: 0.72;
+}
+
+@media (max-width: 820px) {
+  .ump-row {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+  .ump-col-actions {
+    justify-content: flex-start;
+  }
+}

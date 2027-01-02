@@ -44,6 +44,10 @@ function tokenScore(token, item) {
   // 字母词在名字里也要从词头开始命中（搜「OD」不能命中「CodeAgent」）。
   const ascii = /^[a-z0-9]+$/.test(token);
   if (ascii ? new RegExp(`(^|[^a-z0-9])${token}`).test(name) : name.includes(token)) return 60;
+  // 别名包含非纯字母子串（如搜「自动归档」命中别名「关闭自动归档」）
+  if (!ascii) {
+    for (const a of item.aliases || []) { if (norm(a).includes(token)) return 58; }
+  }
   if (/^[a-z]+$/.test(token) && token.length >= 2) {
     const ini = initials(String(item.name || '').replace(/[A-Za-z0-9]+/g, ''));   // 只取中文字的拼音首字母，英文词本身不参与（否则「OD」会命中 CodeAgent）
     if (ini.startsWith(token)) return 55;
@@ -58,14 +62,121 @@ function tokenScore(token, item) {
   return 0;
 }
 
-// 多个词（空格隔开）都要命中；分数相加，同分时页面和设置项排在可选功能说明前面（索引里本来的顺序）。
+// 中文无空格分词辅助（#3461）：保留英文/数字按原有空格词头匹配，对未直接命中的连续中文或中英混排词做边界拆分与双字全覆盖匹配。
+const CJK_ASCII_RE = /[a-z]盘|[a-z0-9]+|[\u4e00-\u9fff]+/g;
+const CN_FILLER_RE = /(?:在哪里|在哪儿|在哪|哪里|怎么看|怎么开|怎么改|怎么设|怎么用|怎么|如何|想要|能否|可以|一下|设置项|设置|功能|开关|选项|按钮|入口|页面|界面|的|吗|呢|呀)/g;
+const EDGE_PUNCT_RE = /[？?！!。，,、；;：:（）()【】\[\]「」『』""''·]+/g;
+const MAX_CJK_DP_LEN = 24;
+
+function cjkPartitionScore(seg, item) {
+  const n = seg.length;
+  if (n < 2) return 0;
+  const direct = tokenScore(seg, item);
+  if (direct > 0) return direct;
+  if (n < 4 || n > MAX_CJK_DP_LEN) return 0;
+  // 动态规划：按 2..4 字无间隙切分，要求全串每个字均被命中的词块覆盖，防止误报。
+  const dp = new Array(n + 1).fill(null);
+  dp[0] = { score: 0, count: 0 };
+  for (let i = 0; i < n; i++) {
+    if (!dp[i]) continue;
+    for (let len = 2; len <= 4 && i + len <= n; len++) {
+      const sub = seg.slice(i, i + len);
+      const s = tokenScore(sub, item);
+      if (!s) continue;
+      const candScore = dp[i].score + s + (len - 2) * 5;
+      const candCount = dp[i].count + 1;
+      if (!dp[i + len] || candScore / candCount > dp[i + len].score / dp[i + len].count) {
+        dp[i + len] = { score: candScore, count: candCount };
+      }
+    }
+  }
+  if (dp[n]) return Math.max(1, Math.round((dp[n].score / dp[n].count) * 0.82));
+  // 重叠双字覆盖（覆盖奇数长度如 5 字短语，同样要求 100% 字位被命中的双字词覆盖）。
+  const covered = new Uint8Array(n);
+  let sum = 0, hits = 0;
+  for (let i = 0; i <= n - 2; i++) {
+    const s = tokenScore(seg.slice(i, i + 2), item);
+    if (s > 0) {
+      covered[i] = 1; covered[i + 1] = 1;
+      sum += s; hits += 1;
+    }
+  }
+  if (hits >= 2 && covered.every(Boolean)) return Math.max(1, Math.round((sum / hits) * 0.72));
+  return 0;
+}
+
+function smartTokenScore(token, item) {
+  const direct = tokenScore(token, item);
+  if (direct > 0) return direct;
+  const cleaned = token.replace(EDGE_PUNCT_RE, '');
+  if (!cleaned) return 0;
+  if (cleaned !== token) {
+    const cleanDirect = tokenScore(cleaned, item);
+    if (cleanDirect > 0) return cleanDirect;
+  }
+  if (!/[\u4e00-\u9fff]/.test(cleaned)) return 0;
+  // 1) 中英边界切分（如「OD考勤」「MCP市场」「工作目录D盘」「MCP市场在哪」）；所有有效子段都必须命中，防止含无关字母串（如 xyz）误报。
+  const parts = cleaned.match(CJK_ASCII_RE) || [];
+  if (parts.length > 1) {
+    let sum = 0;
+    let counted = 0;
+    for (const part of parts) {
+      if (/^[\u4e00-\u9fff]+$/.test(part)) {
+        let s = cjkPartitionScore(part, item);
+        if (!s) {
+          const core = part.replace(CN_FILLER_RE, ' ').trim();
+          if (!core) continue; // 纯问句尾巴虚词（如「在哪」「怎么看」）跳过
+          const subParts = core.split(/\s+/).filter(p => p.length >= 2);
+          if (!subParts.length) return 0;
+          let subSum = 0;
+          for (const sp of subParts) {
+            const ss = cjkPartitionScore(sp, item);
+            if (!ss) return 0;
+            subSum += ss;
+          }
+          s = Math.max(1, Math.round((subSum / subParts.length) * 0.8));
+        }
+        sum += s;
+        counted += 1;
+      } else {
+        const s = tokenScore(part, item);
+        if (!s) return 0;
+        sum += s;
+        counted += 1;
+      }
+    }
+    return counted > 0 ? Math.max(1, Math.round((sum / counted) * 0.85)) : 0;
+  }
+  // 2) 纯中文连续短语双字/子词全覆盖切分（如「考勤域名」「自动归档」「深色模式」）。
+  if (/^[\u4e00-\u9fff]+$/.test(cleaned)) {
+    const partScore = cjkPartitionScore(cleaned, item);
+    if (partScore > 0) return partScore;
+    // 3) 剥离问句/后缀虚词（如「自动归档在哪设置」「深色模式怎么开」）后重试，至少保留 2 个核心汉字。
+    const stripped = cleaned.replace(CN_FILLER_RE, ' ').trim();
+    if (stripped && stripped !== cleaned) {
+      const coreParts = stripped.split(/\s+/).filter(p => p.length >= 2);
+      if (coreParts.length) {
+        let sum = 0;
+        for (const p of coreParts) {
+          const s = cjkPartitionScore(p, item);
+          if (!s) return 0;
+          sum += s;
+        }
+        return Math.max(1, Math.round((sum / coreParts.length) * 0.68));
+      }
+    }
+  }
+  return 0;
+}
+
+// 多个词（空格隔开）都要命中；无空格中文自动按中英边界和双字词块匹配；分数相加，同分时页面和设置项排在可选功能说明前面（索引里本来的顺序）。
 function searchFeatures(query, items = loadFeatureIndex(), { limit = 8 } = {}) {
   const tokens = norm(query).replace(/([a-z])\s+盘/g, '$1盘').replace(/到\s+([a-z]盘)/g, '到$1').split(' ').filter(Boolean);
   if (!tokens.length) return [];
   const scored = [];
   items.forEach((item, order) => {
     let total = 0;
-    for (const t of tokens) { const s = tokenScore(t, item); if (!s) return; total += s; }
+    for (const t of tokens) { const s = smartTokenScore(t, item); if (!s) return; total += s; }
     scored.push({ item, score: total, order });
   });
   return scored.sort((a, b) => b.score - a.score || a.order - b.order).slice(0, limit).map(x => x.item);
@@ -90,9 +201,15 @@ function shown(el) {
   const view = doc && doc.defaultView;
   const root = doc && doc.documentElement;
   const probe = !!(root && typeof root.setAttribute === 'function' && !root.hasAttribute('data-hub-probe'));
+  // 用户通过「侧栏模块显隐开关」手动隐藏的入口（data-hub-hidden-modules）在全局搜索里照常可搜可直达（P1-2）。
+  const searchProbe = !!(root && typeof root.setAttribute === 'function' && !root.hasAttribute('data-hub-search-probe'));
   if (probe) root.setAttribute('data-hub-probe', '');
+  if (searchProbe) root.setAttribute('data-hub-search-probe', '');
   try { if (view && view.getComputedStyle && view.getComputedStyle(el).display === 'none') return false; } catch (_) { /* 非真实 DOM */ }
-  finally { if (probe) root.removeAttribute('data-hub-probe'); }
+  finally {
+    if (searchProbe) root.removeAttribute('data-hub-search-probe');
+    if (probe) root.removeAttribute('data-hub-probe');
+  }
   return true;
 }
 

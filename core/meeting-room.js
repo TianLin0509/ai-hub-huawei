@@ -1,5 +1,6 @@
 const { v4: uuid } = require('uuid');
 const meetingStore = require('./meeting-store');
+const { normalizeReplyMode, normalizeRelayOrder } = require('./groupchat-relay');
 
 // scene 白名单 (与 core/group-chat-scenes.js SCENE_REGISTRY keys 同步)
 //   2026-05-04 maintainer: 'dev' 加入 (plan-dev-scenario.md MVP)
@@ -60,7 +61,12 @@ function ensureStableSlotSpecs(slotSpecs, subSessions) {
 function normalizeAnswerSource(value) { return value === 'file' || value === 'transcript' ? value : null; }
 
 function publicFields(m) {
-  const { _timelineLoaded, _timelineLoadFailedAt, _timelineUnsavedWarned, _rawCorruptTitle, _rawCorruptSubSessions, ...rest } = m;
+  const {
+    _timelineLoaded, _timelineLoadFailedAt, _timelineUnsavedWarned,
+    _rawCorruptTitle, _rawCorruptSubSessions,
+    _replyModeFromState, _relayOrderFromState, _replyModeModified, _relayOrderModified,
+    ...rest
+  } = m;
   return rest;
 }
 
@@ -133,6 +139,8 @@ class MeetingRoomManager {
       orchestration: cloneOrchestration(opts.orchestration),
       answerSource: normalizeAnswerSource(opts.answerSource),
       memberPermissionMode: normalizeMemberPermissionMode(opts.memberPermissionMode),
+      replyMode: normalizeReplyMode(opts.replyMode),
+      relayOrder: normalizeRelayOrder(opts.relayOrder),
     };
     // Hub Timeline phase 1 (in-memory only)
     meeting._timeline = [];
@@ -212,6 +220,8 @@ class MeetingRoomManager {
       participants: Array.isArray(m.participants) ? [...m.participants] : null,
       serialWorkflow: cloneSerialWorkflow(m.serialWorkflow),
       orchestration: cloneOrchestration(m.orchestration),
+      replyMode: normalizeReplyMode(m.replyMode),
+      relayOrder: normalizeRelayOrder(m.relayOrder),
     } : null;
   }
 
@@ -233,6 +243,8 @@ class MeetingRoomManager {
       participants: Array.isArray(m.participants) ? [...m.participants] : null,
       serialWorkflow: cloneSerialWorkflow(m.serialWorkflow),
       orchestration: cloneOrchestration(m.orchestration),
+      replyMode: normalizeReplyMode(m.replyMode),
+      relayOrder: normalizeRelayOrder(m.relayOrder),
     }));
   }
 
@@ -341,9 +353,15 @@ class MeetingRoomManager {
     // 侧栏关会话（main.js onSessionClosed）只走这里；漏了会让后一位成员顶到前一位的规格上，继承它的「讨论群里可写」（复核 d6be230b3 P0-4）。
     // 群里「移除成员」（main/ipc/meeting-handlers.js）随后按删前快照再算一遍，结果相同，不会删两次。
     const removedIndex = m.subSessions.indexOf(sessionId);
+    let removedMemberId = null;
     if (removedIndex >= 0) {
+      removedMemberId = m.slotSpecs?.[removedIndex]?.memberId || null;
       if (Array.isArray(m.slotSpecs) && removedIndex < m.slotSpecs.length) { m.slotSpecs = m.slotSpecs.slice(); m.slotSpecs.splice(removedIndex, 1); }
       if (Array.isArray(m.participants)) m.participants = m.participants.filter(i => i !== removedIndex).map(i => (i > removedIndex ? i - 1 : i));
+    }
+    if (Array.isArray(m.relayOrder)) {
+      m.relayOrder = normalizeRelayOrder(m.relayOrder.filter(tok => tok !== sessionId && (!removedMemberId || tok !== removedMemberId)));
+      m._relayOrderModified = true;
     }
     m.subSessions = m.subSessions.filter(id => id !== sessionId);
     delete m._cursors[sessionId];
@@ -366,15 +384,20 @@ class MeetingRoomManager {
       'userRenamed', 'autoTitlePending', 'autoTitleGenerated',
       'serialWorkflow', 'workspace', 'workspaceLabel',
       'completionNotificationEnabled', 'orchestration', 'creationPending', 'answerSource', 'memberPermissionMode',
+      'replyMode', 'relayOrder',
     ];
     for (const key of allowed) {
       if (key in fields) {
         m[key] = key === 'serialWorkflow' ? cloneSerialWorkflow(fields[key])
           : key === 'orchestration' ? cloneOrchestration(fields[key])
           : key === 'answerSource' ? normalizeAnswerSource(fields[key])
-          : key === 'memberPermissionMode' ? normalizeMemberPermissionMode(fields[key]) : fields[key];
+          : key === 'memberPermissionMode' ? normalizeMemberPermissionMode(fields[key])
+          : key === 'replyMode' ? normalizeReplyMode(fields[key])
+          : key === 'relayOrder' ? normalizeRelayOrder(fields[key]) : fields[key];
       }
     }
+    if ('replyMode' in fields) m._replyModeModified = true;
+    if ('relayOrder' in fields) m._relayOrderModified = true;
     if ('title' in fields && typeof fields.title === 'string') delete m._rawCorruptTitle;
     // Placement is a three-state choice: top / normal / bottom.  Normalize at
     // the authoritative manager too, so non-renderer callers cannot persist an
@@ -387,10 +410,12 @@ class MeetingRoomManager {
         || 'serialWorkflow' in fields || 'workspace' in fields || 'workspaceLabel' in fields
         || 'lastMessageTime' in fields || 'lastCompletedAt' in fields
         || 'completionNotificationEnabled' in fields || 'orchestration' in fields
-        || 'pinned' in fields || 'bottomed' in fields || 'answerSource' in fields || 'memberPermissionMode' in fields) {
+        || 'pinned' in fields || 'bottomed' in fields || 'answerSource' in fields || 'memberPermissionMode' in fields
+        || 'replyMode' in fields || 'relayOrder' in fields) {
       meetingStore.markDirty(meetingId, m);
     }
-    if ('status' in fields || 'answerSource' in fields || 'memberPermissionMode' in fields || 'serialWorkflow' in fields || 'orchestration' in fields) {
+    if ('status' in fields || 'answerSource' in fields || 'memberPermissionMode' in fields || 'serialWorkflow' in fields || 'orchestration' in fields
+        || 'replyMode' in fields || 'relayOrder' in fields) {
       this._emitChanged({ type: 'updated', meetingId });
     }
     return {
@@ -398,6 +423,8 @@ class MeetingRoomManager {
       subSessions: [...m.subSessions],
       serialWorkflow: cloneSerialWorkflow(m.serialWorkflow),
       orchestration: cloneOrchestration(m.orchestration),
+      replyMode: normalizeReplyMode(m.replyMode),
+      relayOrder: normalizeRelayOrder(m.relayOrder),
     };
   }
 
@@ -504,6 +531,12 @@ class MeetingRoomManager {
       orchestration: cloneOrchestration(meetingData.orchestration),
       answerSource: normalizeAnswerSource(meetingData.answerSource),
       memberPermissionMode: normalizeMemberPermissionMode(meetingData.memberPermissionMode),
+      replyMode: normalizeReplyMode(meetingData.replyMode),
+      relayOrder: normalizeRelayOrder(meetingData.relayOrder),
+      _replyModeFromState: Object.prototype.hasOwnProperty.call(meetingData, 'replyMode') && meetingData.replyMode != null,
+      _relayOrderFromState: Object.prototype.hasOwnProperty.call(meetingData, 'relayOrder'),
+      _replyModeModified: false,
+      _relayOrderModified: false,
       _timeline: [],
       _cursors: {},
       _nextIdx: 0,
@@ -537,9 +570,11 @@ class MeetingRoomManager {
       return false;
     }
     m._timelineLoaded = true;
-    // state.json 里没有回答来源（旧版本存的）时，从群聊记录文件补回。
+    // state.json 里没有回答来源/协作模式（旧版本存的）时，才从群聊记录文件补回；本次启动已显式改过或 state.json 已带该字段则不覆盖。
     if (!m.answerSource && normalizeAnswerSource(data.answerSource)) m.answerSource = normalizeAnswerSource(data.answerSource);
     if (!m.memberPermissionMode && normalizeMemberPermissionMode(data.memberPermissionMode)) m.memberPermissionMode = normalizeMemberPermissionMode(data.memberPermissionMode);
+    if (!m._replyModeModified && !m._replyModeFromState && normalizeReplyMode(data.replyMode) === 'relay') m.replyMode = 'relay';
+    if (!m._relayOrderModified && !m._relayOrderFromState && normalizeRelayOrder(data.relayOrder)) m.relayOrder = normalizeRelayOrder(data.relayOrder);
     // 读盘失败期间新到的消息只在内存里：读到磁盘记录后接在后面（同发言人、同正文、同时刻的视为同一条），不整份替换掉（2026-12-04 审查）。
     const pending = Array.isArray(m._timeline) ? m._timeline : [];
     const pendingCursors = (m._cursors && typeof m._cursors === 'object') ? m._cursors : {};

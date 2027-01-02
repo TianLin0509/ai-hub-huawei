@@ -149,3 +149,26 @@ test('提问模块初始化异常时，自有接口仍能重试首次连接失�
   assert.deepEqual(await hooks['agent/request-error']({agent:{},provider:'direct',
     failure:{code:'TRANSPORT',message:'connection closed'}}),{kind:'retry'});
 });
+
+test('限流按服务端要求等待至 60 秒，仍限三次，超限告知秒数，取消不再重试', async () => {
+  const {guardTransportRetry}=await import('../core/dsh-plan-plugin.mjs');
+  const hooks={}, delays=[], notices=[], agent={id:'card'};
+  const stop=new AbortController();
+  guardTransportRetry({on(k,f){hooks[k]=f;}},'own',async(ms,_,{signal})=>{
+    delays.push(ms);
+    if (signal===stop.signal) stop.abort();
+  },false,(_,seconds,waiting)=>notices.push([seconds,waiting]));
+  const send=(turn,ms,signal=new AbortController().signal)=>hooks['agent/request-finish']({
+    agent,turn,step:1,provider:'own',signal,
+    reason:{failure:{code:'RATE_LIMIT',status:429,providerRetryAfterMs:ms}}
+  },()=>null);
+  for(const ms of [15000,30000,60000]) assert.deepEqual(await send(1,ms),{kind:'retry'});
+  assert.equal(await send(1,15000),undefined);
+  assert.deepEqual(delays,[15000,30000,60000]);
+  assert.deepEqual(notices.slice(0,2),[[15,true],[0,false]]);
+  assert.equal(await send(2,60001),undefined);
+  assert.deepEqual(notices.at(-1),[61,false]);
+  assert.equal(await send(3,30000,stop.signal),undefined);
+  assert.deepEqual(notices.at(-1),[0,false]);
+  assert.equal(delays.length,4);
+});

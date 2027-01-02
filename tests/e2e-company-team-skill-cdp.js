@@ -81,6 +81,10 @@ async function run() {
       check(label + ' session inventory exposes company-team', inventory.ok && inventory.skills.some(skill => skill.name === 'company-team'));
       await cdp.eval(`selectSession(${JSON.stringify(session.id)})`);
       const bar = `.floating-input-bar[data-session-id="${session.id}"]`;
+      // 新版 C 纸面布局默认把 .composer-skills 收进 .paper-more 抽屉；若折叠则先点开 .paper-more 再点技能按钮。
+      if (await cdp.eval(`(()=>{const s=document.querySelector(${JSON.stringify(bar + ' .composer-skills')});const m=document.querySelector(${JSON.stringify(bar + ' .paper-more')});return (!s||s.getBoundingClientRect().width===0)&&!!m&&m.getBoundingClientRect().width>0})()`)) {
+        await click(bar + ' .paper-more');
+      }
       await click(bar + ' .composer-skills');
       await wait(() => cdp.eval("[...document.querySelectorAll('.fi-skill-picker:not([hidden]) .fi-skill-option')].some(e=>e.textContent.startsWith('/company-team'))"), 'company-team choice');
       // 截图只是留证据：机器满载时截图偶尔超时（2026-12-22 本机 CPU 99% 时实测一次），记下来但不当用例失败

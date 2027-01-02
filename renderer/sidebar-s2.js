@@ -364,8 +364,14 @@ function installSidebarS2({ document: doc = globalThis.document, listEl, getInfo
   const rowsAll = sel => [...(listEl.querySelectorAll?.(sel) || [])];
   const visibleIds = () => rowsAll('.session-item[data-session-id]').filter(selectable).map(r => r.dataset.sessionId);
   let anchorId = null;
+  let selectMode = false;
   const typing = el => !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName || '') || !!el.closest?.('.xterm, [contenteditable="true"]'));
+  const syncSelectModeClass = () => {
+    listEl.classList?.toggle?.('s2-select-mode', selectMode);
+    listEl.closest?.('#session-sidebar')?.classList?.toggle?.('s2-select-mode', selectMode);
+  };
   const paintMulti = () => {
+    syncSelectModeClass();
     for (const el of rowsAll('.session-item.s2-multi')) if (!multi.has(el.dataset.sessionId)) el.classList.remove('s2-multi');
     for (const el of rowsAll('.session-item[data-session-id]')) if (multi.has(el.dataset.sessionId)) el.classList.add('s2-multi');
   };
@@ -397,22 +403,40 @@ function installSidebarS2({ document: doc = globalThis.document, listEl, getInfo
     if (active && active !== row && typing(active)) { try { active.blur?.(); } catch { /* 忽略 */ } }
   }
   let exitOnClick = null;
-  function exitMulti() { exitOnClick = null; if (!multi.size) return; multi.clear(); anchorId = null; paintMulti(); onMultiChange([]); }
+  function exitMulti() {
+    exitOnClick = null;
+    if (!multi.size && !selectMode) return;
+    selectMode = false;
+    multi.clear(); anchorId = null; paintMulti(); onMultiChange([]);
+  }
+  function enterSelectMode(initialId = '') {
+    selectMode = true;
+    exitOnClick = null;
+    if (initialId) {
+      const row = rowsAll('.session-item[data-session-id]').find(r => r.dataset.sessionId === initialId && selectable(r));
+      if (row) { multi.add(initialId); anchorId = initialId; takeFocus(row); }
+    }
+    hidePeek();
+    paintMulti();
+    onMultiChange([...multi]);
+  }
   // 两种布局的多选都归这里管；负责人树（sidebar-tree-ops.js）看到这个标记就让路，从这里取所选。
   if (listEl.dataset) listEl.dataset.multiOwner = 's2';
-  // Ctrl / Shift +点击多选：在捕获阶段截住，原来的「按下记录、松开切换」不接手。
+  // 行里的折叠键、成员 logo、按钮照常各管各的，不当作「点这一行」。
+  const onControl = event => !!event.target?.closest?.('button, [data-action], [data-sub-id], [data-team-toggle], a');
+  // Ctrl / Shift +点击多选，或显式多选模式下普通左键点击勾选：在捕获阶段截住，原来的「按下记录、松开切换」不接手。
   const multiTarget = event => {
-    if (!(event.ctrlKey || event.metaKey || event.shiftKey) || event.button !== 0) return null;
+    if (event.button !== 0) return null;
+    if (!(event.ctrlKey || event.metaKey || event.shiftKey || selectMode)) return null;
+    if (selectMode && !(event.ctrlKey || event.metaKey || event.shiftKey) && onControl(event)) return null;
     const row = event.target?.closest?.('.session-item');
     return row && listEl.contains(row) ? row : null;
   };
-  // 行里的折叠键、成员 logo、按钮照常各管各的，不当作「点这一行」。
-  const onControl = event => !!event.target?.closest?.('button, [data-action], [data-sub-id], [data-team-toggle], a');
   listEl.addEventListener('pointerdown', event => {
     const row = multiTarget(event);
     if (!row) {
       // 普通单击另一行：照常打开那个会话，并退出多选（和负责人树原来的约定一致）。
-      const plain = event.button === 0 && multi.size && event.target?.closest?.('.session-item');
+      const plain = event.button === 0 && multi.size && !selectMode && event.target?.closest?.('.session-item');
       if (!plain || onControl(event)) return;
       // 按在已选的行上：可能是要把所选整组拖到负责人上（复核 r2 P1-2），先不清；没拖、松手成了点击再退出多选。
       if (multi.has(rowId(plain))) { exitOnClick = rowId(plain); return; }
@@ -440,11 +464,11 @@ function installSidebarS2({ document: doc = globalThis.document, listEl, getInfo
   // Esc 清掉多选——只在没有更上层的东西要先处理时：弹窗、菜单、图例、负责人树小面板开着，焦点在输入框或终端里，
   // 或批量删除 / 归档正在进行，都不动多选（审查 P1-3）。
   doc.addEventListener?.('keydown', event => {
-    if (event.key !== 'Escape' || !multi.size || event.defaultPrevented || isBusy()) return;
+    if (event.key !== 'Escape' || (!multi.size && !selectMode) || event.defaultPrevented || isBusy()) return;
     if (doc.querySelector?.('dialog[open], #sidebar-s2-menu, #sidebar-s2-legend, .tree-pop') || typing(event.target) || typing(doc.activeElement)) return;
     const cm = doc.getElementById?.('context-menu');
     if (cm && cm.style?.display === 'block') return;
-    multi.clear(); anchorId = null; onMultiChange([]);
+    exitMulti();
   });
   // ←→ 收起 / 展开负责人或群聊（↑↓ Enter 原来就有）。
   if (keys) listEl.addEventListener('keydown', event => {
@@ -459,7 +483,10 @@ function installSidebarS2({ document: doc = globalThis.document, listEl, getInfo
     hidePeek,
     multi: () => [...multi],
     isMulti: id => multi.has(id),
-    clearMulti() { anchorId = null; exitOnClick = null; if (multi.size) { multi.clear(); onMultiChange([]); } },
+    isSelectMode: () => selectMode,
+    enterSelectMode,
+    exitSelectMode: exitMulti,
+    clearMulti() { exitMulti(); },
     // 「全选本目录」：一次加进多选（已选的保留）。
     selectMany(ids) {
       let changed = false;
@@ -599,11 +626,13 @@ function createS2TeamActions({ document: doc = globalThis.document, ipcRenderer,
     await attachAll(targetId, ids);
     clearSelection();
   }
-  // 多选 → 新建一个 CodeAgent 负责人：打开启动中心（预选 CodeAgent），建好后把所选会话挂到它名下。
+  // 多选 → 新建负责人：打开启动中心，建好后把所选会话挂到它名下（仅放行支持带队的工具，免得不支持的工具误消费 pending）。
   let pending = null;
+  const ALLOWED_FALLBACK_LEAD_KINDS = new Set(['codeagent', 'claude', 'codex', 'deepseek-acp']);
+  const isAllowedFallbackLead = s => ALLOWED_FALLBACK_LEAD_KINDS.has(baseKind(s));
   ipcRenderer?.on?.('session-created', (_event, payload) => {
     const session = payload?.session;
-    if (!pending || !payload?.createRequestId || !session?.id || baseKind(session) !== 'codeagent') return;
+    if (!pending || !payload?.createRequestId || !session?.id || !isAllowedFallbackLead(session) || session.purpose || session.meetingId) return;
     if (Number(session.createdAt) && Number(session.createdAt) < pending.at - 1000) return;
     const ids = pending.ids; pending = null;
     void attachAll(session.id, ids);
@@ -616,7 +645,7 @@ function createS2TeamActions({ document: doc = globalThis.document, ipcRenderer,
     pending = { ids: [...ids], at: Date.now() };
     clearSelection();
     openLauncher();
-    notify(`在启动中心建一个 CodeAgent 会话当负责人；建好后自动把所选 ${ids.length} 个会话挂到它下面`, 'info');
+    notify(`在启动中心建一个可统筹的 AI 会话（CodeAgent / Claude Code / Codex / DSH）当负责人；建好后自动把所选 ${ids.length} 个会话挂到它下面`, 'info');
   }
   function openMultiMenu(ids, x, y, clear = clearSelection) {
     // 多级负责人树（renderer/sidebar-tree-ops.js）装上时：新建负责人就地填标题与目标（team:create-parent），另有挂到负责人下、移到顶层。

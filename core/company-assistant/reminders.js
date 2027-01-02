@@ -62,7 +62,7 @@ function dueNotices({ snapshot, settings, now, commitments = [], sessionId = nul
   // 3. 答应的事快到期：前一天 17:00 后提醒一次，当天 09:00 后再提醒一次
   const tomorrow = D.dayKey(now + 86400000);
   for (const c of commitments) {
-    if (!c.due) continue;
+    if (!c || !c.due || c.done || done.has(c.source)) continue;
     if (c.due === tomorrow && minute >= 17 * 60) add({ id: `commit:${c.source}:${c.due}:eve`, kind: 'commitment-due', title: '明天到期：' + D.short(c.text, 40), text: c.text + (c.sourceLabel ? '\n出处：' + c.sourceLabel : '') });
     if (c.due === day && minute >= 9 * 60) add({ id: `commit:${c.source}:${c.due}:day`, kind: 'commitment-due', title: '今天到期：' + D.short(c.text, 40), text: c.text + (c.sourceLabel ? '\n出处：' + c.sourceLabel : '') });
   }
@@ -97,7 +97,7 @@ function dueNotices({ snapshot, settings, now, commitments = [], sessionId = nul
   if (minute >= minutesOf(settings.summaryTime || '18:00')) {
     const open = D.awaiting(snapshot, settings, { now }).filter(m => m.level !== 'settled' && !done.has(m.sourceId));
     const waiting = open.filter(m => m.level === 'strong').length, maybe = open.length - waiting;
-    const dueTomorrow = commitments.filter(c => c.due === tomorrow).length;
+    const dueTomorrow = commitments.filter(c => c && !c.done && !done.has(c.source) && c.due === tomorrow).length;
     const ended = meetings.filter(m => Number.isFinite(m.end) && m.end <= now).length;
     add({ id: `summary:${day}`, kind: 'day-summary', title: '下班前小结',
       text: [`已获取今天 ${meetings.length} 条会议/日程记录，其中 ${ended} 条已到计划结束时间；不同来源可能对应同一场会。`, waiting ? `还有 ${waiting} 条私聊待回或@你待核对${maybe ? `，另有 ${maybe} 条可能要回` : ''}。` : maybe ? `没有明确在等你回复的消息，不过有 ${maybe} 条可能要回。` : '已获取范围内没有私聊待回或@你待核对。', dueTomorrow ? `明天到期 ${dueTomorrow} 件答应过的事。` : '',

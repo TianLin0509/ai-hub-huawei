@@ -197,10 +197,10 @@ function mailBlock(snapshot, { priority }) {
   const cov = snapshot.mailCoverage?.status && snapshot.mailCoverage.status !== 'complete' ? '（注意：未读邮件没取全）' : '';
   return list.length ? `【未读邮件 · ${list.length} 封${f.omitted ? `，列出 ${f.lines.length} 封` : ''}${cov}】\n${f.lines.join('\n')}` : `【未读邮件】没有取到未读邮件${cov}。`;
 }
-function commitmentsBlock(snapshot, { now, settings, commitments }) {
+function commitmentsBlock(snapshot, { now, settings, commitments, done = new Set() }) {
   const since = sinceOf(now, settings);
-  const mine = allMessages(snapshot).filter(m => m.mine && (!m.at || m.at >= since) && COMMIT_RE.test(m.text || '')).slice(-10);
-  const stored = (commitments || []).filter(c => !c.done).slice(0, 10).map(c => `- ${c.text}（截止 ${c.due || '未定'}）[${c.source}]`);
+  const mine = allMessages(snapshot).filter(m => m.mine && (!m.at || m.at >= since) && !done.has(m.sourceId) && COMMIT_RE.test(m.text || '')).slice(-10);
+  const stored = (commitments || []).filter(c => c && !c.done && !done.has(c.source)).slice(0, 10).map(c => `- ${c.text}（截止 ${c.due || '未定'}）[${c.source}]`);
   const lines = [...stored, ...mine.map(m => `- ${convLabel(m)} ` + msgLine(m, 160))];
   return lines.length ? `【我答应过的事 · Hub 记下的 ${stored.length} 条 + 我说过的 ${mine.length} 句】\n${fit(lines, BUDGET.commitments).lines.join('\n')}` : '【我答应过的事】没找到我答应别人的话。';
 }
@@ -234,10 +234,10 @@ function searchBlock(snapshot, q, { now, settings }) {
 }
 
 // 主入口：返回放进提问的材料文本（空字符串表示只用今天摘要）。
-function buildMaterial(question, snapshot, { action = '', now = Date.now(), settings = {}, memory = [], commitments = [], digest = '', days = [] } = {}) {
+function buildMaterial(question, snapshot, { action = '', now = Date.now(), settings = {}, memory = [], commitments = [], done = new Set(), digest = '', days = [] } = {}) {
   if (!snapshot) return { intents: [], text: '', chars: 0 };
   const c = classify(question, { action, snapshot });
-  const priority = createPriorityMatcher(memory), words = (settings.keywords || []).map(String).filter(Boolean), opts = { now, settings, priority, words, commitments };
+  const priority = createPriorityMatcher(memory), words = (settings.keywords || []).map(String).filter(Boolean), opts = { now, settings, priority, words, commitments, done };
   const blocks = [];
   for (const key of c.intents) {
     if (key === 'awaiting' || (key === 'draft' && !c.person && !c.group)) blocks.push(awaitingBlock(snapshot, opts));

@@ -57,6 +57,16 @@
 .lc-f1-dot.bad { background: var(--status-danger, #d14343); }
 .lc-f1-dot.warn { background: var(--status-warning, #d99a1e); }
 @keyframes lc-f1-pulse { 50% { opacity: .35; } }
+.lc-f1-guide-link {
+  display: flex; align-items: center; gap: 7px; width: 100%; margin-top: 6px; padding: 6px 8px;
+  border: 0; border-radius: 7px; background: transparent; color: var(--brand-text, #3478f6);
+  font-size: 12px; text-align: left; cursor: pointer;
+}
+.lc-f1-guide-link:hover { background: var(--brand-tint); }
+.lc-f1-guide-icon {
+  display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px;
+  border-radius: 50%; border: 1px solid currentColor; font-size: 10.5px; font-weight: 600; flex: none;
+}
 .lc-f1-conn-link {
   display: flex; align-items: center; gap: 8px; width: 100%; margin-top: 8px; padding: 10px 8px 4px; border: 0; border-top: 1px solid var(--border-mid);
   background: transparent; color: var(--fg-muted); font-size: 12.5px; text-align: left; cursor: pointer;

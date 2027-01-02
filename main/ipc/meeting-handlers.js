@@ -335,15 +335,31 @@ function registerMeetingIpc(ipcMain, deps) {
       if (!require('node:fs').existsSync(file)) missing.push(sid);
     }
     const members = subIds.map(sid => ({ sid, title: sessionManager.getSession?.(sid)?.title || sessionStore.loadSessionFile?.(sid)?.title || '' }));
+    const toolOutputsDir = require('../../core/groupchat-tool-compact.js').toolOutputsDir(dataDir, meetingId);
+    const toolOutputFiles = [];
+    if (toolOutputsDir) {
+      try {
+        const fs = require('node:fs');
+        if (fs.existsSync(toolOutputsDir) && !fs.lstatSync(toolOutputsDir).isSymbolicLink()) {
+          for (const entry of fs.readdirSync(toolOutputsDir, { withFileTypes: true })) {
+            if (entry.isFile() && !entry.isSymbolicLink() && entry.name.endsWith('.txt')) {
+              toolOutputFiles.push(path.join(toolOutputsDir, entry.name));
+            }
+          }
+        }
+      } catch { /* 工具输出目录不可读时不阻断群聊备份 */ }
+    }
     const files = [path.join(dataDir, 'meetings', `${meetingId}.json`), ...subIds.map(sid => path.join(dataDir, 'sessions', `${sid}.json`)),
       groupchat?.groupChatStatePath ? groupchat.groupChatStatePath(dataDir, meetingId) : null,
-      path.join(dataDir, 'arena-prompts', `${meetingId}-transcript.md`)].filter(Boolean);
+      path.join(dataDir, 'arena-prompts', `${meetingId}-transcript.md`),
+      ...toolOutputFiles].filter(Boolean);
     try { groupchat?.flushPendingSave?.(dataDir, meetingId); return { ok: true, entry: require('../../core/meeting-trash.js').trashMeeting({ dataDir, meetingId, title: meeting.title, members, files, missing }) }; }
     catch (error) { return require('../../core/meeting-trash.js').trashFailure(error); }
   }
 
-  // 「最近删除」：列出、恢复（放回原处，重启 Hub 后出现在左侧）、彻底删除；过期（30 天）的在启动和打开列表时清掉。
+  // 「最近删除」：列出、恢复（放回原处并立即推送给界面刷新左侧列表，#3435）、彻底删除；过期（30 天）的在启动和打开列表时清掉。
   const trash = () => require('../../core/meeting-trash.js');
+  const resolveMeetingStore = () => deps.meetingStore || require('../../core/meeting-store.js');
   try { if (getHubDataDir()) trash().sweepExpired(getHubDataDir()); } catch { /* 下次再清 */ }
   ipcMain.handle('meeting-trash:list', () => {
     try { return { ok: true, days: trash().TRASH_DAYS, items: trash().listTrash(getHubDataDir()) }; }
@@ -357,6 +373,7 @@ function registerMeetingIpc(ipcMain, deps) {
       const result = trash().restoreTrash(getHubDataDir(), entryId);
       if (result?.ok) for (const id of result.restoredIds || []) stateStore?.unmarkRemoved?.(id);
       if (result?.ok && result.kind === 'session' && result.sessionId) return restoreSessionLive(result);
+      if (result?.ok && result.meetingId) return restoreMeetingLive(result);
       const { draft: _draft, ...rest } = result || {};
       return rest;
     }
@@ -377,7 +394,7 @@ function registerMeetingIpc(ipcMain, deps) {
     const owners = sessionManager._openOwners?.();
     return require('../../core/session-open-ownership').retryWhenOwnershipBusy(() => (owners ? owners.editSessions([sid], edit, { allowOwn: true }) : edit()));
   }
-  // 单个会话从「最近删除」恢复（Issue #89）：撤掉删除登记与草稿黑名单、放回草稿，读回会话记录推给界面，左侧立刻出现（不用重启）。
+  // 单个会话从「最近删除」恢复（Issue #89 / #3435）：撤掉删除登记与草稿黑名单、放回草稿，读回会话记录推给界面，左侧立刻出现（不用重启）。
   function restoreSessionLive(result) {
     const sid = result.sessionId;
     const { draft, ...rest } = result;
@@ -392,6 +409,40 @@ function registerMeetingIpc(ipcMain, deps) {
     if (meta) sendToRenderer('session-restored', { session: { ...meta, hubId: meta.hubId || sid } });
     else rest.note = `已恢复「${result.title}」，重启 Hub 后会出现在左侧。`;
     return { ...rest, draftRestored, live: !!meta };
+  }
+  // 群聊从「最近删除」恢复（#3435）：恢复成员会话写入登记并读回群聊与成员记录，立刻推给界面刷新左侧列表（不用重启）。
+  function restoreMeetingLive(result) {
+    const mid = result.meetingId;
+    const { draft: _draft, ...rest } = result;
+    let meeting = null;
+    try { meeting = resolveMeetingStore().loadMeetingFile?.(mid) || null; } catch { meeting = null; }
+    const memberIds = [...new Set([
+      ...((Array.isArray(meeting?.subSessions) ? meeting.subSessions : [])),
+      ...((result.restoredIds || []).filter(id => id && id !== mid)),
+    ])];
+    const memberMetas = [];
+    for (const sid of memberIds) {
+      sessionManager.unmarkSessionDeleted?.(sid);
+      try { sessionStore?.resumeSessionWrites?.(sid); } catch { /* 只影响之后的写入 */ }
+      try {
+        const meta = sessionStore?.loadSessionFile?.(sid);
+        if (meta) memberMetas.push({ ...meta, hubId: meta.hubId || sid, meetingId: meta.meetingId || mid });
+      } catch { /* 缺少该成员文件时按 manifest 提示处理 */ }
+    }
+    if (meeting) {
+      if (!meetingManager.getMeeting?.(mid)) {
+        meetingManager.restoreMeeting?.({ ...meeting, id: meeting.id || mid, status: 'dormant' });
+      }
+      const restoredMeeting = meetingManager.getMeeting?.(mid) || { ...meeting, id: meeting.id || mid, status: 'dormant' };
+      sendToRenderer('meeting-restored', {
+        meeting: { ...restoredMeeting, id: restoredMeeting.id || mid, status: 'dormant' },
+        sessions: memberMetas,
+      });
+    } else {
+      rest.note = `已恢复「${result.title}」，重启 Hub 后会出现在左侧。`
+        + (rest.note && rest.note.includes('其中 ') ? rest.note.slice(rest.note.indexOf('其中 ')) : '');
+    }
+    return { ...rest, live: !!meeting };
   }
   ipcMain.handle('meeting-trash:purge', (_e, entryId) => {
     try { return trash().purgeTrash(getHubDataDir(), entryId); }

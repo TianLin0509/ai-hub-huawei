@@ -258,3 +258,22 @@ test('会话输入框工具条：语音麦克风与整理 Prompt 都在，Agent 
   assert.match(meeting, /require\('\.\/prompt-polish'\)\.attachPromptPolish/);
   assert.match(fs.readFileSync(path.join(ROOT, 'renderer/feature-agent-settings.js'), 'utf8'), /\['\.mr-input-row > \.prompt-polish-tools', 'text'\]/);
 });
+
+test('停止键出现时在首帧前完成让位，不在鼠标按下前换行', () => {
+  const {composer,tuningControls} = layout({needs:850,avail:700});
+  composer.dataset.fit = '2';
+  const rail = {scrollWidth:700,clientWidth:700};
+  let observe, next, changed;
+  const window = {
+    requestAnimationFrame(fn) { next = fn; return 1; },
+    cancelAnimationFrame() { next = null; },
+    MutationObserver: class { constructor(fn) { observe = fn; } observe() {} disconnect() {} },
+  };
+  const fit = mountComposerFit({window,composer,tuningControls,rail,onChange: level => {changed=level;}});
+  observe([{attributeName:'class',target:{matches: selector => selector === '.floating-input-stop.visible'}}]);
+  assert.equal(composer.dataset.fit, '3');
+  assert.equal(changed, '3');
+  next?.();
+  assert.equal(composer.dataset.fit, '3');
+  fit.dispose();
+});

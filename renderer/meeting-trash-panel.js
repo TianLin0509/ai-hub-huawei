@@ -26,7 +26,7 @@ function rowsHtml(items) {
 }
 
 function restoreOutcome(result) {
-  if (result && result.ok) return { ok: true, text: result.note || '已恢复，重启 Hub 后会出现在左侧。' };
+  if (result && result.ok) return { ok: true, text: result.note || (result.live === false ? '已恢复，重启 Hub 后会出现在左侧。' : '已恢复，已回到左侧。') };
   return { ok: false, text: result?.message || '恢复没有完成，回收记录还在，可以再试一次。' };
 }
 
@@ -34,7 +34,7 @@ function open({ document, ipcRenderer, confirm = (m, o) => require('./ui-feedbac
   const dialog = document.createElement('dialog');
   dialog.className = 'hub-dialog meeting-trash-dialog';
   dialog.setAttribute('aria-label', '最近删除');
-  dialog.innerHTML = '<h2>最近删除</h2><p class="hub-dialog-body">删除的群聊和会话保留 30 天。恢复的会话直接回到左侧；恢复的群聊重启 Hub 后出现在左侧。</p>'
+  dialog.innerHTML = '<h2>最近删除</h2><p class="hub-dialog-body">删除的群聊和会话保留 30 天，恢复后会直接回到左侧列表。</p>'
     + '<div class="meeting-trash-list"><p class="meeting-trash-empty">正在读取…</p></div>'
     + '<p class="meeting-trash-status" role="status"></p><footer class="hub-dialog-actions"><button type="button" class="hub-button" data-trash-close>关闭</button></footer>';
   const list = dialog.querySelector('.meeting-trash-list');

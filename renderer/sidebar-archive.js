@@ -89,7 +89,7 @@ function createSidebarArchiveController({ document, ipcRenderer, storage, onChan
       <section class="sa-block">
         <div class="sa-label">归档准则</div>
         <label class="sa-check sa-locked"><input type="checkbox" checked disabled><span>运行中、等待回复、出错的会话<small>始终保留</small></span></label>
-        <label class="sa-check sa-locked"><input type="checkbox" checked disabled><span>有未读回复、已置顶的会话<small>始终保留</small></span></label>
+        <label class="sa-check sa-locked"><input type="checkbox" checked disabled><span>有未读回复、已置顶或已钉选（永不自动归档）的会话<small>始终保留</small></span></label>
         <label class="sa-check"><input type="checkbox" data-rule="keepGroups"><span>保留群聊和团队</span></label>
         <label class="sa-check"><input type="checkbox" data-rule="keepFoldered"><span>保留已放进目录的会话</span></label>
       </section>
@@ -123,7 +123,7 @@ function createSidebarArchiveController({ document, ipcRenderer, storage, onChan
     }
     let matched = [];
     const matching = (current, now = Date.now()) => candidates().map(item => ({ item, ctx: context(item) || {} }))
-      .filter(({ item, ctx }) => archiveRules.matchesRule(item, { now, rule: current, folder: ctx.folder ?? null, activity: ctx.activity ?? null, group: ctx.group ?? null }))
+      .filter(({ item, ctx }) => archiveRules.matchesRule(item, { now, rule: current, folder: ctx.folder ?? null, activity: ctx.activity ?? null, group: ctx.group ?? null, archive: state }))
       .sort((a, b) => (a.ctx.activity ?? latestActivityTime(a.item)) - (b.ctx.activity ?? latestActivityTime(b.item)));
     function update() {
       for (const button of segButtons) button.setAttribute('aria-checked', String(button.dataset.preset === preset));
@@ -210,6 +210,8 @@ function createSidebarArchiveController({ document, ipcRenderer, storage, onChan
     signature: () => revision,
     getState: () => state,
     isArchived,
+    isNeverArchived: item => archiveRules.isNeverAutoArchived(item, state),
+    setNeverArchive: (key, enabled) => mutate('set-never-archive', { key, enabled: enabled === true }),
     recordOf,
     archive: keys => mutate('archive', { keys }),
     // 先在本地删掉记录（侧栏当轮就把它放回），保存失败再重读一次。

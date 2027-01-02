@@ -79,6 +79,8 @@
 .spz-co{background:var(--ws);color:var(--w)}
 .spz-btn{flex:none;padding:3px 14px;border:1px solid var(--bd);border-radius:8px;background:var(--sf);color:var(--hw-text-1);font:inherit;font-size:12.5px;line-height:1.6;white-space:nowrap;cursor:pointer}
 .spz-head .spz-btn{height:32px;padding:0 14px;font-size:13px}
+.spz-head .spz-back{display:inline-flex;align-items:center;gap:4px;padding:0 12px;font-weight:500;color:var(--b);border-color:color-mix(in srgb,var(--b) 28%,var(--bd));background:var(--bs)}
+.spz-head .spz-back:hover{background:color-mix(in srgb,var(--b) 18%,var(--sf))}
 .spz-btn:hover{background:var(--sf2)}
 .spz-btn.p{background:var(--b);border-color:var(--b);color:var(--hw-text-on)}
 .spz-btn.p:hover{background:var(--bh)}

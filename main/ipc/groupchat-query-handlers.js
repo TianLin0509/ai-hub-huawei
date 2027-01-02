@@ -14,6 +14,7 @@ function registerGroupchatQueryIpc(ipcMain, deps) {
     groupchat,
     transcriptTap,
     reconcileAnswers = () => false,
+    fromMainWindowFrame,
   } = deps;
 
   ipcMain.handle('groupchat:get-state', (_e, { meetingId }) => {
@@ -45,6 +46,13 @@ function registerGroupchatQueryIpc(ipcMain, deps) {
   ipcMain.handle('groupchat:read-raw', (_e, { meetingId, messageId } = {}) => {
     const orch = groupchat.getOrchestrator(getHubDataDir(), meetingId);
     return orch.readRaw(messageId);
+  });
+
+  ipcMain.handle('groupchat:read-tool-result', (event, reference = {}) => {
+    if (typeof fromMainWindowFrame !== 'function' || !fromMainWindowFrame(event)) {
+      throw new Error('仅主窗口允许读取群聊工具输出全文');
+    }
+    return require('../../core/groupchat-tool-compact').readGroupToolOutput(getHubDataDir(), reference);
   });
 
   ipcMain.handle('groupchat-codex-debug-state', async () =>

@@ -2,7 +2,16 @@
 
 // One serialized stream per session. Main owns the durable revision; a stale
 // window can retain its text but cannot overwrite a newer saved draft.
-function createNativeDraftController({ sessionId, invoke, initialText = '', onRestore, onStatus }) {
+function createNativeDraftController({
+  sessionId,
+  invoke,
+  initialText = '',
+  onRestore,
+  onStatus,
+  debounceMs = 0,
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+}) {
   let view = { onRestore, onStatus }, current = null, pending, saving = false, failure = null;
   // 会话暂时不在主进程（CLI 断开）：草稿留在内存里排队，重新 attach 后再存，不算失败。
   let offline = false;
@@ -11,7 +20,26 @@ function createNativeDraftController({ sessionId, invoke, initialText = '', onRe
   let changedBeforeRead = false;
   let desired = initialText;
   let activeSave = null;
+  let debounceTimer = null;
   let recovering = '', retryFailed = false;
+  function cancelDebounce() {
+    if (debounceTimer !== null) {
+      clearTimer(debounceTimer);
+      debounceTimer = null;
+    }
+  }
+  function schedulePump(immediate = false) {
+    if (immediate || !(debounceMs > 0)) {
+      cancelDebounce();
+      void pump();
+      return;
+    }
+    cancelDebounce();
+    debounceTimer = setTimer(() => {
+      debounceTimer = null;
+      void pump();
+    }, debounceMs);
+  }
   function status(error) {
     const busy = !offline && !deleted && (saving || pending !== undefined || !current);
     if (recovering && (error || !busy)) {
@@ -27,6 +55,7 @@ function createNativeDraftController({ sessionId, invoke, initialText = '', onRe
   // 冲突（别的窗口改过）不自动重试，免得覆盖别处的稿；其余失败（磁盘忙、库打不开等）下次输入时清掉重试，成功后提示自动收起。
   const retryable = error => !!error && error.code !== CONFLICT;
   function pump() {
+    cancelDebounce();
     if (saving) return activeSave;
     if (!current || failure || offline || deleted || pending === undefined) return;
     saving = true;
@@ -86,6 +115,7 @@ function createNativeDraftController({ sessionId, invoke, initialText = '', onRe
     retryFailed = false;
     if (manual) recovering = failure.code === CONFLICT ? 'restore' : current ? 'save' : 'read';
     failure = null;
+    cancelDebounce();
     if (!current) ready = load();
     else { pending = desired; void pump(); }
     status(failure);
@@ -93,19 +123,28 @@ function createNativeDraftController({ sessionId, invoke, initialText = '', onRe
   let ready = load();
   return {
     get ready() { return ready; },
+    flushNow() {
+      cancelDebounce();
+      if (!failure && !offline && !deleted && current && pending !== undefined) void pump();
+    },
     async flush() {
+      cancelDebounce();
       await ready;
       while (!failure && !offline && !deleted && (saving || pending !== undefined)) {
+        cancelDebounce();
         if (!current) await ready;
         else await pump();
       }
       // 空框与另一窗口冲突时本地没有待存文字，允许关闭，保留磁盘原稿。
       if (failure && !(failure.code === CONFLICT && !desired)) throw failure;
     },
-    change(text) {
+    change(text, { immediate = false } = {}) {
       if (typeof text !== 'string') throw new TypeError('Draft must be text');
       if (deleted) return;
-      if (!saving && pending === undefined && !failure && current?.text === text) return;
+      if (!saving && pending === undefined && !failure && current?.text === text) {
+        cancelDebounce();
+        return;
+      }
       // 失焦、重绘也会报同一份内容。失败后仅在真正编辑或点重试时再访问磁盘。
       if ((failure || !current) && text === desired) return;
       // 总量已满时继续追加只会反复撞同一上限。缩短、清空或点重试时再存。
@@ -114,9 +153,9 @@ function createNativeDraftController({ sessionId, invoke, initialText = '', onRe
       desired = text;
       if (!current) changedBeforeRead = true;
       pending = text; offline = false;
-      if (quotaBlocked) return;
+      if (quotaBlocked) { cancelDebounce(); return; }
       if (retryable(failure)) { retry(false); return; }
-      void pump(); status(failure);
+      schedulePump(immediate); status(failure);
     },
     retry,
     refreshNote() { if (failure || recovering) status(failure); },
@@ -125,10 +164,10 @@ function createNativeDraftController({ sessionId, invoke, initialText = '', onRe
       const wasOffline = offline;
       offline = false;
       if (current || changedBeforeRead || desired) view.onRestore?.(desired);
-      if (wasOffline) void pump();
+      if (wasOffline) { cancelDebounce(); void pump(); }
       status(failure);
     },
-    get state() { return { current, pending, saving, failure }; },
+    get state() { return { current, pending, saving, failure, debouncing: debounceTimer !== null }; },
   };
 }
 module.exports = { createNativeDraftController };

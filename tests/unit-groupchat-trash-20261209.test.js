@@ -35,10 +35,11 @@ function setup(title) {
   stateStore.save({ version: 2, cleanShutdown: true, immersiveByMeeting: {},
     sessions: sids.map(sid => ({ hubId: sid, kind: 'codeagent', meetingId: meeting.id, title: '成员' + sid.slice(-1), updatedAt: Date.now() })),
     meetings: [{ ...mm.getMeeting(meeting.id), updatedAt: Date.now() }] }, { sync: true });
+  const events = [];
   const ipc = { handle(name, fn) { this[name] = fn; }, on() {} };
-  registerMeetingIpc(ipc, { getHubDataDir: () => dataDir, groupchat, meetingManager: mm, scenes: {}, sendToRenderer() {},
+  registerMeetingIpc(ipc, { getHubDataDir: () => dataDir, groupchat, meetingManager: mm, scenes: {}, sendToRenderer(ch, payload) { events.push({ ch, payload }); },
     sessionManager: new SessionManager(), sessionStore, stateStore, getLastPersistedSessions: () => [] });
-  return { mm, meeting, sids, ipc };
+  return { mm, meeting, sids, ipc, events };
 }
 // 新进程里跑真实的启动自愈，返回读到的群聊与会话。
 function rebootAndHeal() {
@@ -48,8 +49,8 @@ function rebootAndHeal() {
   return JSON.parse(execFileSync(process.execPath, ['-e', script], { env: { ...process.env, CLAUDE_HUB_DATA_DIR: dataDir }, windowsHide: true, encoding: 'utf8' }));
 }
 
-test('#1075 删除 → 进「最近删除」→ 恢复 → 重启后自愈：群聊和成员都回来', async () => {
-  const { mm, meeting, sids, ipc } = setup('trashA');
+test('#1075 删除 → 进「最近删除」→ 恢复 → 即时推送左侧刷新 + 重启后自愈：群聊和成员都回来', async () => {
+  const { mm, meeting, sids, ipc, events } = setup('trashA');
   const res = await ipc['close-meeting'](null, meeting.id, { confirmed: true });
   assert.equal(res, true);
   assert.equal(mm.getMeeting(meeting.id), null);
@@ -68,10 +69,14 @@ test('#1075 删除 → 进「最近删除」→ 恢复 → 重启后自愈：群
   assert.equal(item.daysLeft, 30);
   assert.deepEqual(item.members.map(m => m.sid).sort(), [...sids].sort());
   assert.equal(list.days, 30);
-  // 恢复：放回原处，结果里写明重启后出现。
+  // 恢复：放回原处，并立刻推送 meeting-restored 给渲染进程刷新左侧列表（#3435）。
   const restored = await ipc['meeting-trash:restore'](null, item.id);
   assert.equal(restored.ok, true, JSON.stringify(restored));
-  assert.match(restored.note, /已恢复「trashA」，重启 Hub 后会出现在左侧/);
+  assert.equal(restored.live, true);
+  assert.match(restored.note, /已恢复「trashA」，已回到左侧/);
+  const pushed = events.find(e => e.ch === 'meeting-restored' && e.payload?.meeting?.id === meeting.id);
+  assert.ok(pushed, '恢复群聊后应立即推送 meeting-restored 事件刷新左侧列表');
+  assert.deepEqual((pushed.payload.sessions || []).map(s => s.hubId).sort(), [...sids].sort());
   assert.equal(meetingStore.meetingFileExists(meeting.id), true);
   assert.deepEqual(sids.map(sid => !!sessionStore.loadSessionFile(sid)), [true, true]);
   assert.equal((await ipc['meeting-trash:list']()).items.some(i => i.id === item.id), false, '回收记录用掉了');
@@ -125,12 +130,13 @@ test('#1075 收不进「最近删除」就整件不删；原处已有同名文�
   assert.equal(meetingStore.loadMeetingFile(meeting.id).title, '同号的新群聊', '没覆盖');
 });
 
-test('#1075 界面：确认框写明可在「最近删除」恢复 30 天；恢复结果写明重启后出现；左侧有「最近删除」入口', () => {
+test('#1075 界面：确认框写明可在「最近删除」恢复 30 天；恢复结果写明已回到左侧；左侧有「最近删除」入口', () => {
   const del = require('../renderer/groupchat-delete.js');
   const text = del.deleteMessage({ title: 'X', subSessions: [] }, new Map());
   assert.match(text, /可以在左侧「最近删除」里恢复 30 天/);
   const panel = require('../renderer/meeting-trash-panel.js');
-  assert.match(panel.restoreOutcome({ ok: true, note: '已恢复「X」，重启 Hub 后会出现在左侧。' }).text, /重启 Hub 后会出现在左侧/);
+  assert.match(panel.restoreOutcome({ ok: true, note: '已恢复「X」，已回到左侧。' }).text, /已回到左侧/);
+  assert.match(panel.restoreOutcome({ ok: true, live: false }).text, /重启 Hub 后会出现在左侧/);
   assert.match(panel.restoreOutcome({ ok: false }).text, /回收记录还在/);
   const html = panel.rowsHtml([{ id: 'm-1-1700000000000', title: '群<b>', deletedAt: 1700000000000, members: [{ title: '甲' }], daysLeft: 12 }]);
   assert.match(html, /群&lt;b&gt;/);

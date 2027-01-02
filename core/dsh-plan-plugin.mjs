@@ -21,7 +21,12 @@ export async function loadQuestions(entry) {
 
 export async function apply(ctx, config = {}) {
   if (typeof process.send !== 'function') return;
-  if (config.retryProvider) guardTransportRetry(ctx, config.retryProvider, delay, config.retryAfterTextOnly);
+  if (config.retryProvider) guardTransportRetry(ctx, config.retryProvider, delay, config.retryAfterTextOnly,
+    (agent,seconds,waiting) => {
+      if (!process.connected || !agent?.id || agent.session?.header?.origin === 'subagent') return;
+      process.send({hub:'dsh-plan',type:'rateLimit',sessionId:String(agent.id),seconds,waiting},
+        error=>{ if (error) console.warn('DSH 限流提示未送达',error.code); });
+    });
   // Never let an optional module's rejection dispose the retry hooks above.
   const questions=await loadQuestions(config.dshEntry).catch(() => {
     console.warn('DSH 提问工具不可用，将使用文字提问');
@@ -32,7 +37,7 @@ export async function apply(ctx, config = {}) {
   });
 }
 
-export function guardTransportRetry(ctx, provider, sleep = delay, afterTextOnly = false) {
+export function guardTransportRetry(ctx, provider, sleep = delay, afterTextOnly = false, notify) {
   const attempts = new WeakMap();
   const retries = new WeakMap();
   ctx.on('agent/assistant-stream', ({agent, frame}) => {
@@ -63,16 +68,24 @@ export function guardTransportRetry(ctx, provider, sleep = delay, afterTextOnly 
     if (reason?.kind === 'aborted' || (failure.code==='TRANSPORT' && /\b(?:timed? out|timeout)\b/i.test(failure.message))) return;
     const hint = failure.providerRetryAfterMs;
     const useHint = Number.isFinite(hint) && hint > 0;
-    if (count >= 3 || (useHint && hint > 10000)) return;
+    const limited = http && (failure.code === 'RATE_LIMIT' || status === 429) && useHint;
+    if (limited && hint > 60000) {
+      notify?.(agent, Math.ceil(hint / 1000), false);
+      return;
+    }
+    if (count >= 3 || (!limited && useHint && hint > 10000)) return;
     retries.set(agent,{turn,step,count:count+1});
     if (hasText) ctx.emit?.('hub/dsh-regenerating',{agent,attemptId:attempt.id});
     // Match DSH's 500/1000/2000 ms backoff with 10% jitter. DSH reissues
     // the same model step; never submit the user prompt a second time.
+    if (limited) notify?.(agent, Math.ceil(hint / 1000), true);
     try {
       await sleep(useHint ? hint : 500 * 2 ** count * (0.9 + 0.2 * Math.random()), undefined, {signal});
     } catch (error) {
       if (signal?.aborted) return;
       throw error;
+    } finally {
+      if (limited) notify?.(agent, 0, false);
     }
     if (!signal?.aborted) return {kind:'retry'};
   }

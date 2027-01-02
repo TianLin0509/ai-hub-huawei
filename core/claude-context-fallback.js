@@ -19,8 +19,20 @@ function proxyLaunchWindow(env) {
   return Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
-// 优先用 CLI 回报的实际值。尚未回报时，按本次启动的手动值、模型标志和默认值依次推算。
-function contextWindowFor(session) {
+// 优先用用户按「provider + modelId」设置的自定义上下文覆盖；其次用 CLI 回报的实际值；
+// 尚未回报时，按本次启动的手动值、模型标志和默认值依次推算。
+function contextWindowFor(session, options = {}) {
+  const pool = require('./unified-model-pool');
+  const overrides = Object.prototype.hasOwnProperty.call(options, 'modelContextOverrides')
+    ? options.modelContextOverrides
+    : pool.getRuntimeContextOverrides();
+  const { provider, modelId } = pool.sessionProviderAndModel(session);
+  let modelOverride = pool.resolveModelContextOverride(overrides, provider, modelId);
+  if (!modelOverride && (session?.companyGatewayId || session?.companyUpstream === 'gateway')) {
+    const gwSource = `api-source:${String(session.companyGatewayId || 'default').trim()}`;
+    modelOverride = pool.resolveModelContextOverride(overrides, gwSource, modelId);
+  }
+  if (modelOverride) return modelOverride;
   const reported = Number(session?.contextMax);
   if (Number.isFinite(reported) && reported > 0) return reported;
   if (require('./agent-context-windows').valid(session?.contextWindowOverride)) return session.contextWindowOverride;
@@ -28,12 +40,13 @@ function contextWindowFor(session) {
   return /\[1m\]|(?:^|[-_\s])1m\b/i.test(model) ? LONG_WINDOW : DEFAULT_WINDOW;
 }
 
-// 部分状态栏只有用量，窗口缺失或为 0。沿用已知分母，避免切回客户端猜的默认百分比。
+// 部分状态栏只有用量，窗口缺失或为 0。沿用已知内置/启动分母（不把自定义覆盖写回 session.contextMax），
+// 避免切回客户端猜的默认百分比或覆盖反代真实的启动预算。
 function withStatusWindow(session, payload) {
   if (!isClaudeSession(session) || payload.contextMax > 0 || payload.contextEffectiveMax > 0) return payload;
   const automatic = session.companyRoute === 'proxy' && session.contextMax > 0;
   if (!session.contextWindowOverride && !automatic) return payload;
-  const contextMax = contextWindowFor(session);
+  const contextMax = contextWindowFor(session, { modelContextOverrides: {} });
   // 状态栏可能只更新模型名或额度。无效的窗口不能清空启动预算，已有实测百分比优先。
   if (!(payload.contextUsed > 0) || (!session.contextWindowOverride && Number.isFinite(payload.contextPct))) {
     return Object.hasOwn(payload, 'contextMax') ? { ...payload, contextMax } : payload;
@@ -63,11 +76,11 @@ function preserveLiveContext(local, update) {
 }
 
 // 从会话累计用量（含最近一次请求的输入量 context）推出上下文占用；推不出返回 null。
-function transcriptContext(session, usage) {
+function transcriptContext(session, usage, options = {}) {
   if (!isClaudeSession(session)) return null;
   const used = Number(usage?.context);
   if (!Number.isFinite(used) || used <= 0) return null;
-  const window = contextWindowFor(session);
+  const window = contextWindowFor(session, options);
   return { contextPct: Math.min(100, used / window * 100), contextUsed: used, contextWindow: window, contextSource: 'transcript' };
 }
 
@@ -88,11 +101,11 @@ function contextUnknownReason(session) {
   return '这个会话还没有上报上下文占用；收到一次回复后会自动显示';
 }
 
-function contextSourceNote(session) {
+function contextSourceNote(session, options = {}) {
   if (session?.contextSource !== 'transcript') return '';
-  const window = contextWindowFor(session);
+  const window = contextWindowFor(session, options);
   const label = session.contextWindowOverride ? require('./agent-context-windows').display(window) || String(window)
-    : window >= LONG_WINDOW ? '1M' : Math.round(window / 1000) + 'K';
+    : require('./unified-model-pool').formatContextWindow(window);
   return `按会话记录里最近一次回复估算（窗口 ${label}）`;
 }
 

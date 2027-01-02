@@ -81,6 +81,7 @@ function cardFailure(error, partial, exited, route) {
     return '这个会话固定用的账号已不在号池里，请新建会话重新选择账号。';
   if (/没有 .{1,60} 的权限，本会话固定用它/.test(text))
     return '当前账号没有此模型的权限，请新建会话选择有权限的账号。';
+  if (/^服务端限流，服务端要求等待 [0-9]+ 秒，超过自动重试上限，请稍后再试。$/.test(text)) return text;
   const own=route==='own', company=route==='company';
   if (/invalid[_ ]api[_ ]key|authentication_error|HTTP 401\b|密钥无效/i.test(text))
     return own ? '自有接口认证失败，请检查接口密钥。' : company ? '公司模型认证失败，请检查登录状态。' : '模型认证失败，请检查密钥或登录状态。';

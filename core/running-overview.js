@@ -81,18 +81,21 @@ function resumeOf(c) {
     ...(c.rateAttempt ? { rateAttempt: c.rateAttempt } : {}),
     reason: one(c.reason || '', 80), ...(c.autoAt && !c.claimedBy ? { autoAt: Number(c.autoAt) } : {}), ...(c.autoOffCode ? { autoOffCode: c.autoOffCode } : {}) };
 }
-function buildRunningOverview({ sessions = [], cards = [], teams = [], resume = [], meetings = [], now = Date.now(), facts = () => ({}) } = {}) {
+function buildRunningOverview({ sessions = [], meetings = [], cards = [], teams = [], resume = [], now = Date.now(), facts = () => ({}), meetingFacts = null } = {}) {
   const cardOf = new Map((cards || []).map(c => [c.sessionId, c]));
+  const sessionById = new Map((sessions || []).filter(s => s && s.id).map(s => [s.id, s]));
+  const sessionFactsCache = new Map();
+  const factsOf = s => {
+    if (!s || !s.id) return {};
+    if (!sessionFactsCache.has(s.id)) sessionFactsCache.set(s.id, facts(s) || {});
+    return sessionFactsCache.get(s.id);
+  };
   const resumeById = new Map();
   for (const c of resume || []) if (c && c.sessionId && !resumeById.has(c.sessionId)) resumeById.set(c.sessionId, c);
   const rows = [], rest = { total: 0 };
-  const sessionById = new Map();
-  const factsById = new Map();
   for (const s of sessions || []) {
     if (!s || !s.id) continue;
-    sessionById.set(s.id, s);
-    const f = facts(s) || {};
-    factsById.set(s.id, f);
+    const f = factsOf(s);
     const rc = !f.internal ? resumeById.get(s.id) || null : null;
     // 续跑候选里的会话多半已休眠（Hub 重开后都是休眠态），休眠也照列；群聊成员、内部会话不列。
     if (f.listed === false && !rc) { rest.total++; continue; }
@@ -125,57 +128,70 @@ function buildRunningOverview({ sessions = [], cards = [], teams = [], resume = 
       team: teamTag(s.id, teams), warnings,
     });
   }
-  // #3605：活跃 AI 群聊按群级汇总纳入在跑一览（单个群成员仍只记在 rest，不刷屏，但活跃群聊本身可见）。
+  // 活跃 AI 群聊（#3605 / #3296）：群聊成员单独算内部不刷屏，群聊本身作为整体进入「在跑一览」和助理查询。
   for (const m of meetings || []) {
-    if (!m || !m.id || m.status === 'closed') continue;
-    const memberIds = new Set(Array.isArray(m.subSessions) ? m.subSessions.filter(Boolean) : []);
-    for (const s of sessions || []) if (s && s.id && s.meetingId === m.id) memberIds.add(s.id);
-    const members = [...memberIds].map(id => {
-      const s = sessionById.get(id);
-      const f = factsById.get(id) || (s ? facts(s) || {} : {});
-      return { id, s, f, outAt: s ? lastOutputAt(s, f) : 0 };
-    });
-    const totalMembers = members.length;
-    const runningMembers = members.filter(x => !!x.f.busy);
-    const waitingMembers = members.filter(x => !!x.f.needsInput && (!!x.f.busy || (x.outAt && now - x.outAt <= WAIT_KEEP_MS)));
-    const failedMembers = members.filter(x => !!x.f.failed);
-    const memberOutAt = Math.max(0, ...members.map(x => x.outAt || 0));
-    const meetingDoneAt = Math.max(
-      Number(m.lastCompletedAt) || 0,
-      ...members.filter(x => x.f.completed).map(x => Number(x.f.completedAt) || x.outAt || 0),
-    );
-    const outAt = Math.max(memberOutAt, meetingDoneAt);
-    const busy = runningMembers.length > 0 || m.status === 'running';
+    if (!m || !m.id || m.groupChat === false || m.status === 'closed') continue;
+    const subSet = new Set(Array.isArray(m.subSessions) ? m.subSessions.filter(Boolean) : []);
+    for (const s of sessions || []) if (s && s.id && s.meetingId === m.id) subSet.add(s.id);
+    const subSids = [...subSet];
+    const memberSessions = subSids.map(sid => sessionById.get(sid)).filter(Boolean);
+    const memberFacts = memberSessions.map(ms => ({ s: ms, f: factsOf(ms) }));
+    const mf = typeof meetingFacts === 'function' ? (meetingFacts(m, memberFacts) || {}) : {};
+    if (mf.listed === false) continue;
+    const runningFromMembers = memberFacts.filter(({ f }) => f.busy).length;
+    const waitingFromMembers = memberFacts.filter(({ f }) => f.needsInput).length;
+    const runningCount = Number.isInteger(mf.runningCount) ? mf.runningCount : runningFromMembers;
+    const waitingCount = Number.isInteger(mf.waitingCount) ? mf.waitingCount : waitingFromMembers;
+    const busy = mf.busy != null ? !!mf.busy : (runningCount > 0 || m.status === 'running');
+    const needsInput = mf.needsInput != null ? !!mf.needsInput : waitingCount > 0;
+    const failed = mf.failed === true || memberFacts.some(({ f }) => !!f.failed);
+    const memberOutAt = memberFacts.reduce((max, { s, f }) => Math.max(max, lastOutputAt(s, f)), 0);
+    const completedAt = Number(mf.completedAt) || Number(m.lastCompletedAt) || 0;
+    const outAt = Math.max(0, Number(mf.outputAt) || 0, completedAt, memberOutAt);
+    const startedAt = busy ? Math.max(0, Number(mf.startedAt) || Number(m.lastMessageTime) || 0) : 0;
+    const activeOutAt = Math.max(outAt, startedAt);
+    const fresh = busy || (outAt && now - outAt <= WAIT_KEEP_MS);
     let group = null, state = '';
-    if (waitingMembers.length > 0) {
+    if (needsInput && fresh) {
       group = 'waiting';
-      state = totalMembers ? `${waitingMembers.length}/${totalMembers} 位成员在等你确认或回复` : '在等你确认或回复';
-    } else if (failedMembers.length > 0 && !busy) {
+      state = mf.needsLabel || (waitingCount > 0 ? `群聊有 ${waitingCount} 位成员等你确认` : '群聊在等你确认');
+    } else if (failed && !busy) {
       group = 'suspect';
-      state = totalMembers ? `${failedMembers.length}/${totalMembers} 位成员运行异常` : '群聊成员运行异常';
+      state = '群聊运行异常';
+    } else if (busy && activeOutAt && now - activeOutAt > BUSY_SILENT_MS) {
+      group = 'suspect';
+      state = '群聊在跑，但久没输出';
     } else if (busy) {
       group = 'running';
-      state = runningMembers.length && totalMembers ? `${runningMembers.length}/${totalMembers} 位成员在跑` : '群聊进行中';
-    } else if (meetingDoneAt > 0 && now - meetingDoneAt <= RECENT_DONE_MS) {
+      state = runningCount > 0 && subSids.length > 0 ? `群聊在跑（${runningCount}/${subSids.length} 位回答中）` : '群聊在跑';
+    } else if ((mf.completed === true || completedAt > 0) && (completedAt || outAt) && now - (completedAt || outAt) <= RECENT_DONE_MS) {
       group = 'done';
-      state = '群聊本轮已答完';
+      state = '群聊已答完';
     }
     if (!group) continue;
+    const memberLabels = memberFacts.map(({ s, f }) => f.kind || s.title || s.kind).filter(Boolean);
+    const defaultLine = memberLabels.length
+      ? `成员：${memberLabels.slice(0, 4).join('、')}${memberLabels.length > 4 ? ` 等 ${subSids.length} 位` : ''}`
+      : (subSids.length ? `共 ${subSids.length} 位成员` : '');
+    const displayOutAt = busy ? activeOutAt : outAt;
     rows.push({
       id: m.id,
       meetingId: m.id,
+      targetType: 'meeting',
       isGroupChat: true,
-      title: one(m.title || '未命名群聊', 40),
+      title: one(m.title || 'AI 群聊', 40),
       kind: 'AI 群聊',
       group,
       state,
-      outAt: outAt || null,
-      silent: ago(outAt, now),
-      line: totalMembers ? `共 ${totalMembers} 位成员` : '',
+      outAt: displayOutAt || null,
+      silent: ago(displayOutAt, now),
+      line: one(mf.line || defaultLine, 60),
       resume: null,
       decision: null,
       team: null,
-      warnings: [],
+      warnings: Array.isArray(mf.warnings) ? mf.warnings : [],
+      memberCount: subSids.length,
+      runningMembers: runningCount,
     });
   }
   // 主进程会话表里只有开着终端的会话；Hub 重开后恢复的休眠会话只在界面那边。断了的候选卡里自带标题和种类，直接成行。
@@ -199,7 +215,7 @@ function buildRunningOverview({ sessions = [], cards = [], teams = [], resume = 
 function rowText(r) {
   const parts = [r.title, r.kind, r.state, r.silent === '没有输出记录' ? r.silent : r.silent + '有输出'];
   if (r.decision) parts.push('拍板：' + r.decision.question + (r.decision.recommendation ? '（推荐 ' + r.decision.recommendation + '）' : ''));
-  else if (r.line) parts.push((r.resume || r.isGroupChat ? '' : '卡：') + r.line);
+  else if (r.line) parts.push((r.resume || r.targetType === 'meeting' || r.isGroupChat ? '' : '卡：') + r.line);
   if (r.team) parts.push(r.team.text);
   return '- ' + parts.filter(Boolean).join('｜') + (r.warnings.length ? ' ⚠ ' + r.warnings.join('；') : '');
 }
@@ -229,11 +245,12 @@ function renderText({ rows, counts, now }) {
   return { text, bytes: bytes(text) };
 }
 
-// ---- 主进程侧取数：只读 Hub 已有的会话信息、进展卡快照和组队表 ----
-function createRunningOverview({ getSessions, getCards = () => [], getTeams = () => [], getResume = () => [], getMeetings = () => [], isAgentTurnActive = () => false,
+// ---- 主进程侧取数：只读 Hub 已有的会话信息、群聊信息、进展卡快照和组队表 ----
+function createRunningOverview({ getSessions, getMeetings = () => [], getMeetingRuntime = null, getCards = () => [], getTeams = () => [], getResume = () => [], isAgentTurnActive = () => false,
   isReportedRunning = null, getLastOutputAt = () => 0, exclude = () => false, now = () => Date.now() } = {}) {
   const truth = require('./session-runtime-truth');
   const attention = require('./session-attention-state');
+  const { isGroupChatMemberRunning } = require('./groupchat-running-state');
   const { getKindLabel } = require('./ai-kinds');
   function facts(s, extraExclude) {
     // 带 purpose 的是助理、论坛摘要这类内部会话；meetingId 是群聊成员：都只计数。
@@ -260,6 +277,38 @@ function createRunningOverview({ getSessions, getCards = () => [], getTeams = ()
     const kind = getKindLabel(String(s.kind || '').replace(/-resume$/, ''));
     return { listed, internal, busy, needsInput, needsLabel: approval ? '在等你批准或确认' : '', failed, completed, completedAt, outputAt, kind };
   }
+  function meetingFacts(m, memberFacts) {
+    const rt = typeof getMeetingRuntime === 'function' ? (getMeetingRuntime(m.id, m) || {}) : {};
+    const curNow = now();
+    let runningCount = 0;
+    let waitingCount = 0;
+    let outputAt = Number(rt.outputAt) || 0;
+    for (const { s, f } of memberFacts) {
+      if (f.busy || isGroupChatMemberRunning(s, curNow)) runningCount += 1;
+      if (f.needsInput) waitingCount += 1;
+      outputAt = Math.max(outputAt, Number(f.outputAt) || 0, Number(s.lastOutputAt) || 0);
+    }
+    const busy = !!rt.busy || runningCount > 0 || m.status === 'running';
+    const completedAt = Math.max(Number(rt.completedAt) || 0, Number(m.lastCompletedAt) || 0);
+    const modeNote = m.replyMode === 'relay' ? '按序接力' : '';
+    const memberNames = memberFacts.map(({ s, f }) => f.kind || s.title || s.kind).filter(Boolean);
+    const lineParts = [];
+    if (modeNote) lineParts.push(modeNote);
+    if (rt.line) lineParts.push(rt.line);
+    else if (memberNames.length) lineParts.push(`成员：${memberNames.slice(0, 4).join('、')}${memberNames.length > 4 ? ` 等 ${memberFacts.length} 位` : ''}`);
+    return {
+      busy,
+      runningCount,
+      waitingCount,
+      needsInput: !!rt.needsInput || waitingCount > 0,
+      needsLabel: rt.needsLabel || '',
+      failed: !!rt.failed,
+      completed: !!rt.completed || completedAt > 0,
+      completedAt,
+      outputAt,
+      line: lineParts.join(' · '),
+    };
+  }
   // exclude：调用方再排除一批（公司助理排除它自己那些问答会话）。
   function get({ exclude: extraExclude = null } = {}) {
     let cards = [], teams = [], resume = [], meetings = [];
@@ -267,9 +316,18 @@ function createRunningOverview({ getSessions, getCards = () => [], getTeams = ()
     try { teams = getTeams() || []; } catch {}
     try { resume = getResume() || []; } catch {}
     try { meetings = getMeetings() || []; } catch {}
-    return buildRunningOverview({ sessions: getSessions() || [], cards, teams, resume, meetings, now: now(), facts: s => facts(s, extraExclude) });
+    return buildRunningOverview({
+      sessions: getSessions() || [],
+      meetings,
+      cards,
+      teams,
+      resume,
+      now: now(),
+      facts: s => facts(s, extraExclude),
+      meetingFacts,
+    });
   }
-  return { get, facts };
+  return { get, facts, meetingFacts };
 }
 
 module.exports = { buildRunningOverview, createRunningOverview, renderText, CAP, SILENT_WARN_MS, CARD_STALE_WARN_MS, BUSY_SILENT_MS, RECENT_DONE_MS };

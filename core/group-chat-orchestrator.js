@@ -147,6 +147,7 @@ function cleanup(hubDataDir, meetingId) {
   try {
     if (fs.existsSync(fp)) fs.unlinkSync(fp);
   } catch {}
+  try { require('./groupchat-tool-compact').cleanupGroupToolOutputs(hubDataDir, meetingId); } catch {}
   transcript.cleanupTranscript(hubDataDir, meetingId);
 }
 
@@ -415,6 +416,21 @@ class GroupChatOrchestrator {
           this.state.activeRun.status = ATTEMPT_RECOVERING;
           this.state.activeRun.updatedAt = Date.now();
           touched = true;
+        }
+        if (this.state.displayMessagesByAttempt && typeof this.state.displayMessagesByAttempt === 'object') {
+          const toolCompact = require('./groupchat-tool-compact');
+          for (const [aid, list] of Object.entries(this.state.displayMessagesByAttempt)) {
+            if (!Array.isArray(list) || !list.length) continue;
+            const res = toolCompact.compactGroupDisplayMessages(list, {
+              hubDataDir: this.hubDataDir,
+              meetingId: this.meetingId,
+              attemptId: aid,
+            });
+            if (res.changed) {
+              this.state.displayMessagesByAttempt[aid] = res.messages;
+              touched = true;
+            }
+          }
         }
         if (touched) this._saveState('state_migrated', { fromSchemaVersion: Number(raw.schemaVersion) || 0 });
       }
@@ -730,13 +746,18 @@ class GroupChatOrchestrator {
   recordDisplayMessages(attemptId, messages) {
     const attempt=this.state.attempts?.[attemptId];
     if(!attempt || !Array.isArray(messages) || !messages.length)return false;
-    const safe=messages.filter(m=>m && m.id && typeof m.text==='string'
+    const safeRaw=messages.filter(m=>m && m.id && typeof m.text==='string'
       && (!m.providerTurnId || m.providerTurnId===attempt.providerTurnId))
       .map(m=>({id:m.id,text:m.text,phase:m.phase || 'message',ts:m.ts,
         providerTurnId:m.providerTurnId || null,...(m.toolCalls?.length ? {toolCalls:m.toolCalls} : {}),
         // 思考标记要跟着落盘：丢了它，群聊卡片会把思考当成对用户说的话，「只看回答」下甚至当回答显示。
         ...(m.fromThinking ? {fromThinking:true} : {})}));
-    if(!safe.length)return false;
+    if(!safeRaw.length)return false;
+    const safe=require('./groupchat-tool-compact').compactGroupDisplayMessages(safeRaw,{
+      hubDataDir:this.hubDataDir,
+      meetingId:this.meetingId,
+      attemptId,
+    }).messages;
     const byAttempt=this.state.displayMessagesByAttempt || (this.state.displayMessagesByAttempt={});
     const previous=byAttempt[attemptId] || [];
     // Snapshot replacement can omit a previously seen item after reconnect.

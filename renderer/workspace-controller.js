@@ -823,6 +823,9 @@
   let recommendedItems = [];
   let scratchRoot = '';
   let workspaceRoot = '';
+  let configuredDefaultRoot = '';
+  let configuredDefaultRootLoaded = false;
+  let workspaceTouchedByUser = false;
   let flatWorkRoot = false;
   let rootDisk = null;
   let rootEditing = false;
@@ -1298,6 +1301,10 @@
       if (ticket !== recentReadRevision) return;
       scratchRoot = (listing && listing.scratchRoot) || scratchRoot;
       workspaceRoot = (listing && listing.root) || workspaceRoot;
+      if (listing && Object.prototype.hasOwnProperty.call(listing, 'configuredDefaultRoot')) {
+        configuredDefaultRoot = String(listing.configuredDefaultRoot || '').trim();
+        configuredDefaultRootLoaded = true;
+      }
       flatWorkRoot = !!(listing && listing.flatRoot);
       rootInvalid = listing && listing.configuredRootError ? { error: listing.configuredRootError, missing: listing.configuredRootMissing || '' } : null;
       rootDisk = disk;
@@ -1340,6 +1347,7 @@
         if (!target) return;
         existingWorkspace = target;
         workspaceMode = 'existing';
+        workspaceTouchedByUser = true;
         setError('');
         renderRecommendations();
         renderRecent();
@@ -1400,6 +1408,7 @@
           if (!workspace?.path) throw new Error('项目目录不可用');
           existingWorkspace = workspace;
           workspaceMode = 'existing';
+          workspaceTouchedByUser = true;
           await loadRecent();
           paint();
         } catch (error) {
@@ -1444,6 +1453,7 @@
         if (!target) return;
         existingWorkspace = target;
         workspaceMode = 'existing';
+        workspaceTouchedByUser = true;
         setError('');
         renderRecommendations();
         renderRecent();
@@ -3062,6 +3072,7 @@
       if (workspace && workspace.path) {
         existingWorkspace = workspace;
         workspaceMode = 'existing';
+        workspaceTouchedByUser = true;
         await loadRecent();
       }
     } catch (error) {
@@ -3164,13 +3175,19 @@
     const requestedWorkspace = options.workspace && typeof options.workspace.path === 'string'
       ? { ...options.workspace }
       : null;
-    // 没指定目录时接着用上次的；目录已经不在了就退回默认工作目录。
+    // 没指定目录时：若刚在设置里改过默认工作目录则优先使用新默认目录，否则接着用上次的；留空沿用原行为（修 #3251）。
+    workspaceTouchedByUser = false;
     const lastWorkspace = require('./launch-last-workspace');
-    const remembered = requestedWorkspace ? null : lastWorkspace.recall(localStorage);
-    workspaceMode = requestedWorkspace ? 'existing' : (remembered?.mode || 'default');
-    existingWorkspace = requestedWorkspace || remembered?.workspace || null;
-    if (remembered?.mode === 'existing') {
-      const rememberedPath = remembered.workspace.path;
+    const initial = lastWorkspace.resolveInitialWorkspace({
+      requestedWorkspace,
+      storage: localStorage,
+      configuredDefaultRoot,
+      configuredDefaultRootKnown: configuredDefaultRootLoaded,
+    });
+    workspaceMode = initial.mode;
+    existingWorkspace = initial.workspace;
+    if (initial.rememberedPath) {
+      const rememberedPath = initial.rememberedPath;
       require('node:fs').promises.access(rememberedPath).catch(() => {
         if (revision !== modalRevision || existingWorkspace?.path !== rememberedPath) return;
         lastWorkspace.forget(localStorage);
@@ -3209,7 +3226,22 @@
     paint();
     // 「默认」档的页脚要显示真实的工作根路径，所以打开时就得先拿到 workspace:list，
     // 而不是等用户切到「选择已有路径」才加载 —— 否则默认档一直显示占位文案。
-    void loadRecent().then(() => { if (revision === modalRevision) paint(); });
+    void loadRecent().then(() => {
+      if (revision !== modalRevision) return;
+      if (!requestedWorkspace && !workspaceTouchedByUser && configuredDefaultRootLoaded) {
+        const synced = lastWorkspace.resolveInitialWorkspace({
+          requestedWorkspace: null,
+          storage: localStorage,
+          configuredDefaultRoot,
+          configuredDefaultRootKnown: true,
+        });
+        if (synced.defaultRootChanged) {
+          workspaceMode = synced.mode;
+          existingWorkspace = synced.workspace;
+        }
+      }
+      paint();
+    });
     // 必须是 flex：.new-session-menu 用 column flex 把 head/footer 固定、中段滚动。
     // 早期这里写的是 'block'，内联样式压过 CSS 的 display:flex，
     // 于是 .session-create-body 拿不到 flex 高度，overflow-y 不生效，
@@ -4029,16 +4061,37 @@
     ipcRenderer.on('company-api:changed', () => {
       void loadHubDefaultModels({ refreshAccount: true }).then(() => loadPrimaryModelCatalogs()).then(paint).catch(error => setError(error.message, { quiet: true }));
     });
-    // 启动中心开着时去设置里改了默认工作目录：底栏立即换成新目录，不继续显示旧的（C 盘）位置（RSI r1-a）。
+    ipcRenderer.on('model-pool:default-model-changed', (_event, payload) => {
+      if (payload && payload.defaultModels && typeof payload.defaultModels === 'object') {
+        hubDefaultModels = { ...payload.defaultModels };
+        if (menuEl && menuEl.style.display !== 'none') paint();
+      } else {
+        void loadHubDefaultModels().then(() => { if (menuEl && menuEl.style.display !== 'none') paint(); }).catch(() => {});
+      }
+    });
+    // 启动中心开着时去设置里改了默认工作目录：底栏立即换成新目录，不继续显示旧的（C 盘）位置（RSI r1-a / #3251）。
     // 主进程保存后广播 workspace-root-changed；同窗口里的保存另有 hub-config-saved，两路都接，重复刷新无副作用。
-    const refreshRootFooter = () => {
+    const refreshRootFooter = (nextRoot) => {
+      if (typeof nextRoot === 'string') {
+        configuredDefaultRoot = nextRoot.trim();
+        configuredDefaultRootLoaded = true;
+        require('./launch-last-workspace').onDefaultRootChanged(localStorage, configuredDefaultRoot);
+        if (menuEl && menuEl.style.display !== 'none' && workspaceMode !== 'scratch') {
+          workspaceMode = 'default';
+          existingWorkspace = null;
+        }
+      }
       if (!menuEl || menuEl.style.display === 'none') return;
       void loadRecent().then(paint).catch(() => {});
     };
-    ipcRenderer.on('workspace-root-changed', refreshRootFooter);
+    ipcRenderer.on('workspace-root-changed', (_event, form) => {
+      refreshRootFooter(typeof form?.defaultWorkspaceRoot === 'string' ? form.defaultWorkspaceRoot : undefined);
+    });
     document.addEventListener('hub-config-saved', event => {
       const detail = event && event.detail;
-      if (detail && typeof detail === 'object' && ('defaultWorkspaceRoot' in detail || 'workFileRoot' in detail)) refreshRootFooter();
+      if (detail && typeof detail === 'object' && ('defaultWorkspaceRoot' in detail || 'workFileRoot' in detail)) {
+        refreshRootFooter('defaultWorkspaceRoot' in detail ? String(detail.defaultWorkspaceRoot || '') : undefined);
+      }
     });
     // 装了 CodeAgent 的电脑（公司内网）：把它排到会话类型第一位，默认选中它（见 renderer/codeagent-preference.js）。
     void require('./codeagent-preference').refresh(ipcRenderer).then(installed => {
@@ -4120,6 +4173,7 @@
       button.addEventListener('click', () => {
         const requested = button.dataset.workspaceMode;
         workspaceMode = requested === 'existing' || requested === 'scratch' ? requested : 'default';
+        workspaceTouchedByUser = true;
         setError('');
         paint();
         // No auto-opening the OS dialog: the recent list is shown first and

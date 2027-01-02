@@ -138,10 +138,26 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   kindsWrap.append(groupInstalled, grid, groupMissing);
   const missingList = el('div', 'session-kind-grid lc-f1-kind-list lc-f1-missing', { role: 'group', 'aria-label': '可安装的 Agent' });
   kindsWrap.append(missingList);
+  const toolGuideLink = el('button', 'lc-f1-guide-link', { type: 'button' }); toolGuideLink.id = 'lc-f1-tool-guide';
+  toolGuideLink.innerHTML = '<span class="lc-f1-guide-icon" aria-hidden="true">?</span><span class="lc-f1-conn-text">不知道选哪个？工具选型与安全说明</span>';
+  toolGuideLink.title = '一屏查看 CodeAgent / DSH / Claude Code 差异、适用场景与本机运行的信息安全说明';
+  toolGuideLink.addEventListener('click', () => {
+    try {
+      require('./tool-selection-security-guide.js').openGuide({
+        document,
+        window,
+        focus: 'tools',
+        onPickKind: kind => {
+          const btn = left.querySelector(`.new-session-option[data-kind="${kind}"]`);
+          if (btn) btn.click();
+        },
+      });
+    } catch (error) { errors.push('tool-guide: ' + (error && error.message)); }
+  });
   const connLink = el('button', 'lc-f1-conn-link', { type: 'button' }); connLink.id = 'lc-f1-conn-link';
   connLink.innerHTML = '<span class="lc-f1-conn-icon" aria-hidden="true"></span><span class="lc-f1-conn-text">连接管理：免费模型 / 部门 Key / 自建服务</span><span class="lc-f1-dot" data-f1-conn-dot></span>';
   connLink.title = '管理模型来源：免费模型（W3 身份认证）、部门 API Key、自建服务';
-  left.append(kindsWrap, connLink);
+  left.append(kindsWrap, toolGuideLink, connLink);
 
   function decorateKind(button) {
     if (button.querySelector('.lc-f1-row-text')) return;

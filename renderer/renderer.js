@@ -76,14 +76,37 @@ const applyHubCardDisplaySettings = (config) => {
   return applied;
 };
 applyHubCardDisplaySettings();
+function recomputeTranscriptContextSessions() {
+  if (typeof sessions === 'undefined' || !sessions) return;
+  const fallback = require('../core/claude-context-fallback');
+  for (const s of sessions.values()) {
+    if (!s || s.contextSource !== 'transcript' || !s.sessionUsage) continue;
+    const ctx = fallback.transcriptContext(s, s.sessionUsage);
+    if (ctx) Object.assign(s, { contextPct: ctx.contextPct, contextUsed: ctx.contextUsed });
+  }
+}
 ipcRenderer.invoke('get-hub-config-raw')
   .then(config => {
     applyHubCardDisplaySettings(config ?? {});
     require('./card-prefix-fork').setEnabled(config?.codeagentPrefixBranch !== false);
+    if (config?.modelContextOverrides) {
+      require('../core/unified-model-pool').setRuntimeContextOverrides(config.modelContextOverrides);
+      try { recomputeTranscriptContextSessions(); } catch {}
+      try { updateActiveMetricsRow(); } catch {}
+      try { updateFloatingBarState(); } catch {}
+      try { scheduleSessionListRender(); } catch {}
+    }
     // 界面进程也认得「Hub 工作文件根目录」：卡片上的产物识别、聊天记录不当产物，与主进程一致（审查 P1）。
     if (config?.workFileRootState) require('../core/work-file-root').adoptFromEnv({ [require('../core/work-file-root').STATE_ENV]: config.workFileRootState });
   })
   .catch(() => {});
+ipcRenderer.on('model-pool:context-overrides-changed', (_e, payload) => {
+  require('../core/unified-model-pool').setRuntimeContextOverrides(payload?.overrides || {});
+  try { recomputeTranscriptContextSessions(); } catch {}
+  try { updateActiveMetricsRow(); } catch {}
+  try { updateFloatingBarState(); } catch {}
+  try { scheduleSessionListRender(); } catch {}
+});
 // ── Bug 修复（2026-06-21 maintainer）：marked 默认透传裸 HTML，AI/用户消息正文里的字面
 //    <script>/<style>/未闭合 <tag>（含数学 a<b、泛型 List<String>）会被浏览器 HTML
 //    解析器当成元素、把后续内容当作其文本吞掉，再被 DOMPurify 整段删除 → 消息正文
@@ -661,6 +684,8 @@ function attachNativeDraft(sessionId, inputBox) {
   if (inputBox._nativeDraftController) return inputBox._nativeDraftController;
   const view = {
     onRestore(text) {
+      // 防抖窗口内用户已有未刷盘输入时，跳过异步读盘回包覆写，防止吞字（修 #3324 / P0-1）。
+      if (composerDraftDebouncer.hasPending(sessionId)) return;
       restoreComposerText(sessionId, inputBox, text);
       if (text) floatingInputDrafts.set(sessionId, text); else floatingInputDrafts.delete(sessionId);
       if (document.activeElement === inputBox) placeCaretAtContenteditableEnd(inputBox);
@@ -683,6 +708,7 @@ function attachNativeDraft(sessionId, inputBox) {
   else {
     controller = require('./native-draft-controller').createNativeDraftController({
       sessionId, initialText: readContenteditablePlainText(inputBox),
+      debounceMs: 350,
       invoke: (channel, request) => ipcRenderer.invoke(channel, request), ...view,
     });
     nativeDraftControllers.set(sessionId, controller);
@@ -810,8 +836,50 @@ function deferredSendQueue() {
   return _deferredSendQueue;
 }
 
-function saveFloatingInputDraft(sessionId, inputBox) {
+const composerDraftDebouncer = require('./composer-draft-debounce').createComposerDraftDebouncer({
+  delayMs: 350,
+  save: (sid, box) => {
+    if (!sid || !box || box.isConnected === false) return;
+    if (box.getClientRects && !box.getClientRects().length) return;
+    // 防抖窗口已在此合并 350ms，此处直接即时写入控制器避免二次防抖叠加到 700ms。
+    saveFloatingInputDraft(sid, box, { immediate: true });
+  },
+});
+
+function flushAllComposerDraftsNow() {
+  composerDraftDebouncer.flushAll();
+  for (const controller of nativeDraftControllers.values()) {
+    try { controller.flushNow?.(); } catch {}
+  }
+}
+
+function flushAllComposerDraftsAsync(timeoutMs = 800) {
+  composerDraftDebouncer.flushAll();
+  const controllers = [...nativeDraftControllers.values()];
+  if (!controllers.length) return null;
+  const all = Promise.allSettled(controllers.map(controller => controller.flush()));
+  if (!(timeoutMs > 0)) return all;
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = () => { if (!settled) { settled = true; clearTimeout(timer); resolve(); } };
+    const timer = setTimeout(finish, timeoutMs);
+    all.then(finish, finish);
+  });
+}
+
+window.__hubFlushComposerDrafts = flushAllComposerDraftsNow;
+
+window.addEventListener('beforeunload', () => {
+  flushAllComposerDraftsNow();
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) flushAllComposerDraftsNow();
+});
+
+function saveFloatingInputDraft(sessionId, inputBox, { immediate = false } = {}) {
   if (!sessionId || !inputBox) return;
+  if (typeof composerDraftDebouncer !== 'undefined') composerDraftDebouncer.cancel(sessionId);
   const raw = readContenteditableRawText(inputBox);
   const text = pasteChips.expandPasteMarkers(raw);
   try { require('./composer-codeagent-skills').saveSkillDraft(localStorage, sessionId, inputBox, text, sessions.get(sessionId)); }
@@ -823,17 +891,18 @@ function saveFloatingInputDraft(sessionId, inputBox) {
   // 倒计时中在这个会话的输入框打字：自动续跑改回只提醒（W5 审查 r1 P0-4）。
   if (text && typeof cancelAutoResumeForTyping === 'function') cancelAutoResumeForTyping(sessionId);
   // 休眠会话同样落盘：主进程草稿库按会话 id 存，不要求会话在线（core/agent-runtime-mode.draftStoreAccepts）。
-  attachNativeDraft(sessionId, inputBox)?.change(text);
+  attachNativeDraft(sessionId, inputBox)?.change(text, { immediate });
 }
 
 function clearFloatingInputDraft(sessionId) {
+  if (sessionId && typeof composerDraftDebouncer !== 'undefined') composerDraftDebouncer.cancel(sessionId);
   if (sessionId) {
     try { require('./composer-codeagent-skills').clearSkillDraft(localStorage, sessionId); }
     catch (error) { console.warn('[skill-draft] clear failed:', error.message); } // 提示盘点 T04：后台清理失败用户无事可做，只记日志
   }
   if (sessionId) floatingInputDrafts.delete(sessionId);
   if (sessionId) rawComposerDrafts.delete(sessionId);
-  nativeDraftControllers.get(sessionId)?.change('');
+  nativeDraftControllers.get(sessionId)?.change('', { immediate: true });
   if (sessionId && (isNativeSession(sessions.get(sessionId)) || isPtyAgentSession(sessions.get(sessionId)))) {
     try { localStorage.removeItem('codex-native-draft:'+sessionId); }
     catch(error){console.warn('[codex-draft] clear failed:',error.message);}
@@ -1323,8 +1392,9 @@ const sessionListRenderer = createSessionListRenderer({
   notifyInfo: message => showToast(message, 'info'),
   // 成员行双击就地改名（#1684）：和标题栏、右键改名同一条保存路径。
   renameSession: (id, title) => window.__renameHubSession(id, title),
-  // 侧栏目录标题行的「＋」：打开启动中心并预选这个目录，建好后自动放进去（#1824）。
-  newSessionInFolder: folderId => window.LaunchCenter?.open('session', { sidebarFolderId: folderId }),
+  // 侧栏目录标题行的「＋」或右键「在此目录新建会话」：打开启动中心并预选目录及对应工作路径（#1824 / #3561）。
+  newSessionInFolder: (folderId, workspace) => window.LaunchCenter?.open('session', { sidebarFolderId: folderId, ...(workspace?.path ? { workspace } : {}) }),
+  newSessionInPath: (dirPath, name) => window.LaunchCenter?.open('session', { workspace: { path: dirPath, name: name || '' } }),
   getLowOverhead: () => lowOverheadStore.get(),
   // 会话 logo 右下角的订阅账号序号：与底栏额度的 1/2 同一顺序；只有一个账号时不显示。
   subscriptionAccount: s => {
@@ -1374,6 +1444,7 @@ const sessionListRenderer = createSessionListRenderer({
   channelSidebar: s => (s?.channelPrimary === 'structured' ? require('./channel-status').sidebarChannelNote(s, channelUi.store.get(s.id)) : null),
 });
 const renderSessionListNow = sessionListRenderer.renderSessionList;
+window.__hubOpenArchiveDialog = () => sessionListRenderer.openArchiveDialog();
 if (sidebarV3On) {
   try {
     window.__hubSidebarV3 = require('./sidebar-v3.js').installSidebarV3({
@@ -1597,6 +1668,7 @@ function renderSessionSurfacesNow() {
   approvalChime.scan();
   renderSessionListNow();
   if (homeWorkbench) homeWorkbench.render();
+  if (window.__hubStarterCard) window.__hubStarterCard.sync();
   if (claudeQuotaPanel) claudeQuotaPanel.render();
   // 「待你看」跟着侧栏重画刷新（事件驱动，包5#1）；它自己只留 15 秒兜底，窗口隐藏时不走。
   try { window.__hubAttentionJump?.refresh?.(); } catch {}
@@ -1893,6 +1965,7 @@ function maybePreloadMeetingRoom() {
 }
 
 async function selectMeeting(meetingId, opts = {}) {
+  flushAllComposerDraftsNow();
   window.hubWorkspaces?.close();
   void savePreviewState({ nonBlocking: true });
   activeSessionId = null;
@@ -2141,6 +2214,7 @@ function disposeCachedTerminal(sessionId) {
 
 async function closeSessionAsSleep(sessionId) {
   try {
+    composerDraftDebouncer.flush(sessionId);
     // 草稿存盘失败不应让会话关不掉：提示后继续关闭。
     try { await nativeDraftControllers.get(sessionId)?.flush(); }
     catch (error) { showToast(`草稿未能保存：${error && error.message ? error.message : String(error)}`, 'error'); }
@@ -7804,6 +7878,15 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   });
   // Shared remaining percentage + usage ring, using the existing contextPct source.
   const contextBudget = require('./composer-context').createComposerContext(document);
+  // CodeAgent Credit 轻量状态胶囊：有读数时展示余量与忙闲状态，无读数或离线时静默隐藏。
+  const codeagentCreditBadge = require('./codeagent-credit-status').createCodeAgentCreditBadge({
+    document,
+    onClick: (summary) => {
+      if (window.codeagentQuotaBar && typeof window.codeagentQuotaBar.openUsage === 'function') {
+        void window.codeagentQuotaBar.openUsage(summary.accountKey || 'personal', summary.accountLabel || '个人账号');
+      }
+    },
+  });
 
   const sendHint = document.createElement('span');
   sendHint.className = 'composer-hint';
@@ -7899,7 +7982,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   composerRail.className = 'composer-rail';
   composerRail.append(
     modelChip, thinkingChip, speedChip,
-    railSpacer, contextBudget.element, sendHint, stopBtn, sendBtn,
+    railSpacer, codeagentCreditBadge.element, contextBudget.element, sendHint, stopBtn, sendBtn,
   );
 
   const composerRow = document.createElement('div');
@@ -7966,7 +8049,8 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   const codexAccountChip = codexAccountUi.mountCodexAccountChip({
     document, tuningControls, sessionId, getSession: () => sessions.get(sessionId), ipcRenderer,
     beforeSwitch: async () => {
-      if (inputBox.getClientRects().length) saveFloatingInputDraft(sessionId, inputBox);
+      composerDraftDebouncer.flush(sessionId);
+      if (inputBox.getClientRects().length) saveFloatingInputDraft(sessionId, inputBox, { immediate: true });
       await nativeDraftControllers.get(sessionId)?.flush();
     },
   });
@@ -8341,6 +8425,11 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     if (sessionId === (sessionSplit?.focusedId() || activeSessionId)) turnSpeedDisplay.paint();
 
     contextBudget.update(rail.context);
+    codeagentCreditBadge.update(require('./codeagent-credit-status').resolveSessionCreditSummary(session, {
+      usageFor: key => window.codeagentQuotaBar?.usageFor?.(key) || null,
+      readings: window.codeagentQuotaBar?.readings?.() || null,
+      now: now || Date.now(),
+    }));
 
     sendBtn.disabled = false;
     const hintHidden = canStop || !contenteditableHasText(inputBox);
@@ -8983,7 +9072,20 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     // 历史召回本身也是 execCommand，同样会触发 input —— 用 applyingHistory 挡掉，
     // 否则连按两下 ↑ 只会在第一条上原地打转。
     if (inputHistory && !applyingHistory && historyCursor.isBrowsing()) historyCursor.reset();
-    saveFloatingInputDraft(sessionId, inputBox);
+    // 倒计时中打字立即撤消自动续跑（读 textContent 不触发强制重排）。
+    if (inputBox.textContent && typeof cancelAutoResumeForTyping === 'function') cancelAutoResumeForTyping(sessionId);
+    // 运行期防抖落盘（修 #3324）：避免流式输出高峰每敲一字都同步读 innerText + IPC 写盘导致掉帧。
+    // 首读未返回前先同步写入控制器以置位 changedBeforeRead（此时控制器不发 IPC），防读盘回包覆写吞字（P0-1）。
+    const draftCtl = nativeDraftControllers.get(sessionId);
+    if (hasDurableDraft(sessions.get(sessionId)) && !draftCtl?.state?.current) {
+      saveFloatingInputDraft(sessionId, inputBox);
+    } else {
+      composerDraftDebouncer.schedule(sessionId, inputBox);
+    }
+  });
+  inputBox.addEventListener('blur', () => {
+    composerDraftDebouncer.flush(sessionId);
+    nativeDraftControllers.get(sessionId)?.flushNow?.();
   });
 
   // 卡片优化（2026-05-03）：粘贴图片到浮动输入框 → save-clipboard-image
@@ -9056,8 +9158,10 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   return {
     dispose() {
       // A hidden contenteditable's innerText collapses to textContent, losing
-      // DIV/BR line breaks. Input events already saved the visible draft.
-      if (inputBox.getClientRects().length) saveFloatingInputDraft(sessionId, inputBox);
+      // DIV/BR line breaks. Flush pending debounced input before detaching while visible.
+      composerDraftDebouncer.flush(sessionId);
+      if (inputBox.getClientRects().length) saveFloatingInputDraft(sessionId, inputBox, { immediate: true });
+      nativeDraftControllers.get(sessionId)?.flushNow?.();
       composerSize.dispose();
       bar._composerFit?.dispose();
       composerCollapse?.dispose();
@@ -9561,6 +9665,8 @@ ipcRenderer.on('session-persistence-error', (_event, error) => {
   require('./ui-feedback').showHubAlert('会话信息未保存：' + error.message);
 });
 async function selectSession(id, opts = {}) {
+  // 切会话或分屏切换前先在所有可见输入框仍挂屏时立即 flush 防抖中的草稿（含主屏与分屏右屏，修 #3324 / P0-2）。
+  flushAllComposerDraftsNow();
   // 切走前先把当前会话排队的卡片重画做完（它的卡还挂在页面上）；目标会话的卡这时还没挂上，打开流程会整卡画最新的。
   if (activeSessionId && activeSessionId !== id) liveHookRerenders().flushGroup(activeSessionId);
   // 点开了这个会话：桌宠小圆点里它的「已完成」就拿掉（2026-11-09）。
@@ -11211,6 +11317,11 @@ function requestCardIncrementalRefresh(sessionId, options = {}) {
     };
     window._cardReloadState.set(sessionId, state);
   }
+  // A queued DSH turn can start and finish while another refresh is in flight.
+  // Keep the first observed turn until the overlay has actually caught up.
+  if (session.runtimeBackend === 'acp' && /^deepseek-acp(?:-resume)?$/.test(session.kind)) {
+    state.dshSinceTurnId ||= session.nativeRuntime?.turnId;
+  }
   state.lastReason = options.reason || 'terminal-output';
   if (options.catchUp) state.catchUp = true;
 
@@ -11247,7 +11358,13 @@ function requestCardIncrementalRefresh(sessionId, options = {}) {
     };
     state.catchUp = false;
     if (sessions.get(sessionId)?.runtimeBackend === 'claude-stream-json') refreshOptions.parseOpts = { nativeLive: true };
+    const turnId = refreshOptions.parseOpts?.turnId;
+    if (state.dshSinceTurnId && state.dshSinceTurnId !== turnId && refreshOptions.parseOpts?.latestTurn)
+      refreshOptions.parseOpts.dshSinceTurnId = state.dshSinceTurnId;
     loadSessionHistoryToOverlay(sessionId, refreshOptions)
+      .then(result => {
+        if (state.dshSinceTurnId && turnId && !result?.error) state.dshSinceTurnId = turnId;
+      })
       .catch(error => console.warn('[card live-refresh:' + state.lastReason + '] failed:', error))
       .finally(() => {
         state.lastDurationMs = performance.now() - refreshStarted;
@@ -11468,6 +11585,7 @@ function refreshCodeAgentUsage() {
     codeagentQuotaBar.setUsage(r.accounts, r.defaultModels);
     turnCardRenderer.refreshModelLoads();
     sessionSplit?.secondary()?.renderer.refreshModelLoads();
+    try { updateFloatingBarState(); } catch {}
   } }).catch(() => {});
 }
 refreshCodeAgentUsage();
@@ -11500,6 +11618,32 @@ try { require('./home-background.js').mount({ document, window }); } catch (erro
 try { require('./home-connect-hint.js').mount({ document, ipcRenderer, window }); } catch (error) { console.warn('[home-connect] mount failed:', error && error.message); }
 // 首页样式（2026-12-09 新人一道题）：精简干活 / 精简办公 / 完整界面，见 renderer/hub-layout.js。
 try { require('./hub-layout.js').mount({ document, ipcRenderer, window }); } catch (error) { console.warn('[hub-layout] mount failed:', error && error.message); }
+// 左侧栏模块按需显隐开关（#3355/#3580，默认全开，老用户零变化）。
+try { require('./sidebar-module-visibility.js').mount({ document, window }); } catch (error) { console.warn('[module-visibility] mount failed:', error && error.message); }
+// 非侵入式 3 步新手起步卡（#3527/#3504/#3505，严格零历史会话新用户才展示，老用户零打扰）。
+try {
+  require('./home-starter-card.js').mount({
+    document,
+    window,
+    ipcRenderer,
+    getSessionCounts: () => ({
+      sessionsCount: Array.from(sessions.values()).filter(s => s && !s.hiddenFromSidebar && !s.meetingId && s.purpose !== 'xresearch-research').length,
+      meetingsCount: Object.keys(meetings || {}).length,
+    }),
+  });
+} catch (error) { console.warn('[starter-card] mount failed:', error && error.message); }
+// 经典启动中心「选型与安全说明」小链接（#3289/#3606）。
+document.getElementById('launch-tool-guide-link')?.addEventListener('click', event => {
+  event.preventDefault();
+  try {
+    require('./tool-selection-security-guide.js').openGuide({
+      document,
+      window,
+      focus: 'tools',
+      onPickKind: kind => { document.querySelector(`#launch-center-session-panel .new-session-option[data-kind="${kind}"]`)?.click(); },
+    });
+  } catch (error) { console.warn('[tool-guide] open failed:', error && error.message); }
+});
 // 记忆页由左侧第六个功能按钮打开，当前上下文跟随当前聚焦的 session。
 const memoryPanel = createMemoryPanel({
   document,
@@ -11675,11 +11819,14 @@ function renderMetricsRow(el, session) {
   // Number(null) === 0 且 Number.isFinite(0) 为真 —— 只写 Number() 就会把
   // 「还不知道」显示成一个确定的 ctx 0%。那比不显示更糟：用户会据此以为
   // 上下文还空着，然后往里灌一个其实塞不下的大 prompt。不知道就别说。
-  const rawPct = typeof session.contextPct === 'number' ? session.contextPct : NaN;
+  const ctxMetrics = require('../core/unified-model-pool').resolveSessionContextMetrics(session);
+  const rawPct = typeof ctxMetrics.percent === 'number' ? ctxMetrics.percent : NaN;
   if (Number.isFinite(rawPct)) {
     const pct = Math.max(0, Math.min(100, Math.round(rawPct)));
     parts.push(`ctx ${pct}%`);
-    const note = require('../core/claude-context-fallback').contextSourceNote(session);
+    const note = ctxMetrics.overridden
+      ? `自定义上下文上限 ${ctxMetrics.overrideWindow.toLocaleString()} tokens`
+      : require('../core/claude-context-fallback').contextSourceNote(session);
     titleParts.push(`上下文已用 ${pct}%${note ? `（${note}）` : ''}`);
   }
   const tokens = formatTokenCount(session.contextUsed);
@@ -12962,6 +13109,51 @@ window.__hubZoomLabel = require('./ctrl-wheel-zoom').installCtrlWheelZoom({
   getReadingSize: () => currentFontSize, setReadingSize: setFontSize,
   getTerminalSize: () => currentTerminalFontSize, setTerminalSize: setTerminalFontSize,
 }).label;
+window.__hubEnterBatchSelect = sid => sessionListRenderer.enterSelectMode(sid);
+window.__hubReturnToConversation = () => {
+  // 清爽模式 / 技能页等二级页顶部「返回对话」统一收口（修 #3284 / #3310 / P1-2）：
+  // 统一收起全部整页面板（含文件库、统一搜索、非公司版账号中心等），优先回到当前活跃会话或群聊，没有则回主页。
+  flushAllComposerDraftsNow();
+  try { window.hubWorkspaces?.close?.(); } catch {}
+  try { require('./fullpage-hide').hideOtherFullPages(window); } catch {}
+  try { memoryPanel?.close?.(); } catch {}
+  try { capabilityPanel?.close?.(); } catch {}
+  try { memoPanel?.close?.(); } catch {}
+  try { accountCenterPanel?.close?.(); } catch {}
+  try { fileManagerPanel?.close?.(); } catch {}
+  setShellNavActive(null);
+  if (activeSessionId && sessions.has(activeSessionId)) {
+    const mrp = document.getElementById('meeting-room-panel');
+    if (mrp) mrp.style.display = 'none';
+    if (terminalPanelEl) {
+      terminalPanelEl.style.display = '';
+      terminalPanelEl.classList.remove('home-active');
+    }
+    sessionSplit?.sync?.();
+    scheduleAppToolbarRefresh();
+    focusSessionComposer(activeSessionId);
+    return 'session';
+  }
+  if (activeMeetingId && meetings[activeMeetingId]) {
+    const mrp = document.getElementById('meeting-room-panel');
+    if (mrp) mrp.style.display = '';
+    if (terminalPanelEl) {
+      terminalPanelEl.style.display = 'none';
+      terminalPanelEl.classList.remove('home-active');
+    }
+    sessionSplit?.sync?.();
+    scheduleAppToolbarRefresh();
+    return 'meeting';
+  }
+  if (btnHome) btnHome.click();
+  else if (terminalPanelEl) {
+    terminalPanelEl.style.display = '';
+    terminalPanelEl.classList.add('home-active');
+    scheduleAppToolbarRefresh();
+  }
+  return 'home';
+};
+
 // --- Context menus ---
 // 哪些侧栏条目能归到目录里：群聊、团队负责人和独立会话；成员跟随所属群聊或团队，后台任务有自己的分组。
 function sidebarFolderEntityKey(id) {
@@ -12978,6 +13170,8 @@ sidebarBatch = require('./sidebar-batch-actions').createSidebarBatchActions({
   selectMany: ids => sessionListRenderer.selectMany(ids),
   clearSelection: () => sessionListRenderer.clearSelection(),
   dropSelection: ids => sessionListRenderer.dropSelection(ids),
+  isSelectMode: () => sessionListRenderer.isSelectMode(),
+  getVisibleIds: () => sessionListRenderer.visibleSelectableIds(),
   // 与右键「永久删除」、换场景收起空会话相同的善后：主进程按进程结束发来的 session-closed 会把它标成「进程已退出」留在左侧，这里一并清掉。
   afterDeleted: sid => {
     require('./card-edit-resend').clearStoppedTurns(localStorage, sid);
@@ -13026,6 +13220,8 @@ const sessionContextMenu = createSessionContextMenuController({
   openSchedule: target => { void scheduledPromptsUi.open({ target, tab: 'new' }); },
   requestRename: requestSessionRename,
   sidebarFolders: sidebarFoldersController,
+  sidebarArchive: sidebarArchiveController,
+  enterBatchSelect: sid => sessionListRenderer.enterSelectMode(sid),
   folderEntityKey: sidebarFolderEntityKey,
   sessions,
   meetings,
@@ -13194,6 +13390,8 @@ const shellController = createShellController({
   suspendTerminalRenderer: (cached) => unloadGpuRenderer(cached),
 });
 function escapeToHome() {
+  // 离开会话回主页前先刷盘所有可见输入框草稿，防止隐藏后丢字（修 #3324 / P0-2）。
+  flushAllComposerDraftsNow();
   // 回主页也算「点了别处」：唤醒中、正在打开的会话完成后不再把人拉回来（第 3 轮审查）。
   try { sessionOpenIntent += 1; } catch (_) { /* 启动早期 */ }
   window.hubWorkspaces?.close();
@@ -13259,12 +13457,12 @@ try { require('./background-features.js').mountBackgroundFeatures({ document, wi
 const accountCenterPanel = require('../core/distribution').target === 'company'
   ? require('./codeagent-accounts-page').createCodeagentAccountsPage({
     document, window, ipcRenderer, configModal,
-    closeOtherPanels: () => { launchCenter.close(); window.hubWorkspaces?.close(); window.__cloudHide?.(); memoryPanel.close(); capabilityPanel.close(); },
+    closeOtherPanels: () => { flushAllComposerDraftsNow(); launchCenter.close(); window.hubWorkspaces?.close(); window.__cloudHide?.(); memoryPanel.close(); capabilityPanel.close(); },
     notify: message => showToast(message),
     openSession: id => launchCenter.open('session', { kind: 'codeagent', ...(id === 'personal' ? { codeagentAccount: 'personal' } : { codeagentPoolPick: id }) }),
   })
   : require('./account-center-panel').createAccountCenterPanel({
-  document, ipcRenderer, escapeHtml, configModal, closeOtherPanels: () => { launchCenter.close(); window.hubWorkspaces?.close(); window.__cloudHide?.(); memoryPanel.close(); capabilityPanel.close(); },
+  document, ipcRenderer, escapeHtml, configModal, closeOtherPanels: () => { flushAllComposerDraftsNow(); launchCenter.close(); window.hubWorkspaces?.close(); window.__cloudHide?.(); memoryPanel.close(); capabilityPanel.close(); },
   resumeLaunch: () => launchCenter.open(launchCenter.getActiveIntent(),{preserveDraft:true}),
   hasLaunchDraft: () => launchCenter.getActiveIntent()==='session' && menuEl.style.display!=='none',
   notify: message => showToast(message),
@@ -13275,12 +13473,12 @@ const accountCenterPanel = require('../core/distribution').target === 'company'
 });
 window.hubWorkspaces = require('./hub-workspaces').createHubWorkspaces({
   document, window, memory: memoryPanel, capabilities: capabilityPanel, memo: memoPanel,
-  beforeOpen: () => { accountCenterPanel.close(); window.__assistantHide?.(); window.__cloudHide?.(); },
+  beforeOpen: () => { flushAllComposerDraftsNow(); accountCenterPanel.close(); window.__assistantHide?.(); window.__cloudHide?.(); },
   search: { open: pastSessionModals.openSearchModal, close: pastSessionModals.closeSearchModal },
 });
 const assistantPanel = require('./assistant-panel').createAssistantPanel({
   document, ipcRenderer,
-  closeOtherPanels: () => { window.hubWorkspaces?.close(); window.__cloudHide?.(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close(); },
+  closeOtherPanels: () => { flushAllComposerDraftsNow(); window.hubWorkspaces?.close(); window.__cloudHide?.(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close(); },
   getSession: sessionId => sessions.get(sessionId),
   getActiveSessionId: () => activeSessionId,
   showMessage: message => showToast(message),
@@ -13338,7 +13536,7 @@ if (require('../core/company-assistant/gate').companyAssistantEnabled()) {
     let companyRoomsPage;
     const companyAssistantPage = require('./company-assistant-page').createCompanyAssistantPage({
       document, window, ipcRenderer,
-      closeOtherPanels: () => { window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close(); },
+      closeOtherPanels: () => { flushAllComposerDraftsNow(); window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close(); },
       showMessage: message => showToast(message),
       openSession: openSessionById,
       openMeeting: () => companyMeetingPage.open(),
@@ -13346,13 +13544,13 @@ if (require('../core/company-assistant/gate').companyAssistantEnabled()) {
     });
     companyMeetingPage = require('./company-meeting-layout').createMeetingLayout({
       document, window, ipcRenderer,
-      closeOtherPanels: () => { window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close(); },
+      closeOtherPanels: () => { flushAllComposerDraftsNow(); window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close(); },
       showMessage: message => showToast(message),
       openSession: openSessionById,
     });
     companyRoomsPage = require('./company-rooms-page').createCompanyRoomsPage({
       document, window, ipcRenderer,
-      closeOtherPanels: () => { window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close(); },
+      closeOtherPanels: () => { flushAllComposerDraftsNow(); window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close(); },
       showMessage: message => showToast(message),
     });
     window.__companyRoomsHide = () => companyRoomsPage.close();
@@ -13362,6 +13560,7 @@ if (require('../core/company-assistant/gate').companyAssistantEnabled()) {
     const annualBadgesPage = require('./annual-badges-page').createAnnualBadgesPage({
       document, window, ipcRenderer,
       closeOtherPanels: () => {
+        flushAllComposerDraftsNow();
         window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close();
         require('./fullpage-hide').hideOtherFullPages(window, '__annualBadgesHide');
       },
@@ -13371,7 +13570,7 @@ if (require('../core/company-assistant/gate').companyAssistantEnabled()) {
     window.__annualBadgesShow = () => annualBadgesPage.open();
     companyPptPage = require('./company-ppt-page').createCompanyPptPage({
       document, window, ipcRenderer, openSession: id => selectSession(id, { forceScrollBottom: true }), hasSession: id => sessions.has(id),
-      closeOtherPanels: () => { window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close(); },
+      closeOtherPanels: () => { flushAllComposerDraftsNow(); window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close(); },
       showMessage: message => showToast(message),
     });
     window.__companyPptHide = () => companyPptPage.close();
@@ -13382,7 +13581,7 @@ if (require('../core/company-forum/gate').companyForumEnabled()) {
   try {
     const companyForumPage = require('./company-forum-page').createCompanyForumPage({
       document, window, ipcRenderer,
-      closeOtherPanels: () => { window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close(); },
+      closeOtherPanels: () => { flushAllComposerDraftsNow(); window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close(); },
       showMessage: message => showToast(message),
     });
     window.__companyForumHide = () => companyForumPage.close();
@@ -13393,7 +13592,7 @@ if (require('../core/company-attendance/gate').companyAttendanceEnabled()) {
   try {
     const companyAttendancePage = require('./company-attendance-page').createCompanyAttendancePage({
       document, window, ipcRenderer,
-      closeOtherPanels: () => { window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close(); },
+      closeOtherPanels: () => { flushAllComposerDraftsNow(); window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close(); },
       showMessage: message => showToast(message),
     });
     window.__companyAttendanceHide = () => companyAttendancePage.close();
@@ -13403,7 +13602,7 @@ if (require('../core/company-attendance/gate').companyAttendanceEnabled()) {
 // 不设可选开关（开箱即用）；服务没就绪时两处都显示原因和专用搜索入口，不影响其他功能。
 try {
   const filelibClient = require('./filelib-client').createFilelibClient({ ipcRenderer });
-  const closeOthers = () => { window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close(); };
+  const closeOthers = () => { flushAllComposerDraftsNow(); window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close(); };
   const { shell: electronShell } = require('electron');
   // 按会话 key（core/session-search-sources.js：hub:<id> / claude:<p>:<sid> / codex:<scope>:<sid>）找到本机会话并打开；找不到就用会话搜索按标题找。
   const findSessionByKey = key => {
@@ -13471,7 +13670,7 @@ try {
 try {
   const profilePage = require('./profile-page').createProfilePage({
     document, window, ipcRenderer,
-    closeOtherPanels: () => { window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close(); },
+    closeOtherPanels: () => { flushAllComposerDraftsNow(); window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close(); },
     showMessage: message => showToast(message),
   });
   window.__profileHide = () => profilePage.close();
@@ -13482,7 +13681,7 @@ if (require('../core/distribution').target === 'company') {
   try {
     const communityPage = require('./community-page').createCommunityPage({
       document, window, ipcRenderer,
-      closeOtherPanels: () => { window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close(); },
+      closeOtherPanels: () => { flushAllComposerDraftsNow(); window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close(); },
     });
     window.__communityHide = () => communityPage.close();
     window.__communityOpen = () => communityPage.open();
@@ -13493,7 +13692,7 @@ if (require('../core/distribution').target === 'company') {
   try {
     const welinkBlackboardPage = require('./welink-blackboard-page').createWelinkBlackboardPage({
       document, window, ipcRenderer,
-      closeOtherPanels: () => { window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close(); },
+      closeOtherPanels: () => { flushAllComposerDraftsNow(); window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close(); },
       showMessage: message => showToast(message),
     });
     window.__welinkBlackboardHide = () => welinkBlackboardPage.close();
@@ -13600,6 +13799,7 @@ try {
       roundtableUi: hubWebRoundtableUi,
       launchCenter,
       closeOtherPanels: () => {
+        flushAllComposerDraftsNow();
         launchCenter.close();
         window.hubWorkspaces?.close();
         memoryPanel.close();
@@ -13628,6 +13828,7 @@ try {
   const createAvatarPage = () => require('./avatar-page').createAvatarPage({
     document, window, ipcRenderer, selectSession: id => selectSession(id, { forceScrollBottom: true }),
     closeOtherPanels: () => {
+      flushAllComposerDraftsNow();
       window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close();
       for (const key of ['__teamHide', '__weclawHide', '__qingzhouHide', '__skillPlazaHide', '__cloudHide', '__assistantHide', '__companyAssistantHide', '__companyMeetingHide', '__companyRoomsHide', '__companyForumHide', '__companyAttendanceHide', '__companyPptHide', '__communityHide', '__companyW3Hide', '__profileHide', '__wirelessHide', '__writingHide', '__rulesHide', '__xresearchHide', '__studyHide', '__ranHide', '__webSessionHide', '__webRoundtableHide', '__webWorkspaceHide', '__welinkBlackboardHide', '__teammatesHide']) window[key]?.();
     },
@@ -13653,6 +13854,7 @@ try {
   const teammatesPage = require('./teammates-page').createTeammatesPage({
     document, window, ipcRenderer, selectSession: id => selectSession(id, { forceScrollBottom: true }),
     closeOtherPanels: () => {
+      flushAllComposerDraftsNow();
       window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close();
       for (const key of ['__teamHide', '__avatarHide', '__weclawHide', '__qingzhouHide', '__skillPlazaHide', '__cloudHide', '__assistantHide', '__companyAssistantHide', '__companyMeetingHide', '__companyRoomsHide', '__companyForumHide', '__companyAttendanceHide', '__companyPptHide', '__communityHide', '__companyW3Hide', '__profileHide', '__wirelessHide', '__writingHide', '__rulesHide', '__xresearchHide', '__studyHide', '__ranHide', '__webSessionHide', '__webRoundtableHide', '__webWorkspaceHide', '__welinkBlackboardHide']) window[key]?.();
     },
@@ -13668,6 +13870,7 @@ try {
   const weclawPage = require('./weclaw-page').createWeclawPage({
     document, window, ipcRenderer,
     closeOtherPanels: () => {
+      flushAllComposerDraftsNow();
       window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close();
       for (const key of ['__teamHide', '__avatarHide', '__qingzhouHide', '__skillPlazaHide', '__cloudHide', '__assistantHide', '__companyAssistantHide', '__companyMeetingHide', '__companyRoomsHide', '__companyForumHide', '__companyAttendanceHide', '__companyPptHide', '__communityHide', '__companyW3Hide', '__profileHide', '__wirelessHide', '__writingHide', '__rulesHide', '__xresearchHide', '__studyHide', '__ranHide', '__webSessionHide', '__webRoundtableHide', '__webWorkspaceHide', '__welinkBlackboardHide', '__teammatesHide']) window[key]?.();
     },
@@ -13687,6 +13890,7 @@ try {
     companyMarket: require('../core/distribution').target === 'company',
     document, window, ipcRenderer,
     closeOtherPanels: () => {
+      flushAllComposerDraftsNow();
       window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close();
       for (const key of ['__teamHide', '__avatarHide', '__weclawHide', '__qingzhouHide', '__cloudHide', '__assistantHide', '__companyAssistantHide', '__companyMeetingHide', '__companyRoomsHide', '__companyForumHide', '__companyAttendanceHide', '__companyW3Hide', '__companyPptHide', '__profileHide', '__communityHide', '__wirelessHide', '__writingHide', '__rulesHide', '__xresearchHide', '__studyHide', '__ranHide', '__webSessionHide', '__webRoundtableHide', '__webWorkspaceHide', '__welinkBlackboardHide', '__teammatesHide']) window[key]?.();
     },
@@ -14166,6 +14370,7 @@ ipcRenderer.on('session-suspended', (_e, { sessionId, session }) => {
   if (!heldComposer) {
     if (session?.suspendReason === 'serve-fallback') rememberComposerPickers(sessionId);
     disposeCachedTerminal(sessionId);
+    composerDraftDebouncer.cancel(sessionId);
     nativeDraftControllers.delete(sessionId);
     pruneQuestionDrafts(sessionId);
   }
@@ -14267,13 +14472,52 @@ function releaseClosedSessionView(sessionId) {
   handbackView.cancel(sessionId);
 }
 
-// 从「最近删除」恢复的会话（主进程 meeting-trash:restore 推来，Issue #89）：按启动时同一套规则变回休眠会话，侧栏立刻出现。
+// 从「最近删除」恢复的会话（主进程 meeting-trash:restore 推来，Issue #89 / #3435）：按启动时同一套规则变回休眠会话，侧栏立刻出现。
+function hydrateRestoredSessionMeta(meta) {
+  const sid = meta?.hubId || meta?.id;
+  if (!sid) return null;
+  const row = { ...meta, hubId: sid };
+  try {
+    dormantRows.assertSessionRow(row);
+    return dormantSessionFromMeta(row).session;
+  } catch {
+    return dormantSessionFromMeta(dormantRows.repairSessionRow(row, sessionModelId)).session;
+  }
+}
 ipcRenderer.on('session-restored', (_e, { session: meta } = {}) => {
   const sid = meta?.hubId || meta?.id;
-  if (!sid || sessions.has(sid)) return;
-  sessions.set(sid, dormantSessionFromMeta({ ...meta, hubId: sid }).session);
+  if (!sid) return;
+  const existing = sessions.get(sid);
+  if (existing && existing.status !== 'dormant') return;
+  const hydrated = hydrateRestoredSessionMeta(meta);
+  if (!hydrated) return;
+  sessions.set(sid, hydrated);
   renderSessionList();
   schedulePersist();
+  try { window.dispatchEvent(new CustomEvent('hub:session-restored', { detail: { sessionId: sid } })); } catch {}
+});
+// 从「最近删除」恢复的群聊（#3435）：成员会话与群聊一起放回内存，左侧立刻刷新展示，无需重启软件。
+ipcRenderer.on('meeting-restored', (_e, { meeting: rawMeeting, sessions: memberList } = {}) => {
+  const mid = rawMeeting?.id;
+  if (!mid) return;
+  for (const meta of Array.isArray(memberList) ? memberList : []) {
+    const sid = meta?.hubId || meta?.id;
+    if (!sid) continue;
+    const existing = sessions.get(sid);
+    if (existing && existing.status !== 'dormant') continue;
+    const hydrated = hydrateRestoredSessionMeta({ ...meta, hubId: sid, meetingId: meta.meetingId || mid });
+    if (hydrated) sessions.set(sid, hydrated);
+  }
+  if (!meetings[mid]) {
+    let hydratedMeeting = null;
+    try { hydratedMeeting = dormantRows.meetingFromRow({ ...rawMeeting, status: 'dormant' }).session; }
+    catch { hydratedMeeting = dormantRows.repairMeetingRow({ ...rawMeeting, status: 'dormant' }).session; }
+    if (hydratedMeeting) meetings[mid] = hydratedMeeting;
+  }
+  maybePreloadMeetingRoom();
+  renderSessionList();
+  schedulePersist();
+  try { window.dispatchEvent(new CustomEvent('hub:meeting-restored', { detail: { meetingId: mid } })); } catch {}
 });
 
 // 群里移除成员后的界面收尾（与侧栏右键删除成员一致）：休眠成员没有 session-closed，要自己从列表去掉再保存。
@@ -14809,6 +15053,7 @@ function persistWorkscene(flush = false, forceFull = false) {
         purpose: s.purpose || null,
         ...(s.visitorAccess ? { visitorAccess: s.visitorAccess } : {}),
         ...(s.hubTeamMember ? { hubTeamMember: true } : {}),
+        ...(s.hubTeamLead ? { hubTeamLead: true } : {}),
         ...(s.meetingId && s.groupChatMember === true ? { groupChatMember: true } : {}),
         ...(s.cardRunMode === 'card' ? { cardRunMode: 'card', ...(s.cardScope ? { cardScope: s.cardScope } : {}), ...(s.cardFallback === true ? { cardFallback: true } : {}) } : {}),
         researchSessionId: s.researchSessionId || null,
@@ -14845,6 +15090,8 @@ function persistWorkscene(flush = false, forceFull = false) {
       // 群级「回答来源」（2026-12-06）：只存 file / transcript，默认存 null；主进程以自己的值为准。
       answerSource: m.answerSource === 'file' || m.answerSource === 'transcript' ? m.answerSource : null,
       memberPermissionMode: m.memberPermissionMode === 'open' || m.memberPermissionMode === 'safe' ? m.memberPermissionMode : null,
+      replyMode: m.replyMode === 'relay' ? 'relay' : 'parallel',
+      relayOrder: Array.isArray(m.relayOrder) && m.relayOrder.length ? m.relayOrder.slice() : null,
     });
     const meetingList = Object.values(meetings).map(m => {
       const damaged = dormantMeetingHydration.rawOf(m);
@@ -14881,13 +15128,22 @@ window.schedulePersist = schedulePersist;
 // knows the workscene arrived before it runs the final save.
 ipcRenderer.on('hub:flush-workscene', (_event, { requestId, strict = false } = {}) => {
   if (persistDebounceTimer) { clearTimeout(persistDebounceTimer); persistDebounceTimer = null; }
+  // 关窗/退出/重启前先把防抖输入框草稿刷进控制器并等待落盘（800ms 上限，不突破主进程 1500ms 预算，修 P0-2）。
+  const draftFlush = typeof flushAllComposerDraftsAsync === 'function' ? flushAllComposerDraftsAsync(800) : null;
   if (!strict) {
-    // 关 Hub 前的最后一次保存发整份：不依赖主进程手里的底稿，序号对不上也不会丢最后几秒。
-    try { previousPersistedSessions = null; persistWorkscene(false, true); }
-    finally { ipcRenderer.send('hub:flush-workscene:done', requestId); }
+    const finishNonStrict = () => {
+      // 关 Hub 前的最后一次保存发整份：不依赖主进程手里的底稿，序号对不上也不会丢最后几秒。
+      try { previousPersistedSessions = null; persistWorkscene(false, true); }
+      finally { ipcRenderer.send('hub:flush-workscene:done', requestId); }
+    };
+    if (draftFlush && typeof draftFlush.then === 'function') {
+      draftFlush.catch(() => {}).finally(finishNonStrict);
+      return;
+    }
+    finishNonStrict();
     return;
   }
-  Promise.resolve().then(() => {
+  Promise.resolve(draftFlush).catch(() => {}).then(() => {
     previousPersistedSessions = null;
     return persistWorkscene(true, true);
   }).then(
@@ -14904,6 +15160,8 @@ const restartController = require('./hub-restart-controller').createHubRestartCo
   // 恢复后要核对的会话：「打开」直接切过去（与侧栏点开同一入口）。
   openSession:id => openSessionById(id),
   flush:async () => {
+    // 先把输入栏防抖窗口内尚未采集的草稿同步推进控制器，再统一等待落盘。
+    composerDraftDebouncer.flushAll();
     // 单个会话草稿存不下不拖垮重启：各自 flush，失败的记一笔，其余照常。
     const results = await Promise.allSettled([...nativeDraftControllers.values()].map(controller=>controller.flush()));
     const failed = results.filter(r => r.status === 'rejected');
@@ -15996,6 +16254,7 @@ ipcRenderer.on('meeting-closed', (_e, { meetingId }) => {
   for (const sid of dormantMembers) {
     if (sessions.get(sid)?.status !== 'dormant') continue;
     // 先摘草稿控制器，免得收尾清草稿时又往已删会话存一份草稿。
+    composerDraftDebouncer.cancel(sid);
     nativeDraftControllers.delete(sid);
     // 其余和在线会话关掉时同一套收尾：卡片 / 分屏 / 草稿 / 终端缓存，正打开着就回主页。
     releaseClosedSessionView(sid);

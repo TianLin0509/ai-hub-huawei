@@ -69,6 +69,13 @@ const INTERRUPT_KEY_GAP_MS = 120;
 const AUTH_DETECT_WINDOW_MS = 120 * 1000;
 
 const { parseGroupTargets } = require('../../core/group-mentions');
+const {
+  REPLY_MODE_RELAY,
+  normalizeReplyMode,
+  resolveRelayTargets,
+  buildRelayPromptSection,
+  resolveInterruptFollowUpSids,
+} = require('../../core/groupchat-relay');
 const { createTurnOverrun } = require('./turn-overrun');
 
 function createGroupChatDispatcher(deps) {
@@ -136,6 +143,10 @@ function createGroupChatDispatcher(deps) {
   //   里还没有 watcher 可以结算，如果不记代际，这一轮会在中断之后才开始等待，卡片
   //   永久停在"思考中"（正是 ae64983 修过的那类卡死）。
   const meetingInterruptSeq = new Map();
+  // 运行中显式「打断未完成并改方向」代际、按序接力待发言成员表与局部取消 attempt 集合（#3608 / #3615）。
+  const meetingRedirectSeq = new Map();
+  const relayPendingSidsByMeeting = new Map();
+  const cancelledAttemptIds = new Set();
   const rateRetry = require('./rate-retry').createRoomRateRetry({
     getService: deps.getResumeService, meetingManager, sessionManager, orchestratorFor, loadSessionMeta, stopping: deps.stopping,
     dispatch: dispatchGroupChatTurn, emit: emitGroupChat, busy: memberTurnActive, warn,
@@ -2118,19 +2129,55 @@ function createGroupChatDispatcher(deps) {
     if (!meeting || !meeting.groupChat) {
       return { ok: false, reason: 'not_group_chat_meeting', stopped: [], signaled: [], turnNum: null };
     }
+    const sids = Array.isArray(meeting.subSessions) ? meeting.subSessions : [];
+    const onlySidSet = !opts.attemptIds && Array.isArray(opts.onlySids) && opts.onlySids.length
+      ? new Set(opts.onlySids.filter(sid => sids.includes(sid)))
+      : null;
+    if (onlySidSet && !onlySidSet.size) {
+      return { ok: true, partial: true, stopped: [], stoppedAttemptIds: [], signaled: [], turnNum: null };
+    }
+    let partialScope = null;
+    const partialSendingIds = [];
+    if (onlySidSet) {
+      partialScope = new Set();
+      for (const watcher of matchingActiveWatchers(item => item.meetingId === meetingId && onlySidSet.has(item.sid))) {
+        const id = watcher.getAttemptIdentity?.()?.attemptId || watcher.attemptId;
+        if (id) {
+          partialScope.add(id);
+          cancelledAttemptIds.add(id);
+        }
+      }
+      for (const [id, sending] of sendingAttempts) {
+        if (!onlySidSet.has(sending.sid)) continue;
+        const attempt = sending.orch.getAttempt(id);
+        if (attempt && !isTerminalAttemptStatus(attempt.status)) {
+          partialScope.add(id);
+          cancelledAttemptIds.add(id);
+          partialSendingIds.push(id);
+        }
+      }
+    } else if (opts.attemptIds) {
+      for (const id of opts.attemptIds) {
+        if (id) cancelledAttemptIds.add(id);
+      }
+    }
     // 代际先自增：即使此刻还没有 watcher（send 与 wait 之间），正在跑的
     //   runGroupChatTurn 也能在开等之前看到「我已经被中断了」。
-    const scope = opts.attemptIds;
-    if (!scope) rateRetry.cancel(meetingId);
-    if (!scope) meetingInterruptSeq.set(key, (meetingInterruptSeq.get(key) || 0) + 1);
+    //   局部打断（onlySidSet / attemptIds）只动目标成员，不递增整房中断代际，以免误伤同轮其他成员。
+    const scope = opts.attemptIds || (onlySidSet ? partialScope : null);
+    if (!scope && !onlySidSet) rateRetry.cancel(meetingId);
+    if (!scope && !onlySidSet) meetingInterruptSeq.set(key, (meetingInterruptSeq.get(key) || 0) + 1);
+    if (onlySidSet && reason === 'user_interrupt_redirect') {
+      meetingRedirectSeq.set(key, (meetingRedirectSeq.get(key) || 0) + 1);
+    }
     // 停止本轮：终端里按 ESC 往往不发收尾钩子，等你确认的记账清掉，免得下一轮误进「等你处理」（m15 P1-2）。
-    if (!scope) for (const sid of meeting.subSessions || []) clearPtyWait(sid);
+    if (!scope && !onlySidSet) for (const sid of sids) clearPtyWait(sid);
     // Kimi 被停下时 wire 里不写回合结束：当场记成空闲，下一条不用等它（复审 P1-1 方案 A 的排队只等真在答的那一轮）。
-    if (!scope) for (const sid of meeting.subSessions || []) transcriptTap?.kimiMarkIdle?.(sid);
+    if (!scope && !onlySidSet) for (const sid of sids) transcriptTap?.kimiMarkIdle?.(sid);
     let queueError = null;
     try {
       const orch = orchestratorFor(meetingId);
-      if (!scope && opts.cancelQueued !== false && orch.finishRoomQueue('cancelled', null, '已停止本轮，这条未发出')) {
+      if (!scope && !onlySidSet && opts.cancelQueued !== false && orch.finishRoomQueue('cancelled', null, '已停止本轮，这条未发出')) {
         emitGroupChat('groupchat:room-state', { meetingId, revision: orch.state.revision });
       }
     } catch (error) {
@@ -2138,7 +2185,6 @@ function createGroupChatDispatcher(deps) {
       warn('[groupchat] room queue cancellation could not be persisted:', error.message);
     }
 
-    const sids = Array.isArray(meeting.subSessions) ? meeting.subSessions : [];
     const stopped = new Set();
     const stoppedAttemptIds = [];
     const nativeHandled = new Set();
@@ -2152,7 +2198,8 @@ function createGroupChatDispatcher(deps) {
       }
     }
     for (const watcher of matchingActiveWatchers(item => item.meetingId === meetingId && sids.includes(item.sid)
-      && (!scope || scope.has(item.attemptId)))) {
+      && (!onlySidSet || onlySidSet.has(item.sid))
+      && (!scope || (onlySidSet && !scope.size) || !item.attemptId || scope.has(item.attemptId)))) {
       const { sid } = watcher;
       const session = sessionManager.getSession(sid);
       const kind = (session && session.kind) || 'unknown';
@@ -2180,12 +2227,44 @@ function createGroupChatDispatcher(deps) {
     // File handoff can precede the old reply's final event. Interrupt the bound executor even
     // when that late event already settled its chat watcher; membership still limits the target.
     const explicit = (Array.isArray(opts.targetSids) ? opts.targetSids : []).filter(sid => sids.includes(sid));
-    const signalTargets = explicit.length ? [...new Set([...stopped, ...explicit])]
-      : (scope || stopped.size > 0) ? [...stopped] : sidsStillBusy(sids);
+    const signalTargets = onlySidSet
+      ? [...new Set([...stopped, ...[...onlySidSet].filter(sid => memberTurnActive(sid))])]
+      : explicit.length ? [...new Set([...stopped, ...explicit])]
+        : (scope || stopped.size > 0) ? [...stopped] : sidsStillBusy(sids);
     const signaled = [...nativeSignaled, ...signalInterruptToPty(
-      signalTargets.filter(sid => !nativeHandled.has(sid) && !otherActiveSids.has(sid)), { repeat: !scope })];
-    // 按 attempt 精确停止（工作流 / 小队）：停下的成员同样清掉等你确认的记账（m15 #1131 P2-2）。
-    if (scope) for (const sid of stopped) { clearPtyWait(sid); transcriptTap?.kimiMarkIdle?.(sid); }
+      signalTargets.filter(sid => !nativeHandled.has(sid) && !otherActiveSids.has(sid)), { repeat: !scope && !onlySidSet })];
+    // 按 attempt / onlySids 精确停止（工作流 / 小队 / 局部单成员打断）：停下的成员同样清掉等你确认的记账（m15 #1131 P2-2）。
+    if (scope || onlySidSet) {
+      for (const sid of new Set([...stopped, ...(onlySidSet || [])])) {
+        clearPtyWait(sid);
+        transcriptTap?.kimiMarkIdle?.(sid);
+      }
+    }
+    if (onlySidSet) {
+      const mergedStoppedAttemptIds = [...new Set([...stoppedAttemptIds, ...partialSendingIds])];
+      let turnNum = null;
+      try { turnNum = groupchat.getOrchestrator(getHubDataDir(), meetingId).state.currentTurn || null; } catch {}
+      try {
+        emitGroupChat('groupchat-turn-interrupted', {
+          meetingId,
+          turnNum,
+          partial: true,
+          stopped: [...stopped],
+          stoppedAttemptIds: mergedStoppedAttemptIds,
+          signaled,
+          reason,
+        });
+      } catch (e) { warn('[groupchat] partial interrupt emit threw:', e && e.message); }
+      return {
+        ok: true,
+        partial: true,
+        stopped: [...stopped],
+        stoppedAttemptIds: mergedStoppedAttemptIds,
+        signaled,
+        turnNum,
+        ...(awaitingStopConfirm.size ? { awaitingStopConfirm: [...awaitingStopConfirm] } : {}),
+      };
+    }
     if (scope) return { ok: true, stopped: [...stopped], stoppedAttemptIds, signaled };
 
     // 有轮正卡在 sendToPty（watcher 还没建）时不要抢着收 idle：那一轮马上会在
@@ -2347,12 +2426,78 @@ function createGroupChatDispatcher(deps) {
         }
       }
     }
-    const orch = meeting?.groupChat && (hasCard || args.retryRoomMessageId || groupChatTurnQueue.has(key))
+    const dispatchIntent = args.dispatchIntent === 'queue' || args.dispatchIntent === 'interrupt'
+      ? args.dispatchIntent
+      : null;
+    const activeWatcherSids = [...new Set(matchingActiveWatchers(w => w.meetingId === meetingId).map(w => w.sid))];
+    const activeSendingSids = [];
+    if (meeting && Array.isArray(meeting.subSessions)) {
+      for (const [id, sending] of sendingAttempts) {
+        if (!meeting.subSessions.includes(sending.sid)) continue;
+        const attempt = sending.orch.getAttempt(id);
+        if (attempt && !isTerminalAttemptStatus(attempt.status)) activeSendingSids.push(sending.sid);
+      }
+    }
+    const relayPendingSids = relayPendingSidsByMeeting.get(key) || [];
+    const unfinishedSids = [...new Set([...activeWatcherSids, ...activeSendingSids, ...relayPendingSids])];
+    const hasActiveRun = (meetingInFlightTurns.get(key) || 0) > 0 || unfinishedSids.length > 0;
+    const interruptOrch = dispatchIntent === 'interrupt' && meeting?.groupChat && !args.silent && !retryTurn && !args.reuseTurnNum
       ? orchestratorFor(meetingId) : null;
+    const hasQueuedRoomMsg = !!interruptOrch?.state?.messages?.some(m => m.roomQueueStatus === 'queued');
+    let dispatchSeq = null;
+    let interruptedBeforeFollowUp = [];
+    if (dispatchIntent === 'interrupt' && interruptOrch && (hasActiveRun || hasQueuedRoomMsg)) {
+      // 先取消旧排队消息，防止已排队消息抢在「打断立刻发」前面执行（P0-1）。
+      try {
+        if (interruptOrch.finishRoomQueue('cancelled', null, '已改由新指令打断发送')) {
+          emitGroupChat('groupchat:room-state', { meetingId, revision: interruptOrch.state.revision });
+        }
+      } catch (e) {
+        warn('[groupchat] cancel queued room messages before redirect threw:', e && e.message);
+      }
+      meetingRedirectSeq.set(key, (meetingRedirectSeq.get(key) || 0) + 1);
+      // 单独推进 dispatchSeq（不走全员 supersedeActiveWatchersForMeeting），确保旧轮收尾带 superseded:true 不冲掉新轮思考态。
+      dispatchSeq = (meetingDispatchSeq.get(key) || 0) + 1;
+      meetingDispatchSeq.set(key, dispatchSeq);
+      meetingTerminalHandoffSeq.delete(key);
+      meetingHandoffSeq.delete(key);
+      const runningToStop = [...new Set([...activeWatcherSids, ...activeSendingSids])];
+      if (runningToStop.length) {
+        try {
+          interruptMeetingTurn(meetingId, {
+            onlySids: runningToStop,
+            reason: 'user_interrupt_redirect',
+            cancelQueued: false,
+          });
+        } catch (e) {
+          warn('[groupchat] partial interrupt before redirect threw:', e && e.message);
+        }
+      }
+      interruptedBeforeFollowUp = unfinishedSids;
+      // #3608：未显式 @ 成员时，默认只对刚被打断的未完成成员发送新指令，不重复打扰已答完好内容的成员。
+      if (args.onlyInterruptedIfNoMention !== false && unfinishedSids.length > 0) {
+        const routeRoster = groupRosterWithDormant(meeting);
+        const mentioned = parseGroupTargets(args.userInput || '', routeRoster, meeting.participants, true);
+        const hasExplicitMention = mentioned.mentions.length > 0;
+        const followUpSids = resolveInterruptFollowUpSids({
+          interruptedSids: unfinishedSids,
+          selectedSids: args.recipientSids !== undefined ? args.recipientSids : require('../../core/groupchat-recipients').selectedSids(meeting),
+          mentionedSids: (mentioned.targets || []).map(m => m.sid),
+          hasExplicitMention,
+          onlyInterruptedIfNoMention: true,
+        });
+        if (followUpSids.length) args = { ...args, recipientSids: followUpSids };
+      }
+    }
+
+    const orch = meeting?.groupChat && (hasCard || args.retryRoomMessageId || groupChatTurnQueue.has(key) || (dispatchIntent === 'queue' && hasActiveRun))
+      ? orchestratorFor(meetingId) : null;
+    const forceRoomQueue = dispatchIntent === 'queue' && hasActiveRun;
     const serialRoom = !!orch && !args.silent && !args.reuseTurnNum && !args.workflowRun && !args.fileHandoff
+      && dispatchIntent !== 'interrupt'
       && args.appendUserMessage !== false
       && (args.displayUserInput === undefined || args.displayUserInput === args.userInput)
-      && (args.retryRoomMessageId || (usesRoomQueue(meeting)
+      && (args.retryRoomMessageId || forceRoomQueue || (usesRoomQueue(meeting)
         && (hasCard || orch.state.messages.some(message => message.roomQueueStatus === 'queued'))));
     let queuedMessage = null;
     if (serialRoom) {
@@ -2369,7 +2514,8 @@ function createGroupChatDispatcher(deps) {
     // 真实用户发送（非 silent 内部编排）进来时，先抢占结算上一轮没答完的 AI，再排队 ——
     //   这样上一轮立刻收尾、本轮几乎零延迟开跑。dispatchSeq 供 runGroupChatTurn 判断
     //   自己完成时是否已被更新的轮抢占（决定给前端的 superseded flag）。
-    let dispatchSeq = null;
+    //   当 dispatchIntent === 'queue' 时明确要求安全排队不打断当前轮，跳过抢占结算；
+    //   当 dispatchIntent === 'interrupt' 时上面已对未完成成员做过精准局部打断，不再全员 supersede。
     if (retryTurn) {
       const meeting = meetingManager.getMeeting(meetingId);
       if (meeting) {
@@ -2378,7 +2524,7 @@ function createGroupChatDispatcher(deps) {
           .filter(member => memberIds.has(member.memberId)).map(member => member.sid));
         if (sids.size) supersedeActiveWatchersForMeeting(meetingId, false, { sids, turnNum: retryTurn });
       }
-    } else if (!args.silent && !serialRoom) {
+    } else if (!args.silent && !serialRoom && dispatchIntent !== 'queue' && dispatchIntent !== 'interrupt') {
       dispatchSeq = (meetingDispatchSeq.get(key) || 0) + 1;
       meetingDispatchSeq.set(key, dispatchSeq);
       meetingTerminalHandoffSeq.delete(key);
@@ -2388,10 +2534,18 @@ function createGroupChatDispatcher(deps) {
       if(fileHandoff)meetingHandoffSeq.set(key,dispatchSeq);else meetingHandoffSeq.delete(key);
       try { supersedeActiveWatchersForMeeting(meetingId, fileHandoff); }
       catch (e) { warn('[groupchat] preempt supersede threw:', e && e.message); }
+    } else if (!args.silent && !serialRoom && dispatchIntent === 'interrupt' && dispatchSeq == null) {
+      dispatchSeq = (meetingDispatchSeq.get(key) || 0) + 1;
+      meetingDispatchSeq.set(key, dispatchSeq);
+      meetingTerminalHandoffSeq.delete(key);
+      meetingHandoffSeq.delete(key);
     }
     const previous = groupChatTurnQueue.get(key) || Promise.resolve();
     const task = previous.catch(() => {}).then(async () => {
-      if (!queuedMessage) return runGroupChatTurn(meetingId, { ...args, _dispatchSeq: dispatchSeq });
+      if (!queuedMessage) {
+        const res = await runGroupChatTurn(meetingId, { ...args, _dispatchSeq: dispatchSeq });
+        return interruptedBeforeFollowUp.length ? { ...res, interruptedSids: interruptedBeforeFollowUp } : res;
+      }
       const stillQueued = () => queuedMessage.roomQueueStatus === 'queued'
         && orch.roomQueueMessage(queuedMessage.id) === queuedMessage;
       if (!stillQueued()) return { status: 'cancelled', persisted: true };
@@ -2493,6 +2647,9 @@ function createGroupChatDispatcher(deps) {
     onBackgroundWait,
     onBackgroundLate,
     squadRunKey,
+    replyMode,
+    relayOrder,
+    dutyHatOrder,
   } = {}) {
     if (shouldDispatch && !shouldDispatch()) return { status: 'error', cancelledBeforeDispatch: true, reason: '文件进度已变化或用户已停止', turnNum: null };
     const turnStartedAt = Date.now();
@@ -2514,6 +2671,10 @@ function createGroupChatDispatcher(deps) {
       const interruptKey = String(meetingId || '');
       const interruptSeqAtStart = meetingInterruptSeq.get(interruptKey) || 0;
       const interruptedSinceStart = () => (meetingInterruptSeq.get(interruptKey) || 0) !== interruptSeqAtStart;
+      const redirectSeqAtStart = meetingRedirectSeq.get(interruptKey) || 0;
+      const redirectedSinceStart = () => (meetingRedirectSeq.get(interruptKey) || 0) !== redirectSeqAtStart;
+      const isAttemptCancelled = (t) => !!(t && t.attemptId && cancelledAttemptIds.has(t.attemptId));
+      const isTargetStopped = (t) => interruptedSinceStart() || redirectedSinceStart() || isAttemptCancelled(t);
       // 按电脑配置分档（2026-12-03）：这轮目标里有被休眠的成员时先唤醒；全都发不出去就如实返回原因；唤醒期间用户点了停止就不再派发。
       if (typeof prepareTurnTargets === 'function') {
         let woken = null;
@@ -2535,11 +2696,11 @@ function createGroupChatDispatcher(deps) {
             const mentionOverride = recipientSids !== undefined && !silent && !workflowRun && !meeting.orchestration?.enabled
               && !meeting.serialWorkflow?.enabled && !DevFile.enabled(meeting) && !DevDiscuss.isDiscussing(meeting);
             woken = await prepareTurnTargets(meeting, { targetMemberIds, recipientSids, userInput, silent, mentionOverride,
-              restartCardSids, awakeMembers, isInterrupted: interruptedSinceStart });
+              restartCardSids, awakeMembers, isInterrupted: () => interruptedSinceStart() || redirectedSinceStart() });
           } finally { if (wakingQueued) markRoomQueueWaking(meetingId, _roomQueueMessageId, false); }
         } catch (error) { warn('[groupchat] wake dormant members failed:', error && error.message); }
         if (woken && woken.abort) return { status: 'error', reason: woken.reason, wakeFailed: true, turnNum: null };
-        if (woken && (woken.interrupted || interruptedSinceStart())) return { status: 'error', cancelledBeforeDispatch: true, reason: '已停止本轮', turnNum: null };
+        if ((woken && woken.interrupted) || interruptedSinceStart() || redirectedSinceStart()) return { status: 'error', cancelledBeforeDispatch: true, reason: '已停止本轮', turnNum: null };
       }
       const members = groupMembersForMeeting(meeting);
       if (members.length === 0) return { status: 'no_subs', reason: '当前没有在线成员，消息未发出。请唤醒成员后重发。', turnNum: null };
@@ -2792,7 +2953,15 @@ function createGroupChatDispatcher(deps) {
       // 已休眠的成员不在内存里，要按会话记录补进来（#3079 审查：否则休眠成员被报「已离开」，和小队名单矛盾）。
       const roster = groupRosterWithDormant(meeting)
         .map(m => ({ sid: m.sid, name: m.displayName, kind: m.kind, model: m.model }));
-      const targets = targetMembers.map(member => {
+      const effectiveReplyMode = normalizeReplyMode(replyMode || meeting.replyMode);
+      const useRelay = effectiveReplyMode === REPLY_MODE_RELAY
+        && !silent && !workflowRun && !_detachedSid && !isReusedTurn
+        && targetMembers.length > 1;
+      const buildTargetSpec = (member, relayInfo = null) => {
+        const curDeliveredIdx = relayInfo ? Math.max(deliveredIdx, orch.state.messages.length - 1) : deliveredIdx;
+        const curDeliveredSeq = relayInfo
+          ? orch.state.messages.reduce((max, m) => Number.isInteger(m && m.seq) && m.seq > max ? m.seq : max, deliveredSeq)
+          : deliveredSeq;
         const systemPromptText = groupchat.buildSystemPromptText(member.displayName, meeting.scene, {
           kind: member.kind,
           sceneHint: meeting.sceneHint, dataDir: getHubDataDir(),
@@ -2820,22 +2989,43 @@ function createGroupChatDispatcher(deps) {
         // 失败就继续挂着待确认，不提前标、也不盲目重发。
         const pendingSupplements = orch.pendingUserSupplementsFor(member.sid);
         const supplementBlock = pendingSupplements.length ? orch.buildUserSupplementBlock(member.sid) : '';
+        let relayBlock = '';
+        if (relayInfo) {
+          const allPriors = Array.isArray(relayInfo.priorReplies) ? relayInfo.priorReplies : [];
+          const priorForBlock = allPriors.filter(item => !item.text || !basePrompt.includes(item.text.slice(0, 80)));
+          if (priorForBlock.length > 0 || relayInfo.stepIndex === 0 || allPriors.length === 0) {
+            relayBlock = buildRelayPromptSection({
+              stepIndex: relayInfo.stepIndex,
+              totalSteps: relayInfo.totalSteps,
+              priorReplies: priorForBlock,
+              remainingMembers: relayInfo.remainingMembers,
+            });
+          } else {
+            const doneNames = allPriors.map(p => p.speaker || p.memberId).filter(Boolean);
+            const nextNames = (relayInfo.remainingMembers || []).map(m => m.displayName || m.memberId).filter(Boolean);
+            relayBlock = [
+              `## 本轮按序接力（第 ${relayInfo.stepIndex + 1}/${relayInfo.totalSteps} 位发言）`,
+              `前序成员（${doneNames.join(' → ')}）的本轮回答已包含在上方「新增发言」中；请在此基础上衔接、核验、补充或推进结论，避免重复前序已说透的内容。`,
+              ...(nextNames.length ? [`你发言完成后，后续成员（${nextNames.join(' → ')}）将继续接力。`] : []),
+            ].join('\n');
+          }
+        }
+        const promptParts = [basePrompt, relayBlock, supplementBlock].filter(Boolean);
         return {
           sid: member.sid,
           kind: member.kind,
           label: member.displayName,
           member,
-          deliveredIdx,
-          deliveredSeq,
+          deliveredIdx: curDeliveredIdx,
+          deliveredSeq: curDeliveredSeq,
           supplementSeqs: pendingSupplements.map(item => item.seq),
           fileProtocolKey: needsFileProtocol ? fileProtocolKey : null,
           runId,
-          prompt: supplementBlock ? `${basePrompt}\n\n${supplementBlock}` : basePrompt,
+          ...(relayInfo ? { relayStep: relayInfo.stepIndex + 1, relayTotal: relayInfo.totalSteps } : {}),
+          prompt: promptParts.join('\n\n'),
         };
-      });
-
-      const answerFiles = !silent && GroupAnswers.enabled(meeting);
-      for (const t of targets) {
+      };
+      const registerTargetAttempt = (t) => {
         cancelPatchListenersForSid(t.sid);
         try {
           const receipt = orch.recordTurnPrompt(turnNum, t.sid, t.prompt, {
@@ -2861,6 +3051,12 @@ function createGroupChatDispatcher(deps) {
           if (_roomQueueMessageId || _detachedSid) t.recordError = e;
           warn('[groupchat] recordTurnPrompt threw:', e && e.message);
         }
+      };
+
+      const targets = useRelay ? [] : targetMembers.map(member => buildTargetSpec(member));
+      const answerFiles = !silent && GroupAnswers.enabled(meeting);
+      if (!useRelay) {
+        for (const t of targets) registerTargetAttempt(t);
       }
 
       const sentTargets = [];
@@ -2945,12 +3141,16 @@ function createGroupChatDispatcher(deps) {
         watch.catch(() => {});
         sentTargets.push(t);
         watched.push({ target: t, watch });
-        // 发送阶段里被停止 / 被下一问抢占时，这位成员的监听才刚建好：当场补结算，
+        // 发送阶段里被停止 / 局部打断 / 被下一问抢占时，这位成员的监听才刚建好：当场补结算，
         //   不等别的成员（可能还在等终端就绪）发完。
         if (silent) return true;
-        if (interruptedSinceStart()) {
-          try { interruptMeetingTurn(meetingId, { reason: 'user_interrupt_during_send', attemptIds: new Set(t.attemptId ? [t.attemptId] : bindingIds) }); }
-          catch (e) { warn('[groupchat] late interrupt settle threw:', e && e.message); }
+        if (isTargetStopped(t)) {
+          try {
+            interruptMeetingTurn(meetingId, {
+              reason: redirectedSinceStart() ? 'user_interrupt_redirect' : 'user_interrupt_during_send',
+              attemptIds: new Set(t.attemptId ? [t.attemptId] : bindingIds),
+            });
+          } catch (e) { warn('[groupchat] late interrupt settle threw:', e && e.message); }
           return false;
         }
         if (_dispatchSeq != null && meetingDispatchSeq.get(interruptKey) !== _dispatchSeq) {
@@ -2960,7 +3160,7 @@ function createGroupChatDispatcher(deps) {
         }
         return true;
       };
-      emitTurnTargets(targets);
+      if (!useRelay) emitTurnTargets(targets);
       const sendFailures = [];
       const sendTarget = async (t) => {
         let kimiMark = null;
@@ -2982,13 +3182,15 @@ function createGroupChatDispatcher(deps) {
           clearPtyWait(t.sid);
           let sendSettled = false;
           kimiMark = markKimiSending(t);
-          let sendResult = await groupChatWatcher.sendToPty(t.sid, t.prompt, t.kind, {
+          let sendResult = isTargetStopped(t)
+            ? { ok: false, notSent: true, stopped: true, reason: 'stopped_before_send' }
+            : await groupChatWatcher.sendToPty(t.sid, t.prompt, t.kind, {
             clientSubmissionId: t.attemptId, workflowMessageId: workflowRun?.kind === 'orchestration' ? workflowRun.runId : undefined, metadata: { attemptId: t.attemptId, runId, meetingId, turnNum },
             ...(answerFiles && t.attemptId ? { groupAnswer: { meetingId, turnNum, runId, attemptId: t.attemptId,
               memberId: t.member?.memberId || t.sid, speaker: t.label, workflowRun,
               squadReply: dispatchMode === 'squad' && appendUserMessage === false
                 && (workflowRun?.kind === 'squad' || workflowRun?.kind === 'squad-notice') } } : {}),
-            shouldSubmit:()=>!interruptedSinceStart() && (!shouldDispatch || shouldDispatch()) && !!meetingManager.getMeeting(meetingId)?.subSessions?.includes(t.sid),
+            shouldSubmit: () => !isTargetStopped(t) && (!shouldDispatch || shouldDispatch()) && !!meetingManager.getMeeting(meetingId)?.subSessions?.includes(t.sid),
             submissionSignal: _memberRetry?.abort.signal,
             // Claude 成员上一轮后台退出、正在等控制器换代重连（core/group-chat-watcher.js）：卡片写「正在恢复 Claude 后台…」。
             onModelConfirmationWait: () => {
@@ -3002,7 +3204,7 @@ function createGroupChatDispatcher(deps) {
             // 终端还没出输入框（冷启动）：卡片写「正在等 <成员> 的终端就绪，出现输入框后自动发出（已用 N 秒）」；就绪发出后回到发送中。
             onWaitingReady: ({ startedAt } = {}) => {
               // 发送已经结束、本轮已停或已被回退撤掉：迟到的提示不再改卡片。
-              if (sendSettled || !t.attemptId || interruptedSinceStart() || orch.isRetiredRun(runId)) return;
+              if (sendSettled || !t.attemptId || isTargetStopped(t) || orch.isRetiredRun(runId)) return;
               t.waitingReady = true;
               const a = orch.updateAttempt(t.attemptId, { status: 'recovering', reason: 'cli_starting', waitingReadySince: Number(startedAt) || Date.now() }, 'attempt_waiting_cli_ready');
               if (!silent) publishAttempt(meetingId, orch, a);
@@ -3115,7 +3317,7 @@ function createGroupChatDispatcher(deps) {
             // 只认这一轮确实被停了（整房停止，或工作流 / 小队停止让 shouldDispatch 变假）：sendToPty 的 stopped 也会来自
             // 等模型确认被撤、会话执行身份变了，那是「没发出」不是用户停止，要按失败结算、给重新发送（负责人 #798，unit-session-model-continue）。
             const stoppedBeforeSend = sendResult?.notSent === true
-              && (interruptedSinceStart() || (sendResult.stopped === true && !!shouldDispatch && !shouldDispatch()));
+              && (isTargetStopped(t) || (sendResult.stopped === true && !!shouldDispatch && !shouldDispatch()));
             const failed = projectNativeOutcome({
               sid: t.sid,
               label: t.label,
@@ -3146,7 +3348,7 @@ function createGroupChatDispatcher(deps) {
           if (_memberRetry?.recovered) return;
           // 用户点了停止、这一条在投出去之前被取消（真机 S5：成员冷启动时停止）：按「已停止（这条没发出）」结算，不当成出错。
           // 成员卡片上点停止取消了这次启动（startCancelled，main 的「启动中可停止」）：同样是用户停的、成员没收到，和整房停止一套结算。
-          const stoppedBeforeSend = e?.notSent === true && (interruptedSinceStart() || e.startCancelled === true);
+          const stoppedBeforeSend = e?.notSent === true && (isTargetStopped(t) || e.startCancelled === true);
           try { orch.setSendStatus(turnNum, t.sid, 'send_exception', { reason: e && e.message, attemptId: t.attemptId }); }
           catch (receiptError) { warn('[groupchat] persist send exception receipt failed:', receiptError && receiptError.message); }
           const failed = projectNativeOutcome({
@@ -3179,8 +3381,8 @@ function createGroupChatDispatcher(deps) {
       // 排队期间用户又发了新一条：旧的这条不再发给它，按「被新消息替换」结算，免得旧一轮把下一轮拖住。
       const replacedByNewer = () => !silent && _dispatchSeq != null && meetingDispatchSeq.get(interruptKey) !== _dispatchSeq;
       const sendWhenIdle = async (t) => {
-        await waitSerialMemberIdle(t.sid, t.kind, () => interruptedSinceStart() || replacedByNewer() || (!!shouldDispatch && !shouldDispatch()), turnTimeoutMs);
-        if (!interruptedSinceStart() && replacedByNewer()) {
+        await waitSerialMemberIdle(t.sid, t.kind, () => isTargetStopped(t) || replacedByNewer() || (!!shouldDispatch && !shouldDispatch()), turnTimeoutMs);
+        if (!isTargetStopped(t) && replacedByNewer()) {
           const replaced = projectNativeOutcome({ sid: t.sid, label: t.label, status: 'superseded', text: '', reason: 'superseded_before_send',
             deliveredIdx: t.deliveredIdx, deliveredSeq: t.deliveredSeq, promptDelivered: false, runId, attemptId: t.attemptId, sourcePrompt: t.prompt }, t);
           sendFailedTargets.add(t);
@@ -3207,7 +3409,121 @@ function createGroupChatDispatcher(deps) {
         }
         await sendTarget(t);
       };
-      await Promise.all(targets.map(t => (serialMemberBusy(t.sid, t.kind) ? sendWhenIdle(t) : sendTarget(t))));
+      if (!useRelay) {
+        await Promise.all(targets.map(t => (serialMemberBusy(t.sid, t.kind) ? sendWhenIdle(t) : sendTarget(t))));
+      } else {
+        // 按序接力（#3615）：按顺序依次派发，每完成一位立即落盘并把前序结论传给下一位；
+        // 中途用户点停止或「打断未完成立刻改方向」时，已答完的回复完整保留，尚未轮到的成员记为已停止。
+        const explicitMentionOrder = !explicitTargetIds.length && Array.isArray(routed.mentions)
+          && routed.mentions.length > 1 && !routed.mentions.includes('all');
+        const orderedMembers = resolveRelayTargets({
+          targetMembers,
+          relayOrder: relayOrder || meeting.relayOrder,
+          dutyHatOrder,
+          explicitMentionOrder,
+        });
+        const priorReplies = [];
+        try {
+          for (let stepIdx = 0; stepIdx < orderedMembers.length; stepIdx += 1) {
+            relayPendingSidsByMeeting.set(inFlightKey, orderedMembers.slice(stepIdx).map(m => m.sid));
+            if (interruptedSinceStart() || replacedByNewer() || redirectedSinceStart() || (shouldDispatch && !shouldDispatch())) {
+              for (let restIdx = stepIdx; restIdx < orderedMembers.length; restIdx += 1) {
+                const skipped = orderedMembers[restIdx];
+                const stoppedOutcome = {
+                  sid: skipped.sid,
+                  label: skipped.displayName,
+                  status: 'interrupted',
+                  text: '',
+                  reason: 'stopped_before_send',
+                  deliveredIdx,
+                  deliveredSeq,
+                  promptDelivered: false,
+                  runId,
+                };
+                sendFailures.push(stoppedOutcome);
+                persistImmediateOutcome(stoppedOutcome);
+                emitGroupChat('groupchat-partial-update', {
+                  meetingId, turnNum, runId, mode: 'group',
+                  relayStep: restIdx + 1, relayTotal: orderedMembers.length,
+                  ...stoppedOutcome,
+                });
+              }
+              break;
+            }
+            const member = orderedMembers[stepIdx];
+            const t = buildTargetSpec(member, {
+              stepIndex: stepIdx,
+              totalSteps: orderedMembers.length,
+              priorReplies,
+              remainingMembers: orderedMembers.slice(stepIdx + 1),
+            });
+            targets.push(t);
+            registerTargetAttempt(t);
+            emitTurnTargets([t]);
+            const watchedBefore = watched.length;
+            await (serialMemberBusy(t.sid, t.kind) ? sendWhenIdle(t) : sendTarget(t));
+            if (watched.length > watchedBefore) {
+              const stepWatch = watched[watched.length - 1];
+              let stepOutcome;
+              try {
+                stepOutcome = await stepWatch.watch;
+              } catch (err) {
+                stepOutcome = {
+                  sid: t.sid,
+                  label: t.label,
+                  status: 'errored',
+                  text: '',
+                  reason: err?.message || 'Promise rejected',
+                };
+              }
+              const mergedOutcome = {
+                ...stepOutcome,
+                deliveredIdx: t.deliveredIdx,
+                deliveredSeq: t.deliveredSeq,
+                runId: stepOutcome?.runId || runId,
+                attemptId: stepOutcome?.attemptId || t.attemptId,
+                providerTurnId: stepOutcome?.providerTurnId || t.providerTurnId || null,
+              };
+              persistImmediateOutcome(mergedOutcome);
+              if (mergedOutcome.status === 'completed' && typeof mergedOutcome.text === 'string' && mergedOutcome.text.trim()) {
+                priorReplies.push({
+                  step: stepIdx + 1,
+                  memberId: member.memberId,
+                  speaker: member.displayName,
+                  sid: member.sid,
+                  text: mergedOutcome.text.trim(),
+                });
+              }
+            }
+            if (interruptedSinceStart() || replacedByNewer() || redirectedSinceStart() || (shouldDispatch && !shouldDispatch())) {
+              for (let restIdx = stepIdx + 1; restIdx < orderedMembers.length; restIdx += 1) {
+                const skipped = orderedMembers[restIdx];
+                const stoppedOutcome = {
+                  sid: skipped.sid,
+                  label: skipped.displayName,
+                  status: 'interrupted',
+                  text: '',
+                  reason: 'stopped_before_send',
+                  deliveredIdx,
+                  deliveredSeq,
+                  promptDelivered: false,
+                  runId,
+                };
+                sendFailures.push(stoppedOutcome);
+                persistImmediateOutcome(stoppedOutcome);
+                emitGroupChat('groupchat-partial-update', {
+                  meetingId, turnNum, runId, mode: 'group',
+                  relayStep: restIdx + 1, relayTotal: orderedMembers.length,
+                  ...stoppedOutcome,
+                });
+              }
+              break;
+            }
+          }
+        } finally {
+          relayPendingSidsByMeeting.delete(inFlightKey);
+        }
+      }
 
       if (_memberRetry?.recovered) return;
       if (sentTargets.length === 0) {
@@ -3229,7 +3545,9 @@ function createGroupChatDispatcher(deps) {
           // 这一轮已被「回退上一轮」撤掉（强制结束后发送才失败回来）：不再广播完成，免得界面把它画回来。
           if (turnRecord0 && turnRecord0.discarded) return { status: 'discarded', turnNum, results: immediateFailures };
           const meta0 = (turnRecord0 && turnRecord0.meta) || { dispatchMode: 'group' };
-          emitGroupChat('groupchat-turn-complete', { meetingId, turnNum, runId, mode: 'group', results: immediateFailures, meta: meta0, superseded: false, completedAt: Date.now() });
+          const wasSuperseded0 = redirectedSinceStart();
+          const wasInterrupted0 = interruptedSinceStart() || immediateFailures.some(r => r && r.status === 'interrupted');
+          emitGroupChat('groupchat-turn-complete', { meetingId, turnNum, runId, mode: 'group', results: immediateFailures, meta: meta0, superseded: wasSuperseded0, interrupted: wasInterrupted0, completedAt: Date.now() });
           notifyGroupChatComplete({
             meetingId,
             turnNum,
@@ -3237,10 +3555,10 @@ function createGroupChatDispatcher(deps) {
             results: immediateFailures,
             meta: meta0,
             durationMs: Date.now() - turnStartedAt,
-            superseded: false,
-            interrupted: false,
+            superseded: wasSuperseded0,
+            interrupted: wasInterrupted0,
           }, meeting);
-          return { status: 'completed', turnNum, results: immediateFailures, meta: meta0 };
+          return { status: 'completed', turnNum, results: immediateFailures, meta: meta0, superseded: wasSuperseded0, interrupted: wasInterrupted0 };
         }
         if (isReusedTurn) orch.clearTurnInProgress(turnNum, runId);
         else orch.rollbackTurn(turnNum, runId);
@@ -3255,11 +3573,24 @@ function createGroupChatDispatcher(deps) {
 
       const settledPromise = Promise.allSettled(watched.map(w => w.watch));
 
-      // send 期间被中断：watcher 刚同步注册完，立刻补一次结算，否则本轮会开始
+      // send 期间被中断 / 局部打断：watcher 刚同步注册完，立刻补一次结算，否则本轮会开始
       //   等一个已经被用户叫停的回答，卡片永久停在"思考中"。
-      if (!silent && interruptedSinceStart()) {
-        try { interruptMeetingTurn(meetingId, { reason: 'user_interrupt_during_send', attemptIds: new Set(bindingIds) }); }
-        catch (e) { warn('[groupchat] late interrupt settle threw:', e && e.message); }
+      const cancelledIdsInTurn = bindingIds.filter(id => cancelledAttemptIds.has(id));
+      if (!silent && (interruptedSinceStart() || redirectedSinceStart())) {
+        const settleIds = redirectedSinceStart() && cancelledIdsInTurn.length ? new Set(cancelledIdsInTurn) : new Set(bindingIds);
+        try {
+          interruptMeetingTurn(meetingId, {
+            reason: redirectedSinceStart() ? 'user_interrupt_redirect' : 'user_interrupt_during_send',
+            attemptIds: settleIds,
+          });
+        } catch (e) { warn('[groupchat] late interrupt settle threw:', e && e.message); }
+      } else if (!silent && cancelledIdsInTurn.length > 0) {
+        try {
+          interruptMeetingTurn(meetingId, {
+            reason: 'user_interrupt_during_send',
+            attemptIds: new Set(cancelledIdsInTurn),
+          });
+        } catch (e) { warn('[groupchat] late partial interrupt settle threw:', e && e.message); }
       } else if (!silent && _dispatchSeq != null && meetingDispatchSeq.get(interruptKey) !== _dispatchSeq) {
         // send 期间被下一问抢占（2026-07-29 maintainer）：dispatchGroupChatTurn 里的抢占发生在
         //   「本轮还在 sendToPty、activeWatchers 还是空」的窗口时会落空，新一问就要被串行
@@ -3311,8 +3642,9 @@ function createGroupChatDispatcher(deps) {
       // 交付流末阶段交接（handoffMeetingTurn）也会推进派发序号，但那不是用户发了新一轮：不算被抢占，
       // 否则前端会丢掉这次收尾，卡片一直停在「思考中…」（#1593 P0-2）。
       const _latestSeq = meetingDispatchSeq.get(String(meetingId || ''));
-      const wasSuperseded = !preservedCardTurn && _dispatchSeq != null && _latestSeq !== _dispatchSeq
-        && meetingTerminalHandoffSeq.get(String(meetingId || '')) !== _latestSeq;
+      const wasSuperseded = redirectedSinceStart()
+        || (!preservedCardTurn && _dispatchSeq != null && _latestSeq !== _dispatchSeq
+          && meetingTerminalHandoffSeq.get(String(meetingId || '')) !== _latestSeq);
       // 用户中断判定：本轮任一成员被叫停即视为整轮被中断。串行工作流 / 循环引擎靠
       //   这个返回值决定「不要继续往下一步跑」——否则下一步会拿着空结果继续编排。
       const wasInterrupted = interruptedSinceStart()
@@ -3336,8 +3668,12 @@ function createGroupChatDispatcher(deps) {
       return { status: 'completed', turnNum, runId, results, meta, superseded: wasSuperseded, interrupted: wasInterrupted };
     } finally {
       if (detachedRunId) detachedRuns.delete(detachedRunId);
+      relayPendingSidsByMeeting.delete(inFlightKey);
       for (const reservation of reservations.values()) reservation.release();
-      for (const id of bindingIds) sendingAttempts.delete(id);
+      for (const id of bindingIds) {
+        sendingAttempts.delete(id);
+        cancelledAttemptIds.delete(id);
+      }
       if (!silent) {
         const left = (meetingInFlightTurns.get(inFlightKey) || 1) - 1;
         if (left > 0) meetingInFlightTurns.set(inFlightKey, left);

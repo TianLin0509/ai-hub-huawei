@@ -38,6 +38,7 @@ const ACTIONS = [
 
 const TARGETS = [
   ['general','cfg-rail-mode','左侧功能栏',['精简侧栏','完整侧栏','6 大类','左侧功能归成 6 类','侧边栏','精简导航'],'在精简侧栏（默认）、完整侧栏和 6 大类分组之间单选切换。'],
+  ['general','cfg-module-visibility','左侧栏模块显示',['模块显隐','隐藏模块','自定义侧栏','精简界面','模块开关'],'默认全部开启；可按需隐藏自己不用的左侧栏入口，随时恢复。'],
   ['general','cfg-home-layout','首页样式',['首页布局','主页布局','主页样式']],
   ['general','cfg-ui-language','界面语言',['中文','英文','language']],
   ['general','cfg-codeagent-quota-placement','号池额度栏位置',['剩余额度']],
@@ -53,6 +54,7 @@ const TARGETS = [
   ['display','cfg-session-details-usage','会话目录显示 Token 用量'],
   ['display','cfg-skill-market','使用新版技能与 MCP 市场',['技能市场','MCP 市场','旧版市场'],'开启后可按工具筛选技能和 MCP，关闭后切回旧版市场。'],
   ['display','cfg-roundtable-gate','AI 圆桌自动放行公司网络确认页',['放行','接受风险','公司网络拦截','圆桌打不开'],'圆桌里的 AI 网页被公司网络拦下时自动点确认，最多 3 次。'],
+  ['display','cfg-auto-archive','会话自动归档',['自动归档','一键归档','会话归档','关闭自动归档','归档设置'],'手动一键归档旧会话，或开启/关闭按时长自动归档（默认关闭）。'],
   ['files','cfg-workspace-root','新建会话默认工作目录',['工作目录','项目目录','会话目录']],
   ['files','cfg-work-file-root','Hub 工作文件根目录',['改到D盘','D盘','文件位置','C盘','换盘','存储','工作目录']],
   ['files','cfg-operations-restore-root','Checkpoint 恢复目录',['检查点']],
@@ -70,6 +72,7 @@ const TARGETS = [
   ['agents','cfg-feature-agents','功能使用的 Agent',['功能模型','助理模型']],
   ['resources','cfg-background-section','低开销模式',['省内存','卡顿','风扇','性能档位']],
   ['meeting','cfg-meeting-section','会议功能',['会议','会议 AI','本地转写','理解间隔','截图区域']],
+  ['help','cfg-tool-security-guide','工具选型与信息安全说明',['信息安全','安全说明','工具选型','三工具对比','CodeAgent DSH Claude'],'一屏对比 CodeAgent、DSH 与 Claude Code 强项，并说明本机直连的信息安全口径。'],
 ];
 function settingsIndex(items) {
   const indexed = new Map(TARGETS.map(t => ['#' + t[1], t]));

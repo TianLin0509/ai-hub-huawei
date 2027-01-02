@@ -115,6 +115,6 @@ test('launch flow wiring: open option presets the picker, submit captures it bef
   const pick = wc.indexOf('const plan = captureCreatePlan(workspace);'), create = wc.indexOf('session = await createSession(plan.kind'), attach = wc.indexOf('window.LaunchFolderPicker.attach(session, folderChoice');
   assert.ok(pick > 0 && create > pick && attach > create, 'choice captured before create, filed after');
   const r = read('renderer/renderer.js');
-  assert.match(r, /newSessionInFolder: folderId => window\.LaunchCenter\?\.open\('session', \{ sidebarFolderId: folderId \}\)/);
+  assert.match(r, /newSessionInFolder: \(folderId, workspace\) => window\.LaunchCenter\?\.open\('session', \{ sidebarFolderId: folderId, \.\.\.\(workspace\?\.path \? \{ workspace \} : \{\}\) \}\)/);
   assert.match(read('renderer/launch-f1.js'), /LaunchFolderPicker\?\.mount\(folderRow\.c, \{ row: folderRow\.r \}\)/);
 });

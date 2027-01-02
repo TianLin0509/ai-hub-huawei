@@ -138,9 +138,25 @@ function installLaunchF4Resume({ document, window, ipcRenderer, pastSessions, la
 
   const state = {
     load: 'idle', loadedAt: 0, loadStarted: 0, failed: '', partial: [], items: [], kind: 'all', query: '', folder: '', range: 'all', page: 1, selected: '',
-    busy: '', busyAt: 0, rowError: {}, ticker: null, token: 0, done: '', flash: '', flashTimer: null,
+    busy: '', busyAt: 0, rowError: {}, ticker: null, token: 0, done: '', flash: '', flashTimer: null, remoteMode: false,
   };
   const visible = () => menu.style.display !== 'none' && !panel.hidden;
+  let remoteView = null;
+  function ensureRemoteView() {
+    if (remoteView) return remoteView;
+    try {
+      const { createRemoteLinuxResumeView } = require('./remote-linux-resume.js');
+      remoteView = createRemoteLinuxResumeView({
+        document,
+        ipcRenderer,
+        relTime,
+        fullTime,
+        onBack: () => { state.remoteMode = false; paint(); },
+        onResumed: () => { state.remoteMode = false; remoteView?.close(); if (launchCenter && typeof launchCenter.close === 'function') launchCenter.close(); },
+      });
+    } catch { remoteView = null; }
+    return remoteView;
+  }
 
   function startTicker() {
     clearInterval(state.ticker);
@@ -228,7 +244,8 @@ function installLaunchF4Resume({ document, window, ipcRenderer, pastSessions, la
         : '';
 
       let body;
-      if (!v.listKinds) body = cliBody(state.kind);
+      if (state.remoteMode) body = '<div class="lc-f4-remote-slot" data-f4-remote-slot></div>';
+      else if (!v.listKinds) body = cliBody(state.kind);
       else body = listBody(v);
 
       root.innerHTML = `
@@ -237,7 +254,12 @@ function installLaunchF4Resume({ document, window, ipcRenderer, pastSessions, la
           <div class="lc-f34-list" role="listbox" aria-label="可恢复的类型">${leftRows}</div>
           <p class="lc-f34-tip">提示：Hub 侧栏里已休眠的会话直接点开就能唤醒；这里找回各 AI 留在电脑上的历史聊天记录。</p>
         </aside>
-        <div class="lc-f34-right">${quick}${state.flash ? `<div class="lc-f34-flash" role="status" data-f4-flash>${esc(state.flash)}</div>` : ''}${body}<div class="lc-f34-error-slot" data-f4-error-slot></div></div>`;
+        <div class="lc-f34-right">${state.remoteMode ? '' : quick}${state.flash ? `<div class="lc-f34-flash" role="status" data-f4-flash>${esc(state.flash)}</div>` : ''}${body}<div class="lc-f34-error-slot" data-f4-error-slot></div></div>`;
+      if (state.remoteMode) {
+        const remoteSlot = root.querySelector('[data-f4-remote-slot]');
+        const rv = ensureRemoteView();
+        if (remoteSlot && rv) { remoteSlot.append(rv.el); rv.open(); }
+      }
       const slot = root.querySelector('[data-f4-error-slot]');
       if (slot && errorEl) slot.append(errorEl);
       if (focusKey) {
@@ -253,7 +275,7 @@ function installLaunchF4Resume({ document, window, ipcRenderer, pastSessions, la
   function headHtml(title, sub, withRescan) {
     return `<div class="lc-f1-titlebar">
         <div class="lc-f1-title"><span class="lc-f34-logo lc-f34-logo-text lc-f34-logo-brand" aria-hidden="true">↺</span><div><h2>${esc(title)}</h2><small>${esc(sub)}</small></div></div>
-        ${withRescan ? `<button type="button" class="lc-f1-btn" data-f4-act="rescan" data-f4-key="rescan"${state.load === 'loading' ? ' disabled' : ''}>↻ 重新扫描</button>` : ''}
+        ${withRescan ? `<div class="lc-f4-head-actions"><button type="button" class="lc-f1-btn" data-f4-act="remote-linux" data-f4-key="remote-linux" title="通过本机 SSH 发现并恢复远程 Linux 主机上的会话">远程 Linux 恢复</button><button type="button" class="lc-f1-btn" data-f4-act="rescan" data-f4-key="rescan"${state.load === 'loading' ? ' disabled' : ''}>↻ 重新扫描</button></div>` : ''}
       </div>`;
   }
 
@@ -367,6 +389,7 @@ function installLaunchF4Resume({ document, window, ipcRenderer, pastSessions, la
     if (button && !button.disabled) button.click();
   }
   function primary() {
+    if (state.remoteMode) { remoteView?.resumeSelected?.(); return; }
     if (state.kind !== 'all' && !LISTABLE[state.kind]) { openCli(state.kind); return; }
     const it = selectedItem();
     if (it) void resume(it);
@@ -374,7 +397,7 @@ function installLaunchF4Resume({ document, window, ipcRenderer, pastSessions, la
 
   root.addEventListener('click', event => {
     const kind = event.target.closest('[data-f4-kind]');
-    if (kind) { state.kind = kind.dataset.f4Kind; state.page = 1; paint(); return; }
+    if (kind) { if (state.remoteMode) { state.remoteMode = false; remoteView?.close(); } state.kind = kind.dataset.f4Kind; state.page = 1; paint(); return; }
     const item = event.target.closest('[data-f4-item]');
     if (item) {
       if (state.selected === item.dataset.f4Item && event.detail >= 2) { primary(); return; }
@@ -387,7 +410,8 @@ function installLaunchF4Resume({ document, window, ipcRenderer, pastSessions, la
     const act = event.target.closest('[data-f4-act]');
     if (!act || act.disabled) return;
     const what = act.dataset.f4Act;
-    if (what === 'rescan') void load({ force: true });
+    if (what === 'remote-linux') { state.remoteMode = true; paint(); }
+    else if (what === 'rescan') void load({ force: true });
     else if (what === 'clear') { state.query = ''; state.folder = ''; state.range = 'all'; state.page = 1; paint(); }
     else if (what === 'resume') primary();
     else if (what === 'quick') { if (state.items[0]) void resume(state.items[0], 'quick'); }
@@ -431,12 +455,12 @@ function installLaunchF4Resume({ document, window, ipcRenderer, pastSessions, la
     // 左栏「Codex CLI」「Kimi Code」这类读不到列表的类型：右侧主按钮标着 Enter，按 Enter 就开它的选择器（审查 P1-5）。
     const kindBtn = event.target.closest && event.target.closest('[data-f4-kind]');
     if (kindBtn && event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.isComposing && kindBtn.dataset.f4Kind !== 'all' && !LISTABLE[kindBtn.dataset.f4Kind]) {
-      event.preventDefault(); state.kind = kindBtn.dataset.f4Kind; primary();
+      event.preventDefault(); if (state.remoteMode) { state.remoteMode = false; remoteView?.close(); } state.kind = kindBtn.dataset.f4Kind; primary();
     }
   });
   // Enter：焦点在面板本身、或停在顶栏「恢复会话」页签上（Alt+4 切过来后）时，就是右侧主按钮。
   menu.addEventListener('keydown', event => {
-    if (panel.hidden || event.key !== 'Enter' || event.shiftKey || event.altKey || event.isComposing) return;
+    if (panel.hidden || state.remoteMode || event.key !== 'Enter' || event.shiftKey || event.altKey || event.isComposing) return;
     const t = event.target;
     const onTab = t && t.closest && t.closest('[data-launch-intent]');
     if (event.ctrlKey || t === menu || t === root || t === panel || onTab) { event.preventDefault(); event.stopPropagation(); primary(); }
@@ -464,6 +488,7 @@ function installLaunchF4Resume({ document, window, ipcRenderer, pastSessions, la
   // 关掉启动中心只停计时器；在途的恢复由它自己的 finally 复位 busy，免得关了再开能重复点（审查 P2-1）。
   window.addEventListener('launch-center:closed', () => {
     clearInterval(state.ticker); state.ticker = null;
+    if (state.remoteMode) { state.remoteMode = false; remoteView?.close(); }
     if (!state.busy) state.rowError = {};
   });
   ipcRenderer?.on?.('codeagent-pool:changed', () => {

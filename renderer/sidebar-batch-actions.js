@@ -11,6 +11,7 @@
 function createSidebarBatchActions({ document: doc = globalThis.document, ipcRenderer, getSessions = () => new Map(), getMeetings = () => ({}),
   folderEntityKey = () => null, sidebarArchive = null, listEl = null,
   getSelected = () => [], selectMany = () => {}, clearSelection = () => {}, dropSelection = () => {},
+  isSelectMode = () => false, getVisibleIds = null,
   afterDeleted = () => {}, afterChange = () => {},
   confirm = async () => true, notify = () => {}, openTrash = () => {},
   teamUi = () => globalThis.window?.__teamUi || null, isBackground = () => false } = {}) {
@@ -141,15 +142,30 @@ function createSidebarBatchActions({ document: doc = globalThis.document, ipcRen
     ];
   }
 
-  // 底部操作条：有多选时出现，没有就隐藏（静态节点，不跑定时器）。
+  function visibleSelectableIds() {
+    if (typeof getVisibleIds === 'function') return getVisibleIds().filter(id => getSessions().has(id));
+    if (!listEl?.querySelectorAll) return [];
+    return [...listEl.querySelectorAll('.session-item[data-session-id]')]
+      .filter(r => visible(r) && !r.classList?.contains?.('resident-placeholder') && !r.closest?.('.sidebar-bg-section') && !r.closest?.('.sidebar-group-children'))
+      .map(r => r.dataset.sessionId);
+  }
+  function selectAllVisible(ids = getSelected()) {
+    const all = visibleSelectableIds();
+    const add = all.filter(id => !ids.includes(id));
+    if (add.length) selectMany(add);
+    return add.length;
+  }
+
+  // 底部操作条：有多选或进入多选模式时出现，没有就隐藏（静态节点，不跑定时器）。
   function mountBar(afterEl) {
     if (bar || !afterEl?.parentNode) return bar;
     bar = doc.createElement('div');
     bar.id = 'sidebar-batch-bar'; bar.className = 'sidebar-batch-bar'; bar.hidden = true;
     bar.setAttribute('role', 'toolbar'); bar.setAttribute('aria-label', '多选操作');
     bar.innerHTML = '<div class="sbb-head"><span class="sbb-count" role="status"></span>'
-      + '<button type="button" class="sbb-btn sbb-x" data-batch="clear" title="取消多选（Esc）" aria-label="取消多选">✕</button></div>'
+      + '<button type="button" class="sbb-btn sbb-x" data-batch="clear" title="退出多选（Esc）" aria-label="退出多选">✕</button></div>'
       + '<div class="sbb-acts"><button type="button" class="sbb-btn" data-batch="all" title="把这个目录里看得见的会话都选上">全选本目录</button>'
+      + '<button type="button" class="sbb-btn" data-batch="all-visible" title="选中当前列表里看得见的全部会话" hidden>全选</button>'
       + '<button type="button" class="sbb-btn" data-batch="archive" title="收进归档；再有来往会自动回到侧栏">归档</button>'
       + '<button type="button" class="sbb-btn danger" data-batch="delete" title="移到「最近删除」，30 天内可恢复">删除…</button></div>';
     afterEl.parentNode.insertBefore(bar, afterEl.nextSibling);
@@ -159,6 +175,7 @@ function createSidebarBatchActions({ document: doc = globalThis.document, ipcRen
       event.preventDefault();
       const ids = getSelected();
       if (act === 'all') selectAllInFolder(ids);
+      else if (act === 'all-visible') selectAllVisible(ids);
       else if (act === 'archive') void archiveMany(ids);
       else if (act === 'delete') void deleteMany(ids);
       else if (act === 'clear') clearSelection();
@@ -173,14 +190,23 @@ function createSidebarBatchActions({ document: doc = globalThis.document, ipcRen
   }
   function update(ids = getSelected()) {
     if (!bar || busy) return;
-    bar.hidden = !ids.length;
-    if (!ids.length) return;
-    bar.querySelector('.sbb-count').textContent = `已选 ${ids.length} 个会话`;
-    const more = folderPeers(ids[ids.length - 1]).some(id => !ids.includes(id));
-    bar.querySelector('[data-batch="all"]').hidden = !more;
+    const mode = !!isSelectMode();
+    bar.hidden = !ids.length && !mode;
+    if (bar.hidden) return;
+    bar.querySelector('.sbb-count').textContent = ids.length ? `已选 ${ids.length} 个会话` : '多选模式 · 点选会话';
+    const moreFolder = ids.length > 0 && folderPeers(ids[ids.length - 1]).some(id => !ids.includes(id));
+    const allBtn = bar.querySelector('[data-batch="all"]');
+    if (allBtn) allBtn.hidden = !moreFolder;
+    const allVisibleBtn = bar.querySelector('[data-batch="all-visible"]');
+    const moreVisible = !moreFolder && mode && visibleSelectableIds().some(id => !ids.includes(id));
+    if (allVisibleBtn) allVisibleBtn.hidden = !moreVisible;
+    const archiveBtn = bar.querySelector('[data-batch="archive"]');
+    const deleteBtn = bar.querySelector('[data-batch="delete"]');
+    if (archiveBtn) archiveBtn.disabled = !ids.length;
+    if (deleteBtn) deleteBtn.disabled = !ids.length;
   }
 
-  return { deleteMany, archiveMany, selectAllInFolder, menuItems, mountBar, update, isBusy: () => busy };
+  return { deleteMany, archiveMany, selectAllInFolder, selectAllVisible, menuItems, mountBar, update, isBusy: () => busy };
 }
 
 module.exports = { createSidebarBatchActions };

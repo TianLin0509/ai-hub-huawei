@@ -38,10 +38,15 @@ function detailsHtml(session, { escapeHtml, modelShort, showUsage = true }) {
   const usage = session.sessionUsage;
   const model = modelEffort(session, modelShort);
   const fallback = require('../core/claude-context-fallback');
-  const known = Number.isFinite(session.contextPct);
+  const metrics = require('../core/unified-model-pool').resolveSessionContextMetrics(session);
+  const known = Number.isFinite(metrics.percent);
   // 读不到占用时写「未知」并在悬停里说原因（Issue #45），不再只给一个没解释的「—」。
-  const ctx = known ? `${Math.round(session.contextPct)}%` : '未知';
-  const note = known ? fallback.contextSourceNote(session) : '';
+  const ctx = known ? `${Math.round(metrics.percent)}%` : '未知';
+  const note = known
+    ? (metrics.overridden
+      ? `自定义上下文上限 ${metrics.overrideWindow.toLocaleString()} tokens`
+      : fallback.contextSourceNote(session))
+    : '';
   const ctxTip = known ? `上下文占用 ${ctx}${note ? `（${note}）` : ''}` : fallback.contextUnknownReason(session);
   return '<div class="sl-details">'
     + (showUsage ? `<span class="sl-usage" data-usage-id="${escapeHtml(session.id)}" title="${escapeHtml(usageText(session))}">累计 ${compactCount(usage?.total)}/${compactCount(usage?.output)}${usage?.stale || usage?.partial ? ' *' : ''}</span>` : '')

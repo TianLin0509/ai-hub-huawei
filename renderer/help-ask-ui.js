@@ -227,6 +227,15 @@ function attachHelpAsk({ document: doc, ipcRenderer, openPath = p => doc.default
         guide.style.marginTop = '10px';
         intro.append(guide);
       }
+      // 工具选型与信息安全说明（#3289/#3606）：静态速查，秒开不消耗模型额度。
+      const toolGuide = btn('ha-link', '🛡️ 工具选型与信息安全说明', () => {
+        close();
+        try { require('./tool-selection-security-guide.js').openGuide({ document: doc, window: doc.defaultView, focus: 'tools' }); } catch {}
+      });
+      toolGuide.dataset.ha = 'tool-guide';
+      toolGuide.style.marginTop = '6px';
+      toolGuide.style.display = 'block';
+      intro.append(toolGuide);
       body.append(intro);
     }
     if (info && !info.engine) body.append(setupBox());

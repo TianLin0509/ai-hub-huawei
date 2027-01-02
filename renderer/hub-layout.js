@@ -324,6 +324,9 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
     if (compact.enabled) compactMenu(popover, entryButton);
     else if (!entries.length) popover.append(el('div', 'hub-more-empty', '其他功能都已经在左栏了'));
     else for (const entry of entries) popover.append(entryButton(entry));
+    const modVis = el('button', 'hub-more-full', '自定义模块显示…'); modVis.type = 'button'; modVis.dataset.hubMoreModvis = '1';
+    modVis.addEventListener('click', () => { closePopover(); win?.__hubModuleVisibility?.openDialog?.(); });
+    popover.append(modVis);
     const full = el('button', 'hub-more-full', compact.enabled ? '用回完整侧栏' : '切换到完整界面'); full.type = 'button';
     full.addEventListener('click', () => { closePopover(); if (compact.enabled) setRailMode('full'); else void switchTo('full'); });
     popover.append(full);
@@ -471,7 +474,7 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
       new win.MutationObserver(recount).observe(list, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'style', 'class'] });
     }
     if (sessions) new win.MutationObserver(() => syncSidebar()).observe(sessions, { childList: true });
-    new win.MutationObserver(() => { closePopover(); recount(); }).observe(html, { attributes: true, attributeFilter: ['data-of-nav-hidden'] });
+    new win.MutationObserver(() => { closePopover(); recount(); }).observe(html, { attributes: true, attributeFilter: ['data-of-nav-hidden', 'data-hub-hidden-modules'] });
     // 「回到主页」（启动时、按 ESC、点主页）会把会话栏强制展开（shell-controller escapeToHome）：精简办公还没有会话时再收回去，
     // 否则重开后会话栏又展开了（审查 P1-3 实测：启动先收起，约 0.2 秒后被启动收尾的「回到主页」展开）。
     // 刚点过展开按钮、按过 Ctrl+B 或在命令面板里切换过的，是用户自己要展开，记下来不再收。

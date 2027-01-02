@@ -39,6 +39,8 @@ function createSessionContextMenuController({
   requestRename = null,
   openSchedule = null,
   sidebarFolders = null,
+  sidebarArchive = null,
+  enterBatchSelect = null,
   folderEntityKey = () => null,
   requestAnimationFrameFn = requestAnimationFrame,
   // 删掉一个会话后的界面收尾（renderer.js 给：与 session-closed 同一套，正看着的会话被删就回主页）。
@@ -179,6 +181,25 @@ function createSessionContextMenuController({
       const target = session || meeting;
       pinBtn.textContent = target && target.pinned ? '取消置顶' : '置顶';
     }
+    const neverArchiveBtn = contextMenuEl.querySelector('[data-action="never-archive"]');
+    if (neverArchiveBtn) {
+      const target = session || meeting;
+      const entityKey = target ? folderEntityKey(sessionId) : null;
+      const show = !!(sidebarArchive && target && entityKey && !isBackgroundPurpose(session?.purpose));
+      neverArchiveBtn.style.display = show ? '' : 'none';
+      if (show) {
+        const keep = !!(sidebarArchive.isNeverArchived?.(meeting ? { ...meeting, id: sessionId, _isMeeting: true } : session));
+        neverArchiveBtn.disabled = !!sidebarArchive.error?.();
+        neverArchiveBtn.textContent = keep ? '取消钉选（允许自动归档）' : '钉选（永不自动归档）';
+        neverArchiveBtn.title = keep ? '取消后恢复按自动归档规则归档' : '钉选后留在当前位置，永不被自动归档';
+      }
+    }
+    const batchSelectBtn = contextMenuEl.querySelector('[data-action="batch-select"]');
+    if (batchSelectBtn) {
+      const show = !!(enterBatchSelect && session && !meeting && !isBackgroundPurpose(session.purpose)
+        && !session.meetingId && !Object.values(meetings || {}).some(m => (m?.subSessions || []).includes(sessionId)));
+      batchSelectBtn.style.display = show ? '' : 'none';
+    }
     if (bottomBtn) {
       const target = session || meeting;
       bottomBtn.style.display = target ? '' : 'none';
@@ -258,6 +279,28 @@ function createSessionContextMenuController({
         if (action === 'folder-move') {
           const key = folderEntityKey(sid);
           if (key && sidebarFolders && !isBackgroundPurpose(session?.purpose)) await sidebarFolders.showAssign(key);
+          return;
+        }
+
+        if (action === 'never-archive') {
+          const key = folderEntityKey(sid);
+          const target = session || meeting;
+          if (!key || !target || !sidebarArchive || isBackgroundPurpose(session?.purpose)) return;
+          const keepNow = !!(sidebarArchive.isNeverArchived?.(meeting ? { ...meeting, id: sid, _isMeeting: true } : session));
+          try {
+            await sidebarArchive.setNeverArchive(key, !keepNow);
+            renderSessionList();
+            showForkToast(document, !keepNow
+              ? `已钉选「${target.title || '会话'}」，将永久跳过自动归档`
+              : `已取消钉选「${target.title || '会话'}」，恢复按规则自动归档`);
+          } catch (error) {
+            showNotice('保存钉选状态失败：' + (error?.message || String(error)));
+          }
+          return;
+        }
+
+        if (action === 'batch-select') {
+          if (typeof enterBatchSelect === 'function' && session && !meeting) enterBatchSelect(sid);
           return;
         }
 

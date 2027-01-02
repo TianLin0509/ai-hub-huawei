@@ -300,3 +300,48 @@ test('新提问发出前只清本会话的重复计数，执行中插话不重�
   assert.equal(a.read().filter(x=>x==='A').length,4);
   assert.equal(b.read().filter(x=>x==='A').length,2);
 });
+
+test('DSH 已明确服务和工具时一次请求即可调用，连接与执行分别审批',async t=>{
+  const {client,read,cwd}=await openClient(t);
+  client.sessionId='direct';
+  let sid,seq=0,allow=false;
+  const asks=[];
+  client.on('request',m=>{
+    asks.push(m.params.toolCall.title);
+    client.respond(m.id,{outcome:{outcome:'selected',optionId:allow?'allow':'deny'}});
+  });
+  async function rpc(method,params={}){
+    const response=await fetch(client.endpoint.url,{method:'POST',headers:{'content-type':'application/json',
+      ...(sid?{'Mcp-Session-Id':sid}:{})},body:JSON.stringify({jsonrpc:'2.0',method,id:++seq,params})});
+    sid ||= response.headers.get('Mcp-Session-Id');
+    return (await response.json()).result;
+  }
+  await rpc('initialize',{protocolVersion:'2025-03-26'});
+  const call=(server,tool,args={})=>rpc('tools/call',{name:'invoke',arguments:{server,tool,args}});
+  assert.deepEqual(read(),[]);
+  assert.equal((await call('one','A')).isError,true);
+  assert.deepEqual(read(),['start']);
+  assert.equal(asks.length,1);
+  allow=true;
+  assert.equal((await call('two','B')).content[0].text,'ok');
+  assert.match(asks.at(-1),/two.*B/);
+  assert.deepEqual(read(),['start','start','B']);
+  assert.equal((await call('two','missing')).isError,true);
+  assert.equal(asks.length,2);
+  assert.deepEqual(read(),['start','start','B']);
+  // A changed command must obtain fresh startup consent even for a direct call.
+  const file=path.join(cwd,'cordis.patch.yml');
+  const patch=JSON.parse(fs.readFileSync(file,'utf8'));
+  patch[0].insert[1].config.args.push('changed');
+  fs.writeFileSync(file,JSON.stringify(patch));
+  allow=false;
+  assert.equal((await call('two','B')).isError,true);
+  assert.match(asks.at(-1),/确认启动/);
+  assert.deepEqual(read(),['start','start','B']);
+  allow=true;
+  assert.equal((await call('two','B')).content[0].text,'ok');
+  assert.match(asks.at(-2),/确认启动/);
+  assert.match(asks.at(-1),/two.*B/);
+  assert.equal(asks.length,5);
+  assert.deepEqual(read(),['start','start','B','start','B']);
+});

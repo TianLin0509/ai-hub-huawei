@@ -115,9 +115,9 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
     if (!s) throw Error('调用者不是本 Hub 打开的会话（缺 CLAUDE_HUB_SESSION_ID）');
     // 队友来访会话（团队 tab v2）：来信是队友的资料，不能借它再去问别人、操作或读取本机其他会话。
     if (s.purpose === 'teammate-visitor') throw Error('队友来访会话不能使用 hub 命令');
-    // CodeAgent 会话都能用；其他 AI 会话（Claude Code、Codex、DSH）在它是组队成员（含 hub 命令建、自动挂到负责人名下的）时能用，好回话。
+    // CodeAgent 会话都能用；其他 AI 会话（Claude Code、Codex、DSH）在它是已登记的组队负责人（createParent 显式建出）或组队成员（含 hub 命令建、自动挂到负责人名下的）时能用。
     const driverAllowed = driverAction && require('../coding-driver').active(s);
-    if (!driverAllowed && !directory.isCodeAgentKind(s.kind) && !(isAiKind(directory.baseKind(s.kind)) && deps.teamOfMember?.(sid))) throw Error('hub 命令只对 CodeAgent 会话和组队成员开放' +
+    if (!driverAllowed && !directory.isCodeAgentKind(s.kind) && !(isAiKind(directory.baseKind(s.kind)) && (deps.teamOfMember?.(sid) || deps.teamOfLead?.(sid)?.registered))) throw Error('hub 命令只对 CodeAgent 会话和组队成员开放' +
       (require('../coding-model-policy').enabled() ? '。普通公司模型会话可用 hub team、hub peer、hub board。' : ''));
     if (directory.SPECIAL.has(s.purpose) || s.meetingId) throw Error('助理、论坛、群聊成员这类会话不能使用 hub 命令');
     // 无人值守的后台会话（接外部消息代答的数字分身、后台 AI 任务等）不能调用：外部消息里的引导语会借它读走、操控别的会话（审查 m11 阻断 1）。

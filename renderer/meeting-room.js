@@ -79,6 +79,8 @@ if (typeof document !== 'undefined') (function () {
   });
   const Recipients = require('../core/groupchat-recipients.js');
   const SourceFinal = require('../core/groupchat-source-final.js');
+  const RelayCore = require('../core/groupchat-relay.js');
+  const CollabHelpers = require('./groupchat-collab-helpers.js');
   const _devFileStates = {}, _devFileRequests = new Set();
   // 群聊整面重画计数（流式片段排队用，见 _scheduleGcPendingPatch）。
   let _gcRenderEpoch = 0;
@@ -1459,11 +1461,246 @@ if (typeof document !== 'undefined') (function () {
   }
 
   function _replaceDutyHatPromptInText(text, prompt) {
-    const current = String(text || '').trim();
-    const blockRe = new RegExp(`${_DUTY_HAT_PROMPT_MARKER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?(?=\\n\\n(?!- )|$)`, 'm');
-    if (!prompt) return current.replace(blockRe, '').trim();
-    if (blockRe.test(current)) return current.replace(blockRe, prompt.trim()).trim();
-    return current ? `${prompt.trim()}\n\n${current}` : prompt.trim();
+    return CollabHelpers.dedupeAndReplaceDutyHatBlock(text, _DUTY_HAT_PROMPT_MARKER, prompt);
+  }
+
+  // ---- 右键 AI 头像快捷 @ / 按序接力 / 单成员局部停止（#3607 / #3615 / #3608）----
+  let _gcAvatarMenuEl = null;
+  function _closeGcAvatarMenu() {
+    if (_gcAvatarMenuEl) {
+      _gcAvatarMenuEl.remove();
+      _gcAvatarMenuEl = null;
+    }
+    document.removeEventListener('mousedown', _onGcAvatarMenuOutside, true);
+    document.removeEventListener('keydown', _onGcAvatarMenuKeydown, true);
+  }
+  function _onGcAvatarMenuOutside(ev) {
+    if (_gcAvatarMenuEl && !_gcAvatarMenuEl.contains(ev.target)) _closeGcAvatarMenu();
+  }
+  function _onGcAvatarMenuKeydown(ev) {
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      _closeGcAvatarMenu();
+    }
+  }
+
+  function _isRelayToggleAvailable(meeting) {
+    if (!meeting || !meeting.groupChat) return false;
+    if (DevFile.enabled(meeting) || DevDiscuss.isDiscussing(meeting) || Delivery.enabled(meeting)) return false;
+    if (OrchUI.active(meeting) || SquadUI.enabled(meeting)) return false;
+    if (meeting.serialWorkflow && meeting.serialWorkflow.enabled && Array.isArray(meeting.serialWorkflow.steps) && meeting.serialWorkflow.steps.length) return false;
+    return true;
+  }
+
+  function _orderedSlotsForRelay(meeting, slots) {
+    const list = Array.isArray(slots) ? slots.filter(Boolean) : [];
+    if (!meeting || RelayCore.normalizeReplyMode(meeting.replyMode) !== RelayCore.REPLY_MODE_RELAY || list.length <= 1) return list;
+    const order = RelayCore.normalizeRelayOrder(meeting.relayOrder);
+    if (!order || !order.length) return list;
+    const byKey = new Map();
+    for (const s of list) {
+      if (s.sid) byKey.set(String(s.sid), s);
+      const mid = _memberIdForSlot(s);
+      if (mid) byKey.set(mid.toLowerCase(), s);
+    }
+    const out = [];
+    const seen = new Set();
+    for (const token of order) {
+      const hit = byKey.get(token) || byKey.get(String(token).toLowerCase());
+      if (hit && !seen.has(hit.sid)) {
+        seen.add(hit.sid);
+        out.push(hit);
+      }
+    }
+    for (const s of list) if (!seen.has(s.sid)) out.push(s);
+    return out;
+  }
+
+  async function _persistMeetingCollabFields(meeting, fields) {
+    if (!meeting || !meeting.id) return meeting;
+    Object.assign(meeting, fields);
+    if (meetingData[meeting.id]) Object.assign(meetingData[meeting.id], fields);
+    try {
+      await ipcRenderer.invoke('update-meeting-sync', { meetingId: meeting.id, fields });
+    } catch {
+      ipcRenderer.send('update-meeting', { meetingId: meeting.id, fields });
+    }
+    if (typeof window.schedulePersist === 'function') window.schedulePersist();
+    return meetingData[meeting.id] || meeting;
+  }
+
+  async function _toggleMeetingReplyMode(meeting) {
+    const m = (meeting && meetingData[meeting.id]) || meeting;
+    if (!m || !m.id) return;
+    const nextMode = RelayCore.normalizeReplyMode(m.replyMode) === RelayCore.REPLY_MODE_RELAY
+      ? RelayCore.REPLY_MODE_PARALLEL
+      : RelayCore.REPLY_MODE_RELAY;
+    const updated = await _persistMeetingCollabFields(m, { replyMode: nextMode });
+    if (activeMeetingId === updated.id) {
+      _updateInputPreflight(updated);
+      refreshGroupChatPanel(updated);
+      _showGcEscapeNotice(
+        nextMode === RelayCore.REPLY_MODE_RELAY
+          ? '已切换为「按序接力」：成员将依次发言，并把前一位的结论传给下一位'
+          : '已切回「并行讨论（默认）」：选中成员将同时快速回答',
+        'info',
+        { autoDismiss: true },
+      );
+    }
+  }
+
+  async function _moveRelayMember(meeting, sid, delta) {
+    const m = (meeting && meetingData[meeting.id]) || meeting;
+    if (!m || !m.id || !sid) return;
+    const slots = _getGcSlots(m).filter(Boolean);
+    const allIds = slots.map(s => s.sid).filter(Boolean);
+    const currentOrder = _orderedSlotsForRelay(m, slots).map(s => s.sid);
+    const nextOrder = CollabHelpers.moveRelayOrderItem(currentOrder, allIds, sid, delta);
+    const updated = await _persistMeetingCollabFields(m, { relayOrder: nextOrder });
+    if (activeMeetingId === updated.id) {
+      _updateInputPreflight(updated);
+      refreshGroupChatPanel(updated);
+    }
+  }
+
+  function _isGcMemberCurrentlyRunning(meeting, sid) {
+    if (!meeting || !sid) return false;
+    const state = _gcPanelState[meeting.id];
+    const partial = state && state._partialBy ? state._partialBy[sid] : null;
+    if (partial && !_isGcSettledStatus(partial.status) && !['completed', 'manual_extracted', 'idle'].includes(partial.status)) {
+      return true;
+    }
+    const mode = state && state.currentMode;
+    if (mode && mode !== 'idle' && _gcActiveSids[meeting.id]?.has(sid)) {
+      return !(partial && (_isGcSettledStatus(partial.status) || partial.status === 'completed' || partial.status === 'manual_extracted'));
+    }
+    const sess = typeof sessions !== 'undefined' && sessions ? sessions.get(sid) : null;
+    return !!(sess && require('../core/groupchat-running-state').isGroupChatMemberRunning(sess));
+  }
+
+  async function _handleGcStopMember(meeting, sid) {
+    const m = (meeting && meetingData[meeting.id]) || meeting;
+    if (!m || !m.id || !sid) return;
+    const slot = _getGcSlots(m).find(s => s && s.sid === sid);
+    const label = slot ? (slot.displayLabel || slot.label || _memberIdForSlot(slot)) : '该成员';
+    try {
+      const r = await ipcRenderer.invoke('groupchat:interrupt', {
+        meetingId: m.id,
+        onlySids: [sid],
+        reason: 'user_interrupt_member',
+        cancelQueued: false,
+      });
+      if (!r || r.ok === false) {
+        _showGcEscapeNotice(`停止 ${label} 失败：${(r && r.reason) || '未知'}`, 'error');
+        return;
+      }
+      _showGcEscapeNotice(`已局部停止 ${label} 的当前回答（其他成员与已答完回复不受影响）`, 'info', { autoDismiss: true });
+      if (activeMeetingId === m.id) refreshGroupChatPanel(m);
+    } catch (e) {
+      _showGcEscapeNotice(`停止 ${label} 异常：${e && e.message ? e.message : String(e)}`, 'error');
+    }
+  }
+
+  function _insertMemberMentionIntoInput(meeting, slot) {
+    const m = (meeting && meetingData[meeting.id]) || meeting;
+    if (!m || !slot) return false;
+    if (_gcViewingTurnN[m.id]) {
+      delete _gcViewingTurnN[m.id];
+      refreshGroupChatPanel(m);
+    }
+    const input = document.getElementById('mr-input-box');
+    if (!input) return false;
+    const mentionToken = m.groupChat ? `@${_memberIdForSlot(slot)}` : `@slot${slot.slotIndex + 1}`;
+    const currentText = _composerText(input);
+    const caret = document.activeElement === input ? _getTextCaretOffset(input) : currentText.length;
+    const { text: nextText, caret: nextCaret } = CollabHelpers.insertMentionToken(currentText, caret, mentionToken);
+    _renderComposerRaw(input, nextText);
+    _setInputDraft(m.id, nextText);
+    _updateInputPreflight(m);
+    input.focus();
+    _placeCaretAtTextOffset(input, nextCaret);
+    _hideGcMentionMenu();
+    return true;
+  }
+
+  function _openGcAvatarContextMenu(ev, meeting, slot) {
+    const m = (meeting && meetingData[meeting.id]) || meeting;
+    if (!m || !slot || !slot.sid) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    _closeGcAvatarMenu();
+
+    const memberId = _memberIdForSlot(slot);
+    const label = slot.displayLabel || slot.label || slot.kind || memberId;
+    const allSlots = _getGcSlots(m).filter(Boolean);
+    const allIndexes = allSlots.map(s => s.slotIndex);
+    const currentParts = Array.isArray(m.participants) ? m.participants : allIndexes;
+    const onlyThisSelected = currentParts.length === 1 && currentParts[0] === slot.slotIndex;
+    const isRunning = _isGcMemberCurrentlyRunning(m, slot.sid);
+
+    const menu = document.createElement('div');
+    menu.className = 'mr-gc-avatar-menu';
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', `${label} 快捷操作`);
+
+    const items = [
+      {
+        label: `@${memberId} 点名提问`,
+        hint: label,
+        primary: true,
+        onClick: () => _insertMemberMentionIntoInput(m, slot),
+      },
+      {
+        label: onlyThisSelected ? '恢复全员勾选' : '仅勾选 TA',
+        onClick: async () => {
+          const next = onlyThisSelected ? allIndexes : [slot.slotIndex];
+          try {
+            const updated = await _setMeetingParticipants(m, next);
+            renderToolbar(updated);
+            _updateInputPreflight(updated);
+            refreshGroupChatPanel(updated);
+          } catch (err) {
+            _showGcEscapeNotice('成员选择保存失败：' + (err && err.message ? err.message : String(err)), 'error');
+          }
+        },
+      },
+      ...(isRunning ? [{
+        label: '⏹ 仅停止 TA 的当前回答',
+        danger: true,
+        onClick: () => { void _handleGcStopMember(m, slot.sid); },
+      }] : []),
+      {
+        label: '打开 TA 的原会话',
+        onClick: () => _openMeetingMemberSession(slot.sid),
+      },
+    ];
+
+    for (const item of items) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'mr-gc-avatar-menu-item' + (item.primary ? ' is-primary' : '') + (item.danger ? ' is-danger' : '');
+      btn.setAttribute('role', 'menuitem');
+      btn.innerHTML = `<span>${escapeHtml(item.label)}</span>${item.hint ? `<small>${escapeHtml(item.hint)}</small>` : ''}`;
+      btn.addEventListener('click', (clickEv) => {
+        clickEv.preventDefault();
+        clickEv.stopPropagation();
+        _closeGcAvatarMenu();
+        void item.onClick();
+      });
+      menu.appendChild(btn);
+    }
+
+    document.body.appendChild(menu);
+    const rect = menu.getBoundingClientRect();
+    const x = Math.max(8, Math.min(ev.clientX || 0, (window.innerWidth || 1440) - rect.width - 8));
+    const y = Math.max(8, Math.min(ev.clientY || 0, (window.innerHeight || 900) - rect.height - 8));
+    menu.style.left = `${x}px`;
+    menu.style.top = `${y}px`;
+    _gcAvatarMenuEl = menu;
+    document.addEventListener('mousedown', _onGcAvatarMenuOutside, true);
+    document.addEventListener('keydown', _onGcAvatarMenuKeydown, true);
+    menu.querySelector('button')?.focus?.({ preventScroll: true });
   }
 
   function _setMeetingInputText(meetingId, text) {
@@ -2571,8 +2808,8 @@ if (typeof document !== 'undefined') (function () {
     if (isUser) return `<div class="mr-gc-avatar mr-gc-avatar-user"><img src="${require('./chat-avatar').USER_AVATAR_SRC}" alt="你 · AI Hub" /></div>`;
     if (!slot) return '<div class="mr-gc-avatar mr-gc-avatar-fallback">AI</div>';
     const label = slot.displayLabel || slot.label || slot.kind || 'AI';
-    const title = `打开 ${label} 的 CLI 会话`;
-    return `<div class="mr-gc-avatar mr-session-jump" data-gc-open-session="${escapeHtml(slot.sid || '')}" role="button" tabindex="0" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}"><img src="${_groupLogoSrc(slot.kind, _slotModelId(slot))}" alt="${escapeHtml(label)}" /></div>`;
+    const title = `点击打开 ${label} 的会话 · 右键快捷 @`;
+    return `<div class="mr-gc-avatar mr-session-jump" data-gc-open-session="${escapeHtml(slot.sid || '')}" data-gc-avatar-sid="${escapeHtml(slot.sid || '')}" role="button" tabindex="0" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}"><img src="${_groupLogoSrc(slot.kind, _slotModelId(slot))}" alt="${escapeHtml(label)}" /></div>`;
   }
 
   // 2026-07-12 maintainer：watcher settle 的失败原因 → 用户能看懂的中文标签。
@@ -2949,8 +3186,11 @@ if (typeof document !== 'undefined') (function () {
     const attemptBadge = attemptLabel ? `<span class="mr-gc-to-badge is-retry">${escapeHtml(attemptLabel)}</span>` : '';
     const journal = require('./groupchat-journal');
     const approvalAction = waitingApproval ? `<button type="button" data-gc-open-session="${escapeHtml(message.sid)}">去批准</button>` : '';
+    const stopMemberAction = (!isUser && isPending && message.sid && !cancelling)
+      ? `<button type="button" class="mr-gc-stop-member-btn" data-gc-stop-member-sid="${escapeHtml(message.sid)}" title="仅停止该成员的当前回答，不影响其他成员与已答完回复">⏹ 停止 TA</button>`
+      : '';
     const journalActions = journal.actions({copy:copyAction,prompt:isUser ? userTurnActions : promptAction,attempt:attemptAction,resync:resyncAction,retry:retryParticipantAction,submit:approvalAction || submitAgainAction,minimize:!isUser});
-    const meta = `<div class="mr-gc-meta"><span class="mr-gc-name${kindCls}">${escapeHtml(label)}</span>${isUser ? '' : require('./gc-kind-tag').renderKindTag(slot?.kind, label, escapeHtml)}${activityHeader}${recipientBadge}${supplementReceipt}${attemptBadge}${actBadge}${time ? `<span>${escapeHtml(time)}</span>` : ''}${isUser && message.interruptedNote ? '<span class="mr-gc-interrupted-note" title="本轮进行中 Hub 重启，回答已被打断">已被重启打断</span>' : ''}${wordChip}${statusText ? `<span>${escapeHtml(statusText)}</span>` : ''}${resendQueuedAction}${syncAction}${journalActions}</div>`;
+    const meta = `<div class="mr-gc-meta"><span class="mr-gc-name${kindCls}">${escapeHtml(label)}</span>${isUser ? '' : require('./gc-kind-tag').renderKindTag(slot?.kind, label, escapeHtml)}${activityHeader}${recipientBadge}${supplementReceipt}${attemptBadge}${actBadge}${time ? `<span>${escapeHtml(time)}</span>` : ''}${isUser && message.interruptedNote ? '<span class="mr-gc-interrupted-note" title="本轮进行中 Hub 重启，回答已被打断">已被重启打断</span>' : ''}${wordChip}${statusText ? `<span>${escapeHtml(statusText)}</span>` : ''}${stopMemberAction}${resendQueuedAction}${syncAction}${journalActions}</div>`;
     // 2026-05-15 maintainer 群聊弹顶 bug 修复：article 上加 data-gc-msg-id 作 partial-update
     //   局部 patch 的稳定 anchor。pending 区调用方传入 id='pending-${sid}'；真消息
     //   id 来自 orchestrator（u${n} / a${turnNum}-${sid}）。无 id 时 fallback 到空串
@@ -3185,7 +3425,13 @@ if (typeof document !== 'undefined') (function () {
       </div>
     ` : '';
     const dutyHatPanel = _renderDutyHatPanel(meeting, slots);
-    const memberRows = [...slots, ..._getGcLostSlots(meeting)].sort((a, b) => a.slotIndex - b.slotIndex).map((slot) => {
+    const isRelayMode = _isRelayToggleAvailable(meeting) && RelayCore.normalizeReplyMode(meeting.replyMode) === RelayCore.REPLY_MODE_RELAY;
+    const orderedLiveSlots = isRelayMode ? _orderedSlotsForRelay(meeting, slots) : slots.slice().sort((a, b) => a.slotIndex - b.slotIndex);
+    const orderedLostSlots = _getGcLostSlots(meeting).sort((a, b) => a.slotIndex - b.slotIndex);
+    const displaySlots = isRelayMode
+      ? [...orderedLiveSlots, ...orderedLostSlots]
+      : [...slots, ...orderedLostSlots].sort((a, b) => a.slotIndex - b.slotIndex);
+    const memberRows = displaySlots.map((slot, rowIdx) => {
       if (slot.lost) return _lostMemberRowHtml(slot, mode, meeting.subSessions.length);
       const checked = selected.has(slot.slotIndex);
       const label = slot.displayLabel || slot.label || slot.kind || 'AI';
@@ -3196,9 +3442,20 @@ if (typeof document !== 'undefined') (function () {
       const removeTitle = slots.length <= 1
         ? '群聊至少保留一位成员'
         : mode !== 'idle' ? '本轮回答结束后可移除' : `移除 ${label}`;
+      const relayIdx = isRelayMode ? orderedLiveSlots.findIndex(x => x.sid === slot.sid) : -1;
+      const relayBadge = isRelayMode && relayIdx >= 0
+        ? `<span class="mr-gc-relay-rank" title="按序接力第 ${relayIdx + 1} 位发言">${relayIdx + 1}</span>`
+        : '';
+      const relayControls = isRelayMode && orderedLiveSlots.length > 1 && relayIdx >= 0
+        ? `<span class="mr-gc-relay-moves">
+            <button type="button" class="mr-gc-relay-move" data-gc-relay-sid="${escapeHtml(slot.sid)}" data-gc-relay-move="-1" title="发言顺序前移" aria-label="发言顺序前移" ${relayIdx === 0 ? 'disabled' : ''}>↑</button>
+            <button type="button" class="mr-gc-relay-move" data-gc-relay-sid="${escapeHtml(slot.sid)}" data-gc-relay-move="1" title="发言顺序后移" aria-label="发言顺序后移" ${relayIdx === orderedLiveSlots.length - 1 ? 'disabled' : ''}>↓</button>
+          </span>`
+        : '';
       return `
-        <div class="mr-gc-member-row">
-          <button type="button" class="mr-gc-member ${checked ? 'selected' : ''}" data-gc-member-idx="${slot.slotIndex}">
+        <div class="mr-gc-member-row" data-relay-order-idx="${rowIdx}">
+          <button type="button" class="mr-gc-member ${checked ? 'selected' : ''}" data-gc-member-idx="${slot.slotIndex}" data-gc-avatar-sid="${escapeHtml(slot.sid || '')}" title="左键切换发送勾选 · 右键快捷 @">
+            ${relayBadge}
             <span class="mr-gc-member-logo" aria-hidden="true"><img src="${_groupLogoSrc(slot.kind, _slotModelId(slot))}" alt="" /></span>
             <span class="mr-gc-member-main">
               <span class="mr-gc-member-name">${escapeHtml(label)}</span>
@@ -3209,6 +3466,7 @@ if (typeof document !== 'undefined') (function () {
               <span class="mr-gc-member-check">${checked ? 'ON' : ''}</span>
             </span>
           </button>
+          ${relayControls}
           <button type="button" class="mr-gc-member-remove" data-gc-member-remove-sid="${escapeHtml(slot.sid)}"
                   title="${escapeHtml(removeTitle)}" aria-label="${escapeHtml(removeTitle)}" ${canRemove ? '' : 'disabled'}>移除</button>
         </div>
@@ -4231,6 +4489,80 @@ if (typeof document !== 'undefined') (function () {
     }
   }
 
+  // [查看工具全文] 群聊卡片压缩存盘的超长工具输出，按需经 IPC 读取完整原文并分页弹窗展示（修 #3449）。
+  async function _handleGcOpenToolResult(btn) {
+    if (!btn || btn.disabled) return;
+    const rawRef = btn.getAttribute('data-tool-ref');
+    if (!rawRef) return;
+    let ref;
+    try { ref = JSON.parse(rawRef); } catch { _showGcEscapeNotice('工具输出引用格式无效', 'error'); return; }
+    const oldText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '读取中…';
+    try {
+      const channel = ref.source === 'groupchat-tool-output' ? 'groupchat:read-tool-result'
+        : ref.source === 'claude-stream-json' ? 'claude-native:tool-result'
+        : ref.source === 'codex-app-server' ? 'codex-native:tool-result'
+        : ref.source === 'claude-transcript-file' ? 'claude-transcript:tool-result'
+        : '';
+      if (!channel) throw new Error('暂不支持读取该来源的工具全文');
+      const full = await ipcRenderer.invoke(channel, ref);
+      const text = typeof full === 'string' ? full : JSON.stringify(full ?? '', null, 2);
+      const size = 50000;
+      const modal = document.createElement('dialog');
+      modal.className = 'card-detail-dialog';
+      const header = document.createElement('div'); header.className = 'card-detail-dialog-head';
+      const title = document.createElement('strong'); title.textContent = `工具返回 · 完整来源 ${text.length.toLocaleString('zh-CN')} 字符`;
+      const closeBtn = document.createElement('button'); closeBtn.type = 'button'; closeBtn.textContent = '关闭';
+      closeBtn.setAttribute('aria-label', '关闭详情');
+      closeBtn.addEventListener('click', () => modal.close());
+      header.append(title, closeBtn);
+      const toolbar = document.createElement('div'); toolbar.className = 'card-detail-dialog-tools';
+      const label = document.createElement('span');
+      const prev = document.createElement('button'); prev.type = 'button'; prev.textContent = '上一段';
+      const next = document.createElement('button'); next.type = 'button'; next.textContent = '下一段';
+      const copy = document.createElement('button'); copy.type = 'button'; copy.textContent = '复制全文';
+      const download = document.createElement('button'); download.type = 'button'; download.textContent = '下载全文';
+      const pre = document.createElement('pre');
+      let page = 0;
+      const paint = () => {
+        label.textContent = `第 ${page + 1} / ${Math.max(1, Math.ceil(text.length / size))} 段`;
+        pre.textContent = text.slice(page * size, (page + 1) * size);
+        prev.disabled = page === 0;
+        next.disabled = (page + 1) * size >= text.length;
+      };
+      prev.addEventListener('click', () => { page--; paint(); });
+      next.addEventListener('click', () => { page++; paint(); });
+      copy.addEventListener('click', async () => {
+        try {
+          await clipboardController.copyText(text, { source: 'groupchat-tool-result', silent: true });
+          copy.textContent = '已复制全文';
+        } catch (error) { _showGcEscapeNotice(`复制失败：${error?.message || error}`, 'error'); }
+      });
+      download.addEventListener('click', () => {
+        let url;
+        try {
+          url = window.URL.createObjectURL(new window.Blob([text], { type: 'text/plain;charset=utf-8' }));
+          const a = document.createElement('a'); a.href = url;
+          a.download = new Date().toISOString().slice(0, 10).replace(/-/g, '') + '-group-tool-output.txt';
+          modal.appendChild(a); a.click(); a.remove();
+        } catch (error) { _showGcEscapeNotice(`下载失败：${error?.message || error}`, 'error'); }
+        finally { if (url) setTimeout(() => window.URL.revokeObjectURL(url), 10000); }
+      });
+      toolbar.append(label, prev, next, copy, download);
+      modal.append(header, toolbar, pre);
+      document.body.appendChild(modal);
+      modal.addEventListener('close', () => modal.remove(), { once: true });
+      paint();
+      modal.showModal();
+    } catch (error) {
+      _showGcEscapeNotice(`无法查看全文：${error?.message || error}`, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = oldText;
+    }
+  }
+
   // [查看本轮 prompt] 从 _gcPanelState 缓存按 message.id 取该条消息存档的 sourcePrompt，弹窗 markdown 渲染。
   function _handleGcViewPrompt(btn, meeting) {
     const msgId = btn.getAttribute('data-gc-view-prompt');
@@ -4859,6 +5191,14 @@ if (typeof document !== 'undefined') (function () {
       return;
     }
 
+    const toolFullBtn = _closestInPanel(ev.target, '[data-action="gc-open-tool-result"]', panel);
+    if (toolFullBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      await _handleGcOpenToolResult(toolFullBtn);
+      return;
+    }
+
     const viewPromptBtn = _closestInPanel(ev.target, '[data-gc-view-prompt]', panel);
     if (viewPromptBtn) {
       ev.preventDefault();
@@ -4977,6 +5317,25 @@ if (typeof document !== 'undefined') (function () {
       ev.preventDefault();
       ev.stopPropagation();
       await _handleGcManualSync(syncBtn, meeting);
+      return;
+    }
+
+    const stopMemberBtn = _closestInPanel(ev.target, '[data-gc-stop-member-sid]', panel);
+    if (stopMemberBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const sid = stopMemberBtn.getAttribute('data-gc-stop-member-sid');
+      if (sid) await _handleGcStopMember(meeting, sid);
+      return;
+    }
+
+    const relayMoveBtn = _closestInPanel(ev.target, '[data-gc-relay-move]', panel);
+    if (relayMoveBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const sid = relayMoveBtn.getAttribute('data-gc-relay-sid');
+      const delta = Number(relayMoveBtn.getAttribute('data-gc-relay-move')) || 0;
+      if (sid && delta) await _moveRelayMember(meeting, sid, delta);
       return;
     }
 
@@ -5166,6 +5525,19 @@ if (typeof document !== 'undefined') (function () {
       });
       panel.addEventListener('change', (ev) => {
         _handleGcPanelChange(ev, panel);
+      });
+      panel.addEventListener('contextmenu', (ev) => {
+        const curMeeting = _currentGcPanelMeeting(panel);
+        if (!curMeeting) return;
+        const avatarTarget = _closestInPanel(ev.target, '[data-gc-avatar-sid], .mr-gc-avatar[data-gc-open-session], .mr-ft-avatar[data-gc-open-session], .mr-gc-ob-avatar[data-gc-open-session], .mr-gc-member[data-gc-member-idx]', panel);
+        if (!avatarTarget) return;
+        const sid = avatarTarget.getAttribute('data-gc-avatar-sid') || avatarTarget.getAttribute('data-gc-open-session') || '';
+        const idxAttr = avatarTarget.getAttribute('data-gc-member-idx');
+        const slots = _getGcSlots(curMeeting).filter(Boolean);
+        const slot = (sid && slots.find(s => s.sid === sid))
+          || (idxAttr != null && slots.find(s => String(s.slotIndex) === String(idxAttr)))
+          || null;
+        if (slot) _openGcAvatarContextMenu(ev, curMeeting, slot);
       });
       panel.__mrGcDelegated = true;
     }
@@ -5389,8 +5761,11 @@ if (typeof document !== 'undefined') (function () {
       .then(imageHint => { if (imageHint && activeMeetingId === mid && _showGcEscapeNotice(imageHint, 'warn')) SquadUI.markImageWarningShown(mid); })
       .catch(error => console.warn('[squad] image hint failed:', error.message));
     const cached = _gcPanelState[mid];
-    const roomBusy = usesRoomQueue(meeting) && _isGroupTurnRunning(meeting)
-      && (meeting.subSessions || []).some(sid => isNativeMember(sessions.get(sid)));
+    const isQueuedSend = opts.dispatchIntent === 'queue';
+    const roomBusy = (isQueuedSend && _isGroupTurnRunning(meeting))
+      || (usesRoomQueue(meeting) && _isGroupTurnRunning(meeting)
+        && opts.dispatchIntent !== 'interrupt'
+        && (meeting.subSessions || []).some(sid => isNativeMember(sessions.get(sid))));
     if (!roomBusy) _gcTurnStartTs[mid] = Date.now();
     // 抢占式连发代际：每次发送自增；clearOptimistic 只认最新代际，避免连发时「旧轮 invoke
     //   先返回」把新轮乐观思考态误清（旧 invoke resolve 时 gen 已不是最新 → 直接跳过）。
@@ -5440,6 +5815,23 @@ if (typeof document !== 'undefined') (function () {
       _showGcEscapeNotice((reason || 'AI 群聊发送失败') + recoveryText, 'error');
     };
 
+    const effectiveReplyMode = _isRelayToggleAvailable(meeting)
+      ? RelayCore.normalizeReplyMode(meeting.replyMode)
+      : RelayCore.REPLY_MODE_PARALLEL;
+    const relayPayload = effectiveReplyMode === RelayCore.REPLY_MODE_RELAY
+      ? {
+          replyMode: RelayCore.REPLY_MODE_RELAY,
+          ...(Array.isArray(meeting.relayOrder) && meeting.relayOrder.length ? { relayOrder: meeting.relayOrder.slice() } : {}),
+          ...(() => {
+            const dutyOrder = CollabHelpers.computeDutyHatOrder(
+              _getDutyHats(meeting),
+              _getDutyHatAssignments(meeting),
+              new Set((meeting.subSessions || []).filter(Boolean)),
+            );
+            return dutyOrder.length ? { dutyHatOrder: dutyOrder } : {};
+          })(),
+        }
+      : {};
     ipcRenderer.invoke('groupchat:turn', {
       meetingId: meeting.id,
       userInput: opts.userInput || '',
@@ -5448,6 +5840,8 @@ if (typeof document !== 'undefined') (function () {
       // 气泡 —— 内容和时间都认不出「是不是同一条」，只有这个 id 能（见
       // core/groupchat-pending-claim.js 顶部两次被推翻的判据）。
       clientMessageId: opts.pendingClientId || '',
+      ...(opts.dispatchIntent ? { dispatchIntent: opts.dispatchIntent } : {}),
+      ...relayPayload,
     }).then((result) => {
       console.log('[groupchat] turn IPC resolved:', result && result.status, 'turn=', result && result.turnNum);
       if (result?.persisted || result?.status === 'completed') {
@@ -5649,8 +6043,14 @@ if (typeof document !== 'undefined') (function () {
 
   ipcRenderer.on('groupchat-turn-interrupted', (_event, payload = {}) => {
     if (!_acceptGcPush(payload)) return;
-    const { meetingId, stopped, pendingDispatch } = payload;
+    const { meetingId, stopped, pendingDispatch, partial } = payload;
     if (!meetingId) return;
+    if (partial) {
+      if (meetingId !== activeMeetingId) return;
+      const meeting = meetingData[meetingId];
+      if (_isPanelCapableMeeting(meeting)) refreshGroupChatPanel(meeting);
+      return;
+    }
     if (Array.isArray(stopped) && stopped.length > 0) return; // 走正常 turn-complete 收敛
     if (pendingDispatch) return; // 有轮正卡在发送中，它自己会以 interrupted 收敛，别抢着清
     _clearGcLocalRunState(meetingId);
@@ -6918,6 +7318,16 @@ if (typeof document !== 'undefined') (function () {
         } else {
           chips.push(_renderInputChip('目标', `${selected}/${total || selected || 0}`, selected === 0 ? 'warn' : ''));
         }
+        // #3615 可选「按序接力」轻量开关：默认保持「并行讨论（快答）」不变；用户点击才切到按序接力。
+        if (_isRelayToggleAvailable(current) && slots.length > 1) {
+          const isRelay = RelayCore.normalizeReplyMode(current.replyMode) === RelayCore.REPLY_MODE_RELAY;
+          const seqPreview = isRelay
+            ? _orderedSlotsForRelay(current, slots).map(s => _memberIdForSlot(s)).slice(0, 4).join('→')
+            : '';
+          chips.push(isRelay
+            ? `<span class="mr-input-preflight-chip accent clickable" data-gc-reply-mode-toggle="1" role="button" tabindex="0" title="当前为按序接力（依次发言并把前一位结论传给下一位；可在右侧成员栏调序）。点击切回并行讨论"><span>接力</span><strong>${escapeHtml(seqPreview || '按序接力')}</strong></span>`
+            : `<span class="mr-input-preflight-chip clickable" data-gc-reply-mode-toggle="1" role="button" tabindex="0" title="当前为并行讨论（默认，多 AI 同时快答）。点击切换为按序接力"><span>模式</span><strong>并行讨论</strong></span>`);
+        }
       }
     } else {
       const sel = document.getElementById('mr-input-target');
@@ -6937,13 +7347,24 @@ if (typeof document !== 'undefined') (function () {
     //   等价于用户在单 session 终端里按 ESC，只是一次批量下发给本轮所有在跑成员。
     //   输入框/发送按钮**不因此禁用**：运行中追加提问是支持的（后端抢占式结算）。
     const cancellingMembers = (current.subSessions || []).filter(sid => sessions.get(sid)?.nativeRuntime?.cancellation?.status === 'pending');
+    const turnRunningNow = _isGroupTurnRunning(current);
+    const sendBtnForHint = document.getElementById('mr-send-btn');
+    if (sendBtnForHint && current.groupChat) {
+      sendBtnForHint.title = turnRunningNow
+        ? '排队追问（等本轮答完自动发送，保留当前生成）'
+        : '发送';
+    }
     if (cancellingMembers.length) {
       chips.push(`<span class="mr-input-preflight-chip stop" data-gc-cancelling="1"><span>本轮</span><strong>${cancellingMembers.length} 位正在停止 · 等待确认</strong></span>`);
-    } else if (_isGroupTurnRunning(current) || _gcPanelState[current.id]?.messages?.some(message => message.roomQueueStatus === 'queued')
+    } else if (turnRunningNow || _gcPanelState[current.id]?.messages?.some(message => message.roomQueueStatus === 'queued')
         || Object.values(_gcPanelState[current.id]?.attempts || {}).some(AnswerCardState.activeDetachedAttempt)) {
       chips.push(_gcMeetingStopping(current)
         ? `<span class="mr-input-preflight-chip stop is-busy" data-gc-stop-turn="1" aria-busy="true" disabled title="已请成员停下，正在等确认"><span>本轮</span><strong>正在停止…</strong></span>`
         : `<span class="mr-input-preflight-chip stop clickable" data-gc-stop-turn="1" title="停止当前回答，并取消本房间尚未发出的排队消息"><span>本轮</span><strong>进行中 ⏹ 停止</strong></span>`);
+      // #3608 运行中插话：默认回车/主发送安全排队；此按钮显式「只打断未完成成员并立刻改方向」，已答完回复完整保留。
+      if (turnRunningNow && !_gcMeetingStopping(current) && _isRelayToggleAvailable(current)) {
+        chips.push(`<span class="mr-input-preflight-chip warn clickable mr-gc-interrupt-send-chip" data-gc-interrupt-send="1" role="button" tabindex="0" title="仅打断仍在回答的成员并立刻响应输入框的新指令（快捷键 Ctrl+Shift+Enter）；已答完的回复完整保留，未 @ 时不重复打扰已答完成员"><span>插话</span><strong>⚡ 打断未完成立刻发</strong></span>`);
+      }
     } else if (_gcPanelState[current.id]?.messages?.some(message => message.rateRetry?.autoAt && message.rateRetry.attemptId === message.attemptId)) {
       chips.push('<span class="mr-input-preflight-chip clickable" data-gc-stop-turn="1"><span>本轮</span><strong>停止自动重试</strong></span>');
     }
@@ -7030,6 +7451,24 @@ if (typeof document !== 'undefined') (function () {
     if (stopTurnChip) stopTurnChip.addEventListener('click', () => {
       void _handleGcStopTurn(current);
     });
+    const replyModeChip = row.querySelector('[data-gc-reply-mode-toggle]');
+    if (replyModeChip) {
+      const toggleReply = () => { void _toggleMeetingReplyMode(current); };
+      replyModeChip.addEventListener('click', toggleReply);
+      replyModeChip.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleReply(); }
+      });
+    }
+    const interruptSendChip = row.querySelector('[data-gc-interrupt-send]');
+    if (interruptSendChip) {
+      const runInterruptSend = () => {
+        if (typeof _doSendImpl === 'function') _doSendImpl({ dispatchIntent: 'interrupt' });
+      };
+      interruptSendChip.addEventListener('click', runInterruptSend);
+      interruptSendChip.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); runInterruptSend(); }
+      });
+    }
     const expandBtn = document.getElementById('mr-input-expand-btn');
     if (expandBtn) expandBtn.classList.toggle('attention', charCount > _LONG_INPUT_CHAR_THRESHOLD);
     _updateInputHistoryButton(current);
@@ -7429,6 +7868,7 @@ if (typeof document !== 'undefined') (function () {
 
     if (meeting.groupChat) ensureMemberSplit().open(meeting);
     else memberSplit?.close();
+    _closeGcAvatarMenu();
     renderHeader(meeting);
     renderTerminals(meeting);
     renderToolbar(meeting);
@@ -7478,6 +7918,7 @@ if (typeof document !== 'undefined') (function () {
     document.getElementById('mr-group-chat-panel')?._groupSelection?.hide();
     if (_gcQuoteFloatBtn) _gcQuoteFloatBtn.style.display = 'none';
     _closePromptHistoryMenu();
+    _closeGcAvatarMenu();
     document.querySelector('#mr-input-editor-overlay [data-action="apply"]')?.click();
     memberSplit?.close();
     document.getElementById('mr-input-tuning')?._compactMenus?.close();
@@ -8452,13 +8893,29 @@ if (typeof document !== 'undefined') (function () {
         return `
           <label class="mr-free-avatar-chk ${isGroupChat ? 'group' : ''} ${checked ? 'checked' : ''} ${disabledAttr}${isDormant0 ? ' dormant' : ''}"
                  role="checkbox" tabindex="${isDormant0?'-1':'0'}" aria-label="发送给 ${escapeHtml(label)}" aria-checked="${checked}" aria-disabled="${isDormant0}"
-                 data-slot-idx="${idx}" title="${escapeHtml(avatarHint(label, isDormant0, inProgress))}">
+                 data-slot-idx="${idx}" data-gc-avatar-sid="${escapeHtml(slot0.sid || '')}" title="${escapeHtml(avatarHint(label, isDormant0, inProgress) + ' · 右键快捷 @')}">
             <input type="checkbox" class="mr-free-slot-cb" data-slot-idx="${idx}" ${checked ? 'checked' : ''} ${disabledAttr} />
             <img src="${slotAvatarSrc(idx)}" alt="${escapeHtml(label)}" />
             <span class="mr-free-avatar-chk-mark">OK</span>
           </label>
         `;
       }).join('');
+      if (!avatarsRow.__mrAvatarCtxBound) {
+        avatarsRow.addEventListener('contextmenu', (ev) => {
+          const labelEl = ev.target && ev.target.closest ? ev.target.closest('.mr-free-avatar-chk[data-slot-idx]') : null;
+          if (!labelEl || !avatarsRow.contains(labelEl)) return;
+          const curM = activeMeetingId ? meetingData[activeMeetingId] : null;
+          if (!curM) return;
+          const idx = parseInt(labelEl.getAttribute('data-slot-idx'), 10);
+          const curSlots = _getGcSlots(curM).filter(Boolean);
+          const sid = labelEl.getAttribute('data-gc-avatar-sid') || '';
+          const slot = (sid && curSlots.find(s => s.sid === sid))
+            || curSlots.find(s => s.slotIndex === idx)
+            || null;
+          if (slot) _openGcAvatarContextMenu(ev, curM, slot);
+        });
+        avatarsRow.__mrAvatarCtxBound = true;
+      }
     }
 
     let updating = false;
@@ -8868,15 +9325,24 @@ if (typeof document !== 'undefined') (function () {
       });
     }
 
-    const doSend = () => {
+    const doSend = (sendOpts = {}) => {
       const box = document.getElementById('mr-input-box');
       // 粘贴块在这里展开成原文：发给 AI 的必须是完整内容。
       const userText = box ? readContenteditablePlainText(box).trim() : '';
-      // F6 Phase 3: 既无 text 又无 quote chips → 不发
-      if (!userText && _gcQuoteChips.length === 0) return false;
       const mid = activeMeetingId;
       const m = meetingData[mid];
       if (!m) return false;
+      const requestedIntent = sendOpts && (sendOpts.dispatchIntent === 'interrupt' || sendOpts.dispatchIntent === 'queue')
+        ? sendOpts.dispatchIntent
+        : null;
+      // F6 Phase 3: 既无 text 又无 quote chips → 不发
+      if (!userText && _gcQuoteChips.length === 0) {
+        if (requestedIntent === 'interrupt') {
+          _showGcEscapeNotice('请先在输入框输入新指令，再点「打断未完成立刻发」；仅需停止请点「本轮 ⏹ 停止」', 'info', { autoDismiss: true });
+          box?.focus?.();
+        }
+        return false;
+      }
       let recipientSids;
       if(m.groupChat){
         try{recipientSids=Recipients.resolveRecipients(m);}
@@ -8892,9 +9358,10 @@ if (typeof document !== 'undefined') (function () {
           return false;
         }
       }
-      // 2026-06-24 maintainer：点发送即放行 —— 不再因「本轮未结束」拦截。后端会抢占式结算
-      //   上一轮没答完的 AI（标 superseded），本轮 prompt 立即组装分发；没答完的 AI 也会
-      //   收到追加 prompt（现代 CLI 支持回答中接新问题）。原 _isGroupTurnBusy 拦截已移除。
+      // #3608 运行中插话：普通群聊本轮进行中，默认回车/主发送按钮走安全排队（不打断正在生成的好内容）；
+      // 显式点击「⚡ 打断未完成立刻发」或按 Ctrl+Shift+Enter 时走局部打断立刻改方向（完整保留已答完回复）。
+      const effectiveIntent = requestedIntent
+        || (m.groupChat && _isRelayToggleAvailable(m) && _isGroupTurnRunning(m) ? 'queue' : null);
       if (!m.scene) {
         const sel = document.getElementById('mr-input-target');
         if (sel) m.sendTarget = sel.value;
@@ -8911,7 +9378,7 @@ if (typeof document !== 'undefined') (function () {
           ? `${quoteSection}\n\n用户问题: ${userText}`
           : `${quoteSection}\n\n(请就以上引用展开评论或继续讨论)`;
       }
-      _dispatchMeetingInput(m, finalText, recipientSids);
+      _dispatchMeetingInput(m, finalText, recipientSids, { dispatchIntent: effectiveIntent });
       _pushPromptHistory(m.id, userText || finalText);
       if (box) box.textContent = '';
       _clearInputDraft(m.id);
@@ -8923,26 +9390,27 @@ if (typeof document !== 'undefined') (function () {
     // 发送三岔路。抽成独立函数是为了让「开工」弹窗能带着任务说明走完全相同的一条路，
     // 而不是往输入框里塞文本再模拟点击。
     // 开发群聊处于讨论阶段时，循环配置虽然在，也只走普通群聊 —— 这是「先讨论再开工」的全部机制。
-    function _dispatchMeetingInput(m, finalText, recipientSids=Recipients.selectedSids(m)) {
+    function _dispatchMeetingInput(m, finalText, recipientSids=Recipients.selectedSids(m), dispatchOpts = {}) {
+      const sendIntent = dispatchOpts && dispatchOpts.dispatchIntent ? { dispatchIntent: dispatchOpts.dispatchIntent } : {};
       // AI 编排模式：默认只发给负责人；@成员 时直接发给被点名的成员并抄送负责人。
       if (OrchUI.active(m)) {
         const route = OrchUI.resolveRecipients(m, finalText, sid => (typeof sessions !== 'undefined' && sessions.get(sid)?.title) || '');
         if (!route.sids.length) { _restoreQuestionAndPreserveDraft(m.id, finalText); _showGcEscapeNotice('负责人会话不可用，消息未发送', 'error'); return; }
         void OrchUI.noteUserMessage(m, finalText, route.direct);
-        handleMeetingSend(finalText, m, { recipientSids: route.sids });
+        handleMeetingSend(finalText, m, { recipientSids: route.sids, ...sendIntent });
         return;
       }
       // 循环工作流（评审 gate + 自动重来）→ main 进程驱动（崩溃续跑）；串行 → renderer 驱动；否则普通群聊单轮
       if (Delivery.enabled(m) && m.serialWorkflow.enabled) {
         void DeliveryControls.submit(m,finalText,recipientSids).then(result=>{
-          if(result.plain)return handleMeetingSend(finalText, m, { recipientSids });
+          if(result.plain)return handleMeetingSend(finalText, m, { recipientSids, ...sendIntent });
           if(result.supplement)return _presentUserSupplement(m,result);
         }).catch(error=>{
           _restoreQuestionAndPreserveDraft(m.id,finalText);
           _showGcEscapeNotice(error.message,'error');
         });
       } else if (DevFile.enabled(m) || DevDiscuss.isDiscussing(m)) {
-        handleMeetingSend(finalText, m, { recipientSids });
+        handleMeetingSend(finalText, m, { recipientSids, ...sendIntent });
       } else if (m.scene && m.serialWorkflow && m.serialWorkflow.enabled !== false && m.serialWorkflow.loop && m.serialWorkflow.loop.enabled &&
           Array.isArray(m.serialWorkflow.steps) && m.serialWorkflow.steps.length) {
         // 循环已经在跑时，这句话的语义是「给当前任务补一句」，不是「开一个新任务」。
@@ -8954,7 +9422,7 @@ if (typeof document !== 'undefined') (function () {
           Array.isArray(m.serialWorkflow.steps) && m.serialWorkflow.steps.length) {
         void _routeSerialInput(m, finalText, recipientSids);
       } else {
-        handleMeetingSend(finalText, m, { recipientSids });
+        handleMeetingSend(finalText, m, { recipientSids, ...sendIntent });
       }
     }
 
@@ -9045,7 +9513,7 @@ if (typeof document !== 'undefined') (function () {
     }
     _dispatchMeetingInputImpl = _dispatchMeetingInput;
 
-    sendBtn.addEventListener('click', doSend);
+    sendBtn.addEventListener('click', () => doSend());
     _doSendImpl = doSend;
 
     const workflowSwitch = document.getElementById('mr-workflow-switch');
@@ -9135,6 +9603,12 @@ if (typeof document !== 'undefined') (function () {
       const mid = activeMeetingId;
       const currentMeeting = meetingData[mid] || meeting;
       if (_handleGcMentionKeydown(e, inputBox, currentMeeting)) return;
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'Enter'
+          && currentMeeting?.groupChat && _isRelayToggleAvailable(currentMeeting) && _isGroupTurnRunning(currentMeeting)) {
+        e.preventDefault();
+        doSend({ dispatchIntent: 'interrupt' });
+        return;
+      }
       const enterKey = require('./composer-enter-key'), enterMode = enterKey.readMode(localStorage);
       if (enterKey.isNewlineKey(e, enterMode)) { e.preventDefault(); document.execCommand('insertLineBreak'); return; }
       if (enterKey.isSendKey(e, enterMode)) {
@@ -9178,6 +9652,7 @@ if (typeof document !== 'undefined') (function () {
         userInput: text,
         pendingClientId: pendingUser && pendingUser.clientId,
         recipientSids: opts.recipientSids,
+        dispatchIntent: opts.dispatchIntent || null,
       });
       return;
     }

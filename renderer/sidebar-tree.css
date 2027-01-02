@@ -53,7 +53,8 @@
 .tree-new-parent .tree-pop-error { margin: 4px 0 0; }
 .tree-new-parent .tree-pop-names { color: var(--hw-text-3, #8a8f99); font-size: 11px; margin-bottom: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tree-new-parent label { display: block; margin: 4px 0; font-size: 11.5px; color: var(--hw-text-2, #5b6573); }
-.tree-new-parent input { display: block; width: 100%; box-sizing: border-box; margin-top: 2px; padding: 5px 8px; border: 1px solid var(--hw-line-strong, #c9d6f2); border-radius: 6px; font: inherit; color: inherit; background: var(--hw-surface, #fff); }
+.tree-new-parent input,
+.tree-new-parent select { display: block; width: 100%; box-sizing: border-box; margin-top: 2px; padding: 5px 8px; border: 1px solid var(--hw-line-strong, #c9d6f2); border-radius: 6px; font: inherit; color: inherit; background: var(--hw-surface, #fff); }
 .tree-new-parent .tree-pop-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px; }
 .tree-new-parent .tree-pop-actions button { padding: 4px 10px; border: 1px solid var(--hw-line, #e6e8ec); border-radius: 6px; background: var(--hw-surface, #fff); font: inherit; cursor: pointer; color: inherit; }
 .tree-new-parent .tree-pop-actions button.primary { background: var(--hw-brand, #3478f6); border-color: var(--hw-brand, #3478f6); color: var(--hw-text-on); }
